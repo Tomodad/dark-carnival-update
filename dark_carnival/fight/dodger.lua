@@ -859,6 +859,10 @@ local function radial_margin(x,y,t,hull)
 end
 
 local WHEEL_HORIZON = 3.30
+local function meteor(h)
+	return h and (h.label=="elite_meteoric_target" or h.label=="elite_meteoric") and h.x and h.y
+end
+
 local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor, lanes, ms)
 	local cands = {}
 	local n = 0
@@ -884,6 +888,24 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 	end
 
 	local pri = q.primary
+	if pri and pri.flop then
+		local track=pri.track
+		local ux,uy=pri.ux or (track and track.ux),pri.uy or (track and track.uy)
+		if ux and uy then
+			local side=(hy-pri.y)*ux-(hx-pri.x)*uy
+			for _,sign in ipairs({1,-1}) do
+				local delta=sign*(360+hull+60)-side
+				add(hx-uy*delta,hy+ux*delta,950)
+			end
+		end
+	end
+	if meteor(pri) then
+		-- Evaluate full exits, including the near edge for an off-centre hero.
+		local edge=(pri.r or 275)+hull+52
+		for i=1,RAY_N do
+			add(pri.x+RAY_COS[i]*edge,pri.y+RAY_SIN[i]*edge,540)
+		end
+	end
 	if pri and pri.infest then HAZ.infest.exits(add,hx,hy,hull,RAY_COS,RAY_SIN) end
 	if pri and (pri.radial_ray or pri.pugna_warning or pri.icicle_warning) then radial_gaps(add,hx,hy,hull,t,pri) end
 	local d_out = math.max(64, (q.max_dout or 120) + 40)
@@ -1570,6 +1592,17 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 				if ad < anti_clump then sc = sc - (anti_clump - ad) * 14 end
 			end
 
+			if meteor(q.primary) then
+				local h=q.primary
+				local margin=math.sqrt((cx-h.x)^2+(cy-h.y)^2)-(h.r or 275)-def.hull
+				if margin<26 then
+					rank,strictly_safe=math.min(rank,1),false
+					sc=sc-5000+margin*15
+				elseif seg.meteor_late then
+					rank,strictly_safe=math.min(rank,2),false
+					sc=sc-t_reach*1800
+				end
+			end
 			if rank > best_rank or (rank == best_rank and sc > best_sc) then
 				best_rank, best_sc = rank, sc
 				best_t_reach = t_reach
@@ -1588,6 +1621,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	-- engine a distant destination through an obstacle.
 	local pri = q.primary
 	if best_rank < 3 and pri and (pri.sh == "circle" or pri.sh == "zone")
+		and (not meteor(pri) or not best or (best.x-pri.x)^2+(best.y-pri.y)^2 < ((pri.r or 275)+def.hull+26)^2)
 		and not has_wheels and not spot_sz and not def.tethered and not q.spread
 		and pri.x and pri.y and q.count == 1 and (hx-pri.x)^2+(hy-pri.y)^2 < ((pri.r or 200)+def.hull)^2 then
 		local shortest = math.huge
@@ -1608,7 +1642,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 					local bx,by = ax+ux*length,ay+uy*length
 					local dx,dy = bx-ax,by-ay
 					local travel = first + 0.12 + math.sqrt(dx*dx+dy*dy)/ms
-					if (not pri.nether_pre or travel+w_lag+0.03<q.min_tti) and length > 0 and travel < shortest and dx*RAY_COS[i]+dy*RAY_SIN[i] > -12 then
+					if (not (pri.nether_pre or meteor(pri)) or travel+w_lag+(meteor(pri) and 0.09 or 0.03)<q.min_tti) and length > 0 and travel < shortest and dx*RAY_COS[i]+dy*RAY_SIN[i] > -12 then
 						local dst,line = check_walkable(ax,ay,bx,by,hz_z)
 						if dst and line and not segment_bodyblocked(ax,ay,bx,by,def.hull,blockers) then
 							local function other(h,tti) return h ~= pri and filter_fn(h,tti) end
@@ -2372,6 +2406,13 @@ function D.tick(hero, ctx)
 		return false
 	end
 
+	-- With Arctic Coat a MOVE would only steer the storm. Release CM first.
+	if ctx and ctx.stop_field and should_break_channel(q,def) and ctx.stop_field(hero,"dc_selfplay",false) then
+		D.commit, D.pending, last_move_x, last_move_y = nil,nil,nil,nil
+		D.state,D.last_reason,D.active="escape","stop_freezing_field",true
+		return true
+	end
+
 	-- Channel preservation: don't break hero's Freezing Field / Shriek / Illuminate for non-lethal chip!
 	if (NPC.IsChannellingAbility(hero) or ctx_reason == "pchan") and not should_break_channel(q, def) then
 		D.state = "tank"
@@ -2504,7 +2545,9 @@ function D.tick(hero, ctx)
 						replan = score >= 1800
 					end
 					if (cseg.pie_slack and cseg.pie_slack<0) or (cseg.blast_hit and not D.commit.corner) then replan=true end
-					if not replan and D.commit.corner and q.count == 1 and q.primary == D.commit.hazard and cd > 22 then
+					if meteor(q.primary) and (cseg.meteor_late or (not D.commit.corner and
+					(D.commit.x-q.primary.x)^2+(D.commit.y-q.primary.y)^2 < ((q.primary.r or 275)+def.hull+26)^2)) then replan=true end
+				if not replan and D.commit.corner and q.count == 1 and q.primary == D.commit.hazard and cd > 22 then
 						fast_commit = {x=D.commit.x,y=D.commit.y,z=hz_z,corner=true,safe=false,t_reach=cd/def.ms+ft}
 					elseif not replan and cseg.end_danger == 0 and not cseg.outside_safe and not cseg.imminent_mid
 						and (not cseg.wheel_gap or cseg.wheel_gap >= 12) then
@@ -2564,9 +2607,9 @@ function D.tick(hero, ctx)
 	--    Also never cancel the final <= 0.18s of an active attack swing if there is enough TTI left to finish the hit & still escape!
 	local incoming_ray = q.primary and q.primary.radial_ray and q.min_tti<3.3
 	local urgent_shot = q.primary and q.primary.ranged_shot and q.min_tti <= 0.85
-	local allow_lazy = q.all_exact_tti and not incoming_ray and not urgent_shot and not (q.primary and q.primary.wheel)
+	local allow_lazy = not meteor(q.primary) and q.all_exact_tti and not incoming_ray and not urgent_shot and not (q.primary and q.primary.wheel)
 	local swing_rem = (ctx and tonumber(ctx.swing_rem)) or 0
-	local finish_swing = not urgent_shot and not incoming_ray and (swing_rem > 0 and swing_rem <= 0.18) and not (q.primary and q.primary.wheel)
+	local finish_swing = not meteor(q.primary) and not urgent_shot and not incoming_ray and (swing_rem > 0 and swing_rem <= 0.18) and not (q.primary and q.primary.wheel)
 		and q.min_tti > 0 and q.min_tti > t_escape + swing_rem + 0.04
 	if (allow_lazy or finish_swing) and not D.commit and not q.spread and can_walk and best_pt and best_pt.safe
 		and not q.outside_safe and not spotlight_drift and not finishing_commit and not predictive_intercept

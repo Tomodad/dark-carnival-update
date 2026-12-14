@@ -223,7 +223,7 @@ function side.on_particle_update(data)
 			end
 			rw.val, rw.bad = val, bad
 			if lbl then rw.name = "globe_drop:" .. lbl end
-			if ui.debug:Get() and bad then
+			if ui.debug:Get() and bad and rw.kind~="bomb" then
 				log("globe drop unknown cp2", string.format("x=%.2f y=%.2f z=%.2f", p.x, p.y, p.z))
 			end
 			return
@@ -286,6 +286,11 @@ end
 function side.on_particle_destroy(data)
 	if not (data and data.index) then return end
 	side.hazards[data.index] = nil
+	local drop=side.rewards[data.index]
+	if drop and drop.kind=="bomb" and drop.pos and side.globe and side.globe.center
+		and drop.pos.z-side.globe.center.z<=380 then
+		side.hazards[data.index]={pos=drop.land_pos or drop.pos,r=355,expires=now()+0.40,name="globe_impact"}
+	end
 	side.rewards[data.index] = nil
 	side.pads[data.index] = nil
 	if side.globe and side.globe.fx_spots then

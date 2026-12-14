@@ -1280,6 +1280,139 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3834()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,960
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,hb,H=api.play,world.hero,api.match,api.axe,api.haz
+    local fight=play.fight
+    hero.name,hero.items,hero.pos="npc_dota_hero_crystal_maiden_dc",{},Vector(0,0,128)
+    local ally=npc("npc_dota_hero_shredder",2,550,100,{is_hero=true,mana=330,max_mana=400})
+    local team=fight.heroes
+    fight.heroes=function() return {hero,ally} end
+    local q=ability("crystal_maiden_crystal_nova",{behavior=B_POINT,range=700,mana_cost=135,specials={radius=425}})
+    local w=ability("crystal_maiden_frostbite_dc",{behavior=B_UNIT,range=600,specials={projectile_radius=130,projectile_speed=1700}})
+    local e=ability("crystal_maiden_brilliance_aura_dc",{behavior=B_UNIT,range=800})
+    local r=ability("crystal_maiden_freezing_field_dc",{behavior=B_POINT,range=800,cast_point=0,specials={radius=810}})
+    local shard=ability("crystal_maiden_crystal_clone",{behavior=B_POINT,range=-1,cast_point=0,mana_cost=150})
+    local ot,op,ont=Ability.CastTarget,Ability.CastPosition,Ability.CastNoTarget
+    local last,target
+    local function record(ab,tgt) last,target=ab,tgt return true end
+    Ability.CastTarget,Ability.CastPosition,Ability.CastNoTarget=record,record,record
+    local function loadout(...)
+        last,target=nil,nil
+        world.t=world.t+2
+        hero.abilities={}
+        for i,ab in ipairs({...}) do hero.abilities[ab.name],hero.abilities[i-1]=ab,ab end
+    end
+    local function creep(x,y)
+        return {npc=npc("npc_dota_test_creep",3,x,y),x=x,y=y,hull=18,vx=0,vy=0,hp=500,weight=1}
+    end
+    local pack={creep(105,0),creep(250,40),creep(550,0),creep(0,-560)}
+    local function ctx(units) return fight.context(hero,units,nil,"dc_selfplay",false) end
+    loadout(e)
+    hero.mana,ally.mana=520,45
+    assert(fight.cm_mana(hero,ctx({})) and target==ally,"CM: urgent ally before self")
+    loadout(e)
+    hero.mana,ally.mana=hero.max_mana,370
+    assert(fight.cm_mana(hero,ctx({})) and target==ally,"CM: top up ally between fights")
+    loadout(e)
+    ally.mana=400
+    assert(not fight.cm_mana(hero,ctx({})),"CM: full mana")
+    loadout(q)
+    local solo=creep(-650,0)
+    solo.weight=20
+    assert(not hb.cm(hero,ctx({solo})),"CM: solo Nova")
+    assert(hb.cm(hero,ctx({solo,pack[1],pack[2],pack[3]})) and last==q and target.x>0,"CM: Nova pack")
+    loadout(w)
+    assert(hb.cm(hero,ctx(pack)) and target==pack[3].npc,"CM: pierce to far creep")
+    loadout(shard,q)
+    local c=ctx(pack)
+    c.danger_fn=function() return 1 end
+    hb.cm(hero,c)
+    assert(last~=shard,"CM: unsafe jump")
+    loadout(shard,q)
+    assert(hb.cm(hero,ctx(pack)) and last==shard and math.abs(target:Length2D()-275)<1,"CM: shard hop")
+    hero.pos=target
+    assert(not fight.cm_follow(hero,ctx(pack)),"CM: statue before landing")
+    world.t=world.t+0.32
+    assert(fight.cm_follow(hero,ctx(pack)) and last==q and target:Length2D()<=380 and not hb.cm_clone,"CM: statue + Nova")
+    hero.pos=Vector(0,0,128)
+    loadout(r)
+    local boss=creep(1060,0)
+    boss.big=true
+    local fired=hb.cm(hero,ctx({boss}))
+    assert(fired and last==r and target.x<=800.01,"CM: cast range "..tostring(target and target.x).." "..tostring(last and last.name))
+    local mod="modifier_crystal_maiden_freezing_field_dc"
+    hero.mods[mod]=true
+    local enemies=fight.enemies
+    fight.enemies=function() return {boss} end
+    local start=target
+    boss.x,boss.y=1350,400
+    world.t=world.t+0.2
+    hero.move_to=nil
+    fight.check_channel_stop(hero,"dc_selfplay",false)
+    assert(hero.move_to and (hero.move_to-start):Length2D()<=121 and hero.move_to.y>0,"CM: steering")
+    local step=hero.move_to
+    fight.check_channel_stop(hero,"dc_selfplay",false)
+    assert(hero.move_to==step,"CM: steer flood")
+    fight.enemies,fight.heroes=enemies,team
+    Ability.CastTarget,Ability.CastPosition,Ability.CastNoTarget=ot,op,ont
+    local D=play.use("assets.dc_dodger")
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    local dctx={diff=5,encounter="combat_04",stop_field=fight.cm_cancel}
+    D.reset()
+    local list=H.active_list()
+    local function meteor()
+        for i=#list,1,-1 do list[i]=nil end
+        list[1]={sh="circle",label="elite_meteoric_target",x=0,y=0,r=275,t=3,cc=true,dt="magic",
+            t_hit=world.t+2.2,t_exp=world.t+2.55,exact_tti=true,dmax=1400}
+    end
+    meteor()
+    hero.move_to=nil
+    assert(D.tick(hero,dctx) and D.last_reason=="stop_freezing_field" and not hero.move_to,"CM: release storm before meteor")
+    hero.mods[mod]=nil
+    world.t=world.t+0.15
+    assert(D.tick(hero,dctx) and hero.move_to and hero.move_to:Length2D()>325,"meteor: full exit now "..tostring(D.last_reason).." "..tostring(hero.move_to and hero.move_to:Length2D()).." "..tostring(D.commit and D.commit.x))
+    D.reset()
+    H.reset()
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    H.on_particle_create({index=7834,fullName="particles/elite_meteoric_target.vpcf",position=Vector(100,20,128)})
+    H.on_particle_update({index=7834,controlPoint=0,position=Vector(100,20,128)})
+    world.t=world.t+2.01
+    H.on_particle_destroy({index=7834})
+    H.tick(hero)
+    local found=false
+    for _,h in ipairs(H.active_list()) do if h.label=="elite_meteoric_target" then found=true end end
+    assert(found,"meteor: impact lost on particle destroy")
+    world.t=world.t+0.65
+    H.tick(hero)
+    for _,h in ipairs(H.active_list()) do assert(h.label~="elite_meteoric_target","meteor: stale impact") end
+    H.reset()
+    local seal=npc("npc_dota_dark_carnival_undead_ogre_seal",3,300,0)
+    local function hop(y,dt)
+        world.t=world.t+dt
+        seal.pos=Vector(300,y,128)
+        H.track_flop(seal,seal.idx,seal.pos,world.t,dt==0)
+        H.tick(hero)
+        for _,h in ipairs(H.active_list()) do if h.label=="ogre_seal_landing" then return h end end
+    end
+    local h=hop(0,0)
+    assert(h and h.x==700,"seal: windup")
+    h=hop(80,0.12)
+    assert(h and h.x==300 and h.y==400,"seal: velocity overrides facing")
+    h=hop(260,0.2)
+    h=hop(410,0.2)
+    assert(h and h.y==750,"seal: second hop 350")
+    H.reset()
+    io.stdout:write("3.8.34: CM Nova, Frostbite, mana, clone, Arctic Coat, meteor and seal OK\n")
+end
+
 local function regressions3833()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -1363,6 +1496,19 @@ local function regressions3833()
     run.last_move={pos=Vector(420,0,128),sent_t=935}
     assert(not s.rope_bypass(hero,hero.pos,peers,935) and not s.rope_bypass(hero,hero.pos,peers,935.6),"rope: no safe step")
     GridNav.IsTraversable=grid
+    -- A regenerated fallback must not reset the independent stuck timer.
+    hero.move_to,hero.mods=nil,{}
+    ally.mods[play.PLATE]=true
+    group[3].pos,group[4].pos,ally.pos=Vector(-100,0,128),Vector(100,0,128),Vector(-290,100,128)
+    run.in_airlock,run.plate_watch,run.plate_avoid=true,nil,nil
+    p.get_scene_lists=function() return {},{} end
+    for i=0,8 do
+        world.t=940+i/10
+        run.plate_arrived,run.plate_since,run.plate_spot=nil,world.t,hero.pos
+        play.stand_on_plate(hero)
+        if hero.move_to then break end
+    end
+    assert(hero.move_to and run.plate_spot.x>250,"plate: no mesh, reflect the outer pad")
     io.stdout:write("3.8.33: team assignment, occupied plate, confirmation, tightrope sidestep and hold OK\n")
 end
 
@@ -4111,6 +4257,20 @@ local function regressions389()
     g.drift=nil
     for i=1,7 do step(650-i*14,0) end
     assert(casts==1,"globe: dash facing edge")
+    side.release_globe()
+    g.drift=nil
+    drop(414,1,-240,0,395)
+    side.on_particle_destroy({index=414})
+    assert(side.hazards[414] and side.hazards[414].r>=355,"globe: bomb disappeared before impact")
+    step(0,0)
+    assert(last.x>0,"globe: leave bomb even after marker vanished "..tostring(last.x)..","..tostring(last.y).." pilot "..tostring(g.pilot.ax))
+    side.hazards[414]=nil
+    side.release_globe()
+    drop(415,3,804,0,770)
+    step(695,0)
+    step(739,0)
+    assert(last.x<739 and casts==1,"globe: brake before rim, ignore prize")
+    side.on_particle_destroy({index=415})
     play.order=saved
     side.release_globe()
     io.stdout:write("3.8.9: fire, slide and rolling globe OK\n")
@@ -5554,7 +5714,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

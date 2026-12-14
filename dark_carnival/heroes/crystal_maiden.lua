@@ -3,6 +3,280 @@ local hb, origin, has, B_UNIT = scope.hb, scope.origin, scope.has, scope.B_UNIT
 local fight, precious_ok, MAGIC_IMMUNE, B_POINT = scope.fight, scope.precious_ok, scope.MAGIC_IMMUNE, scope.B_POINT
 local dist = scope.dist
 
+local function value(ab, keys, fallback)
+	local n = scope.special(ab, keys)
+	return n > 0 and n or fallback
+end
+
+-- Compare self and teammates together. Prefer an ally who cannot afford a
+-- learned spell, then compare relative and absolute missing mana.
+function fight.cm_mana(hero, ctx, allow_fn)
+	local aura = hb.find_ab(hero, {"crystal_maiden_brilliance_aura_dc"}, allow_fn)
+	if not aura or not hb.ready_ok(hero, aura, ctx) or not has(hb.ab_beh(aura), B_UNIT) then return false end
+	local amount = value(aura, {"mana_amount"}, 150)
+	local range = hb.ab_range(hero, aura, 800)
+	local hx, hy = origin(hero)
+	local team, best, score = Entity.GetTeamNum(hero), nil, -1
+	local function consider(u)
+		if not Entity.IsAlive(u) or Entity.IsDormant(u) or Entity.GetTeamNum(u) ~= team or NPC.IsIllusion(u)
+			or NPC.HasState(u, Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then return end
+		local x,y = origin(u)
+		if dist(hx,hy,x,y) > range then return end
+		local cap, mana = NPC.GetMaxMana(u) or 0, NPC.GetMana(u) or 0
+		if cap <= 0 or mana >= cap or hb.has_mod(u,"modifier_crystal_maiden_brilliance_aura_dc_active")
+			or hb.has_mod(u,"modifier_crystal_maiden_brilliance_aura_active") then return end
+		local deficit = (cap - mana) / cap
+		local rank = deficit * 100 + 20*math.min(1,(cap-mana)/amount)
+		for slot = 0, 5 do
+			local ab = NPC.GetAbilityByIndex(u, slot)
+			if ab and Ability.GetLevel(ab) > 0 and not Ability.IsHidden(ab)
+				and (Ability.GetCooldown(ab) or 0) <= 1 and (Ability.GetManaCost(ab) or 0) > mana then
+				rank = rank + 32
+				break
+			end
+		end
+		if u ~= hero then rank = rank + 4 end
+		if rank > score then score, best = rank, u end
+	end
+	consider(hero)
+	if not fight.brawl then
+		for _,u in ipairs(fight.heroes()) do if u ~= hero then consider(u) end end
+	end
+	if best then return hb.cast_tgt(aura,best,ctx) end
+	return false
+end
+
+-- Frostbite travels to a unit. Project each intervening creep to the time
+-- the shard reaches it. Prefer fresh freezes, then the longest useful line.
+local function frost_line(hero, ctx, ab)
+	local hx,hy = origin(hero)
+	local range = hb.ab_range(hero, ab, 600)
+	local width = value(ab, {"projectile_width","projectile_radius","shard_width","width"}, 130)
+	local speed = value(ab, {"projectile_speed","shard_speed","speed"}, 1700)
+	local delay = Ability.GetCastPoint(ab, false) or 0
+	local point = has(hb.ab_beh(ab), B_POINT) and not has(hb.ab_beh(ab), B_UNIT)
+	local targets = {}
+	for _,u in ipairs(ctx.units) do
+		if u.visible ~= false and not u.decoy and not u.attack_only and u.npc and Entity.IsAlive(u.npc)
+			and not NPC.HasState(u.npc, MAGIC_IMMUNE) then
+			local d = dist(hx,hy,u.x,u.y)
+			if d <= range + width then
+				local lead = delay + d/speed
+				local frozen = hb.has_mod(u.npc,"modifier_crystal_maiden_frostbite")
+					or hb.has_mod(u.npc,"modifier_crystal_maiden_frostbite_dc")
+				targets[#targets+1] = {u=u,d=d,x=u.x-hx+(u.vx or 0)*lead,y=u.y-hy+(u.vy or 0)*lead,
+					width=width+(u.hull or 0)*0.5,fresh=not frozen}
+			end
+		end
+	end
+	local best, best_score
+	for _,a in ipairs(targets) do
+		local len = math.sqrt(a.x*a.x + a.y*a.y)
+		if len > 0 and (point or a.d <= range) then
+			local dx,dy = a.x/len,a.y/len
+			local reach = point and range or len
+			local hits,important = 0,0
+			for _,b in ipairs(targets) do
+				local along = b.x*dx + b.y*dy
+				if b.fresh and along >= 0 and along <= reach + b.width*0.5
+					and math.abs(b.x*dy - b.y*dx) <= b.width then
+					hits = hits+1
+					if b.u.big or b.u.hero then important = important+1 end
+				end
+			end
+			local score = hits*100 + math.min(2,important)*25 + math.min(a.d/range,1)*18
+			if hits > 0 and (not best_score or score > best_score) then
+				best_score, best = score, {target=a.u.npc,x=hx+dx*reach,y=hy+dy*reach,hits=hits,important=important}
+			end
+		end
+	end
+	return best,point
+end
+
+local function field_plan(hero, ctx, ff)
+	local hx,hy = origin(hero)
+	local arctic = has(hb.ab_beh(ff),B_POINT) or hb.has_mod(hero,"modifier_item_dark_carnival_relic_arctic_coat")
+	local protected = NPC.HasState(hero,MAGIC_IMMUNE) or hb.has_mod(hero,"modifier_item_glimmer_cape_fade")
+		or hb.has_mod(hero,"modifier_item_crimson_guard_extra")
+	if ctx.dodge_pending or ctx.dodge_only or (ctx.kiting and not protected)
+		or (not protected and ctx.hp < (arctic and 0.42 or 0.50))
+		or (ctx.danger_fn and (ctx.danger_fn(hx,hy) or 0) > 0) then return end
+	local radius = value(ff,{"field_radius","radius","freezing_field_radius"},810)
+	local range = arctic and hb.ab_range(hero,ff,800) or 0
+	local boss
+	for _,u in ipairs(ctx.units) do
+		if (u.big or u.hero) and not u.attack_only and not u.decoy and u.visible ~= false
+			and dist(hx,hy,u.x,u.y) < range+radius-60 and (not boss or (u.weight or 1) > (boss.weight or 1)) then boss=u end
+	end
+	local delay = (Ability.GetCastPoint(ff,false) or 0)+0.25
+	local x,y,_,hits = fight.best_circle(hx,hy,ctx.units,radius-45,range,delay,boss,true)
+	if not x then return end
+	if boss then
+		local bx,by = boss.x+(boss.vx or 0)*delay,boss.y+(boss.vy or 0)*delay
+		if dist(x,y,bx,by)>radius-45 then
+			local scale = math.min(1,range/math.max(1,dist(hx,hy,bx,by)))
+			x,y = hx+(bx-hx)*scale,hy+(by-hy)*scale
+			if dist(x,y,bx,by)>radius-45 then return end
+		end
+	elseif hits < (ctx.formation and 6 or 4) then return end
+	return {x=x,y=y,radius=radius,arctic=arctic,speed=value(ff,{"center_move_speed","field_move_speed","move_speed","movement_speed"},400)}
+end
+
+function fight.cm_clone_pending(t)
+	if hb.cm_clone and (t>hb.cm_clone.expires or t<hb.cm_clone.at-1) then hb.cm_clone=nil end
+	return hb.cm_clone~=nil
+end
+
+function fight.cm_clear_field(t)
+	if hb.cm_field and t > hb.cm_field.next_scan + 0.25 then hb.cm_field=nil end
+end
+
+function fight.cm_field_active(hero)
+	return NPC.HasModifier(hero,"modifier_crystal_maiden_freezing_field")
+		or NPC.HasModifier(hero,"modifier_crystal_maiden_freezing_field_dc")
+		or (NPC.IsChannellingAbility(hero) and hb.cm_field ~= nil
+			and GameRules.GetGameTime()-hb.cm_field.started < 11)
+end
+
+function fight.cm_cancel(hero,tag,push)
+	if not fight.cm_field_active(hero) then return false end
+	if NPC.HasScepter(hero) and not NPC.IsChannellingAbility(hero) and not (hb.cm_field and hb.cm_field.arctic) then return false end
+	local t = GameRules.GetGameTime()
+	if t >= hb.chan_stop_t and t-hb.chan_stop_t < 0.12 then return true end
+	local stop = NPC.GetAbility(hero,"crystal_maiden_freezing_field_stop_dc")
+		or NPC.GetAbility(hero,"crystal_maiden_freezing_field_stop")
+	local sent = false
+	if hb.valid_ab(stop) and scope.ready(hero,stop) then
+		sent = Ability.CastNoTarget(stop,false,push==true,true,tag or "dc_chan") ~= false
+		if sent then scope.mark(stop) end
+	end
+	if not sent then
+		local player = Players.GetLocal()
+		if not player then return false end
+		sent = Player.PrepareUnitOrders(player,Enum.UnitOrder.DOTA_UNIT_ORDER_STOP,nil,Vector(0,0,0),nil,
+			Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY,hero,false,false,push==true,true,tag or "dc_chan") ~= false
+	end
+	if sent then
+		hb.chan_stop_t = t
+		if hb.cm_field then hb.cm_field.stopping=true end
+	end
+	return sent
+end
+
+-- MOVE commands steer Arctic Coat instead of moving CM. Track the last
+-- commanded segment at the souvenir speed, with a small lead for latency.
+function hb.cm_channel(hero,pos,t,tag,push,danger,low)
+	if not fight.cm_field_active(hero) then return false end
+	local f = hb.cm_field
+	if danger or low or (f and f.stopping) then return fight.cm_cancel(hero,tag,push) end
+	if not f then return false end
+	if t < f.started or t-f.started > 12 then hb.cm_field=nil return false end
+	if t < f.next_scan then return false end
+	f.next_scan=t+0.12
+	local units = fight.enemies(hero,pos,f.arctic and 2400 or f.radius+120)
+	if #units==0 then
+		f.empty=f.empty or t
+		if t-f.empty > 0.55 then return fight.cm_cancel(hero,tag,push) end
+		return false
+	end
+	f.empty=nil
+	if not f.arctic then return false end
+	local dt=math.max(0,t-f.updated)
+	f.updated=t
+	if f.tx then
+		local fraction=math.min(1,dt*f.speed/math.max(1,dist(f.x,f.y,f.tx,f.ty)))
+		f.x,f.y=f.x+(f.tx-f.x)*fraction,f.y+(f.ty-f.y)*fraction
+	end
+	local x,y,_,hits=fight.best_circle(f.x,f.y,units,f.radius-55,math.min(1200,f.speed*2.5),0.38, nil,true)
+	if not x then return false end
+	local boss
+	for _,u in ipairs(units) do
+		if (u.big or u.hero) and not u.decoy and not u.attack_only and u.visible~=false
+			and (not boss or (u.weight or 1)>(boss.weight or 1)) then boss=u end
+	end
+	if boss then
+		local lead=math.min(0.9,0.18+dist(f.x,f.y,boss.x,boss.y)/f.speed)
+		local bx,by=boss.x+(boss.vx or 0)*lead,boss.y+(boss.vy or 0)*lead
+		if dist(x,y,bx,by)>f.radius*0.68 then x,y=bx,by end
+	elseif hb.future_hits(units,f.x,f.y,f.radius-75,0.38)>=hits then
+		return false
+	end
+	local d=dist(f.x,f.y,x,y)
+	if d<65 then return false end
+	local scale=math.min(1,f.speed*0.30/d)
+	local tx,ty=f.x+(x-f.x)*scale,f.y+(y-f.y)*scale
+	if f.tx and dist(tx,ty,f.tx,f.ty)<30 then return false end
+	local player=Players.GetLocal()
+	if player and Player.PrepareUnitOrders(player,Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,
+		Vector(tx,ty,pos.z),nil,Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY,hero,
+		false,false,push==true,true,tag or "dc_chan")~=false then
+		f.tx,f.ty=tx,ty
+	end
+	return false
+end
+
+-- Crystal Clone lands in the chosen direction. Reserve Nova's mana and
+-- remember where the statue was left, not where the hero finishes the hop.
+local function clone_start(hero,ctx,allow_fn)
+	if ctx.no_dash or ctx.dodge_only or ctx.dodge_pending or hb.cm_clone then return false end
+	local shard=hb.find_ab(hero,{"crystal_maiden_crystal_clone","crystal_maiden_crystal_clone_dc"},allow_fn)
+	if not shard or not hb.ready_ok(hero,shard,ctx) then return false end
+	local q=hb.find_ab(hero,{"crystal_maiden_crystal_nova_dc","crystal_maiden_crystal_nova"},allow_fn)
+	if not q or not hb.ready_ok(hero,q,ctx) or NPC.GetMana(hero)<(Ability.GetManaCost(q) or 0)+(Ability.GetManaCost(shard) or 0) then return false end
+	local p=Entity.GetAbsOrigin(hero)
+	local hop=value(shard,{"hop_distance"},275)
+	local flight=value(shard,{"hop_duration"},0.3)
+	local radius=value(shard,{"frostbite_radius"},425)
+	local delay=flight+(Ability.GetCastPoint(q,false) or 0.3)
+	local n=hb.future_hits(ctx.units,p.x,p.y,radius-20,delay)
+	if n<2 and not (n==1 and (ctx.trapped or ctx.hp<0.42)) then return false end
+	local best,rank
+	for i=0,15 do
+		local angle=i*math.pi/8
+		local x,y=p.x+hop*math.cos(angle),p.y+hop*math.sin(angle)
+		local dest=Vector(x,y,p.z)
+		if GridNav.IsTraversable(dest) and (not ctx.danger_fn or (ctx.danger_fn(x,y) or 0)<=0) then
+			local near,pressure=900,0
+			for _,u in ipairs(ctx.units) do
+				if u.visible~=false and not u.decoy and not u.attack_only then
+					local d=dist(x,y,u.x+(u.vx or 0)*flight,u.y+(u.vy or 0)*flight)
+					near=math.min(near,d)
+					pressure=pressure+math.max(0,320-d)
+				end
+			end
+			local sc=near-pressure
+			if near>=120 and (not rank or sc>rank) then best,rank=dest,sc end
+		end
+	end
+	if not best then return false end
+	local fired,cp,inst=hb.cast_pos(shard,best.x,best.y,ctx)
+	if fired then
+		local t=GameRules.GetGameTime()
+		hb.cm_clone={x=p.x,y=p.y,at=t+flight,expires=t+math.min(1.6,value(shard,{"clone_duration"},5)),radius=radius}
+	end
+	return fired,cp,inst
+end
+
+function fight.cm_follow(hero,ctx,allow_fn)
+	local c=hb.cm_clone
+	if not c then return false end
+	local t=GameRules.GetGameTime()
+	if t>c.expires or t<c.at-1 or not Entity.IsAlive(hero) then hb.cm_clone=nil return false end
+	if t<c.at or ctx.dodge_only or ctx.dodge_pending then return false end
+	local q=hb.find_ab(hero,{"crystal_maiden_crystal_nova_dc","crystal_maiden_crystal_nova"},allow_fn)
+	if not q or not hb.ready_ok(hero,q,ctx) then return false end
+	local hx,hy=origin(hero)
+	if dist(hx,hy,c.x,c.y)>hb.ab_range(hero,q,700) then hb.cm_clone=nil return false end
+	local delay=Ability.GetCastPoint(q,false) or 0.3
+	if hb.future_hits(ctx.units,c.x,c.y,c.radius,delay)==0 then hb.cm_clone=nil return false end
+	local radius=value(q,{"radius","nova_radius"},425)
+	local x,y,_,hits=fight.best_circle(hx,hy,ctx.units,radius,hb.ab_range(hero,q,700),delay,ctx.focus,true)
+	if not x or dist(x,y,c.x,c.y)>radius-45 or hits<hb.future_hits(ctx.units,c.x,c.y,radius,delay) then x,y=c.x,c.y end
+	local sent,cp,inst=hb.cast_pos(q,x,y,ctx)
+	if sent then hb.cm_clone=nil end
+	return sent,cp,inst
+end
+
 function hb.cm(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
 	local units = ctx.units
@@ -21,126 +295,77 @@ function hb.cm(hero, ctx, allow_fn)
 		end
 	end
 
-	-- 2) Brilliance Aura (Dark Carnival: FRIENDLY UNIT_TARGET active mana restore!)
-	local aura = hb.find_ab(hero, {"crystal_maiden_brilliance_aura_dc"}, allow_fn)
-	if aura and hb.ready_ok(hero, aura, ctx) and has(hb.ab_beh(aura), B_UNIT) then
-		local rng = hb.ab_range(hero, aura, 800)
-		if ctx.mana < (ctx.formation and 0.50 or 0.72) then
-			return hb.cast_tgt(aura, hero, ctx)
+	local follow,delay,done=fight.cm_follow(hero,ctx,allow_fn)
+	if follow then return true,delay,done end
+	if hb.cm_clone then return false end
+	local jumped,jump_cp,jump_inst=clone_start(hero,ctx,allow_fn)
+	if jumped then return true,jump_cp,jump_inst end
+	local restored,cp,instant = fight.cm_mana(hero,ctx,allow_fn)
+	if restored then return true,cp,instant end
+
+	local fb = hb.find_ab(hero, {"crystal_maiden_frostbite_dc","crystal_maiden_frostbite"}, allow_fn)
+	local line,point,save
+	if fb and hb.ready_ok(hero,fb,ctx) then
+		if hb.has_mod(hero,"modifier_item_dark_carnival_relic_miniature_igloo") and has(hb.ab_beh(fb),B_UNIT) then
+			save=hb.aid_target(hero,ctx,hb.ab_range(hero,fb,600),0.58,false)
+			if save then return hb.cast_tgt(fb,save,ctx) end
 		end
-		local ally = hb.best_ally(hero, rng, "mana", units)
-		if ally then
-			local mxm = NPC.GetMaxMana(ally) or 0
-			if mxm > 0 and (NPC.GetMana(ally) or 0) / mxm < (ctx.formation and 0.50 or 0.55) then
-				return hb.cast_tgt(aura, ally, ctx)
-			end
-		end
+		line,point=frost_line(hero,ctx,fb)
 	end
 
-	-- 3) Frostbite (piercing enemy shard; Miniature Igloo allows targeting hurt/frontline ALLIES + self for heal & counter-freeze!)
-	local fb = hb.find_ab(hero, {"crystal_maiden_frostbite_dc", "crystal_maiden_frostbite"}, allow_fn)
-	if fb and hb.ready_ok(hero, fb, ctx) then
-		local rng = hb.ab_range(hero, fb, 600)
-		local igloo = hb.has_mod(hero, "modifier_item_dark_carnival_relic_miniature_igloo")
-		if igloo then
-			local target=hb.aid_target(hero,ctx,rng,0.58,false)
-			if target then return hb.cast_tgt(fb,target,ctx) end
-		end
-		local u = fight.best_unit(hx, hy, units, rng, 0, ctx.focus, true)
-		if u and not hb.has_mod(u.npc,"modifier_crystal_maiden_frostbite") and (u.big or u.hero or ctx.mana >= 0.25) then
-			return hb.cast_tgt(fb, u.npc, ctx)
-		end
-	end
-
-	-- 4) Crystal Nova (global + Glacial Guard ally barrier with Frosty Locket!)
-	local nova = hb.find_ab(hero, {"crystal_maiden_crystal_nova_dc", "crystal_maiden_crystal_nova"}, allow_fn)
-	if nova and hb.ready_ok(hero, nova, ctx) then
-		local locket = hb.has_mod(hero, "modifier_item_dark_carnival_relic_frosty_locket")
-		local rng = locket and 2200 or hb.ab_range(hero, nova, 700)
+	local nova=hb.find_ab(hero,{"crystal_maiden_crystal_nova_dc","crystal_maiden_crystal_nova"},allow_fn)
+	local nx,ny,hits
+	if nova and hb.ready_ok(hero,nova,ctx) then
+		local locket=hb.has_mod(hero,"modifier_item_dark_carnival_relic_frosty_locket")
+		local rng=locket and 2200 or hb.ab_range(hero,nova,700)
+		local radius=value(nova,{"nova_radius","radius","aoe"},425)
+		local lead=Ability.GetCastPoint(nova,false) or 0.3
+		local score
+		nx,ny,score,hits=fight.best_circle(hx,hy,units,radius,rng,lead,ctx.focus,true)
 		if locket then
-			local ally = hb.best_ally(hero, rng, "hurt", units)
+			local ally=hb.aid_target(hero,ctx,rng,0.65,false)
 			if ally then
-				local ahp = Entity.GetHealth(ally) / math.max(1, Entity.GetMaxHealth(ally))
-				local ax, ay = origin(ally)
-				if ahp < 0.65 and hb.enemies_in(units, ax, ay, 450) >= 1 then
-					return hb.cast_pos(nova, ax, ay, ctx)
+				local ax,ay=origin(ally)
+				local covered=hb.future_hits(units,ax,ay,radius,lead)
+				if covered>0 and (covered>=hits or Entity.GetHealth(ally)<0.3*Entity.GetMaxHealth(ally)) then
+					return hb.cast_pos(nova,ax,ay,ctx)
 				end
 			end
 		end
-		local x, y, sc, hits = fight.best_circle(hx, hy, units, 425, rng, 0.3, ctx.focus)
-		if x and ((ctx.formation and (hits >= 7 or (ctx.focus and fight.elite(ctx.focus)))) or (not ctx.formation and (hits >= 2 or sc >= 2.2 or ctx.mana >= 0.35))) then
-			return hb.cast_pos(nova, x, y, ctx)
+		if nx and hits<2 then
+			local important=false
+			for _,u in ipairs(units) do
+				if u.visible~=false and not u.attack_only and not u.decoy and (u.big or u.hero or fight.elite(u))
+					and dist(nx,ny,u.x+(u.vx or 0)*lead,u.y+(u.vy or 0)*lead)<=radius then important=true break end
+			end
+			if not important then nx=nil end
 		end
 	end
 
-	-- 5) Freezing Field: supports BOTH standard NO_TARGET and Arctic Coat POINT-targeted (steered at 60Hz!)
-	--    STRICT boss/pack targeting:
-	--      * NEVER waste Freezing Field on 1 lone creep (even if a boss is elsewhere on the map!).
-	--      * When a boss or enemy hero is present in units, ALWAYS require the Freezing Field AoE to actually HIT the boss/hero!
-	local ff = hb.find_ab(hero, {"crystal_maiden_freezing_field_dc", "crystal_maiden_freezing_field"}, allow_fn)
-	if ff and hb.ready_ok(hero, ff, ctx) and precious_ok(ctx) then
-		local beh = hb.ab_beh(ff)
-		local has_arctic = hb.has_mod(hero, "modifier_item_dark_carnival_relic_arctic_coat")
-		local safe = ctx.hp >= (has_arctic and 0.42 or 0.50) or NPC.HasState(hero, MAGIC_IMMUNE)
-			or hb.has_mod(hero, "modifier_item_glimmer_cape_fade") or hb.has_mod(hero, "modifier_item_crimson_guard_extra")
-		local standing_haz = ctx.danger_fn and (ctx.danger_fn(hx, hy) or 0) > 0.25
-		if safe and not ctx.dodge_pending and (not ctx.kiting or (ctx.formation and NPC.HasScepter(hero))) and not standing_haz then
-			local boss_u, boss_sc = nil, -1
-			for i = 1, #units do
-				local u = units[i]
-				if u and u.visible ~= false and not u.decoy and not u.attack_only and (u.big or u.hero) then
-					local sc_b = (u.hero and 1e9 or 0) + (u.hp or 0) + (u.weight or 1) * 10000
-					if sc_b > boss_sc then boss_sc, boss_u = sc_b, u end
-				end
+	local function freeze()
+		if point then return hb.cast_pos(fb,line.x,line.y,ctx) end
+		return hb.cast_tgt(fb,line.target,ctx)
+	end
+	if line and line.hits>=2 and (ctx.kiting or line.hits>=(hits or 0)) then return freeze() end
+	if nx and hits>=2 then return hb.cast_pos(nova,nx,ny,ctx) end
+	if line and (line.important>0 or line.hits>=2 or ctx.kiting) then return freeze() end
+	if nx then return hb.cast_pos(nova,nx,ny,ctx) end
+
+	local ff=hb.find_ab(hero,{"crystal_maiden_freezing_field_dc","crystal_maiden_freezing_field"},allow_fn)
+	if ff and hb.ready_ok(hero,ff,ctx) and precious_ok(ctx) then
+		local plan=field_plan(hero,ctx,ff)
+		if plan then
+			local sent,cp,inst
+			if plan.arctic then sent,cp,inst=hb.cast_pos(ff,plan.x,plan.y,ctx)
+			else sent,cp,inst=hb.cast_nt(ff,ctx) end
+			if sent then
+				plan.started,plan.updated,plan.next_scan=t,t,t+(cp or 0)
+				hb.cm_field=plan
 			end
-			if has(beh, B_POINT) or has_arctic then
-				local rng = hb.ab_range(hero, ff, 1000)
-				local ff_r = 650
-				if boss_u then
-					local db = dist(hx, hy, boss_u.x, boss_u.y)
-					if db <= rng + ff_r - 120 then
-						local x, y = fight.best_circle(hx, hy, units, ff_r, rng, 0.2, boss_u)
-						if not x or dist(x, y, boss_u.x, boss_u.y) > ff_r - 90 then
-							-- Aim directly onto the boss (clamped within cast range) instead of wasting ult on creeps!
-							if db <= rng then
-								x, y = boss_u.x, boss_u.y
-							else
-								local k = (rng - 15) / math.max(1, db)
-								x, y = hx + (boss_u.x - hx) * k, hy + (boss_u.y - hy) * k
-							end
-						end
-						if x and dist(x, y, boss_u.x, boss_u.y) <= ff_r - 80 then
-							hb.arctic_ff_t = t
-							return hb.cast_pos(ff, x, y, ctx)
-						end
-					end
-				else
-					local x, y, _, hits = fight.best_circle(hx, hy, units, ff_r, rng, 0.2, ctx.focus)
-					if x and hits >= (ctx.formation and 13 or 4) then
-						hb.arctic_ff_t = t
-						return hb.cast_pos(ff, x, y, ctx)
-					end
-				end
-			else
-				local ff_r = 660
-				if boss_u then
-					-- Boss present: ONLY channel NO_TARGET Freezing Field once the boss is actually INSIDE the blizzard!
-					if dist(hx, hy, boss_u.x, boss_u.y) <= ff_r then
-						return hb.cast_nt(ff, ctx)
-					end
-				else
-					local n_ff = hb.enemies_in(units, hx, hy, ff_r)
-					if n_ff >= (ctx.formation and 13 or 4) then
-						return hb.cast_nt(ff, ctx)
-					end
-				end
-			end
+			return sent,cp,inst
 		end
 	end
+	if line and ctx.mana>=0.25 then return freeze() end
 	return false
 end
-
--- =============================================================================
--- DARK SEER: Vacuum -> Vector Wall of Replica -> Surge -> Ion Shell (+ Kaleidoscope ground!)
--- =============================================================================
 end

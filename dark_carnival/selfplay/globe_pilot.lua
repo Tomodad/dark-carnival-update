@@ -74,7 +74,10 @@ local function field(hero,center,t)
 				p={x=r.pos.x+(r.vx or 0)*eta,y=r.pos.y+(r.vy or 0)*eta}
 			end
 			if r.kind=="bomb" then
-				risk(p,355,math.max(0,eta-0.65),eta+1)
+				risk(p,355,math.max(0,eta-0.70),eta+0.9)
+				if eta<1.6 and length(p.x-r.pos.x,p.y-r.pos.y)>95 then
+					risk(r.pos,300,math.max(0,eta-0.55),eta+0.25)
+				end
 			elseif not r.bad and eta<2.1 and length(p.x-center.x,p.y-center.y)<810 then
 				prizes[#prizes+1]={x=p.x,y=p.y,id=id,eta=eta,val=r.val}
 			end
@@ -83,44 +86,57 @@ local function field(hero,center,t)
 	return risks,prizes
 end
 
--- Integrate 300 u/s steering and unit drag over a short horizon. Score
--- the entire arc so a safe destination cannot hide a bomb on the way.
+-- Penalise a projected collision or fall before comparing rewards.
+-- Integrate drag analytically. A neutral command coasts under the wind.
 local function plan(s,p,c,risks,prizes)
 	local best,choice
+	local dt=0.12
+	local decay=math.exp(-dt)
 	local function candidate(ax,ay)
 		local x,y,vx,vy=p.x,p.y,s.vx,s.vy
-		local score=8*(1-dot(ax,ay,s.ax,s.ay))
-		local best_gain,target=0,nil
-		for i=1,10 do
-			local dt=i*0.15
-			vx=vx+(300*ax+s.wx-vx)*0.15
-			vy=vy+(300*ay+s.wy-vy)*0.15
-			x,y=x+vx*0.15,y+vy*0.15
+		local score=5*((ax-s.ax)^2+(ay-s.ay)^2)
+		local gain,target,worst=0,nil,0
+		local tx,ty=300*ax+s.wx,300*ay+s.wy
+		for i=1,16 do
+			local elapsed=i*dt
+			local px,py=x,y
+			x,y=x+tx*dt+(vx-tx)*(1-decay),y+ty*dt+(vy-ty)*(1-decay)
+			vx,vy=tx+(vx-tx)*decay,ty+(vy-ty)*decay
 			local d=length(x-c.x,y-c.y)
-			score=score+(d/530)^2+math.max(0,d-660)^2/1150
+			local outward=math.max(0,dot(x-c.x,y-c.y,vx,vy)/math.max(1,d))
+			local edge=d+outward*0.42
+			score=score+(d/460)^2+math.max(0,edge-545)^2/550
+			worst=math.max(worst,math.max(0,edge-785)*3)
 			for _,h in ipairs(risks) do
-				if dt>=h.from and dt<=h.stop then
-					local gap=h.r-length(x-h.x,y-h.y)
-					if gap>0 then score=score+90+gap*1.6 end
-				end
-			end
-			for _,r in ipairs(prizes) do
-				if math.abs(dt-r.eta)<0.42 then
-					local gap=length(x-r.x,y-r.y)
-					local gain=r.val*(1-math.min(1,gap/340))+(gap<125 and 30 or 0)
-					if r.id==s.target and gain>0 then gain=gain+22 end
-					if gain>best_gain or (gain==best_gain and target and tostring(r.id)<tostring(target)) then
-						best_gain,target=gain,r.id
+				if elapsed>=h.from and elapsed-dt<=h.stop then
+					local dx,dy=x-px,y-py
+					local k=math.max(0,math.min(1,dot(h.x-px,h.y-py,dx,dy)/math.max(1,dx*dx+dy*dy)))
+					local gap=length(px+dx*k-h.x,py+dy*k-h.y)-h.r
+					if gap<70 then score=score+(70-gap)^2/420 end
+					if gap<0 then
+						worst=math.max(worst,-gap)
+						-- If overlap is unavoidable at the start of this step, maximise
+						-- separation at its end instead of choosing to coast in place.
+						score=score+4*math.max(0,h.r-length(x-h.x,y-h.y))
 					end
 				end
 			end
+			for _,r in ipairs(prizes) do
+				if math.abs(elapsed-r.eta)<0.18 then
+					local gap=length(x-r.x,y-r.y)
+					local g=r.val*math.max(0,1-gap/260)+(gap<125 and 30 or 0)
+					if r.id==s.target and g>0 then g=g+22 end
+					if g>gain or (g==gain and target and tostring(r.id)<tostring(target)) then gain,target=g,r.id end
+				end
+			end
 		end
-		score=score-best_gain+length(vx,vy)/70
-		if not best or score<best then best,choice=score,{x=ax,y=ay,target=target} end
+		score=score+length(vx,vy)/56+worst*15
+		if worst==0 then score=score-gain else target=nil end
+		if not best or score<best then best,choice=score,{x=ax,y=ay,target=target,emergency=worst>0} end
 	end
 	candidate(0,0)
-	for i=0,15 do
-		local a=i*math.pi/8
+	for i=0,23 do
+		local a=i*math.pi/12
 		candidate(math.cos(a),math.sin(a))
 	end
 	return choice
@@ -136,9 +152,10 @@ local function can_dash(hero,s,p,c,t,risks)
 		or dot(s.vx,s.vy,x,y)>-70*d then return false end
 	for i=1,10 do
 		local dt=i*0.15
-		local travel=780*(dt-1+math.exp(-dt))
-		local px,py=p.x+f.x*travel,p.y+f.y*travel
-		if length(px-c.x,py-c.y)>math.max(850,d) then return false end
+		local drift=1-math.exp(-dt)
+		local px=p.x+s.vx*drift+(780*f.x+s.wx)*(dt-drift)
+		local py=p.y+s.vy*drift+(780*f.y+s.wy)*(dt-drift)
+		if length(px-c.x,py-c.y)>math.max(810,d+45) then return false end
 		for _,h in ipairs(risks) do
 			if dt>=h.from and dt<=h.stop and length(px-h.x,py-h.y)<h.r then return false end
 		end
@@ -164,6 +181,10 @@ function side.drive_globe(hero,t,dash)
 		local vx,vy=(p.x-s.x)/dt,(p.y-s.y)/dt
 		if length(vx,vy)<1150 then
 			if s.started then
+				local alpha=math.min(1,dt/0.145)
+				vx,vy=s.vx+(vx-s.vx)*alpha,s.vy+(vy-s.vy)*alpha
+			end
+			if s.started then
 				local wx=(vx-s.vx)/dt+vx-300*s.ax
 				local wy=(vy-s.vy)/dt+vy-300*s.ay
 				local k=math.min(1,700/math.max(1,length(wx,wy)))
@@ -185,7 +206,8 @@ function side.drive_globe(hero,t,dash)
 	end
 	local a=plan(s,p,g.center,risks,prizes)
 	local change=length(a.x-s.ax,a.y-s.ay)
-	if s.sent and change<0.2 and t-s.sent<0.42 then return end
+	if s.sent and not a.emergency and change<0.33 and t-s.sent<0.42 then return end
+	if s.sent and change<0.05 and t-s.sent<0.21 then return end
 	local goal=Vector(p.x+370*a.x,p.y+370*a.y,p.z)
 	if scope.order(Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,goal,nil,true) then
 		s.ax,s.ay,s.target,s.sent=a.x,a.y,a.target,t

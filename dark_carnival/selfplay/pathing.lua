@@ -1633,6 +1633,79 @@ function plates.assign_spot(hero, peers, points, claimed)
 	end
 	return closest
 end
+-- A guessed point between ready players can be regenerated on every scan.
+-- Watch actual displacement independently of plate_spot and its arrival timer.
+local function recover_plate(hero, pos, peers, ready, buttons, t, valid)
+	if not run.in_airlock or not wants("StandOnPressurePlate") or NPC.HasModifier(hero,PLATE) then
+		run.plate_watch=nil
+		return false
+	end
+	local w=run.plate_watch
+	if not w or t<w.since or t-w.tick>0.6 or (pos-w.pos):Length2D()>45 then
+		w={pos=pos,since=t}
+		run.plate_watch=w
+	end
+	w.tick=t
+	if t-w.since<0.7 or (#ready==0 and #buttons==0) then return false end
+	local best,score
+	local function consider(pt,penalty)
+		local d=(pt-pos):Length2D()
+		if d<90 or d>790 or not valid(pt) or math.abs(pt.z-pos.z)>100 or not GridNav.IsTraversable(pt)
+			or plates.is_old_point(pt,220) or (run.airlock_entry and (pt-run.airlock_entry):Length2D()<260) then return end
+		for _,a in ipairs(peers) do
+			if (a.pos-pt):Length2D()<115 then return end
+		end
+		local cost=d+penalty
+		if (not score or cost<score) and plates.near_path_ok(pos,pt,80) then best,score=pt,cost end
+	end
+	for _,pt in ipairs(buttons) do consider(pt,0) end
+	if not best and #ready==3 then
+		-- The two inner buttons are aligned. Reflect the outer one across
+		-- their perpendicular bisector when the mesh is missing.
+		for i=1,3 do
+			local a,b,c=ready[i].pos,ready[i%3+1].pos,ready[(i+1)%3+1].pos
+			local dx,dy=b.x-a.x,b.y-a.y
+			local len=math.sqrt(dx*dx+dy*dy)
+			if len>100 and len<300 then
+				local offset=((c.x-a.x)*dx+(c.y-a.y)*dy)/len
+				local side=math.abs((c.x-a.x)*dy-(c.y-a.y)*dx)/len
+				if (offset<-70 or offset>len+70) and side<205 then
+					local k=1-2*offset/len
+					consider(Vector(c.x+k*dx,c.y+k*dy,c.z),side*0.25)
+				end
+			end
+		end
+	end
+	if not best then return false end
+	local dest=best
+	local delta=best-pos
+	local d=delta:Length2D()
+	for _,a in ipairs(peers) do
+		local diff=a.pos-pos
+		local along=(diff.x*delta.x+diff.y*delta.y)/d
+		if along>0 and along<d and math.abs(diff.x*delta.y-diff.y*delta.x)<82*d then
+			for _,off in ipairs({125,-125,175,-175}) do
+				local p=Vector(pos.x-delta.y*off/d,pos.y+delta.x*off/d,pos.z)
+				local free=GridNav.IsTraversable(p) and plates.clear_line_wide(pos,p,18)
+				for _,other in ipairs(peers) do if (p-other.pos):Length2D()<90 then free=false end end
+				if free and plates.clear_line_wide(p,best,18) then dest=p break end
+			end
+			break
+		end
+	end
+	run.path,run.nav_stick,run.last_move,run.progress=nil,nil,nil,nil
+	run.plate_spot,run.plate_arrived,run.plate_spot_advance=best,nil,nil
+	run.plate_lock_until,run.plate_since=t+1.5,t
+	run.plate_avoid=run.plate_avoid or {}
+	run.plate_avoid[#run.plate_avoid+1]={pos=pos,until_t=t+4}
+	run.plate_bypass=dest~=best and {pt=dest,until_t=t+0.4} or nil
+	w.since=t
+	set_task("plate_go","retry")
+	log("plate: unconfirmed, retry",string.format("%.0f,%.0f -> %.0f,%.0f",pos.x,pos.y,best.x,best.y))
+	move_to(dest,false)
+	return true
+end
+
 local function stand_on_plate(hero, max_anchor, max_radius)
 	local t = now()
 	local pos = Entity.GetAbsOrigin(hero)
@@ -1684,6 +1757,13 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 			end
 		end
 	end
+	if run.plate_bypass then
+		local step=run.plate_bypass
+		if run.in_airlock and wants("StandOnPressurePlate") and t<step.until_t and t>=step.until_t-0.4
+			and (pos-step.pt):Length2D()>36 and not NPC.HasModifier(hero,PLATE) then return true end
+		run.plate_bypass=nil
+	end
+	if recover_plate(hero,pos,peers,ready,near_btns,t,in_bounds) then return true end
 	local function nearest_btn(pt, max_r)
 		local best_b, best_d = nil, max_r or 120
 		for _, bo in ipairs(near_btns) do
@@ -2013,7 +2093,7 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 							if la >= 90 and la <= 1900 and lb >= 90 and lb <= 1900 then
 								if math.abs((ax * bx + ay * by) / (la * lb)) <= 0.30 then
 									local f = Vector(a.x + b.x - c.x, a.y + b.y - c.y, (a.z + b.z + c.z) / 3)
-									if not plate_occupied(f, 80) and GridNav.IsTraversable(f) then
+									if in_bounds(f) and not is_avoided(f) and not plate_occupied(f, 80) and GridNav.IsTraversable(f) then
 										free_spots[#free_spots + 1] = f
 									end
 								end
@@ -2035,7 +2115,7 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 							Vector(ready[j].pos.x + dx, ready[j].pos.y + dy, ready[j].pos.z),
 							Vector((ready[i].pos.x + ready[j].pos.x) * 0.5, (ready[i].pos.y + ready[j].pos.y) * 0.5, ready[i].pos.z),
 						}) do
-							if not plate_occupied(cand, 80) and GridNav.IsTraversable(cand) then
+							if in_bounds(cand) and not is_avoided(cand) and not plate_occupied(cand, 80) and GridNav.IsTraversable(cand) then
 								free_spots[#free_spots + 1] = cand
 							end
 						end

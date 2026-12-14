@@ -19,8 +19,6 @@ local hb = {
 	last_ac_t = -99,
 	last_cane_t = -99,
 	chan_stop_t = -99,
-	arctic_ff_t = -99,
-	arctic_steer_t = -99,
 	clone_micro_t = -99,
 	clone_atk_t = -99,
 	clone_target = {},
@@ -46,8 +44,7 @@ function hb.reset()
 	hb.last_ac_t = -99
 	hb.last_cane_t = -99
 	hb.chan_stop_t = -99
-	hb.arctic_ff_t = -99
-	hb.arctic_steer_t = -99
+	hb.cm_field, hb.cm_clone = nil, nil
 	hb.clone_micro_t = -99
 	hb.clone_atk_t = -99
 	hb.clone_target = {}
@@ -275,7 +272,7 @@ function fight.check_channel_stop(hero, tag, push, danger_fn)
 	if not NPC.IsChannellingAbility(hero) and not is_cm_ff then return false end
 	local t = GameRules.GetGameTime()
 	if t < hb.chan_stop_t then hb.chan_stop_t = -99 end
-	if t < hb.arctic_steer_t then hb.arctic_steer_t = -99 end
+
 	if t - hb.chan_stop_t < 0.12 then return false end
 
 	local pos = Entity.GetAbsOrigin(hero)
@@ -284,40 +281,8 @@ function fight.check_channel_stop(hero, tag, push, danger_fn)
 	local in_hazard = danger_fn and (danger_fn(hx, hy) or 0) > 0
 	local magic_imm = NPC.HasState(hero, MAGIC_IMMUNE)
 
-	-- 1) Crystal Maiden: Freezing Field stop + Arctic Coat blizzard steering!
 	if hname:find("crystal_maiden", 1, true) then
-		local has_arctic = hb.has_mod(hero, "modifier_item_dark_carnival_relic_arctic_coat")
-		local arctic = has_arctic or (t - (hb.arctic_ff_t or -99)) < 11.0
-		local units = fight.enemies(hero, pos, arctic and 1500 or 950)
-		local stop_ab = NPC.GetAbility(hero, "crystal_maiden_freezing_field_stop_dc")
-			or NPC.GetAbility(hero, "crystal_maiden_freezing_field_stop")
-		if stop_ab and hb.valid_ab(stop_ab) and not Ability.IsHidden(stop_ab) and ready(hero, stop_ab) then
-			if in_hazard or (hp < 0.30 and not magic_imm) or (#units == 0) then
-				Ability.CastNoTarget(stop_ab, false, push == true, true, tag or "dc_chan")
-				mark(stop_ab)
-				hb.chan_stop_t = t
-				local why_cm = in_hazard and "опасность под ногами" or (#units == 0 and "нет врагов рядом" or "критически мало HP")
-				log("chan_stop: CM freezing_field", why_cm)
-				if rd and rd.shared and rd.shared.think_log then
-					rd.shared.think_log("CHAN", "cm_ff", "60Hz Прервал Freezing Field | причина: " .. why_cm, 1.0)
-				end
-				return true
-			end
-		end
-		-- Arctic Coat souvenir: right-clicking moves the Freezing Field cloud at 400 MS without breaking channel!
-		if has_arctic and #units > 0 and (t - (hb.arctic_steer_t or -99)) >= 0.28 then
-			local sx, sy = fight.best_circle(hx, hy, units, 620, 1450, 0.35)
-			if sx then
-				local player = Players.GetLocal()
-				if player then
-					Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil,
-						Vector(sx, sy, pos.z), nil, Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY,
-						hero, false, false, push == true, true, tag or "dc_chan")
-					hb.arctic_steer_t = t
-				end
-			end
-		end
-		return false
+		return hb.cm_channel(hero,pos,t,tag,push,in_hazard,hp < 0.30 and not magic_imm)
 	end
 
 	-- 2) Hoodwink: Sharpshooter early release (fires charged arrow AND frees movement!)

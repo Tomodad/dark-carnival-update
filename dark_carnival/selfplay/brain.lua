@@ -2119,6 +2119,7 @@ local function selfplay_on_update_body()
 	if run._is_largo_idx ~= hidx then
 		run._is_largo_idx = hidx
 		local hkl = hero_key(hero):lower()
+		run._is_cm = hkl:gsub("_dc$","")=="crystal_maiden"
 		run._is_snapfire = hkl:gsub("_dc$","")=="snapfire"
 		run._is_legion = hkl:find("legion_commander", 1, true) ~= nil
 		run._is_largo = hkl:find("largo", 1, true) ~= nil
@@ -2182,6 +2183,7 @@ local function selfplay_on_update_body()
 			-- Only stage bosses use the boss scoring profile.
 			dctx.is_boss = (spot.boss ~= nil and Entity.IsEntity(spot.boss) and Entity.IsAlive(spot.boss) and spot.is_stage_boss(spot.boss))
 			dctx.items = ui.items:Get()
+			dctx.stop_field = run._is_cm and fight.cm_cancel or nil
 			dctx.stop_kisses = run._is_snapfire and scope.stop_kisses or nil
 			local combat_saves=run._ui_fight and not backstage_open()
 			dctx.lifesteal = combat_saves and scope.satanic_step or nil
@@ -2244,7 +2246,7 @@ local function selfplay_on_update_body()
 				if run._is_largo and ui.fight:Get() and not largo_paused and not dd.issued_step and not fight.busy(hero)
 					and fight.largo_beat_tick(hero,TAG,false,true,run.task=="backstage",scope.spell_user_enabled) then return end
 				-- Cast-While-Stepping: fire instant no-turn items/spells only once moving (never race frame-0 move!)
-				if dd.last_reason=="spotlight_stop_kisses" or (dd.cookie_until and t<dd.cookie_until) then return end
+				if dd.last_reason=="stop_freezing_field" or dd.last_reason=="spotlight_stop_kisses" or (dd.cookie_until and t<dd.cookie_until) then return end
 				if ui.fight:Get() and t >= (run.next_dodge_cast or 0) and NPC.IsRunning(hero) then
 					run.next_dodge_cast = t + 0.16
 					dodge_cast(hero)
@@ -2268,6 +2270,10 @@ local function selfplay_on_update_body()
 			or NPC.HasModifier(hero, "modifier_crystal_maiden_freezing_field")
 			or NPC.HasModifier(hero, "modifier_crystal_maiden_freezing_field_dc")) then
 			fight.check_channel_stop(hero, TAG, false, shared.danger_at)
+			if run._is_cm and fight.cm_field_active(hero) and (not NPC.HasScepter(hero)
+				or NPC.IsChannellingAbility(hero) or NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_arctic_coat")) then return end
+		elseif run._is_cm and fight.cm_clear_field then
+			fight.cm_clear_field(t)
 		end
 	end
 	if t < run.next_think then return end
@@ -2345,6 +2351,31 @@ local function selfplay_on_update_body()
 		and not fight.largo_active(hero) and fight.largo_idle(hero,TAG,false,true,scope.spell_user_enabled) then
 		run.next_order=t+0.08
 		return
+	end
+	if run._is_cm and fight.cm_clone_pending(t) and ui.fight:Get() and not run.in_airlock and not run.minigame
+		and not run.dialog and not run.interaction and not spot.active and not backstage_open() and not shared.dc_dodger_pending
+		and Entity.IsAlive(hero) and not hero_restricted(hero) and not fight.busy(hero)
+		and not NPC.HasState(hero, Enum.ModifierState.MODIFIER_STATE_SILENCED) and not NPC.IsStunned(hero) then
+		local units=fight.enemies(hero,Entity.GetAbsOrigin(hero),1300)
+		local sent,cp=fight.cm_follow(hero,fight.context(hero,units,nil,TAG,false),scope.spell_user_enabled)
+		if sent then
+			ext.pt_on_cast(hero,cp or 0)
+			run.next_order,run.last_move=t+(cp or 0)+0.1,nil
+			return
+		end
+		if fight.cm_clone_pending(t) then return end
+	end
+	if run._is_cm and not in_combat_tick and ui.fight:Get() and not run.in_airlock and not run.minigame
+		and not run.dialog and not run.interaction and not run.swing and not spot.active and not backstage_open()
+		and not shared.dc_dodger_pending and not run.backstage_since and not sready.has_ready_mod(hero)
+		and Entity.IsAlive(hero) and not hero_restricted(hero) and not fight.busy(hero)
+		and not NPC.HasState(hero, Enum.ModifierState.MODIFIER_STATE_SILENCED) and not NPC.IsStunned(hero) then
+		local fired, cp = fight.cm_mana(hero, fight.context(hero, {}, nil, TAG, false), scope.spell_user_enabled)
+		if fired then
+			ext.pt_on_cast(hero, cp or 0)
+			run.next_order, run.last_move = t + (cp or 0) + 0.10, nil
+			return
+		end
 	end
 	if run._is_legion and ui.fight:Get() and not run.in_airlock and not run.minigame and not run.dialog
 		and Entity.IsAlive(hero) and not fight.busy(hero) and not __hero_channel_like(hero)

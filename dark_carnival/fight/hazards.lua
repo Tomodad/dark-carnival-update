@@ -1808,7 +1808,10 @@ local function on_pt_cp(data)
 		end
 		if nr then
 			-- Add edge clearance on Cogliacci Whip AoE (+18u), Cogliacci Bounce markers (+32u), and keep Pugna Decrepify >= 680u!
-			if hz.nether_pre then
+			if hz.label == "elite_meteoric_target" then
+				-- Do not shrink the blast to the animated marker's initial size.
+				nr = math.max(275, nr)
+			elseif hz.nether_pre then
 				nr = math.max(nr, hz.r)
 			elseif hz.label and hz.label:find("bounce_burn", 1, true) then
 				nr = math.max(nr+16,215)
@@ -1928,6 +1931,11 @@ function H.on_particle_destroy(data)
 	local t = gt_now()
 	retain_strike(hz, t)
 	retain_landing(hz, t)
+	if hz and hz.label == "elite_meteoric_target" and hz.x and hz.y and hz.t_hit
+		and t >= hz.t_hit - 0.65 and t < hz.t_hit + 0.25 then
+		-- The telegraph can disappear just before the impact particle appears.
+		hz.linger = hz.t_hit + 0.25 - t
+	end
 	if hz and hz.linger and hz.x and hz.y then
 		local lid = "linger:" .. idx_s
 		hz.id = lid
@@ -2531,6 +2539,54 @@ function H.on_npc_dying(npc)
 	end
 end
 
+-- Belly Flop starts with a 400-unit hop. Each subsequent hop loses
+-- 50 units. Estimate the current leg from displacement, not facing alone.
+function H.track_flop(npc,idx,p,t,windup)
+	local key="cast:"..idx
+	local cast=active[key]
+	local prev=active["flop_next:"..idx]
+	local track=prev and prev.track
+	local fx,fy=ent_forward(npc)
+	if not track or t<track.t or t-track.t>0.45 or (p.x-track.x)^2+(p.y-track.y)^2>600^2 then
+		track={x=p.x,y=p.y,t=t,ux=fx,uy=fy,speed=550,step=400,progress=0}
+	elseif windup then
+		track.ux,track.uy=fx,fy
+		track.x,track.y,track.t=p.x,p.y,t
+	else
+		local dx,dy,dt=p.x-track.x,p.y-track.y,t-track.t
+		local ds=math.sqrt(dx*dx+dy*dy)
+		if dt>0 and ds>=7 then
+			local speed=ds/dt
+			if speed>120 and speed<1800 then
+				track.ux,track.uy=dx/ds,dy/ds
+				track.speed=track.speed*0.55+speed*0.45
+				track.progress=track.progress+ds
+				while track.progress>=track.step do
+					track.progress=track.progress-track.step
+					track.step=math.max(100,track.step-50)
+				end
+			end
+			track.x,track.y,track.t=p.x,p.y,t
+		elseif dt>0.2 then
+			track.x,track.y,track.t=p.x,p.y,t
+		end
+	end
+	local remaining=track.step-track.progress
+	local delay=windup and math.max(0,(cast and cast.t_hit or t+0.4)-t) or 0
+	local eta=t+delay+remaining/track.speed
+	local id="flop_next:"..idx
+	active[id]={id=id,layer="guard",sh="circle",label="ogre_seal_landing",t=TIER_LETHAL,dt="phys",cc=true,
+		r=360,guarded=true,x=p.x+track.ux*remaining,y=p.y+track.uy*remaining,z=p.z,
+		t0=t,t_hit=eta,t_exp=t+0.28,dmax=1200,source_idx=idx,track=track,flop=true}
+	if cast then
+		cast.flop=true
+		cast.ux,cast.uy=track.ux,track.uy
+		cast.dist=remaining+math.max(100,track.step-50)
+		cast.spd=track.speed
+		if not windup then cast.t_hit=math.min(t+0.18,eta) end
+	end
+end
+
 local function scan_casts_and_units(hero, t)
 	if not (hero and Entity.IsEntity(hero)) then return end
 	local ok_hp, hpos = pcall(Entity.GetAbsOrigin, hero)
@@ -2575,6 +2631,9 @@ local function scan_casts_and_units(hero, t)
 				end
 				if un_s == "npc_dota_pie_catapult" then
 					pie_catapult_seen_t = t
+				elseif cast_hit and un_s == "npc_dota_dark_carnival_undead_ogre_seal" and active["cast:"..idx]
+					and active["cast:"..idx].ability_name=="dark_carnival_undead_ogre_seal_flop" then
+					H.track_flop(npc,idx,np,t,true)
 				elseif not cast_hit and un_s == "npc_dota_dark_carnival_undead_ogre_seal" then
 					local flopping = false
 					local recent_c = cast_seen[tostring(idx) .. ":dark_carnival_undead_ogre_seal_flop"]
@@ -2607,6 +2666,7 @@ local function scan_casts_and_units(hero, t)
 							t0 = t, t_hit = t + 0.35, t_exp = t + 0.40,
 							label = "ogre_seal_flop", ability_name="dark_carnival_undead_ogre_seal_flop", source_idx=idx,
 						}
+						H.track_flop(npc,idx,np,t,false)
 					end
 				elseif un_s == "npc_dota_dark_carnival_morphling_mars_soldier" then
 					-- Morphling Mars Soldiers telegraph spear for 1.25s then fire 1400-spd spear (w=125, d=2700, 800 dmg + 1.4s stun)
@@ -3610,6 +3670,20 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 			else
 				local delay = math.max(0,(h.t_hit or 0)-t0)
 				local initial = eval_one(h,x0,y0,t0,hull) and delay == 0
+			if h.label == "elite_meteoric_target" or h.label == "elite_meteoric" then
+				local f = math.max(0,math.min(1,(delay-turn-lag-0.09)/math.max(0.001,walk)))
+				local r = (h.r or 275) + hull + 26
+				local function inside(k)
+					return (x0+dx*k-h.x)^2 + (y0+dy*k-h.y)^2 < r*r
+				end
+				if delay > 0 and inside(f) then
+					impact = delay
+					seg.meteor_late = true
+				end
+				if inside(1) and t0+arrive <= (h.t_exp or t0+delay)+0.1 then
+					at_end,impact = true,delay
+				end
+			end
 				local escaping = initial
 				-- Always test the actual impact instant, including the turn phase.
 				if delay > 0 and delay <= arrive then
