@@ -1,6 +1,6 @@
 -- Запуск из корня репозитория в Lua 5.4
 -- lua tests/dark_carnival_smoke.lua
--- DC_MODERN=0 проверяет 2.1, 1 проверяет 3.5, 2 проверяет функции 2.1 внутри 3.5.
+-- DC_MODERN=0 проверяет 2.1, 1 проверяет 3.6, 2 проверяет функции 2.1 внутри 3.6.
 -- Без переменной выполняются все три набора на русском и английском языках.
 -- DC_UMBRELLA_ROOT задаёт каталог с types/umbrella.lua и assets/JSON.lua для расширенной проверки.
 -- Другой файл скрипта — переменная окружения DC_SCRIPT (так сравнивается поведение до и после правок),
@@ -930,9 +930,9 @@ local function run(ru, integrated)
     if integrated then
         local current = menu_inventory()
         for name, count in pairs(classic_menu[ru] or {}) do
-            assert((current[name] or 0) >= count, "В 3.5 отсутствует настройка 2.1 " .. name)
+            assert((current[name] or 0) >= count, "В 3.6 отсутствует настройка 2.1 " .. name)
         end
-        tag = tag .. " 3.5+"
+        tag = tag .. " 3.6+"
         page = ru and "Бот" or "Autoplay"
         debug_path = "/Compatibility/Brain Trace Logs/Log Settings/Debug Log"
         local root = "Miscellaneous/Other/Dark Carnival/"
@@ -4626,11 +4626,184 @@ local function run(ru, integrated)
     return second_orders
 end
 
--- Отдельная загрузка 3.5 с тем же игровым API. Все проверки классической версии остаются выше.
-local function run_update(ru)
+-- Отдельная загрузка 3.6 с тем же игровым API. Все проверки классической версии остаются выше.
+-- Inject local references into an in-memory copy. No test hooks are shipped in the game file.
+local function features_36(ru)
     language_ru = ru
     widgets, orders, commands, config, requests = {}, {}, {}, {}, {}
-    local tag = ru and "RU 3.5" or "EN 3.5"
+    world.in_game, world.level, world.hud, world.t = true, "camp", nil, 12
+    world.state = Enum.GameState.DOTA_GAMERULES_STATE_HERO_SELECTION
+    build_match()
+    local handle = assert(io.open(SCRIPT, "rb"))
+    local source = handle:read("a")
+    handle:close()
+    source = source:gsub("return suite%s*$", "return suite, routines")
+        :gsub("routines.ask_points = event.request", "routines.ask_points = event.request; routines.inspect = {event=event,gc=gc}")
+        :gsub("local function read_points%(response%)", "routines.balance = gc; local function read_points(response)")
+        :gsub("function hb.cull_target", "routines.axe = hb; function hb.cull_target")
+        :gsub("function spot.formation_focus", "routines.arena = spot; routines.match = run; function spot.formation_focus")
+        :gsub("local function valid_body", "routines.stage = stage; local function valid_body")
+    local pb, json = package.loaded.protobuf, package.loaded["assets.JSON"]
+    local old_send, old_team = GC.SendMessage, Player.GetTeamData
+    local sent, message, decoded = {}, {}, 0
+    package.loaded["assets.JSON"] = {
+        encode=function() return "{}" end,
+        decode=function(_, key) return message[key] or {} end,
+    }
+    package.loaded.protobuf = {
+        encodeFromJSON=function() return {binary="mock", size=4} end,
+        decodeToJSON=function(_, data) decoded=decoded+1; return data end,
+        decodeToJSONfromObject=pb.decodeToJSONfromObject,
+    }
+    GC.SendMessage = function(_, id) sent[id] = (sent[id] or 0) + 1; return true end
+    Player.GetTeamData = function() return {selected_hero_id=0} end
+    local suite, api = assert(load(source, "@dc36_validation.lua"))()
+    local open_file = io.open
+    local fs = {stage="working"}
+    rawset(io,"open",function(path,mode)
+        if mode == "rb" and not fs[path] then return nil end
+        return {
+            read=function() return fs[path] end,
+            write=function(self,body)
+                fs[path] = body == "upgrade" and "corrupt" or body
+                return self
+            end,
+            close=function() return true end,
+        }
+    end)
+    local ok, staged = pcall(api.stage,"stage","upgrade")
+    rawset(io,"open",open_file)
+    assert(ok and not staged and fs.stage == "working" and fs["stage.backup"] == "working", "нет восстановления повреждённой записи")
+    script = suite
+    local function get(path)
+        return assert(widgets["Miscellaneous/Other/Dark Carnival/" .. path], path)
+    end
+    local lobby = ru and "Лобби" or "Lobby"
+    local page = ru and "Бот" or "Autoplay"
+    local pick = lobby .. "/Hero Select/"
+    local farm = get(pick .. "Farm Scarce Tickets")
+    assert(not farm:Get())
+    local menu = get(pick .. "Heroes")
+    for _, name in ipairs(menu:List()) do menu:Set(name, name == "lina" or name == "gyrocopter") end
+    get(pick .. "Auto Pick"):Set(true)
+    get(page .. "/Self-Play/Enable"):Set(true)
+    get(lobby .. "/Upgrades/Spend Upgrade Points"):Set(false)
+    local function tick(seconds)
+        world.clock = world.clock + seconds
+        call("OnFrame")
+    end
+    local function reply(id, key, data)
+        message[key] = data
+        local n = decoded
+        call("OnGCMessage", {binary_buffer_recv=key, size=#key, msg_type=id})
+        assert(decoded == n + 1, "GC должен декодироваться один раз")
+    end
+    local gc, event = api.inspect.gc, api.inspect.event
+    tick(0.55)
+    local account = tonumber(GC.GetSteamID()) - 76561197960265728
+    local data = {event_id=54, account_id=account+1, active_season_id=2,
+        completed_actions={{action_id=9000, times_completed=55}}}
+    reply(7388, "points", data)
+    assert(not gc.known and gc.cogs == 0, "приняты чужие шестерёнки")
+    data.account_id = account
+    reply(7388, "points", data)
+    assert(gc.known and gc.cogs == 55 and not sent[8944], "кеш либо запрос билетов при выключенной опции")
+    farm:Set(true)
+    assert(sent[8944] == 1, "нужен один запрос инвентаря")
+    reply(8945,"foreign_world",{overworld_id=11, user_data={token_inventory={token_counts={}}}})
+    assert(not gc.tokens, "приняты билеты другого акта")
+    local inventory = {overworld_id=12, user_data={token_inventory={token_counts={
+        {token_id=3,token_count=15}, {token_id=10,token_count=10}, {token_id=6,token_count=1},
+    }}}}
+    reply(8945,"inv",inventory)
+    assert(event.rank({"gyrocopter","lina"})[1] == "lina", "порядок по дефициту")
+    local tokens = gc.tokens
+    gc.tokens = {}
+    assert(event.rank({"axe","mars"})[1] == "axe" and event.rank({"mars","axe"})[1] == "mars", "нарушен порядок при равном счёте")
+    gc.tokens = tokens
+    tick(1)
+    assert(table.concat(commands," "):find("npc_dota_hero_lina",1,true), "автопик обошёл дефицит")
+    farm:Set(false)
+    farm:Set(true)
+    for _ = 1,6 do tick(3.2) end
+    assert(sent[8944] == 4, "запрос билетов не остановился после двух повторов")
+    farm:Set(false)
+    assert(not gc.tokens)
+    local classic = get("Dark Carnival/Version/Classic 2.1")
+    classic:Set(true)
+    local classic_suite, classic_api = assert(load(source, "@dc21_validation.lua"))()
+    script = classic_suite
+    data.account_id = account + 1
+    reply(7388,"points",data)
+    assert(not classic_api.balance.known, "классический режим принял чужой баланс")
+    data.account_id = account
+    reply(7388,"points",data)
+    assert(classic_api.balance.cogs == 55, "в классическом режиме нет своего баланса")
+    classic:Set(false)
+    script = suite
+    GC.SendMessage, Player.GetTeamData = old_send, old_team
+    package.loaded.protobuf, package.loaded["assets.JSON"] = pb, json
+    local hero = assert(world.hero)
+    local old_orders, old_lock = Player.PrepareUnitOrders, Item.IsCombineLocked
+    local component, lock, writes = ability("item_kaya", {}), false, 0
+    hero.items.item_kaya = component
+    Item.IsCombineLocked = function(it) assert(it == component); return lock end
+    Player.PrepareUnitOrders = function(_, order, target, _, item)
+        assert(order == Enum.UnitOrder.DOTA_UNIT_ORDER_SET_ITEM_COMBINE_LOCK and item == component)
+        writes, lock = writes + 1, target == 1
+        return true
+    end
+    local plan = {item="item_manta"}
+    local part = {item="item_yasha"}
+    assert(api.protect_part(plan,part) == false and lock and writes == 1, "компонент не защищён")
+    assert(api.protect_part(plan,part) == true and writes == 1, "повторная блокировка")
+    world.clock = world.clock + 1
+    api.unlock_parts(true)
+    assert(not lock and writes == 2, "компонент остался заблокирован")
+    api.unlock_parts(true)
+    lock = true
+    assert(api.protect_part(plan,part))
+    api.unlock_parts(true)
+    assert(lock and writes == 2, "снята ручная блокировка")
+    lock = false
+    Player.PrepareUnitOrders = function() return false end
+    assert(api.protect_part(plan,part) == nil, "покупка разрешена после отказа в блокировке")
+    hero.items.item_kaya_and_sange = ability("item_kaya_and_sange", {})
+    assert(api.protect_part({item="item_yasha_and_kaya"},part) == nil, "разрешена вторая пара")
+    assert(api.protect_part({item="item_yasha"},nil) == nil, "разрешена конфликтующая автосборка")
+    hero.items.item_kaya = nil
+    assert(api.protect_part({item="item_yasha"},nil), "запрещена одиночная деталь")
+    hero.items.item_kaya_and_sange = nil
+    Player.PrepareUnitOrders, Item.IsCombineLocked = old_orders, old_lock
+    hero.items.item_kaya = nil
+    local units = {}
+    for i=1,7 do units[i] = {npc=world.enemies[1],x=i*8,y=0,name="clown"} end
+    local cull = api.axe.cull_target
+    assert(cull(units,0,0,400,240,false))
+    units[7] = nil
+    assert(not cull(units,0,0,400,240,false))
+    for i=1,3 do units[i].name="captain" end
+    assert(cull(units,0,0,400,240,false))
+    hero.name = "npc_dota_hero_axe"
+    local mate = assert(world.allies[1])
+    mate.name, mate.pos = "npc_dota_hero_legion_commander", hero.pos
+    mate.mods.modifier_legion_commander_gladiators_unite = true
+    api.arena.formation_focus(hero,units,hero.pos,1,world.t,false)
+    assert(api.match.guard_zone and api.match.priority == units[1], "танк потерял арену или капитана")
+    api.arena.formation_focus(hero,units,hero.pos,1,world.t,true)
+    assert(not api.match.guard_zone and not api.match.priority, "арена блокирует выход")
+    call("OnGameEnd")
+    world.state = Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    world.in_game, world.level = false, ""
+    collect_errors("3.6")
+    io.stdout:write((ru and "RU" or "EN") .. " 3.6: билеты, GC, блокировки, Axe и арена — OK\n")
+end
+
+local function run_update(ru)
+    features_36(ru)
+    language_ru = ru
+    widgets, orders, commands, config, requests = {}, {}, {}, {}, {}
+    local tag = ru and "RU 3.6" or "EN 3.6"
     local root = "Miscellaneous/Other/Dark Carnival/"
     local page = ru and "Бот" or "Autoplay"
     local lobby = ru and "Лобби" or "Lobby"
@@ -4664,12 +4837,12 @@ local function run_update(ru)
     assert(not sp:Get(), "Автоигра включилась при загрузке")
     frames(160)
     collect_errors(tag .. " меню")
-    assert(#requests == 0, "3.5: сетевой запрос в меню")
+    assert(#requests == 0, "3.6: сетевой запрос в меню")
     build:Set(false)
     world.in_game, world.level, world.t = true, "camp", 60
     frames(40)
     collect_errors(tag .. " выключено")
-    assert(order_count == 0 and #requests == 0, "3.5: действия при выключенных модулях")
+    assert(order_count == 0 and #requests == 0, "3.6: действия при выключенных модулях")
     build:Set(true)
     get(page .. "/Compatibility/Brain Trace Logs/Log Settings/Debug Log"):Set(true)
     sp:Set(true)
@@ -4678,8 +4851,8 @@ local function run_update(ru)
     frames(300)
     collect_errors(tag .. " первый матч")
     local first = order_count
-    assert(first > 5, "3.5: нет приказов в матче")
-    assert(#requests > 0, "3.5: статистика не запрошена")
+    assert(first > 5, "3.6: нет приказов в матче")
+    assert(#requests > 0, "3.6: статистика не запрошена")
     for _, req in ipairs(requests) do
         assert(req.method == "GET" and req.url:match("^https://") and req.url:find("dc%-build%-brain"), req.url)
     end
@@ -4695,7 +4868,7 @@ local function run_update(ru)
     frames(2)
     local paused = order_count
     frames(15)
-    assert(order_count == paused, "Пауза 3.5 не остановила управление волной")
+    assert(order_count == paused, "Пауза 3.6 не остановила управление волной")
     pause.pressed = true
     frames(4)
     get(page .. "/What It Does/Wave Tactics 2.1"):Set(false)
@@ -4729,7 +4902,7 @@ local function run_update(ru)
     kill(world.hud)
     world.hud = nil
     collect_errors(tag .. " открытая лавка")
-    assert(second_orders > 5, "3.5: нет приказов во втором матче")
+    assert(second_orders > 5, "3.6: нет приказов во втором матче")
     call("OnPreReload")
     call("OnGameEnd")
     collect_errors(tag .. " завершение")
@@ -4766,14 +4939,21 @@ local function run_update(ru)
     -- Exercise both branches on each full test run.
     local request, open = HTTP.Request, io.open
     local written, path, reads = nil, nil, 0
+    local disk = {}
     local body = 'local DC_VERSION = "3.6.1"' .. string.rep(" ", 155000) .. "return suite"
     local release = "assets.data.dc_release_3_6_1"
     releases:Set(ru)
     rawset(io, "open", function(filename, mode)
         path = filename
+        if mode == "rb" and disk[filename] == nil then return nil end
         return {
-            write = function(self, data) assert(mode == "wb"); written = data; return self end,
-            read = function() assert(mode == "rb"); reads = reads + 1; return written end,
+            write = function(self, data)
+                assert(mode == "wb")
+                written = data
+                disk[filename] = data
+                return self
+            end,
+            read = function() assert(mode == "rb"); reads = reads + 1; return disk[filename] end,
             close = function() return true end,
         }
     end)
@@ -4791,7 +4971,11 @@ local function run_update(ru)
     local ok, err = pcall(function()
         get(shop .. "/Updates/Check"):Set(true)
         assert(not written, "Проверка версии записала файл")
+        world.in_game = true
         get(shop .. "/Updates/Check"):Set(true)
+        assert(not written, "Установка во время матча")
+        world.in_game = false
+        call("OnUpdateEx")
     end)
     HTTP.Request = request
     rawset(io, "open", open)
@@ -4804,6 +4988,12 @@ local function run_update(ru)
         local sentinel = {OnUpdate = function() end}
         package.preload[release] = function() return sentinel end
         assert(dofile(SCRIPT) == sentinel, "Профиль обновления не загрузился")
+        config["dc_merged/previous"] = "3.6.1"
+        config["dc_merged/installed"] = "3.6.2"
+        package.preload["assets.data.dc_release_3_6_2"] = function() error("broken update") end
+        assert(dofile(SCRIPT) == sentinel and config["dc_merged/installed"] == "3.6.1",
+            "Нет возврата на последнюю рабочую версию")
+        package.preload["assets.data.dc_release_3_6_2"] = nil
         releases:Set(false)
         assert(dofile(SCRIPT) ~= sentinel, "Не сработал возврат к встроенной версии")
         package.preload[release], package.loaded[release] = nil, nil

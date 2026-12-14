@@ -85,6 +85,7 @@ Enum = {
         DOTA_UNIT_ORDER_STOP = 21,
         DOTA_UNIT_ORDER_MOVE_TO_DIRECTION = 28,
         DOTA_UNIT_ORDER_VECTOR_TARGET_POSITION = 30,
+        DOTA_UNIT_ORDER_SET_ITEM_COMBINE_LOCK = 32,
     },
 }
 
@@ -148,7 +149,7 @@ Input = namespace([[
     GetWorldCursorPos IsKeyDown IsKeyDownOnce
 ]])
 Item = namespace([[
-    GetCost GetPlayerOwnerID IsRecipe
+    GetCost GetPlayerOwnerID IsCombineLocked IsRecipe
 ]])
 LinearProjectiles = namespace([[
     GetAll
