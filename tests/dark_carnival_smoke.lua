@@ -5169,6 +5169,57 @@ local function run_update(ru)
     return second_orders
 end
 
+local function startup_probe()
+    local in_game = world.in_game
+    world.in_game = false
+    local original, searcher = package.path, package.searchers[2]
+    local calls, empty = 0, 0
+    package.searchers[2] = function(name)
+        if name:match("^dark_carnival%.") then
+            calls = calls + 1
+            if package.path:find("^;") or package.path:find(";;", 1, true) or package.path:find(";$") then
+                empty = empty + 1
+            end
+        end
+        return searcher(name)
+    end
+    local dirty = ";" .. original:gsub(";", ";;") .. ";;"
+    package.path = dirty
+    local ok, suite = pcall(dofile, SCRIPT)
+    local restored = package.path == dirty
+    package.path, package.searchers[2] = original, searcher
+    world.in_game = in_game
+    assert(ok, suite)
+    assert(type(suite.OnUpdate) == "function" and restored)
+    io.stdout:write(("Dark Carnival startup: modules=%d, searches with empty paths=%d\n"):format(calls, empty))
+    assert(empty == 0, "Empty path in module search")
+
+    -- A missing module must not leave the host's search path modified.
+    if calls > 0 then
+        local key = "dark_carnival.main"
+        local saved = package.loaded[key]
+        package.loaded[key] = function() error("simulated startup failure") end
+        package.path = dirty
+        local succeeded, failure = pcall(dofile, SCRIPT)
+        restored = package.path == dirty
+        package.path, package.loaded[key] = original, saved
+        assert(not succeeded and tostring(failure):find("simulated startup failure", 1, true) and restored)
+    end
+    -- The previous release generated an entry that calls the factory directly.
+    local main = require("dark_carnival.main")
+    package.path = dirty
+    local observed
+    local succeeded = pcall(main, function()
+        observed = package.path
+        error("simulated missing dependency")
+    end)
+    restored = package.path == dirty
+    package.path = original
+    assert(not succeeded and restored and observed == original:gsub("^;+", ""):gsub(";+$", ""):gsub(";;+", ";"))
+
+end
+startup_probe()
+
 local out = io.stdout
 local second = {}
 local profile = os.getenv("DC_MODERN")
