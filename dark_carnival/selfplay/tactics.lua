@@ -88,12 +88,38 @@ function spot.arena(hero, t)
 	run.arena = nil
 end
 
+-- The caster knows the actual point of the cast. An ally's current position is only a fallback.
+function spot.legion_focus(arena, units, pos)
+	local best, cost
+	for _, u in ipairs(units) do
+		if u.npc and u.visible ~= false and not u.decoy and not u.attack_only and not u.prio_destroy
+			and Entity.IsAlive(u.npc) and (u.hp or 1) > 0
+			and fight.dist(arena.x, arena.y, u.x, u.y) <= arena.r - 28 then
+			local distance = fight.dist(pos.x, pos.y, u.x, u.y)
+			local score = (u.hp or Entity.GetHealth(u.npc)) + math.max(0, distance - 160) * 0.65
+			if not best or score < cost then best, cost = u, score end
+		end
+	end
+	return best
+end
+
 function spot.formation_focus(hero, units, pos, hp, t, rush)
 	run.guard_zone, run.frontline, run.priority, run.ranged_focus = nil, false, nil, nil
-	if rush or hp < 0.40 or fight.brawl or spot.active or not ui.formation:Get()
-		or run.in_airlock or backstage_open() or (run.encounter or ""):find("^bonus_") then return end
+	local own = fight.lc_arena
+	if own and (t >= own.until_t or own.owner ~= hero or (t >= own.verify_at and (Ability.GetCooldown(own.ability) or 0) <= 0
+		and not NPC.HasModifier(hero, "modifier_legion_commander_gladiators_unite"))) then
+		fight.lc_arena, own = nil, nil
+	end
+	if rush or hp < 0.40 or fight.brawl or spot.active or run.in_airlock or backstage_open()
+		or (run.encounter or ""):find("^bonus_") then return end
 	local left = phase_left()
-	if left and left < 8 then return end
+	if left and left > 0 and left < 8 then return end
+	if own and (pos - own.center):Length2D() <= own.radius + 620 then
+		run.guard_zone, run.frontline = own, true
+		run.priority = spot.legion_focus(own, units, pos)
+		return
+	end
+	if not ui.formation:Get() then return end
 	local key = hero_key(hero):gsub("_dc$", "")
 	run.frontline = spot.frontline[key] == true
 	run.ranged_focus = not run.frontline and NPC.IsRanged(hero)

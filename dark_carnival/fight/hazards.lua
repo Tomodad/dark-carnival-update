@@ -521,12 +521,15 @@ local PARTICLE_RULES = {
 	{pat = "frog_mystic_bubble_lob",                       sh = "circle",    t = TIER_HEAVY,  dt = "magic", cc = true, r = 275, dly = 0.0, ttl = 1.9, dmax = 1275, cp_pos = 1, merge_calldown = true, ability = "dark_carnival_frog_mystic_bubble_lob"},
 	-- Undead Tusk Bone Ball: windup grabs in 330u (1.5s), then rolling snowball follows entity & grows via cp3.x (220..320+) for 4s!
 	{pat = "undead_bone_ball_start",                       sh = "circle",    t = TIER_HEAVY,  dt = "magic", cc = true, r = 330, dly = 1.45, exact_tti = true, ttl = 1.8, dmax = 640, ability = "dark_carnival_undead_tusk_bone_ball"},
-	{pat = "undead_bone_ball.vpcf",                        sh = "zone",      t = TIER_HEAVY,  dt = "magic", cc = true, r = 220, ttl = 4.2, dmax = 640, cp_rad = 3, cp_rad_any = true, follow_ent = true, ability = "dark_carnival_undead_tusk_bone_ball"},
+	{pat = "undead_bone_ball.vpcf", rolling = true, guarded = true, sh = "moving_unit",      t = TIER_HEAVY,  dt = "magic", cc = true, r = 220, ttl = 4.2, dmax = 640, cp_rad = 3, cp_rad_any = true, follow_ent = true, ability = "dark_carnival_undead_tusk_bone_ball"},
+	{pat = "undead_bone_ball_proj.vpcf", rolling = true, guarded = true, sh = "moving_unit",      t = TIER_HEAVY,  dt = "magic", cc = true, r = 220, ttl = 4.2, dmax = 640, cp_rad = 3, cp_rad_any = true, follow_ent = true, ability = "dark_carnival_undead_tusk_bone_ball"},
+	{pat = "giga_frog_rock_throw", landing = "frog", guarded = true,    sh = "circle",  t = TIER_HEAVY,  dt = "phys",  cc = true, r = 225, dly = 0.95, dmax = 1000, ability = "giga_frog_rock_throw"},
+	{pat = "primal_beast_rock_throw_arc.vpcf", cp_pos = 1, landing = "frog", guarded = true,    sh = "circle",  t = TIER_HEAVY,  dt = "phys",  cc = true, r = 225, dly = 0.95, dmax = 1000, ability = "giga_frog_rock_throw"},
 	{pat = "slime_launcher_magma_pool",                    sh = "zone",      t = TIER_CHIP,   dt = "phys",  r = 250, ttl = 2.2, dmax = 120, cp_rad = 1, ability = "slime_launcher_area_ignite"},
 	{pat = "slime_launcher_ult_ground_ring",               sh = "circle",    t = TIER_HEAVY,  dt = "phys",  r = 250, dly = 0.85, ttl = 1.8, dmax = 450, cp_rad = 1},
 	{pat = "pie_catapult_arced",                           sh = "circle",    t = TIER_HEAVY,  dt = "magic", cc = true, r = 275, dmax = 750, cp_pos = 1, landing = "pie", ability = "pie_catapult_pie_launch"},
-	{pat = "snail_rock_cluster_arced",                     sh = "circle",    t = TIER_HEAVY,  dt = "magic", cc = true, r = 150, dly = 0.85, ttl = 1.8, dmax = 600, cp_pos = 1, ability = "snail_trebuchet_rock_cluster"},
-	{pat = "snail_rock_arced",                             sh = "circle",    t = TIER_HEAVY,  dt = "magic", cc = true, r = 150, dly = 0.75, ttl = 1.6, dmax = 600, cp_pos = 1, ability = "snail_trebuchet_rock_cluster"},
+	{pat = "snail_rock_cluster_arced", landing = "cluster", guarded = true,                     sh = "circle",    t = TIER_HEAVY,  dt = "magic", cc = true, r = 150, dly = 0.85, ttl = 1.8, dmax = 600, cp_pos = 1, ability = "snail_trebuchet_rock_cluster"},
+	{pat = "snail_rock_arced", landing = "rock", guarded = true,                             sh = "circle",    t = TIER_HEAVY,  dt = "magic", cc = true, r = 150, dly = 0.75, ttl = 1.6, dmax = 600, cp_pos = 1, ability = "snail_trebuchet_rock_cluster"},
 	-- Note: splitting_horror_eldritch_grasp is a 1100-spd linear hook (caught by Layer D 1.5s windup capsule + Layer A linear),
 	-- NOT a ground circle (its _cable/_target particles attach to the grasped hero/caster!).
 	-- Tendril of Beyond: ground preview spawns at target cp0 (1.2s cast, r=150 phys bkb-piercing stun); strike slaps cp0->cp1 (target = cp1)!
@@ -1248,7 +1251,30 @@ local function is_pie_marker(hz, t)
 	return true
 end
 
+-- Arced volleys have separate launch and impact points. Keep each rock's own ETA
+-- even if its particle is destroyed when the projectile splits.
+local function rock_landing(hz, cp, p)
+	if cp == 0 then
+		hz.sx, hz.sy = hz.sx or p.x, hz.sy or p.y
+		if hz.landing == "frog" and not hz.has_end then hz.x,hz.y,hz.z = p.x,p.y,p.z end
+	elseif cp == 1 then
+		hz.x,hz.y,hz.z,hz.has_end = p.x,p.y,p.z or 0,true
+	elseif cp == 2 and p.x and p.x >= 0.3 and p.x <= 4 and math.abs(p.y or 0) <= 0.01 and math.abs(p.z or 0) <= 0.01 then
+		hz.flight = p.x
+	end
+	local flight = hz.flight
+	if not flight and hz.sx and hz.has_end then
+		local d = math.sqrt((hz.x-hz.sx)^2+(hz.y-hz.sy)^2)
+		if hz.landing == "cluster" then flight = math.max(0.8, math.min(4, d/700))
+		elseif hz.landing == "frog" then flight = 0.65 + 1.1 * math.max(0,math.min(1,(d-550)/700))
+		else flight = math.max(0.8, math.min(2, 0.8+(d-600)/1000)) end
+	end
+	hz.eta = hz.t0 + (flight or (hz.landing=="frog" and 1.75 or 2))
+	hz.t_hit, hz.t_exp = hz.eta, hz.eta + LANDING_PAD
+end
+
 local function update_landing(hz, cp, p)
+	if hz.rock then return rock_landing(hz, cp, p) end
 	local t = gt_now()
 	if hz.landing == "pie" then
 		pie_catapult_seen_t = t
@@ -1305,7 +1331,7 @@ local function retain_landing(hz, t)
 	hz.id = "landing:" .. landing_seq
 	hz.src_ent, hz.pt_idx = nil, nil
 	hz.layer = "landing"
-	if hz.landing ~= "pie" and not is_pie_marker(hz, t) then
+	if not hz.rock and hz.landing ~= "pie" and not is_pie_marker(hz, t) then
 		local boss_nm = shared.boss_active_name
 		local guard = (boss_nm and boss_nm:find("cogliacci", 1, true)) and 0.26 or 0.15
 		if hz.bounce then
@@ -1334,6 +1360,7 @@ function H.on_particle_create(data)
 		if not owner or not is_ally_npc(owner) then whip_start = gt_now() end
 		return
 	end
+	if low:match("undead_bone_ball$") then low = low .. ".vpcf" end
 	if pt_ignored(low) then return end
 	local rule = match_rule(PARTICLE_RULES, low)
 	if not rule then return end
@@ -1411,6 +1438,8 @@ function H.on_particle_create(data)
 		merge_calldown = rule.merge_calldown == true,
 		static_beam = rule.static_beam == true,
 		follow_ent = rule.follow_ent == true,
+		rolling = rule.rolling, born = t,
+		rock = rule.landing == "cluster" or rule.landing == "rock" or rule.landing == "frog",
 		src_is_thinker = (ent ~= nil and safe_uname(ent) == "npc_dota_thinker"),
 		exact_tti = rule.exact_tti == true,
 		src_ent = ent,
@@ -1421,6 +1450,9 @@ function H.on_particle_create(data)
 		linger = rule.linger,
 		label = short_label(fn),
 	}
+	if rule.rolling and x then
+		active[id].last_x, active[id].last_y, active[id].last_t = x,y,t
+	end
 	if rule.sh == "wheel_proj" then
 		if not wheel_batch or t-wheel_batch.spawn > 0.10 then
 			wheel_batch = {spawn=t,n=0,seen=0}
@@ -1493,7 +1525,7 @@ local function on_pt_cp(data)
 	local t = gt_now()
 	if hz.landing then
 		update_landing(hz, cp, p)
-		if hz.landing == "pie" or cp == 2 then return end
+		if hz.rock or hz.landing == "pie" or cp == 2 then return end
 	end
 
 	-- Special 1: Cogliacci Spotlight Arena controller (cp0=arena anchor, cp1..6=spotlights, cp7=radius)
@@ -1546,6 +1578,7 @@ local function on_pt_cp(data)
 	-- Position CP (usually cp0, or cp1 for cogliacci_whip_aoe & frog_mystic_bubble_lob)
 	if cp == (hz.cp_pos or 0) then
 		hz.x, hz.y, hz.z = p.x, p.y, p.z or hz.z or 0
+		if hz.rolling then hz.ball_cp_t = t end
 		if hz.nether_pre then merge_blast(hz) end
 		-- Deduplicate frog_mystic_bubble_lob against calldown_marker on the exact same landing spot (< 75u)
 		if hz.merge_calldown then
@@ -1718,7 +1751,8 @@ function H.on_particle_update_ent(data)
 			end
 			return
 		end
-		if hz.landing == "pie" then
+		if hz.rolling and (tonumber(data.controlPoint) or 0) ~= 0 then return end
+		if hz.rock or hz.landing == "pie" then
 			local ok, p = pcall(Entity.GetAbsOrigin, data.entity)
 			if ok and p then update_landing(hz, tonumber(data.controlPoint) or 0, p) end
 			return
@@ -2732,6 +2766,26 @@ local function scan_spotlight_thinkers(hero, t)
 end
 
 -- Called every frame (60 Hz) from OnUpdate
+-- Track the live center, not just the circle where Tusk started winding up.
+-- Both the point query and swept path test use a moving_unit anchored at t0.
+local function roll_ball(hz, t)
+	if not hz.x or not hz.y then return end
+	local dt = t - (hz.last_t or t)
+	if not hz.last_t or dt >= 0.04 then
+		local vx,vy = 0,0
+		if dt > 0 and dt <= 0.35 then
+			vx,vy = (hz.x-hz.last_x)/dt, (hz.y-hz.last_y)/dt
+			local speed = math.sqrt(vx*vx+vy*vy)
+			if speed > 1050 then vx,vy=0,0
+			elseif speed > 350 then vx,vy=vx*350/speed,vy*350/speed end
+		end
+		hz.last_x,hz.last_y,hz.last_t = hz.x,hz.y,t
+		hz.vx,hz.vy = vx,vy
+	end
+	hz.t0, hz.lead = t, math.max(0, math.min(1.25,hz.t_exp-t))
+	hz.r = math.max(hz.r or 0, 220 + 25 * math.min(4,math.max(0,t-hz.born)))
+end
+
 function H.tick(hero)
 	if not (hero and Entity.IsEntity(hero)) then return end
 	if GameRules and GameRules.IsPaused and GameRules.IsPaused() then return end
@@ -2785,7 +2839,9 @@ function H.tick(hero)
 			local ent_ok = Entity.IsEntity(hz.src_ent) and Entity.IsAlive(hz.src_ent) and (not Entity.IsDormant or not Entity.IsDormant(hz.src_ent))
 			if ent_ok then
 				local is_thinker = (safe_uname(hz.src_ent) == "npc_dota_thinker")
-				if hz.sh == "safe_zone" or hz.sh == "cone" or (hz.sh == "zone" and (hz.follow_ent or is_thinker)) then
+				-- A projectile can report the stationary caster as its owner.
+				local follow_ball = hz.rolling and (not hz.ball_cp_t or t - hz.ball_cp_t > 0.15)
+				if follow_ball or hz.sh == "safe_zone" or hz.sh == "cone" or (hz.sh == "zone" and (hz.follow_ent or is_thinker)) then
 					local ok_p, p = pcall(Entity.GetAbsOrigin, hz.src_ent)
 					if ok_p and p then hz.x, hz.y, hz.z = p.x, p.y, p.z end
 					if hz.sh == "cone" then hz.fx, hz.fy = ent_forward(hz.src_ent) end
@@ -2794,6 +2850,7 @@ function H.tick(hero)
 				active[id] = nil
 			end
 		end
+		if hz.rolling then roll_ball(hz,t) end
 	end
 
 	-- 20 Hz boss/elite cast windup + moving-unit discovery scan

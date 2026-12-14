@@ -12,7 +12,7 @@ tags:
   - lua
   - dark-carnival
 updated: 2026-12-14
-version: "3.8.1"
+version: "3.8.2"
 upstream_version: "3.5.0"
 repository: "https://github.com/int3re/dark-carnival-update"
 ---
@@ -21,7 +21,7 @@ repository: "https://github.com/int3re/dark-carnival-update"
 
 [Репозиторий](https://github.com/int3re/dark-carnival-update) · [Установка](https://github.com/int3re/dark-carnival-update#установка) · [Карта модулей](#карта-модулей) · [Обновление и восстановление](#обновление-и-восстановление) · [Журнал изменений](#журнал-изменений)
 
-В 3.8.1 для каждого типа этапа работает одна тактика. Навигация, бой, уклонение и закупки используют общее состояние матча. При ручной установке скопируйте в `scripts` загрузчик `dark_carnival.lua` и папку `dark_carnival` со всеми 88 модулями.
+В 3.8.2 для каждого типа этапа работает одна тактика. Навигация, бой, уклонение и закупки используют общее состояние матча. При ручной установке скопируйте в `scripts` загрузчик `dark_carnival.lua` и папку `dark_carnival` со всеми 90 модулями.
 
 ## Как устроено меню
 
@@ -84,11 +84,19 @@ repository: "https://github.com/int3re/dark-carnival-update"
 ### Бой и помощники
 
 - Axe выбирает Culling Blade для босса, трёх капитанов или семи целей. Учитывается тип применения способности.
-- Legion Commander учитывает пару капитанов при размещении арены. Axe, Legion Commander, Mars и Timbersaw получают общий приоритет для передней линии.
+- Axe, Legion Commander, Mars и Timbersaw получают общий приоритет для передней линии.
 - Kunkka оценивает количество целей за основной целью для Tidebringer. Troll Warlord при включённой тактике бережёт Battle Trance до падения здоровья ниже 40%.
 - Dark Seer отдаёт приоритет спасению союзника с помощью Surge и ищет бойца ближнего боя для Ion Shell. Crystal Maiden и Venomancer учитывают размер группы и состояние союзников.
 - Базовые правила Sniper и Arc Warden сохранены. Для ручного режима по-прежнему доступны отдельные настройки комбо и Sniper.
 - Повторный поиск отсутствующей панели HUD откладывается на 80 мс. Разбор итогового экрана для Telegram выполняется при включённой записи матчей.
+
+## Легионка в бою
+
+| Умение | Когда бот его применяет |
+| --- | --- |
+| Q · Overwhelming Odds | В область попадут минимум два противника или один босс. Одиночный капитан без признака босса не подходит. |
+| W · Press the Attack | Для лечения себя или союзника в радиусе при здоровье до 65% включительно. При полном здоровье требуется контроль. Бот проверяет оглушение, превращение, страх, провокацию, безмолвие, привязку к месту и обезоруживание. Отдельные эффекты могут быть неразвеиваемыми. |
+| R · Gladiators Unite | От четырёх противников в зоне. Бот старается накрыть группу до Q и оставить героя внутри круга. Для бонуса к урону при добивании важна позиция самого героя. Уклонение, срочный выход и критическое здоровье важнее добивания. |
 
 ## Что за что отвечает
 
@@ -138,7 +146,10 @@ repository: "https://github.com/int3re/dark-carnival-update"
 | Навигация и мини-игры | [pathing.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/pathing.lua), [objectives.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/objectives.lua), [sideshows.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/sideshows.lua) | Плиты, препятствия, комнаты и выход |
 | Решения героя в бою | [fight/registry.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/registry.lua), [heroes/](https://github.com/int3re/dark-carnival-update/tree/main/dark_carnival/heroes/), [selfplay/combat.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/combat.lua) | Доступность способности, дальность, выбранная цель и повторный приказ |
 | Призывы и иллюзии | [fight/summons.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/summons.lua), [selfplay/orders.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/orders.lua) | Выбор цели в `pick_summon_focus`, недоступная цель и выключенное управление |
-| Опасные зоны | [fight/hazards.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/hazards.lua), [fight/dodger.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/dodger.lua) | Исчезновение угрозы и возврат управления |
+| Легионка | [heroes/legion_commander.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/heroes/legion_commander.lua), [selfplay/tactics.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/tactics.lua) | Выбор союзника для W, размещение арены, возврат в круг и добивание |
+| Сундуки и аванпосты | [selfplay/interactions.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/interactions.lua) | Подход, команда взаимодействия, ожидание подтверждения и повтор после неудачи |
+| Катание на мяче | [selfplay/globe_guard.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/globe_guard.lua) | Снос против направления взгляда, отсеивание инерции после поворота и проверка Mad Dash |
+| Опасные зоны | [fight/hazards.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/hazards.lua), [fight/dodger.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/dodger.lua) | Направление и рост снежка Туска, место и время падения глыб, выбор безопасного шага |
 | Автопик, билеты и роли | [lobby/event.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/lobby/event.lua), [selection.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/lobby/selection.lua), [modern/team.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/modern/team.lua) | Чужой аккаунт, акт, равный баланс, приоритет 5+ и выбор союзников |
 | Лавка, планирование и крафт | [shop/plan.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/plan.lua), [buyer.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/buyer.lua), [locks.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/locks.lua) | Отказ покупки, ручные блокировки, продажа и стоимость |
 | Power Treads | [selfplay/treads.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/treads.lua), [selfplay/combat.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/combat.lua) | Переключение перед тратой маны и возврат основного атрибута |
@@ -185,7 +196,7 @@ end
 | Симптом | Что проверить |
 | --- | --- |
 | Много строк `file access denied` с `path=''` | Проверьте версию корневого загрузчика. У 3.7.0 он может обращаться к пустому пути ещё до старта автообновлённого модуля. При необходимости обновите файл в корне `scripts` вместе с каталогом модулей. |
-| Неясно, загрузился ли скрипт | Найдите `[DarkCarnival] 3.8.1 loaded`. Общий статус перезагрузки не подтверждает запуск отдельного скрипта. |
+| Неясно, загрузился ли скрипт | Найдите `[DarkCarnival] 3.8.2 loaded`. Общий статус перезагрузки не подтверждает запуск отдельного скрипта. |
 | Ошибка про `_ENV` до запуска | Старая сборка не успевает обновиться. Скопируйте загрузчик и папку модулей по пути из журнала клиента. |
 | Не найден `dark_carnival.main` | Рядом с загрузчиком должен быть файл `dark_carnival/main.lua`. Проверьте вложенность после распаковки архива. |
 | Изменение в исходниках не видно | Посмотрите активную версию. При необходимости переключитесь на встроенную сборку и перезагрузите скрипты. |
@@ -207,6 +218,14 @@ lua tests/dark_carnival_smoke.lua
 Для выпуска измените `DC_VERSION` в `core/settings.lua`, номер в `latest.txt` и запись журнала. После тестов зафиксируйте модули в `main`. Для тега создайте отдельный коммит на основе этого состояния, добавив результат сборки по пути `dark_carnival/dark_carnival.lua`. Опубликуйте тег и указатель версии одновременно. Сравните файл из тега с локальным результатом сборки. Не изменяйте опубликованные теги.
 
 ## Журнал изменений
+
+### 2026-12-14 — уклонение, Легионка и задания 3.8.2
+
+- [Версия 3.8.2](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v3.8.2) отслеживает снежок Туска по движению снаряда и учитывает рост его радиуса. У глыб улитки и лягушки доджер проверяет место падения и время до удара.
+- Легионка выбирает цель для лечения и развеивания среди своих героев в радиусе. Пороги Q, W и R описаны в разделе «Легионка в бою».
+- Обязательный сундук получил приоритет перед выходом. При захвате аванпоста бот приостанавливает остальные автоматические команды. Истечение таймера позволяет повторить попытку. Для отметки об успехе нужно подтверждение.
+- Ускорение на мяче допускается при устойчивом сносе назад. Фильтр обрабатывает команды с идентификатором, которые Umbrella передаёт в `OnPrepareUnitOrders`. Команды без идентификатора пропускаются, чтобы сохранить ручное управление.
+- В автономных тестах проверяются движение героя при угрозе, выбор целей, захват без прерываний и повтор открытия сундука. В матче проверьте, что при пролёте снежка мимо бот сохраняет маршрут, а к моменту падения глыбы выходит из зоны удара.
 
 ### 2026-12-14 — меню и панель в матче 3.8.1
 

@@ -3,7 +3,7 @@ local Config = scope.Config
 local phase_left, run, now, log = scope.phase_left, scope.run, scope.now, scope.log
 local fight, plates, ui, set_task = scope.fight, scope.plates, scope.ui, scope.set_task
 local order, ORDER, walk_to, TAG = scope.order, scope.ORDER, scope.walk_to, scope.TAG
-local order_interact, wants, nearest_pickup, talk_to = scope.order_interact, scope.wants, scope.nearest_pickup, scope.talk_to
+local wants, nearest_pickup, talk_to = scope.wants, scope.nearest_pickup, scope.talk_to
 local SHOPKEEPER, NPC_PREFIX, stand_on_plate, spot = scope.SHOPKEEPER, scope.NPC_PREFIX, scope.stand_on_plate, scope.spot
 local __hero_channel_like, backstage_open, hp_frac, boss_out_of_reach = scope.__hero_channel_like, scope.backstage_open, scope.hp_frac, scope.boss_out_of_reach
 local side, sideshow_step, PLATE, sready = scope.side, scope.sideshow_step, scope.PLATE, scope.sready
@@ -104,248 +104,25 @@ local function airlock_step(hero)
 	-- Backstage chests FIRST (right upon entering backstage / on the way to the shop!):
 	-- open BOTH required elite chests AND proactive bonus/treasure/wooden chests + crates/vases,
 	-- then immediately scoop up their dropped gold/loot BEFORE visiting the shopkeeper!
-	local function hero_chest_channeling()
-		if NPC.IsChannellingAbility(hero) then return true end
-		for _, m in ipairs(NPC.GetModifiers(hero) or {}) do
-			local mn = (Modifier.GetName(m) or ""):lower()
-			if mn:find("open_chest", 1, true) or mn:find("channel_chest", 1, true)
-				or mn:find("channel_outpost", 1, true) or mn:find("elite_chest", 1, true) then
-				return true
-			end
-		end
-		return false
-	end
-	local function find_chest_spell()
-		local direct = NPC.GetAbility(hero, "ability_dark_carnival_open_chest")
-			or NPC.GetAbility(hero, "ability_dark_carnival_channel_chest")
-			or NPC.GetAbility(hero, "ability_dark_carnival_channel_outpost")
-			or NPC.GetAbility(hero, "ability_capture")
-		if direct then return direct end
-		for ai = 0, 15 do
-			local ab = NPC.GetAbilityByIndex(hero, ai)
-			if ab then
-				local an = (Ability.GetName(ab) or ""):lower()
-				if an ~= "" and not an:find("^special_bonus") and not an:find("balloon", 1, true) and not an:find("pie", 1, true)
-					and (an:find("open_chest", 1, true) or an:find("channel_chest", 1, true) or an:find("capture", 1, true)
-						or (an:find("dark_carnival", 1, true) and (an:find("chest", 1, true) or an:find("interact", 1, true)))) then
-					return ab
-				end
-			end
-		end
-		return nil
-	end
 	local function is_backstage_chest(name, n, for_quest)
-		if not name or name == "" then return false end
-		local ln = name:lower()
-		if ln:find("ringmaster_box", 1, true) or ln:find("mystery_box", 1, true)
-			or ln:find("thinker", 1, true) or ln:find("shopkeeper", 1, true) then
-			return false
-		end
-		local is_elite = (ln == "npc_dota_dark_carnival_elite_chest")
-		local is_ch = is_elite
-			or ln:find("chest", 1, true) ~= nil
-			or ln:find("treasure", 1, true) ~= nil
-			or ln:find("coffer", 1, true) ~= nil
-			or ln:find("strongbox", 1, true) ~= nil
-			or ln == "npc_dota_crate" or ln == "npc_dota_vase"
-		if not is_ch then return false end
-		local idx = Entity.GetIndex(n)
-		if run.opened_chests and run.opened_chests[idx] then return false end
-		-- If the OpenEliteChest objective already shows a green checkmark (teammate opened it),
-		-- NEVER walk back to the lingering npc_dota_dark_carnival_elite_chest entity!
-		if is_elite and not for_quest and run.objectives and run.objectives.OpenEliteChest == true then
-			run.opened_chests = run.opened_chests or {}
-			run.opened_chests[idx] = true
-			return false
-		end
-		local st_enum = Enum.ModifierState
-		local st_oog = st_enum and st_enum.MODIFIER_STATE_OUT_OF_GAME
-		local st_unsel = st_enum and st_enum.MODIFIER_STATE_UNSELECTABLE
-		if (st_oog and NPC.HasState(n, st_oog))
-			or (not for_quest and st_unsel and NPC.HasState(n, st_unsel)) then
-			run.opened_chests = run.opened_chests or {}
-			run.opened_chests[idx] = true
-			return false
-		end
-		if NPC.HasModifier(n, "modifier_dark_carnival_teleport_then_delete") then return false end
-		for _, m in ipairs(NPC.GetModifiers(n) or {}) do
-			local mn = (Modifier.GetName(m) or ""):lower()
-			if mn:find("opened", 1, true) or mn:find("looted", 1, true) or mn:find("empty", 1, true)
-				or mn:find("chest_open", 1, true) or mn:find("claimed", 1, true)
-				or mn:find("complete", 1, true) or mn:find("captured", 1, true)
-				or mn:find("unlocked", 1, true) or mn:find("activated", 1, true)
-				or mn:find("already_open", 1, true) or mn:find("reward_given", 1, true)
-				or mn:find("disabled", 1, true) or mn:find("inactive", 1, true)
-				or mn:find("_used", 1, true) or mn:find("chest_used", 1, true) then
-				run.opened_chests = run.opened_chests or {}
-				run.opened_chests[idx] = true
-				return false
-			end
-		end
-		return true
+		if for_quest and name ~= "npc_dota_dark_carnival_elite_chest" then return false end
+		return scope.interact.chest_available(n, name)
 	end
-	local function open_chest_npc(chest, is_quest)
-		local idx = Entity.GetIndex(chest)
-		local ok_cn, cn_tmp = pcall(NPC.GetUnitName, chest)
-		local cname = ((ok_cn and cn_tmp) or "chest"):lower()
-		local cpos = Entity.GetAbsOrigin(chest)
-		local cd = (cpos - hpos_room):Length2D()
-		local t = now()
-		run.opened_chests = run.opened_chests or {}
-		local cw = run.chest_watch
-		if not cw or cw.idx ~= idx then
-			cw = {idx = idx, started = t, arrived = nil, wait_until = 0, tries = 0, channeling = false, chan_end = nil}
-			run.chest_watch = cw
-		end
-		local is_elite = (cname == "npc_dota_dark_carnival_elite_chest")
-		-- If the OpenEliteChest objective already completed (opened instantly or by teammate), stop immediately and loot!
-		if is_elite and run.objectives and run.objectives.OpenEliteChest == true then
-			run.opened_chests[idx] = true
-			run.chest_watch = nil
-			run.chest_stick = nil
-			run.chest_loot_until = t + 2.6
-			run.next_pickup_scan = 0
-			return false
-		end
-		-- Active channel on the chest: NEVER interrupt or time out prematurely!
-		if hero_chest_channeling() then
-			cw.channeling = true
-			cw.chan_end = nil
-			cw.arrived = cw.arrived or t
-			cw.tries = 0
-			set_task("chest")
-			run.chest_loot_until = t + 2.6
-			if t - cw.started < 11.5 then return true end
-		elseif cw.channeling then
-			-- Channel just finished: short 0.45s grace, then mark opened and immediately sweep dropped loot!
-			cw.chan_end = cw.chan_end or t
-			if t - cw.chan_end >= 0.45 then
-				run.opened_chests[idx] = true
-				run.chest_watch = nil
-				run.chest_stick = nil
-				run.chest_loot_until = t + 2.6
-				run.next_pickup_scan = 0
-				log("chest: channel finished", cname, idx)
-				return false
-			end
-			set_task("chest")
-			return true
-		end
-		-- Watchdog: several interact attempts with zero channel ever starting (wrong interaction,
-		-- dead server object, chest already consumed by a teammate) — stop standing forever (user report:
-		-- chest approached but never opened). Give up and let the run continue.
-		if not cw.channeling and (cw.tries or 0) >= 6 then
-			run.opened_chests = run.opened_chests or {}
-			run.opened_chests[idx] = true
-			run.chest_watch = nil
-			run.chest_stick = nil
-			log("chest: giving up (no channel after 6 tries)", cname, idx)
-			return false
-		end
-		if cd <= 220 then cw.arrived = cw.arrived or t end
-		local ally_ch = false
-		if cd <= 420 then
-			for _, u in ipairs(fight.heroes()) do
-				if u ~= hero and Entity.IsAlive(u) and NPC.IsHero(u) and not NPC.IsIllusion(u) and Entity.IsSameTeam(hero, u) then
-					if (Entity.GetAbsOrigin(u) - cpos):Length2D() <= 240 and NPC.IsChannellingAbility(u) then
-						ally_ch = true
-						break
-					end
-				end
-			end
-		end
-		local arrive_lim = ally_ch and 6.0 or (is_quest and 3.8 or 2.6)
-		if (cw.arrived and t - cw.arrived > arrive_lim) or (t - cw.started > 9.5) then
-			run.opened_chests[idx] = true
-			run.chest_watch = nil
-			run.chest_stick = nil
-			run.chest_loot_until = t + 2.0
-			local mnames = {}
-			for _, m in ipairs(NPC.GetModifiers(chest) or {}) do
-				local mn = Modifier.GetName(m) or ""
-				if mn ~= "" and #mnames < 4 then mnames[#mnames + 1] = mn end
-			end
-			log("chest: done/skip", cname, idx, #mnames > 0 and table.concat(mnames, ",") or "nomods")
-			return false
-		end
-		if not plates.watch_approach(hero, chest, cname) then
-			run.opened_chests[idx] = true
-			run.chest_watch = nil
-			run.chest_stick = nil
-			return false
-		end
-		set_task("chest")
-		run.chest_loot_until = t + 2.2
-		local is_crate = (cname == "npc_dota_crate" or cname == "npc_dota_vase")
-		local inv_s = Enum.ModifierState and Enum.ModifierState.MODIFIER_STATE_INVULNERABLE or 8
-		local can_hit = (not Entity.IsSameTeam(hero, chest)) and not NPC.HasState(chest, inv_s)
-		if is_crate and can_hit then
-			if t >= (cw.wait_until or 0) then
-				cw.wait_until = t + 0.75
-				order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET, chest)
-			end
-			return true
-		end
-		-- Hold in-flight interact / channel click so we don't cancel our own approach/channel!
-		if t < (cw.wait_until or 0) and cd <= 420 then
-			return true
-		end
-		if cd > 360 then
-			walk_to(cpos)
-			return true
-		end
-		-- Chest open: cycle MOVE_TO_TARGET (native right-click) -> order_interact (43) -> ATTACK_TARGET
-		-- so a single non-matching order never stalls for 3.8s (previously order_interact always returned true,
-		-- making MOVE_TO_TARGET / ATTACK_TARGET unreachable dead code!).
-		cw.tries = (cw.tries or 0) + 1
-		local cspell = find_chest_spell()
-		local can_spell = cspell ~= nil and Ability.IsCastable(cspell, NPC.GetMana(hero))
-		local m = cw.tries % 3
-		if cspell and can_spell and (cw.tries % 2 == 1) then
-			Ability.CastTarget(cspell, chest, false, false, true, TAG)
-			log("chest: cast interact", Ability.GetName(cspell) or "?", string.format("d=%.0f", cd))
-			run.last_move = nil
-			cw.wait_until = t + 0.85
-		elseif m == 1 then
-			run.last_move = nil
-			order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_TARGET, chest, nil, nil, true)
-			cw.wait_until = t + 0.65
-		elseif m == 2 then
-			if not order_interact(chest) then
-				order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET, chest, nil, nil, true)
-			end
-			cw.wait_until = t + 0.65
-		else
-			run.last_move = nil
-			order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET, chest, nil, nil, true)
-			cw.wait_until = t + 0.65
-		end
-		return true
+	local function open_chest_npc(chest)
+		return scope.interact.chest(hero, chest)
 	end
 
 	-- 1) Open required elite chests AND proactive backstage chests IMMEDIATELY upon entering backstage (before shopping!)
-	if wants("OpenEliteChest") then
+	local required = wants("OpenEliteChest")
+	if required or (run.in_airlock and run.objectives.OpenEliteChest == nil and now() - (run.airlock_at or now()) < 70) then
 		local chest = pick_room_npc(function(name, n)
 			return is_backstage_chest(name, n, true)
-		end, 4200)
-		if chest and open_chest_npc(chest, true) then return true end
+		end, required and 4200 or 3200)
+		if chest and open_chest_npc(chest) then return true end
 	end
 	if run.in_airlock and (now() - (run.airlock_at or now())) < 70 then
-		-- Detect a chest entity that just vanished after being opened so we sweep its burst loot right away
-		if run.chest_watch then
-			local ok_ce, ce = false, nil
-			if Entity.Get then ok_ce, ce = pcall(Entity.Get, run.chest_watch.idx) end
-			if not (ok_ce and ce and Entities.Contains(ce) and Entity.IsAlive(ce)) then
-				run.opened_chests = run.opened_chests or {}
-				run.opened_chests[run.chest_watch.idx] = true
-				run.chest_watch = nil
-				run.chest_stick = nil
-				run.chest_loot_until = now() + 1.6
-				run.next_pickup_scan = 0
-			end
-		end
 		local _, r_al = plates.ally_info(hero)
-		local bc_range = (#r_al >= 2) and 900 or 2600
+		local bc_range = (#r_al >= 2) and 1400 or 2600
 		local t_bc = now()
 		local bonus_chest = nil
 		local stick_c = run.chest_stick
@@ -365,7 +142,7 @@ local function airlock_step(hero)
 			end, bc_range)
 			if bonus_chest then run.chest_stick = {idx = Entity.GetIndex(bonus_chest), until_t = t_bc + 2.0} end
 		end
-		if bonus_chest and open_chest_npc(bonus_chest, false) then return true end
+		if bonus_chest and open_chest_npc(bonus_chest) then return true end
 		-- Immediately grab loot dropped by the chest (or coins/lives right along our path) BEFORE shopping!
 		local loot_r = (t_bc < (run.chest_loot_until or 0)) and 1600 or 750
 		local early_drop, early_info = nearest_pickup(hero, loot_r, {fast = t_bc < (run.chest_loot_until or 0), check_path = true, include_physical = true})
@@ -1454,6 +1231,12 @@ local function stage_step(hero)
 			if sready.step(hero, "plate", team_c, {strict = true, rect_ok = true, quad_ok = may_have_start_pads}) then return true end
 		end
 	end
+	if ui.objectives:Get() and wants("OpenEliteChest") then
+		local chest = nearest_npc(hero, function(name, n)
+			return name == "npc_dota_dark_carnival_elite_chest" and scope.interact.chest_available(n, name)
+		end)
+		if chest and scope.interact.chest(hero, chest) then return true end
+	end
 	if ui.objectives:Get() and open and (wants("GetBackstage") or (run.arrow and not wants("Survive") and not wants("DefeatBoss"))) then
 		if run.arrow then
 			if (run.arrow - pos):Length2D() > 250 then
@@ -1462,26 +1245,6 @@ local function stage_step(hero)
 				return true
 			end
 			return stand_on_plate(hero)
-		end
-	end
-	if ui.objectives:Get() and wants("OpenEliteChest") then
-		local chest = nearest_npc(hero, function(name, n)
-			return name == "npc_dota_dark_carnival_elite_chest"
-				and not NPC.HasModifier(n, "modifier_dark_carnival_teleport_then_delete")
-		end)
-		if chest then
-			set_task("chest")
-			local cd = (Entity.GetAbsOrigin(chest) - pos):Length2D()
-			local cs = NPC.GetAbility(hero, "ability_dark_carnival_open_chest")
-				or NPC.GetAbility(hero, "ability_dark_carnival_channel_chest")
-				or NPC.GetAbility(hero, "ability_dark_carnival_channel_outpost")
-				or NPC.GetAbility(hero, "ability_capture")
-			if cd <= 360 and cs and Ability.IsCastable(cs, NPC.GetMana(hero)) then
-				Ability.CastTarget(cs, chest, false, false, true, TAG)
-			else
-				talk_to(chest)
-			end
-			return true
 		end
 	end
 	if not hold and ui.optional:Get() and wants("Survive") and optional_step(hero) then return true end
@@ -2195,6 +1958,7 @@ local function selfplay_on_update_body()
 		run._was_dc_dodge = false
 	end
 	if not ui.enable:Get() then
+		scope.interact.cancel()
 		run._ui_en = false
 		run.on, run.armed = false, false
 		ext.leave_countdown_at = nil
@@ -2214,6 +1978,7 @@ local function selfplay_on_update_body()
 		end
 	end
 	if not run.on or not in_mode() then
+		scope.interact.cancel()
 		if run._dodger and run._dodger.running then run._dodger.reset() end
 		set_task("off")
 		return
@@ -2222,7 +1987,7 @@ local function selfplay_on_update_body()
 	if run._dodger and run._dodger.running and (not hero or not Entity.IsAlive(hero)) then run._dodger.reset() end
 	if not hero then return end
 	local t = now()
-	if run.manual_until and t < run.manual_until then set_task("dodge_manual"); return end
+	if run.manual_until and t < run.manual_until then scope.interact.cancel(); set_task("dodge_manual"); return end
 	-- Skip ALL heavy 30-60Hz combat/scanning during mode loading, hero pick, strategy, or victory/post-game screen!
 	local rt_gs = os.clock()
 	if rt_gs >= (run._gs_next or 0) then
@@ -2242,6 +2007,7 @@ local function selfplay_on_update_body()
 	if run._is_largo_idx ~= hidx then
 		run._is_largo_idx = hidx
 		local hkl = hero_key(hero):lower()
+		run._is_legion = hkl:find("legion_commander", 1, true) ~= nil
 		run._is_largo = hkl:find("largo", 1, true) ~= nil
 		run._is_invoker = hkl:find("invoker", 1, true) ~= nil
 		run._is_bex = hkl:find("bex", 1, true) ~= nil
@@ -2264,6 +2030,11 @@ local function selfplay_on_update_body()
 	if polled then
 		run.minigame = not run.in_airlock and ui.sideshows:Get()
 			and ((run.encounter or ""):find("^bonus_") ~= nil or side.detect_kind(hero) ~= nil)
+	end
+	side.sample_drift(hero, t)
+	if run.interaction then
+		if combo_held() then scope.interact.cancel()
+		elseif scope.interact.wait(hero, t) then return end
 	end
 	if (not ui.native_dodge:Get() or run.minigame) and run._dodger and run._dodger.running then
 		run._dodger.reset()
@@ -2441,6 +2212,18 @@ local function selfplay_on_update_body()
 		end
 	end
 	if t < run.next_order then return end
+	-- An ally can need a dispel even with no enemy in Legion's attack radius.
+	if run._is_legion and ui.fight:Get() and not run.in_airlock and not run.minigame and not run.dialog
+		and Entity.IsAlive(hero) and not fight.busy(hero) and not __hero_channel_like(hero)
+		and not NPC.HasState(hero, Enum.ModifierState.MODIFIER_STATE_SILENCED) and not NPC.IsStunned(hero)
+		and not run.swing and not spot.active and not backstage_open() then
+		local saved, cp = fight.legion_rescue(hero, fight.context(hero, {}, nil, TAG, false), scope.spell_user_enabled)
+		if saved then
+			ext.pt_on_cast(hero, cp or 0)
+			run.next_order, run.last_move = t + (cp or 0) + 0.1, nil
+			return
+		end
+	end
 	local c0 = os.clock()
 	if t >= (run.next_ground or 0) then
 		run.next_ground = t + 0.3
@@ -2526,6 +2309,7 @@ function ext.external_order(data)
 end
 
 function selfplay.OnPrepareUnitOrders(data)
+	if in_mode() and side.block_dash(data) then return false end
 	ext.external_order(data)
 	local w = side.uni_watch
 	if w and w.goal and run.on and ui.enable:Get() and ui.sideshows:Get()
@@ -2646,6 +2430,7 @@ end
 
 function selfplay.OnGameEnd()
 	scope.routines.summonFocus = nil
+	run.interaction, run.interact_retry = nil, nil
 	run.minigame, run.external_until, run.pt_cycle, run.pt_next = false, nil, nil, 0
 	run.breakout,run.phase_retry_at,run.boss_stop_at,run.body_trapped_until,run.body_trapped_pos=nil,nil,nil,nil,nil
 	shared.stage_boss, shared.is_stage_boss, shared.dodge_resume_at, shared.boss_active_name = nil,nil,nil,nil

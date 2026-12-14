@@ -2318,7 +2318,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 	local nearest = fight.nearest(hx, hy, units)
 	if run.priority and not (target and target.prio_destroy) and not (team_focus and team_focus.prio_destroy) then
 		team_focus = run.priority
-		if target and not fight.elite(target) and not run.swing and not goal then
+		if (not run.guard_zone or run.guard_zone ~= fight.lc_arena) and target and not fight.elite(target) and not run.swing and not goal then
 			local p = Vector(run.priority.x, run.priority.y, pos.z)
 			if clear_line(pos, p) and (not shared.danger_at or shared.danger_at(p.x, p.y) <= 0.25) then
 				target, goal, pull = nil, p, 1.1
@@ -2396,7 +2396,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 	end
 	-- Mid-combat power rune pickup (especially Arc Warden's Summon Runes spawned right beside hero!)
 	-- When actively kiting close mobs, only grab a rune we're practically stepping over (<=210u) and never walk back into mobs!
-	if not shield and not trapped and not exit_rush and hp > 0.30 and plates.grab_nearby_rune then
+	if not (run.guard_zone and run.guard_zone == fight.lc_arena) and not shield and not trapped and not exit_rush and hp > 0.30 and plates.grab_nearby_rune then
 		local recent_aw_rune = fight.aw_rune_spawn_t and (t - fight.aw_rune_spawn_t) >= 0 and (t - fight.aw_rune_spawn_t) < 7.0
 		local rune_r = kiting_now and (recent_aw_rune and 240 or 180) or (recent_aw_rune and 560 or 420)
 		local in_sp_r = spot.active and spot.best and ui.spotlight and ui.spotlight:Get()
@@ -2664,6 +2664,39 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 		end
 		set_task("spotlight_in")
 		return true
+	end
+	local ring = run.guard_zone
+	if ring and ring == fight.lc_arena and not evade and not pinched and here_haz < 0.8
+		and not (target and target.prio_destroy) and not is_tethered and not shared.dc_spotlight_active then
+		local d = fight.dist(hx, hy, ring.x, ring.y)
+		local victim = run.priority
+		-- Never issue a chasing attack across the boundary. Re-enter first after a dodge.
+		if d <= ring.r - 40 and victim and fight.dist(hx,hy,victim.x,victim.y) <= range + (victim.hull or 0)
+			and (not spot.is_stage_boss(victim.npc, victim.name) or boss_attack_safe(hero,victim,pos,hp,ranged))
+			and clear_line(pos, Vector(victim.x,victim.y,pos.z)) then
+			set_task("fight")
+			run.focus = victim.npc
+			if ready then start_swing(hero,victim.npc,t,point,units) end
+			return true
+		end
+		if not is_rooted then
+			local x, y = ring.x, ring.y
+			if victim and d < ring.r - 40 then
+				local dx, dy = victim.x - x, victim.y - y
+				local scale = math.min(1, (ring.r - 95) / math.max(1, math.sqrt(dx*dx+dy*dy)))
+				x, y = x + dx * scale, y + dy * scale
+			end
+			if fight.dist(hx,hy,x,y) > 45 and spot.point_hazard(x,y,t) < 0.8
+				and clear_line(pos, Vector(x,y,pos.z)) then return move(x,y,"approach") end
+			if not victim and d < ring.r - 80 then
+				if NPC.IsRunning(hero) and t >= (run.ring_stop or 0) then
+					order(ORDER.DOTA_UNIT_ORDER_HOLD_POSITION)
+					run.ring_stop = t + 0.3
+				end
+				set_task("hold")
+				return true
+			end
+		end
 	end
 	if shield and not evade and not pinched and here_haz < 0.8 then
 		set_task("boss")
@@ -3522,6 +3555,7 @@ local function spell_user_enabled(ab)
 	if not ok then return true end
 	return v ~= 0
 end
+scope.spell_user_enabled = spell_user_enabled
 
 function fight_step(hero, units, on_the_move, no_attack, opts)
 	local hx, hy = fight.origin(hero)

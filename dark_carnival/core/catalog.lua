@@ -58,6 +58,8 @@ return {
 			"selfplay/combat",
 			"selfplay/objectives",
 			"selfplay/sideshows",
+			"selfplay/interactions",
+			"selfplay/globe_guard",
 			"selfplay/status",
 			"selfplay/brain",
 		},

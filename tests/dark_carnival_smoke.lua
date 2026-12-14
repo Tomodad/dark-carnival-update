@@ -30,6 +30,8 @@ local function inspected_session()
         return function(scope)
             local result = factory(scope)
             if path == "core/settings" then api = result.routines
+            elseif path == "selfplay/interactions" then api.play = scope
+            elseif path == "fight/hazards" then api.haz = result
             elseif path == "selfplay/history" then api.history = result
             elseif path == "selfplay/status" then api.draw_status, api.display = scope.draw_status, scope.ui
             elseif path == "selfplay/treads" then api.treads = scope.ext
@@ -1272,6 +1274,182 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions382()
+    language_ru = false
+    widgets, orders, commands, config, requests = {}, {}, {}, {}, {}
+    world.in_game, world.level, world.hud, world.t = true, "camp", nil, 100
+    world.state = Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local suite, api = inspected_session()
+    local play, run, hero = api.play, api.match, assert(world.hero)
+    local fight, side = play.fight, play.side
+    local mate = world.allies[1]
+    play.ui.enable:Set(true)
+    run.on, run.minigame, run.encounter = true, true, "bonus_rolling_globe"
+    local dash = ability("dark_carnival_rolling_globe_mad_dash")
+    hero.abilities[dash.name] = dash
+    local data = {npc=hero, player=world.player, ability=dash, order=Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET, identifier="helper"}
+    local function sample(x)
+        world.t = world.t + 0.06
+        hero.pos = Vector(x,0,128)
+        side.sample_drift(hero,world.t)
+    end
+    for i=0,6 do sample(i*17) end
+    assert(suite.OnPrepareUnitOrders(data)==false, "globe: acceleration without drift")
+    data.identifier = ""
+    assert(suite.OnPrepareUnitOrders(data)~=false, "globe: blocked manual dash")
+    data.identifier = "helper"
+    for _,x in ipairs({91,81,73,67,63}) do sample(x) end
+    assert(side.block_dash(data), "globe: coasting after a turn")
+    for i=1,6 do sample(63-10*i) end
+    assert(not side.block_dash(data), "globe: confirmed backwards drift")
+    sample(3)
+    assert(side.block_dash(data), "globe: stale gust")
+    hero.abilities[dash.name] = nil
+    hero.pos, run.minigame, run.encounter = Vector(0,0,128), false, "combat"
+    local I = play.interact
+    local post = npc("npc_dota_dark_carnival_channel_outpost",2,100,0,{})
+    local chest = npc("npc_dota_dark_carnival_elite_chest",2,120,0,{})
+    local cap = ability("ability_dark_carnival_channel_outpost",{behavior=B_UNIT, mana_cost=0})
+    hero.abilities[cap.name] = cap
+    assert(type(play.spell_user_enabled) == "function", "missing spell preferences")
+    local original = Ability.CastTarget
+    local attempts = 0
+    Ability.CastTarget = function(a, target)
+        assert(a==cap and target==post, "outpost ability used on chest")
+        attempts = attempts + 1
+        return true
+    end
+    run.objectives = {OpenEliteChest=false}
+    assert(I.begin(hero,post,"outpost"))
+    local n = order_count
+    post.states[Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME] = true
+    for _=1,61 do
+        world.t = world.t + 0.1
+        suite.OnUpdate()
+    end
+    assert(attempts==1 and order_count==n and run.interaction, "outpost interrupted before six seconds")
+    post.states[Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME] = nil
+    post.mods.modifier_dark_carnival_channel_outpost_complete = true
+    assert(not I.wait(hero,world.t) and run.obj_done[post], "outpost completion missed")
+    assert(I.chest(hero,chest))
+    assert(run.interaction and I.wait(hero,world.t+1))
+    world.t = world.t+3
+    assert(not I.wait(hero,world.t) and I.chest_available(chest,chest.name), "unconfirmed chest recorded as open")
+    assert(I.chest(hero,chest))
+    run.objectives.OpenEliteChest=true
+    assert(not I.wait(hero,world.t) and run.opened_chests[chest.idx], "chest completion missed")
+    Ability.CastTarget = original
+
+    hero.name="npc_dota_hero_legion_commander"
+    hero.abilities={}
+    hero.attack_range=150
+    mate.pos=Vector(100,0,128)
+    for _,a in ipairs(world.allies) do a.hp=a.max_hp end
+    local q = ability("legion_commander_overwhelming_odds_dc",{specials={radius=550}})
+    local w = ability("legion_commander_press_the_attack",{behavior=B_UNIT,range=700})
+    local ult = ability("legion_commander_gladiators_unite",{behavior=B_POINT|B_AOE,range=500,specials={radius=625,duration=12}})
+    for _,a in ipairs({q,w,ult}) do hero.abilities[a.name]=a end
+    local function unit(x,y,hp)
+        local e=npc("npc_dota_dark_carnival_clown_melee",3,x,y,{hp=hp})
+        return {npc=e,name=e.name,x=x,y=y,hp=hp,vx=0,vy=0,hull=24,weight=1}
+    end
+    local swarm={unit(180,0,800),unit(290,50,80),unit(330,-50,600),unit(400,0,700)}
+    local lone=unit(-420,0,1000)
+    lone.big, lone.weight = true, 5
+    local nt,cast,pt=Ability.CastNoTarget,Ability.CastTarget,Ability.CastPosition
+    local last, target
+    local function remember(ab, arg) last,target=ab,arg; return true end
+    Ability.CastNoTarget,Ability.CastTarget,Ability.CastPosition=remember,remember,remember
+    local function decide(pack)
+        last,target=nil,nil
+        world.t=world.t+1
+        local ctx=fight.context(hero,pack,pack[1],"dc_selfplay",false)
+        ctx.formation,ctx.trapped=true,true
+        api.axe.legion(hero,ctx)
+        return last
+    end
+    assert(not decide({lone}), "LC: cast on one ordinary enemy at full HP")
+    lone.name = "npc_dota_boss_cogliacci"
+    assert(decide({lone})==q, "LC: single boss must get Q only")
+    mate.states[Enum.ModifierState.MODIFIER_STATE_SILENCED]=true
+    assert(decide(swarm)==w and target==mate, "LC: cleanse silenced full-health ally")
+    mate.pos=Vector(1200,0,128)
+    assert(not decide({}), "LC: W out of range")
+    mate.states, mate.pos, mate.hp = {}, Vector(100,0,128), mate.max_hp*0.4
+    assert(decide({})==w and target==mate, "LC: heal ally between waves")
+    mate.hp=mate.max_hp
+    assert(decide({swarm[1],swarm[2]})==q, "LC: Q on two units")
+    assert(decide({lone,swarm[1],swarm[2],swarm[3],swarm[4]})==ult, "LC: arena before AoE")
+    assert(target.x>0 and target.x<=500, "LC: ring missed the larger crowd")
+    local zone=fight.lc_arena
+    assert(zone and zone.center.x==target.x)
+    run.objectives,run.in_airlock,run.backstage_open={},false,false
+    play.ui.formation:Set(false)
+    api.arena.formation_focus(hero,swarm,hero.pos,1,world.t,false)
+    assert(run.guard_zone==zone and run.priority==swarm[2], "LC: lost own arena or weak target")
+    local close = unit(120,0,20)
+    local enemies = {lone,swarm[1],close}
+    hero.abilities, hero.move_to, hero.attack = {}, nil, nil
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    local combo = fight.combo_order
+    fight.combo_order = function() return {} end
+    play.ui.items:Set(false)
+    play.combat_step(hero,enemies,nil,nil,nil,nil,false)
+    fight.combo_order=combo
+    assert(hero.attack==close.npc,"LC: did not issue attack on the wounded creep in the ring")
+    api.arena.formation_focus(hero,swarm,hero.pos,1,world.t,true)
+    assert(not run.guard_zone, "LC: ignored urgent exit")
+    Ability.CastNoTarget,Ability.CastTarget,Ability.CastPosition=nt,cast,pt
+    local H=api.haz
+    H.reset()
+    local snow=npc("npc_dota_dark_carnival_undead_tusk",3,-650,0,{})
+    H.on_particle_create({index=811,fullName="particles/undead_bone_ball.vpcf",entity=snow})
+    H.tick(hero)
+    world.t=world.t+0.1
+    snow.pos=Vector(-615,0,128)
+    H.tick(hero)
+    local danger=H.query(0,0,world.t)
+    assert(danger.primary and danger.min_tti>0 and danger.min_tti<1.25, "Tusk: no advance warning")
+    assert(not H.query(0,650,world.t).primary, "Tusk: false lateral hit")
+    local D = play.use("assets.dc_dodger")
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    local function dodge(label)
+        hero.move_to = nil
+        local acted=D.tick(hero,{items=false,diff=3,encounter="combat_8_cosmic_tusks"})
+        assert(acted and D.issued_step and hero.move_to, label .. " did not move: " .. tostring(D.last_reason) .. "/" .. tostring(D.state))
+        D.reset()
+    end
+    dodge("snowball")
+    world.t=world.t+0.1
+     H.on_particle_update({index=811,controlPoint=0,position=Vector(-580,0,128)})
+     H.tick(hero)
+     assert(H.query(0,0,world.t).primary, "Tusk: caster overwrote projectile position")
+     H.on_particle_destroy({index=811})
+    H.reset()
+    for i,name in ipairs({"snail_rock_arced","snail_rock_cluster_arced","giga_frog_rock_throw"}) do
+        H.on_particle_create({index=i,fullName="particles/"..name..".vpcf"})
+        H.on_particle_update({index=i,controlPoint=0,position=Vector(-1200,0,128)})
+        H.on_particle_update({index=i,controlPoint=1,position=Vector(45,0,128)})
+        H.tick(hero)
+        local h=H.query(45,0,world.t).primary
+        assert(h and h.rock and h.eta>world.t+1, "rock landing missing: "..name)
+        H.on_particle_destroy({index=i})
+        world.t=world.t+0.5
+        H.tick(hero)
+        assert(H.query(45,0,world.t).primary,"rock lost after particle split")
+        world.t=world.t+4
+        H.tick(hero)
+        assert(not H.query(45,0,world.t).primary, "stale rock")
+        H.reset()
+    end
+    Humanizer.OrdersCanBeCastedThisTick, Humanizer.IsSafeToCastOrder=budget,safe
+   collect_errors("3.8.2")
+    io.stdout:write("3.8.2: globe, capture, chest, Legion, Tusk, rock landings OK\n")
+end
+
 local function features_current(ru)
     language_ru = ru
     widgets, orders, commands, config, requests = {}, {}, {}, {}, {}
@@ -1922,7 +2100,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then run_profile(run_update) end
+if not profile or profile == "features" then regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

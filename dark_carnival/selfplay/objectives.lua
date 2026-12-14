@@ -5,7 +5,7 @@ local order, ORDER, move_to, walk_to = scope.order, scope.ORDER, scope.move_to, 
 local now, run, crowd_weight, engage_limit = scope.now, scope.run, scope.crowd_weight, scope.engage_limit
 local spot, phase_left, backstage_open, plates = scope.spot, scope.phase_left, scope.backstage_open, scope.plates
 local TEAM, exit_spot, set_task, __suppress_pchan = scope.TEAM, scope.exit_spot, scope.set_task, scope.__suppress_pchan
-local __hero_channel_like, __reset_pchan, log, order_interact = scope.__hero_channel_like, scope.__reset_pchan, scope.log, scope.order_interact
+local __hero_channel_like, log = scope.__hero_channel_like, scope.log
 local TAG, talk_to = scope.TAG, scope.talk_to
 
 --#region Optional objectives
@@ -214,17 +214,10 @@ local function outpost_done(npc)
 		return true
 	end
 	if run.obj_done and run.obj_done[npc] then return true end
-	local st_e = Enum.ModifierState
-	if (st_e and st_e.MODIFIER_STATE_UNSELECTABLE and NPC.HasState(npc, st_e.MODIFIER_STATE_UNSELECTABLE))
-		or (st_e and st_e.MODIFIER_STATE_OUT_OF_GAME and NPC.HasState(npc, st_e.MODIFIER_STATE_OUT_OF_GAME)) then
-		run.obj_done = run.obj_done or {}
-		run.obj_done[npc] = true
-		return true
-	end
 	for _, m in ipairs(NPC.GetModifiers(npc) or {}) do
 		local mn = (Modifier.GetName(m) or ""):lower()
-		if mn:find("complete", 1, true) or mn:find("captured", 1, true) or mn:find("finished", 1, true)
-			or mn:find("claimed", 1, true) or mn:find("disabled", 1, true) then
+		if mn:find("_complete", 1, true) or mn:find("_captured", 1, true) or mn:find("_finished", 1, true)
+			or mn:find("_claimed", 1, true) then
 			run.obj_done = run.obj_done or {}
 			run.obj_done[npc] = true
 			return true
@@ -731,52 +724,19 @@ local function optional_step(hero)
 		end
 		-- mid-channel: ANY order would break it! Track channeling so when it finishes we immediately resume acting (zero 5-10s AFK!)
 		if not all_outposts_done and __hero_channel_like(hero) then
-			-- A washout crowd is closing in / we're already hurt: abandon the channel NOW instead of dying on it
-			-- (user report: channeled under 17 enemies from 100% -> 15% hp and died on the spot twice).
-			local hp_ch_now = hp_frac(hero)
-			local foes_now = ui.fight:Get() and fight.enemies(hero, pos, 520) or {}
-			if hp_ch_now <= 0.32 or #foes_now >= 10 or (#foes_now >= 6 and hp_ch_now <= 0.62) then
-				__reset_pchan()
-				run.channel_wait = nil
-				run.outpost_abort_at = now()
-				local cx, cy = 0, 0
-				for _, f in ipairs(foes_now) do cx = cx + f.x; cy = cy + f.y end
-				local away = pos
-				if #foes_now > 0 then
-					cx, cy = cx / #foes_now, cy / #foes_now
-					local ang = math.atan(pos.y - cy, pos.x - cx)
-					away = Vector(pos.x + math.cos(ang) * 750, pos.y + math.sin(ang) * 750, pos.z)
-				end
-				log("outpost: abort channel, retreat", string.format("hp=%.2f foes=%d", hp_ch_now, #foes_now))
-				set_task("retreat")
-				move_to(away, false)
-				return true
-			end
-			if run.channel_wait then
-				run.channel_wait.was_chan = true
-				run.channel_wait.chan_start = run.channel_wait.chan_start or now()
-			end
 			set_task("optional", "channel")
 			return true
 		end
-		if run.channel_wait and run.channel_wait.was_chan and run.channel_wait.npc then
-			local cw_prev = run.channel_wait
-			local chan_dur = now() - (cw_prev.chan_start or now())
-			run.channel_wait = nil
-			if __reset_pchan then __reset_pchan() end
-			-- Only mark done on clean full-length channel (>= 5.2s) so mid-capture dodger/stun aborts at 2-3s retry cleanly!
-			if chan_dur >= 5.2 and not NPC.IsStunned(hero) then
-				run.obj_done = run.obj_done or {}
-				run.obj_done[cw_prev.npc] = true
-			end
-		end
-		local spell = NPC.GetAbility(hero, "ability_dark_carnival_channel_outpost")
-			or NPC.GetAbility(hero, "ability_capture")
 		local op_done = outpost_done
 		local party_on = not ui.party_roles or ui.party_roles:Get()
 		local inc_ops = {}
 		for _, op in ipairs(outposts) do
-			if not op_done(op) then inc_ops[#inc_ops + 1] = op end
+			local state = Enum.ModifierState
+			if not op_done(op) and not scope.interact.deferred(op)
+				and not (state.MODIFIER_STATE_UNSELECTABLE and NPC.HasState(op, state.MODIFIER_STATE_UNSELECTABLE))
+				and not NPC.HasState(op, state.MODIFIER_STATE_OUT_OF_GAME) then
+				inc_ops[#inc_ops + 1] = op
+			end
 		end
 		local free = nil
 		-- If we're standing right next to an UNATTENDED incomplete outpost (<= 480u, no ally within 260u), grab it ourselves!
@@ -813,80 +773,13 @@ local function optional_step(hero)
 		end
 		if free then
 			-- Fresh off an abort: keep kiting, don't path back into the same washout this instant
-			if run.outpost_abort_at and now() - run.outpost_abort_at < 25 then return false end
 			local fpos = Entity.GetAbsOrigin(free)
-			local d = (fpos - pos):Length2D()
-			local t_now = now()
-			local hp_ch = hp_frac(hero)
-			local cw = run.channel_wait
-			-- Respect in-flight channel/interact order, but don't idle >0.85s if hero isn't running or channeling!
-			if cw and cw.npc == free and t_now < cw.until_t and d <= 480 and hp_ch >= 0.28 then
-				local idle_fail = (not cw.walking) and (t_now >= (cw.sent_at or 0) + 0.85) and not NPC.IsRunning(hero)
-				if not idle_fail then
-					set_task("optional", "channel")
-					return true
-				end
-			end
-			local prev_tries = (cw and cw.npc == free and cw.tries) or 0
-			-- If far away (> 380u), run straight in while firing fast spells on the move
-			if d > 380 then
-				objective_walk(hero, fpos, 145, {smooth_walk = true})
+			if (fpos - pos):Length2D() > 200 then
+				objective_walk(hero, fpos, 125, {smooth_walk = true})
 				set_task("optional", "channel")
 				return true
 			end
-			-- Close (<= 380u): thin out only if truly low HP or heavily mobbed right on top of us
-			local near_mobs = ui.fight:Get() and fight.enemies(hero, pos, 240) or {}
-			if #near_mobs >= 6 and hp_ch < 0.58 then
-				if fight_step(hero, near_mobs, true, true, {kiting = false, max_cp = 0.25}) then
-					set_task("optional", "channel")
-					return true
-				end
-			end
-			local can_spell = spell ~= nil and Ability.IsCastable(spell, NPC.GetMana(hero))
-			-- Walk right up to interact range (<= 165u) BEFORE consuming interact retries!
-			if d > 165 and not (can_spell and d <= 220) then
-				if stalled(pos, fpos, 1.8) then
-					walk_to(fpos, false)
-				else
-					move_to(fpos, false)
-				end
-				run.channel_wait = {npc = free, until_t = t_now + 0.45, sent_at = t_now, tries = prev_tries, walking = true}
-				set_task("optional", "channel")
-				return true
-			end
-			-- Cycle through all Dark Carnival outpost capture orders on retries (order 43, CastTarget, ATTACK_TARGET, MOVE_TO_TARGET)
-			-- because order_interact(43) always returns true in pcall even when a specific outpost requires right-click / ability_capture.
-			local tries = prev_tries + 1
-			if tries >= 7 then
-				run.obj_done = run.obj_done or {}
-				run.obj_done[free] = true
-				run.channel_wait = nil
-				Log.Write(string.format("[SelfPlay] outpost: %d попыток без сигнала завершения — считаем захваченным, идём дальше", tries - 1))
-				set_task("optional", "outpost")
-				return true
-			end
-			run.last_move = nil
-			local mode_lbl = "interact43"
-			if tries == 1 or tries == 5 then
-				if not order_interact(free) then
-					order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET, free, nil, nil, true)
-					mode_lbl = "attack_fb"
-				end
-			elseif (tries == 2 or tries == 6) and spell and can_spell then
-				Ability.CastTarget(spell, free, false, false, true, TAG)
-				mode_lbl = Ability.GetName(spell) or "cast_capture"
-			elseif tries == 2 or tries == 4 then
-				if tries == 4 and d > 105 then move_to(fpos, false) end
-				order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET, free, nil, nil, true)
-				mode_lbl = "attack"
-			else
-				order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_TARGET, free, nil, nil, true)
-				mode_lbl = "move_target"
-			end
-			log("channel: outpost", mode_lbl, string.format("d=%.0f try=%d", d, math.floor(tries)))
-			run.channel_wait = {npc = free, until_t = t_now + 1.55, sent_at = t_now, tries = tries}
-			set_task("optional", "channel")
-			return true
+			return scope.interact.begin(hero, free, "outpost")
 		end
 	end
 	-- Retrieval: carry a crystal to the VIP (sprint smoothly without stopping for mobs, and NEVER steal
@@ -1358,5 +1251,6 @@ end
 scope.first_modifier = first_modifier
 scope.carrying_crystal = carrying_crystal
 scope.optional_safe = optional_safe
+scope.outpost_done = outpost_done
 scope.optional_step = optional_step
 end

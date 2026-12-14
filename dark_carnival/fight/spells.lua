@@ -106,9 +106,9 @@ local function cast_point(ability, x, y, ctx)
 	local pos = Vector(x, y, Entity.GetAbsOrigin(ctx.hero).z)
 	if not cast_route_ok(ctx.tag, ability, pos) then return false end
 	local accepted = Ability.CastPosition(ability, pos, false, ctx.push == true, true, ctx.tag)
+	if accepted == false then return false end
 	local name = Ability.GetName(ability)
 	if name == "shredder_chakram" or name == "shredder_chakram_2" or name == "shredder_twisted_chakram" then
-		if accepted == false then return false end
 		local hx, hy = origin(ctx.hero)
 		local speed = special(ability, {"speed", "projectile_speed"})
 		local radius = special(ability, {"radius", "damage_radius"})
