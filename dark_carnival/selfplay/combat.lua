@@ -1544,11 +1544,18 @@ end
 
 -- Cache only a real attack. After a short allowance for turning and
 -- latency, the animation or the engine must confirm that it started.
-local function start_swing(hero,target,t,point,units)
+local function start_swing(hero,target,t,point,units,tide_only)
 	if fight.ship_pending(hero,TAG,point+0.08) then return false end
 	local pending=shared.dc_dodger_pending
 	if pending and pending.free_window and pending.free_window<face_time(hero,target)+point+0.05 then return false end
-	local sent,_,redirected,reason=order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET,target)
+	local sent,_,redirected,reason
+	if run.cleave and not pending and t>=(shared.dodge_until or 0) then
+		sent=fight.cast_tide(hero,target,units,TAG,scope.spell_user_enabled,point,tide_only)
+	end
+	if not sent then
+		if tide_only then return false end
+		sent,_,redirected,reason=order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET,target)
+	end
 	-- A high-priority target can need one unsafe step. Use a target we
 	-- can hit in place while the lane is closed. Never cancel a redirect.
 	if reason=="blocked" and units then
@@ -2423,7 +2430,10 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 	end
 	-- Damage spells cannot break a hit-count shield. Keep sustain and the
 	-- native dodge path above this choice, including the normal wind-up guard.
-	if not shield and fight_step(hero, units, kiting_now, true, {kiting=kiting_now, max_cp=cast_max_cp, trapped=trapped, boss_uptime=solo_boss,
+	local tide=run.cleave and ready and target and not (kiting_now or goal or run.guard_zone or is_tethered
+		or spot.active or run.survive_boss or shared.dc_spotlight_active or (run.flee_lock and t<run.flee_lock.t))
+		and hp>=0.40 and spot.point_hazard(hx,hy,t)<0.8 and target.npc
+	if not shield and fight_step(hero, units, kiting_now, true, {tide=tide,kiting=kiting_now, max_cp=cast_max_cp, trapped=trapped, boss_uptime=solo_boss,
 		no_dash=is_tethered or is_rooted or exit_rush, chain_escape=kiting_now and not spot.active}) then return true end
 	if is_rooted then
 		if ready and target then start_swing(hero,target.npc,t,point,units) end
@@ -3758,6 +3768,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 			return true
 		end
 	end
+	if opts.tide and start_swing(hero,opts.tide,now(),attack_point(hero),units,true) then return true end
 	if not largo_in_song and not is_invoker and not is_bex then
 	if fight.hero_brain_step then
 		local hb_fired, hb_cp, hb_inst = fight.hero_brain_step(hero, ctx, spell_user_enabled)

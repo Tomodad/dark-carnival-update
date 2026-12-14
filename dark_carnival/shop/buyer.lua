@@ -213,51 +213,112 @@ function B.find_offer(slot, item_name)
 	return nil
 end
 
--- Safe non-destructive swap if a strong completed item landed in backpack (6..8) while junk sits in main (0..5)
-function B.try_swap_backpack()
-	if B.swap_disabled or not selfplay_on() or shop_open() then return end
-	local t = os.clock()
-	if t < (B.swap_next or 0) then return end
-	B.swap_next = t + 2.0
-	local hero = Heroes.GetLocal()
-	if not hero then return end
+-- Remember equipped instances before the boss takes them. Two identical
+-- items can have different socket contents, so a name alone is not an ID.
+local function box_near(hero)
+	local units=NPCs.InRadius(Entity.GetAbsOrigin(hero),850,Entity.GetTeamNum(hero),Enum.TeamType.TEAM_ENEMY)
+	for _,u in ipairs(units or {}) do
+		if Entity.IsAlive(u) and not Entity.IsDormant(u) and NPC.GetUnitName(u)=="npc_dota_cogliacci_summon_box"
+			and not NPC.HasModifier(u,"modifier_dark_carnival_cogliacci_respawn_box") then return true end
+	end
+	return false
+end
 
-	-- Verify previous attempt once before trying anything else
-	if B.pending_swap then
-		local ps = B.pending_swap
-		B.pending_swap = nil
-		local cur = NPC.GetItemByIndex(hero, ps.dst)
-		if cur and Entity.GetIndex(cur) == ps.idx then
-			B.swap_fails = 0
-			Log.Write(string.format("[Build] Переложил %s из рюкзака в слот %d вместо %s", ps.bp_name, ps.dst, ps.old_name))
+local function retry_swap(ps,t)
+	local n=math.min(4,ps.failures+1)
+	B.swap_retry[ps.idx]={failures=n,after=t+0.25*2^(n-1)}
+	B._swap_skip_sig=nil
+end
+
+local function send_swap(hero,best_bp,worst_main,t)
+	local item_idx=Entity.GetIndex(best_bp.item)
+	local hero_idx=Entity.GetIndex(hero)
+	local retry=B.swap_retry[item_idx]
+	if retry and t<retry.after then return end
+	local current=NPC.GetItemByIndex(hero,worst_main.slot)
+	if NPC.GetItemByIndex(hero,best_bp.slot)~=best_bp.item or current~=worst_main.item then return end
+	local ps={dst=worst_main.slot,idx=item_idx,bp_name=best_bp.name,old_name=worst_main.name,
+		failures=retry and retry.failures or 0,sent=t}
+	local hud=Panorama.GetPanelByName("DotaHud",false)
+	if not (hud and hud:IsValid()) then return end
+	local js=string.format(
+		"try{var ot=(typeof dotaunitorder_t!=='undefined'&&dotaunitorder_t.DOTA_UNIT_ORDER_MOVE_ITEM)||19;var oi=(typeof PlayerOrderIssuer_t!=='undefined'&&PlayerOrderIssuer_t.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY)||3;if(typeof Game!=='undefined'&&Game.PrepareUnitOrders){Game.PrepareUnitOrders({OrderType:ot,TargetIndex:%d,AbilityIndex:%d,UnitIndex:%d,OrderIssuer:oi,Queue:false,ShowEffects:false});}}catch(e){}",
+		math.floor(ps.dst),math.floor(item_idx),math.floor(hero_idx)
+	)
+	local ok,result=pcall(Engine.RunScript,js,hud)
+	if ok and result~=false then B.pending_swap=ps else retry_swap(ps,t) end
+end
+
+function B.try_swap_backpack()
+	if not selfplay_on() or shop_open() then return end
+	local hero=Heroes.GetLocal()
+	if not hero or not Entity.IsAlive(hero) then return end
+	local t=GameRules.GetGameTime()
+	if hero~=B.swap_hero or t<(B.swap_last or -1) then
+		B.swap_hero,B.swap_origin,B.swap_retry=hero,{},{}
+		B.pending_swap,B._swap_skip_sig,B.swap_next,B.box_until=nil,nil,0,nil
+	end
+	if t<B.swap_next then return end
+	B.swap_last,B.swap_next=t,t+0.18
+	local free={}
+	for slot=0,5 do
+		local item=NPC.GetItemByIndex(hero,slot)
+		if item then
+			local idx=Entity.GetIndex(item)
+			B.swap_origin[slot]={idx=idx,name=Ability.GetName(item),seen=t}
+			B.swap_retry[idx]=nil
 		else
-			B.swap_fails = (B.swap_fails or 0) + 1
-			if B.swap_fails >= 3 then B.swap_disabled = true end
-			return
+			free[#free+1]=slot
 		end
 	end
+	local ps=B.pending_swap
+	if ps then
+		local cur=NPC.GetItemByIndex(hero,ps.dst)
+		if cur and Entity.GetIndex(cur)==ps.idx then
+			Log.Write(string.format("[Build] Переложил %s из рюкзака в слот %d вместо %s",ps.bp_name,ps.dst,ps.old_name))
+			B.swap_retry[ps.idx]=nil
+		elseif t-ps.sent<0.85 and (not cur or Ability.GetName(cur)==ps.old_name) then
+			return
+		else
+			retry_swap(ps,t)
+		end
+		B.pending_swap=nil
+		B._swap_skip_sig=nil
+	end
 
-	-- Check backpack slots 6..8 BEFORE reading Panorama grid so empty backpacks cost 0ms!
-	local bp_cands = nil
-	for slot = 6, 8 do
-		local it = NPC.GetItemByIndex(hero, slot)
+-- Check backpack slots 6..8 BEFORE reading Panorama grid so empty backpacks cost 0ms!
+	local bp_cands,restore,reserved={},nil,false
+	for slot=6,8 do
+		local it=NPC.GetItemByIndex(hero,slot)
 		if it then
-			local name = Ability.GetName(it)
-			local ok_r, is_rec = pcall(Item.IsRecipe, it)
-			local is_consumable = (name == "item_moon_shard" or name == "item_aghanims_shard" or name == "item_ultimate_scepter_roshan")
-			if name and not (ok_r and is_rec) and not is_consumable and B.is_cap_item(name, it)
-				and not B.is_raw_component(name) and not B.EARLY_JUNK[name] then
-				bp_cands = bp_cands or {}
-				bp_cands[#bp_cands + 1] = {slot = slot, item = it, name = name}
+			local name,idx=Ability.GetName(it),Entity.GetIndex(it)
+			local retry=B.swap_retry[idx]
+			local consumable=name=="item_moon_shard" or name=="item_aghanims_shard" or name=="item_ultimate_scepter_roshan"
+			if not consumable and B.is_cap_item(name,it) then
+				local ready=not retry or t>=retry.after
+				local candidate={slot=slot,item=it,name=name}
+				for _,dst in ipairs(free) do
+					local old=B.swap_origin[dst]
+					if old and old.idx==idx and old.name==name and t-old.seen<60 then
+						reserved=true
+						if ready and (not restore or old.seen>restore.seen) then restore={entry=candidate,dst=dst,seen=old.seen} end
+					end
+				end
+				if ready and not B.is_raw_component(name) and not B.EARLY_JUNK[name] then bp_cands[#bp_cands+1]=candidate end
 			end
 		end
 	end
-	if not bp_cands then
-		B._swap_skip_sig = nil
+	if not restore and (reserved or #bp_cands==0) then B._swap_skip_sig=nil return end
+	if NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero) then return end
+	if box_near(hero) then B.box_until=t+0.5 end
+	if t<(B.box_until or 0) then return end
+	if restore then
+		send_swap(hero,restore.entry,{slot=restore.dst,name="<empty>"},t)
 		return
 	end
-
-	-- Fast exit if inventory & sockets haven't changed since we last confirmed nothing can swap (0ms!)
+	-- An empty slot must stay eligible even when the inventory signature
+	-- has not changed after a failed order or a second theft.
+	if #free>0 then B._swap_skip_sig=nil end
 	local inv_sig_sw = (B.inv_signature and B.inv_signature() or "") .. "@" .. tostring(B.socket_changed_at or 0)
 	if B._swap_skip_sig == inv_sig_sw then return end
 
@@ -380,22 +441,9 @@ function B.try_swap_backpack()
 		return
 	end
 
-	local item_idx = Entity.GetIndex(best_bp.item)
-	local hero_idx = Entity.GetIndex(hero)
-	local s_key = tostring(item_idx) .. ":" .. tostring(worst_main.slot)
-	if B.swap_tried[s_key] then return end
-	B.swap_tried[s_key] = true
-
-	local hud = Panorama.GetPanelByName("DotaHud", false)
-	if not (hud and hud:IsValid()) then return end
-	local js = string.format(
-		"try{var ot=(typeof dotaunitorder_t!=='undefined'&&dotaunitorder_t.DOTA_UNIT_ORDER_MOVE_ITEM)||19;var oi=(typeof PlayerOrderIssuer_t!=='undefined'&&PlayerOrderIssuer_t.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY)||3;if(typeof Game!=='undefined'&&Game.PrepareUnitOrders){Game.PrepareUnitOrders({OrderType:ot,TargetIndex:%d,AbilityIndex:%d,UnitIndex:%d,OrderIssuer:oi,Queue:false,ShowEffects:false});}}catch(e){}",
-		math.floor(worst_main.slot), math.floor(item_idx), math.floor(hero_idx)
-	)
-	local ok_js = pcall(Engine.RunScript, js, hud)
-	if ok_js then
-		B.pending_swap = {dst = worst_main.slot, idx = item_idx, bp_name = best_bp.name, old_name = worst_main.name}
-	end
+	worst_main.item=NPC.GetItemByIndex(hero,worst_main.slot)
+	if worst_main.name=="<empty>" and worst_main.item then return end
+	send_swap(hero,best_bp,worst_main,t)
 end
 
 B.REROLL_JS_1 = [[

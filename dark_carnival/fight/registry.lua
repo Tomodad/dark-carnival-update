@@ -36,6 +36,7 @@ local hb = {
 
 function hb.reset()
 	hb.ship=nil
+	hb.tide_hit,hb.tide_charged=nil,nil
 	hb.vac_x, hb.vac_y, hb.vac_t = nil, nil, -99
 	hb.acorn_x, hb.acorn_y, hb.acorn_t = nil, nil, -99
 	hb.ward_x, hb.ward_y, hb.ward_t = nil, nil, -99
@@ -221,6 +222,7 @@ end
 -- Generic AutoCast enforcer for attack-modifier heroes (Mirana Celestial Quiver, Slark Saltwater Shiv, Kunkka Tidebringer, etc.)
 -- Skips alt-cast mobility/point spells (e.g. Lina Dragon Wings alt-cast dive, Hoodwink Acorn, Snapfire Cookie)!
 hb.SKIP_AUTOCAST = {
+	"kunkka_x_marks_the_spot", "kunkka_return",
 	"dragon_slave", "acorn_shot", "firesnap_cookie", "culling_blade", "grapple", "spear",
 	"timber_chain", "celestial_hammer", "rebound", "companion_run", "blast_off", "suicide",
 }

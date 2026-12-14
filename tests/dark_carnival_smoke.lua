@@ -39,7 +39,7 @@ local function inspected_session()
             elseif path == "fight/defense" then api.rd = scope.rd
             elseif path == "heroes/axe" then api.axe = scope.hb
              elseif path == "modern/hero_plan" then api.plans = result
-             elseif path == "shop/strategy" then api.purchases = scope.B.pve_profiles
+             elseif path == "shop/strategy" then api.purchases = scope.B.pve_profiles; api.B=scope.B
             elseif path == "selfplay/tactics" then api.arena, api.match = scope.spot, scope.run
             elseif path == "lobby/event" then api.inspect = scope
             elseif path == "modern/updater" then api.stage = result.stage end
@@ -1276,6 +1276,117 @@ local function run(ru)
     io.stdout:write(string.format("%s: матч 1 — приказов %d, убито %d из 8; матч 2 (время с нуля) — приказов %d; волна из 45 врагов — %.3f мс на кадр\n",
         tag, first_orders, first_killed, second_orders, wave_ms))
     return second_orders
+end
+
+local function regressions3811()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,100
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,run,hero,B=api.play,api.match,assert(world.hero),api.B
+    local fight,hb=play.fight,api.axe
+    play.ui.enable:Set(true)
+    local panel,engine=Panorama.GetPanelByName,Engine.RunScript
+    local hud,moves=nil,{}
+    Panorama.GetPanelByName=function(id) if id=="DotaHud" then return hud end end
+    Engine.RunScript=function(js)
+        local dst,idx=js:match("TargetIndex:(%d+),AbilityIndex:(%d+)")
+        if dst then moves[#moves+1]={dst=tonumber(dst),idx=tonumber(idx)} end
+        return true
+    end
+    local boots=ability("item_berserkers_sabatons")
+    hero.items={[0]=boots,[4]=ability("item_greater_crit")}
+    local function tick(dt)
+        world.t=world.t+(dt or 0.25)
+        B.try_swap_backpack()
+    end
+    tick()
+    hero.items[0],hero.items[6]=nil,boots
+    tick()
+    assert(#moves==0 and not B.pending_swap,"HUD unavailable")
+    hud={IsValid=function() return true end}
+    local box=npc("npc_dota_cogliacci_summon_box",3,100,0)
+    tick()
+    box.mods.modifier_dark_carnival_cogliacci_respawn_box=true
+    tick()
+    assert(#moves==0,"premature restore near thief")
+    tick(0.6)
+    assert(#moves==1 and moves[1].idx==boots.idx and moves[1].dst==0,"restore slot 0")
+    tick()
+    assert(#moves==1,"duplicate pending move")
+    for n=2,6 do
+        tick(1)
+        assert(#moves==n-1,"retry delay")
+        tick(2.1)
+        assert(#moves==n,"failed move disabled recovery")
+    end
+    hero.items[0],hero.items[6]=boots,nil
+    tick()
+    assert(not B.pending_swap and not B.swap_retry[boots.idx],"confirmed swap")
+    hero.items[0],hero.items[7]=nil,boots
+    tick()
+    assert(#moves==7 and moves[7].idx==boots.idx and moves[7].dst==0,"repeat theft")
+    hero.items[0],hero.items[7]=boots,nil
+    tick()
+    hero.items[4],hero.items[8]=nil,hero.items[4]
+    tick()
+    assert(#moves==8 and moves[8].dst==4,"preserve original slot despite empty slot 1")
+    Panorama.GetPanelByName,Engine.RunScript=panel,engine
+    hero.name,hero.items,hero.attack_range="npc_dota_hero_kunkka_dc",{},150
+    local w=ability("kunkka_tidebringer",{behavior=B_UNIT,specials={AbilityCharges=2}})
+    local e=ability("kunkka_x_marks_the_spot_dc")
+    hero.abilities={[1]=w,[2]=e,[w.name]=w,[e.name]=e}
+    local function unit(x,y)
+        local u=npc("npc_dota_dark_carnival_clown_melee",3,x,y)
+        return {npc=u,name=u.name,x=x,y=y,hp=600,vx=0,vy=0,hull=24,weight=1,visible=true}
+    end
+    local a,b,c=unit(110,0),unit(0,100),unit(390,0)
+    local list={b,a,c}
+    local ctx=fight.engagement(hero,list,a.npc,"dc_selfplay")
+    assert(not fight.hero_brain_step(hero,ctx) and not fight.cast_spell(e,ctx),"automatic X")
+    assert(fight.managed_spell("kunkka_x_marks_the_spot") and fight.managed_spell("kunkka_return_dc"))
+    local charges,cast=Ability.GetCurrentCharges,Ability.CastTarget
+    local count,hits,deny=2,{},false
+    Ability.GetCurrentCharges=function(ab) assert(ab==w);return count end
+    Ability.CastTarget=function(ab,target)
+        assert(ab==w)
+        if deny then return false end
+        hits[#hits+1]=target
+        return true
+    end
+    local function spend(u,urgent,allow)
+        return fight.cast_tide(hero,u.npc,list,"dc_selfplay",allow,0.3,urgent)
+    end
+    assert(not spend(c) and not spend(a,false,function() return false end),"W range or settings")
+    hb.ship={hero=hero,tag="dc_selfplay",start=world.t,deadline=world.t+1}
+    assert(not spend(a),"W interrupted ship")
+    hb.ship=nil
+    deny=true
+    assert(not spend(a),"rejected W")
+    deny=false
+    run.objectives,run.in_airlock,run.backstage_open={},false,false
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    play.ui.formation:Set(false)
+    play.ui.items:Set(false)
+    play.shared.dc_dodger_native_active=true
+    play.combat_step(hero,list,nil,nil,nil,nil,false)
+    assert(#hits==1 and hits[1]==a.npc and run.swing and run.swing.target==a.npc,"W attack and best cone")
+    assert(not spend(a),"duplicate W")
+    world.t=world.t+2
+    assert(spend(b,true),"spend stacked charges on isolated enemy")
+    count=1
+    assert(not spend(b,true) and spend(a,true),"prioritize splash on last charge")
+    count,w.specials=0,{}
+    assert(not spend(a),"empty W")
+    count,deny,hero.attack=2,true,nil
+    world.t=world.t+2
+    play.combat_step(hero,{a},nil,nil,nil,nil,false)
+    assert(hero.attack==a.npc,"ordinary attack after rejected W")
+    play.shared.dc_dodger_native_active=nil
+    io.stdout:write("3.8.11: inventory retries, repeated theft, X disabled, charged W and attack fallback OK\n")
+    Ability.GetCurrentCharges,Ability.CastTarget=charges,cast
 end
 
 local function regressions3810()
@@ -2956,7 +3067,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

@@ -158,8 +158,6 @@ for key, value in pairs({
 		item_rod_of_atos = true, item_vanguard = true, item_dc_trickster_cloak = true,
 		item_guardian_greaves = true, item_ancient_janggo = true, item_shadow_amulet = true,
 	},
-	swap_tried = {},
-	swap_disabled = false,
 	swap_next = 0,
 	sockets_full_sig = nil,
 }) do B[key] = value end

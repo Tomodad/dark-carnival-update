@@ -7,16 +7,49 @@ local function value(ab,key,fallback)
 	return n>0 and n or fallback
 end
 
--- Cache the live cone once per target selection. Cleave begins at the
--- attacked unit, not at Kunkka. Project both ends to the attack point.
+local function charges_of(ab)
+	if not Ability.GetCurrentCharges then return 0 end
+	local ok,n=pcall(Ability.GetCurrentCharges,ab)
+	return ok and tonumber(n) or 0
+end
+
 function fight.tide_cone(hero,point)
 	local ab=NPC.GetAbility(hero,"kunkka_tidebringer") or NPC.GetAbility(hero,"kunkka_tidebringer_dc")
-	if not ab or Ability.GetLevel(ab)<1 or Ability.IsHidden(ab) or (Ability.GetCooldown(ab) or 0)>0 then return end
+	if not ab or Ability.GetLevel(ab)<1 or Ability.IsHidden(ab) then return end
+	local n=charges_of(ab)
+	if n>0 then hb.tide_charged=ab end
+	if n<=0 and (hb.tide_charged==ab or (Ability.GetCooldown(ab) or 0)>0 or value(ab,"AbilityCharges",0)>0) then return end
 	local l=math.min(4,Ability.GetLevel(ab))
-	return {delay=math.min(0.65,math.max(0,point or 0.3)),range=value(ab,"cleave_distance",525+125*l),
+	return {ab=ab,charges=n,delay=math.min(0.65,math.max(0,point or 0.3)),range=value(ab,"cleave_distance",525+125*l),
 		first=value(ab,"cleave_starting_width",150),last=value(ab,"cleave_ending_width",450+50*l)}
 end
 
+-- W is an attack order. Only spend it on the target selected for this swing.
+function fight.cast_tide(hero,target,units,tag,allow,point,urgent)
+	if not target or not units or fight.ship_pending(hero,tag)
+		or NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero) then return false end
+	local m=Enum.ModifierState
+	if NPC.HasState(hero,m.MODIFIER_STATE_SILENCED) or NPC.HasState(hero,m.MODIFIER_STATE_HEXED)
+		or (m.MODIFIER_STATE_DISARMED and NPC.HasState(hero,m.MODIFIER_STATE_DISARMED)) then return false end
+	local cone=fight.tide_cone(hero,point)
+	if not cone or (allow and not allow(cone.ab)) or not Ability.IsCastable(cone.ab,NPC.GetMana(hero)) then return false end
+	local t,last=GameRules.GetGameTime(),hb.tide_hit
+	if last and last.ab==cone.ab and t>=last.t and t-last.t<0.38 and last.n==cone.charges then return false end
+	local u
+	for _,v in ipairs(units) do if v.npc==target then u=v break end end
+	if not u or u.visible==false or u.decoy or u.attack_only or u.prio_destroy or (u.hp or 1)<=0
+		or not Entity.IsAlive(target) or Entity.IsDormant(target) or Entity.GetTeamNum(target)==Entity.GetTeamNum(hero) then return false end
+	local x,y=origin(hero)
+	local reach=NPC.GetAttackRange(hero)+(NPC.GetAttackRangeBonus(hero) or 0)+(u.hull or 24)
+	if (u.x-x)^2+(u.y-y)^2>reach^2 then return false end
+	if urgent and cone.charges<2 and not (u.big or u.hero or fight.elite(u))
+		and fight.cleave_score(cone,units,u,x,y)<7 then return false end
+	if not hb.cast_tgt(cone.ab,target,{hero=hero,tag=tag}) then return false end
+	hb.tide_hit={ab=cone.ab,n=cone.charges,t=t}
+	return true
+end
+
+-- Project both ends to the attack point. Cleave starts at the attacked unit.
 function fight.cleave_score(cone,units,target,hx,hy)
 	if not cone or target.attack_only or target.decoy or target.visible==false then return 0 end
 	local t=cone.delay
@@ -161,14 +194,6 @@ function hb.kunkka(hero, ctx, allow_fn)
 		end
 	end
 
-	-- X Marks the Spot (DC: NO_TARGET bonus MS + armor buff! With Sea Legs spawns Torrents every 300u walked!)
-	local xm = hb.find_ab(hero, {"kunkka_x_marks_the_spot_dc"}, allow_fn)
-	if xm and hb.ready_ok(hero, xm, ctx) then
-		local sea = hb.has_mod(hero, "modifier_item_dark_carnival_relic_sea_legs")
-		if hb.enemies_in(units, hx, hy, 750) >= (sea and 1 or 2) or ctx.big or ctx.hp < 0.68 then
-			return hb.cast_nt(xm, ctx)
-		end
-	end
 	return false
 end
 
