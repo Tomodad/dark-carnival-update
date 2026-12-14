@@ -316,6 +316,7 @@ local last_move_log_t = 0
 local last_move_defer_t = 0
 local last_escape_t = 0
 local escape_sent = {}
+local velocity_sweep=0
 local enemy_vel = {}       -- [entIdx] = {x, y, vx, vy, t} for 0.45s enemy motion prediction
 local stall_dirs = {}      -- up to 4 {ux, uy, until_t}: blacklists multiple blocked directions so L<->R ping-pong NEVER happens!
 local stall_streak = {n = 0, x = 0, y = 0, last_t = 0, yield_until = 0}
@@ -466,12 +467,24 @@ end
 -- Snapshot nearby enemy NPCs ONCE per decision for bodyblock detection, creep-crowd avoidance,
 -- 0.45s enemy motion prediction, ready-skill cone prediction, and Sven/Lifestealer Enrage detection!
 -- Returns: enemies, blockers (nil if phased), close_melee_count, tether_anchor, pack_info, enraged_boss
-local function collect_enemies(hero, hpos, want_anchor, gt)
+local enemy_snapshot
+local function collect_enemies(hero, hpos, want_anchor, gt, reuse)
+	local t_now=gt or gt_now()
+	local prev=reuse and enemy_snapshot
+	local want=want_anchor==true
+	if prev and prev.t==t_now and prev.hero==hero and prev.want==want and prev.x==hpos.x and prev.y==hpos.y then
+		return prev.units,prev.blockers,prev.close,prev.anchor,prev.pack,prev.boss
+	end
 	local my_team = Entity.GetTeamNum(hero)
 	local ok_n, npcs = pcall(NPCs.InRadius, hpos, 920, my_team or 2, Enum.TeamType.TEAM_ENEMY)
 	if not (ok_n and type(npcs) == "table" and #npcs > 0) then return nil, nil, 0, nil, nil, nil end
 	local hx, hy = hpos.x, hpos.y
-	local t_now = gt or gt_now()
+	if t_now>=velocity_sweep or t_now<velocity_sweep-2 then
+		velocity_sweep=t_now+2
+		for idx,e in pairs(enemy_vel) do
+			if t_now<e.t or t_now-e.t>0.70 then enemy_vel[idx]=nil end
+		end
+	end
 	local ms_e = Enum.ModifierState
 	local phased = ms_e and ms_e.MODIFIER_STATE_NO_UNIT_COLLISION and NPC.HasState(hero, ms_e.MODIFIER_STATE_NO_UNIT_COLLISION)
 	local out, blk = {}, nil
@@ -516,7 +529,7 @@ local function collect_enemies(hero, hpos, want_anchor, gt)
 				local eidx = Entity.GetIndex and Entity.GetIndex(e) or nil
 				if eidx then
 					local ev = enemy_vel[eidx]
-					if ev and t_now > ev.t and (t_now - ev.t) < 0.70 then
+					if ev and t_now >= ev.t and (t_now - ev.t) < 0.70 then
 						local dt = t_now - ev.t
 						if dt >= 0.04 then
 							local nvx, nvy = (p.x - ev.x) / dt, (p.y - ev.y) / dt
@@ -599,7 +612,9 @@ local function collect_enemies(hero, hpos, want_anchor, gt)
 		end
 	end
 	local pack = (pw_sum > 0) and {x = px_sum / pw_sum, y = py_sum / pw_sum, w = pw_sum, has_heavy = has_heavy, close_m = close_m} or nil
-	return (n > 0 and out or nil), (bn > 0 and blk or nil), close_m, anchor, pack, enraged_boss
+	enemy_snapshot={hero=hero,t=t_now,want=want,x=hx,y=hy,units=n>0 and out or nil,blockers=bn>0 and blk or nil,
+		close=close_m,anchor=anchor,pack=pack,boss=enraged_boss}
+	return enemy_snapshot.units,enemy_snapshot.blockers,close_m,anchor,pack,enraged_boss
 end
 
 -- Score penalty for landing inside / advancing into enemy creep packs, predicted enemy paths,
@@ -1212,6 +1227,19 @@ local function volley_window(q)
 end
 
 -- Scan all active flying & spawning Wheel of Wonder saws once per solve.
+-- Among equally safe wheel routes, avoid ending up in melee range of several adds.
+function D.melee_pressure(x,y,enemies,hp)
+	local cost=0
+	for _,e in ipairs(enemies or {}) do
+		if not e.is_anchor and not e.ranged then
+			local r=math.min(375,(e.reach or 175)+80)
+			local d2=math.min((x-e.x)^2+(y-e.y)^2,(x-(e.px or e.x))^2+(y-(e.py or e.y))^2)
+			if d2<r*r then cost=cost+80+200*(1-d2/(r*r)) end
+		end
+	end
+	return -math.min(950,cost*((hp or 1)<0.6 and 1.5 or 1))
+end
+
 local function collect_wheels(t)
 	local flying, spawning, ax, ay = {}, {}, nil, nil
 	local list = HAZ.active_list()
@@ -1287,7 +1315,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	local wheels = {lag=w_lag,look=volley_window(q)}
 	local flying_w, spawn_w, w_ax, w_ay = collect_wheels(t)
 	local has_wheels = (#flying_w > 0) or (#spawn_w > 0)
-	local enemies, blockers, close_m, tether_anchor, pack_info, enraged_boss = collect_enemies(hero, hpos, def.tethered, t)
+	local enemies, blockers, close_m, tether_anchor, pack_info, enraged_boss = collect_enemies(hero, hpos, def.tethered, t,true)
 	local cands = build_candidates(hx, hy, def.hull, q, ctx, spot_sz, t, tether_anchor, flying_w)
 	local tx, ty = ctx and ctx.target_x, ctx and ctx.target_y
 	local is_boss = (ctx and ctx.is_boss) == true
@@ -1452,7 +1480,8 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			end
 
 			-- Creep-crowd & predictive cone/motion safety: never dodge into a swarm, predicted enemy path, or channeling stream!
-			local crowd_pen = (not is_wheel) and creep_crowd_penalty(cx, cy, hx, hy, enemies, is_ranged, def.hp_frac, pack_info, kiting, is_boss) or 0
+			local crowd_pen = is_wheel and (rank==3 and D.melee_pressure(cx,cy,enemies,def.hp_frac) or 0)
+				or creep_crowd_penalty(cx, cy, hx, hy, enemies, is_ranged, def.hp_frac, pack_info, kiting, is_boss)
 			sc = sc + crowd_pen
 
 			-- Spread out from teammates while Sven/Lifestealer is Enraged so 1 fast Cleave/Swipe never wipes the stack!
@@ -1611,6 +1640,7 @@ local function try_defensive_escape(hero, hpos, def, q, best_pt, items_allowed)
 	-- Only count accepted orders. A rejected ability must not swallow a dodge tick.
 	local function cast(ab, fn, target)
 		if not can_cast_ab(ab,mana,t) then return false end
+		if shared.item_buff_active and shared.item_buff_active(hero,ab) then return false end
 		local ok, result
 		if target then
 			ok, result = pcall(fn,ab,target,false,false,true,DODGER_TAG)
@@ -1887,7 +1917,8 @@ function D.filter_order(hero, kind, target, pos, diff, context)
 		if ok_d and ok_l and not segment_bodyblocked(hx,hy,sx,sy,def.hull,blockers) then
 			local sseg = HAZ.eval_segment(hx, hy, sx, sy, def.gt, def.ms, filter_fn, face_time(hero,sx,sy,hz_z), WHEEL_ORDER)
 			if not sseg.guarded and not sseg.wheel_hits and sseg.end_danger == 0 and not sseg.imminent_mid and not sseg.outside_safe then
-				local cpen = (not seg.wheel_hits) and creep_crowd_penalty(sx, sy, hx, hy, enemies, is_ranged_h, def.hp_frac, pack_info, kiting_f, is_boss_f) or 0
+				local cpen = seg.wheel_hits and D.melee_pressure(sx,sy,enemies,def.hp_frac)
+					or creep_crowd_penalty(sx, sy, hx, hy, enemies, is_ranged_h, def.hp_frac, pack_info, kiting_f, is_boss_f)
 				local sc = 200 - math.abs(ang) * 100 + cpen * 0.45
 				if sseg.wheel_gap then sc = sc - (HAZ.WHEEL_GAP-sseg.wheel_gap)*5 end
 				if def.gt < detour_until and ang*detour_side > 0 then sc = sc + 85 end
@@ -1924,6 +1955,7 @@ end
 -- Main 60 Hz solver entry point!
 -- Returns: took_control (bool) — true ONLY when v4 actively moved/escaped in combat.
 function D.tick(hero, ctx)
+	enemy_snapshot=nil
 	D.issued_step = false
 	shared.dc_dodger_native_active = D.sync_umbrella(true)
 	D.running = true -- includes waiting for the platform switch to turn off
@@ -2192,7 +2224,7 @@ function D.tick(hero, ctx)
 				local mana_p = NPC.GetMana(hero) or 0
 				for _, pnm in ipairs({"item_phase_boots", "item_spider_legs"}) do
 					local pab = NPC.GetItem(hero, pnm, false)
-					if can_cast_ab(pab, mana_p, t_now) then
+					if can_cast_ab(pab, mana_p, t_now) and not (shared.item_buff_active and shared.item_buff_active(hero,pab)) then
 						local ok_ph = pcall(Ability.CastNoTarget, pab, false, false, true, DODGER_TAG)
 						if ok_ph then mark_sent(pab, t_now); break end
 					end
@@ -2218,7 +2250,7 @@ function D.tick(hero, ctx)
 			end
 			stall_streak.last_t = t_now
 			local heavy_or_cc = (q.max_tier >= TIER_HEAVY or q.has_cc)
-			local _, s_blockers = collect_enemies(hero, hpos)
+			local _, s_blockers = collect_enemies(hero, hpos,false,def.gt,true)
 			local close_m = 0
 			if s_blockers then
 				for bi = 1, #s_blockers do
@@ -2267,7 +2299,7 @@ function D.tick(hero, ctx)
 			local cd = math.sqrt(cdx * cdx + cdy * cdy)
 			if cd >= 12 and cd <= 720 and not q.spread then
 				local ok_d, clear = check_walkable(hx, hy, D.commit.x, D.commit.y, hz_z)
-				local _, c_blockers = collect_enemies(hero, hpos)
+				local _, c_blockers = collect_enemies(hero, hpos,false,def.gt,true)
 				if ok_d and clear and not segment_bodyblocked(hx,hy,D.commit.x,D.commit.y,def.hull,c_blockers) then
 					local ft = face_time(hero,D.commit.x,D.commit.y,hz_z)
 					local cseg = HAZ.eval_segment(hx, hy, D.commit.x, D.commit.y, def.gt, def.ms, filter_fn,ft,{lag=WHEEL_ORDER.lag,look=volley_window(q)})
@@ -2487,7 +2519,7 @@ function D.reset()
 	last_move_log_t, last_move_defer_t = 0, 0
 	last_escape_t = 0
 	escape_sent = {}
-	enemy_vel = {}
+	enemy_vel,enemy_snapshot,velocity_sweep={},nil,0
 	stall_dirs = {}
 	stall_streak = {n = 0, x = 0, y = 0, last_t = 0, yield_until = 0}
 	def_cache.f, def_cache.hero, def_cache.d = -1, nil, nil
@@ -2635,7 +2667,7 @@ function D.spotlight_action(hero, tx, ty, target)
 	if not melee and math.sqrt((tx-sz.x)^2+(ty-sz.y)^2)>radius+range-8 then return "wait" end
 	local step = math.min(dist,math.max(28,dist-range+24),def.ms*0.52)
 	local best, gain = nil, 12
-	local _,blockers = collect_enemies(hero,p,false,def.gt)
+	local enemies,blockers = collect_enemies(hero,p,false,def.gt)
 	local bearing = math.atan(dy,dx)
 	for _,angle in ipairs({0,0.42,-0.42,0.85,-0.85,1.25,-1.25}) do
 		local x,y = p.x+step*math.cos(bearing+angle),p.y+step*math.sin(bearing+angle)
@@ -2643,7 +2675,9 @@ function D.spotlight_action(hero, tx, ty, target)
 		local r = math.sqrt(rx*rx+ry*ry)
 		if r > radius then x,y = sz.x+radius*rx/r,sz.y+radius*ry/r end
 		local progress = dist-math.sqrt((tx-x)^2+(ty-y)^2)
-		if progress > gain and (melee or dist-progress<=range-8) then
+		local score=progress
+		if enemies and #enemies>=3 then score=score+D.melee_pressure(x,y,enemies,def.hp_frac)*0.16 end
+		if score > gain and (melee or dist-progress<=range-8) then
 			local ok,clear = check_walkable(p.x,p.y,x,y,p.z)
 			if ok and clear and not segment_bodyblocked(p.x,p.y,x,y,def.hull,blockers) then
 				local turn = face_time(hero,x,y,p.z)
@@ -2652,7 +2686,7 @@ function D.spotlight_action(hero, tx, ty, target)
 				local seg = HAZ.eval_segment(p.x,p.y,x,y,def.gt,def.ms,nil,turn,WHEEL_ORDER)
 				if fx*fx+fy*fy <= radius*radius and not seg.outside_safe and not seg.imminent_mid
 					and seg.max_danger == 0 and seg.exposure == 0 then
-					best,gain = Vector(x,y,p.z),progress
+					best,gain = Vector(x,y,p.z),score
 				end
 			end
 		end

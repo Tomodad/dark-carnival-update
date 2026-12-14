@@ -1943,6 +1943,14 @@ function B.try_auto_socket_loose(sync_only)
 	if buyer.tool_job then return end
 	local t = os.clock()
 	if t < (B.loose_next or 0) then return end
+	local sh=use("assets.dc_shared")
+	if not sync_only and sh and not sh.in_airlock and not B.pending_loose_move then
+		local gap=sh.last_attack_t and GameRules.GetGameTime()-sh.last_attack_t
+		if sh.dc_dodger_pending or (gap and gap>=0 and gap<3) then
+			B.loose_next=t+0.45
+			return
+		end
+	end
 	local gopen = grid_open()
 	local active_ui = gopen or shop_open() or B.pending_loose_move ~= nil
 	local has_q = (B.loose_queue and #B.loose_queue > 0) and not (B.sockets_full_sig and B.sockets_full_sig == B.last_inv_sig)

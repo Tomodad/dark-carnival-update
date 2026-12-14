@@ -50,8 +50,14 @@ end
 -- an order just sent hasn't started the cooldown yet; don't send it twice
 local sent = {}
 
+local sent_sweep=0
 local function mark(ability)
-	sent[Entity.GetIndex(ability)] = GameRules.GetGameTime()
+	local t=GameRules.GetGameTime()
+	if t>=sent_sweep or t<sent_sweep-15 then
+		for idx,at in pairs(sent) do if at>t or t-at>15 then sent[idx]=nil end end
+		sent_sweep=t+15
+	end
+	sent[Entity.GetIndex(ability)] = t
 end
 
 -- Spells that provide high value even on a single chasing target (wards, mines, persistent AoE zones, active Counter Helix)
@@ -782,6 +788,10 @@ function fight.item_spec(item)
 	local idx = Entity.GetIndex(item)
 	local now_c = os.clock()
 	local ic = fight._ispec
+	if ic and now_c>=(fight._ispec_next or 0) then
+		fight._ispec_next=now_c+3
+		for id,e in pairs(ic) do if e.until_t<=now_c then ic[id]=nil end end
+	end
 	if ic then
 		local hit = ic[idx]
 		if hit and hit.name == name and now_c < hit.until_t then
@@ -818,11 +828,75 @@ function fight.item_spec(item)
 end
 
 -- Lazily compute lowest living ally HP/mana within 1150u once per CarnivalFightCtx (shared by heals/auras)
+-- Extra charges can remain castable while the previous active is still running.
+-- Passive stats and aura modifiers must not block a first use.
+local bearing={"modifier_item_boots_of_bearing_active","modifier_item_ancient_janggo_active","modifier_item_dc_boots_of_bearing_active"}
+local active_alias={
+	item_boots_of_bearing=bearing,item_dc_boots_of_bearing=bearing,item_ancient_janggo=bearing,
+	item_bloodstone={"modifier_item_bloodstone_active","modifier_item_bloodstone_bloodpact"},
+	item_pipe={"modifier_item_pipe_barrier"},item_crimson_guard={"modifier_item_crimson_guard_extra"},
+	item_satanic={"modifier_item_satanic_unholy"},item_black_king_bar={"modifier_black_king_bar_immune"},
+	item_ghost={"modifier_ghost_state"},item_mask_of_madness={"modifier_item_mask_of_madness_berserk"},
+	item_mjollnir={"modifier_item_mjollnir_static"},item_blade_mail={"modifier_item_blade_mail_reflect"},
+	item_lotus_orb={"modifier_item_lotus_orb_active"},item_glimmer_cape={"modifier_item_glimmer_cape_fade"},
+}
+local effects={}
+local last_owner,last_time
+function fight.item_buff_active(owner,item)
+	local name=Ability.GetName(item)
+	if not name or not name:find("^item_") then return false end
+	local spec=fight.ITEMS[name]
+	if spec and spec.skip_mod and NPC.HasModifier(owner,spec.skip_mod) then return true end
+	if spec and spec.role~="self" and spec.role~="buff" and spec.role~="heal" and not active_alias[name] then return false end
+	if NPC.HasModifier(owner,"modifier_"..name.."_active") then return true end
+	local aliases=active_alias[name]
+	if aliases then
+		for _,mod in ipairs(aliases) do if NPC.HasModifier(owner,mod) then return true end end
+	end
+	-- Custom items may use unrelated effect names. Share one snapshot across slots this tick.
+	if not (NPC.GetModifiers and Modifier and Modifier.GetAbility and Modifier.GetDuration) then return false end
+	local now=GameRules.GetGameTime()
+	if last_owner~=owner or last_time~=now then
+		last_owner,last_time=owner,now
+		for k in pairs(effects) do effects[k]=nil end
+		for _,mod in ipairs(NPC.GetModifiers(owner) or {}) do
+			local ok,duration=pcall(Modifier.GetDuration,mod)
+			if ok and type(duration)=="number" and duration>0 then
+				local mn=Modifier.GetName(mod) or ""
+				if not (mn:find("cooldown",1,true) or mn:find("_aura",1,true) or mn:find("_debuff",1,true)) then
+					local valid,source=pcall(Modifier.GetAbility,mod)
+					if valid and source then
+						local named,id=pcall(Ability.GetName,source)
+						if named and id then effects[id]=true end
+					end
+				end
+			end
+		end
+	end
+	return effects[name]==true
+end
+use("assets.dc_shared").item_buff_active=fight.item_buff_active
+
+function fight.need_bloodstone(hero,units)
+	local hp=Entity.GetHealth(hero)/math.max(1,Entity.GetMaxHealth(hero))
+	if hp<=0 or hp>0.60 then return false end
+	local x,y=origin(hero)
+	local reach=hp<=0.35 and 750 or 520
+	for _,u in ipairs(units) do
+		if u.visible~=false and not (u.decoy or u.immune or u.attack_only) and (u.hp or 1)>0
+			and dist(x,y,u.x,u.y)<=reach and u.npc and Entity.IsAlive(u.npc)
+			and not NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
+			and not NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then return true end
+	end
+	return false
+end
+
 local function gate(spec, ctx, target, item)
 	if spec.skip_mod and NPC.HasModifier(ctx.hero, spec.skip_mod) then return false end
 	if spec.min_cd and item and item_cd_len(item) < spec.min_cd then return false end
 	local ch = spec.charges and item and item_charges(item) or nil
 	local when = spec.when
+	if when == "bloodstone" then return fight.need_bloodstone(ctx.hero,ctx.units) end
 	if when == "always" then return true end
 	if when == "wand" then
 		if not ch or ch <= 0 then return false end
@@ -894,6 +968,7 @@ end
 local function cast_friendly_item(item, beh, ctx, prefer_ally)
 	local hero = ctx.hero
 	if has(beh, B_NO_TARGET) then
+		if fight.item_buff_active(hero,item) then return false end
 		Ability.CastNoTarget(item, false, ctx.push == true, true, ctx.tag)
 		mark(item)
 		return true
@@ -908,7 +983,7 @@ local function cast_friendly_item(item, beh, ctx, prefer_ally)
 				if rng <= 0 or dist(hx, hy, ax, ay) <= rng + 60 then tgt = au end
 			end
 		end
-		if not cast_route_ok(ctx.tag, item, Entity.GetAbsOrigin(tgt)) then return false end
+		if fight.item_buff_active(tgt,item) or not cast_route_ok(ctx.tag, item, Entity.GetAbsOrigin(tgt)) then return false end
 		Ability.CastTarget(item, tgt, false, ctx.push == true, true, ctx.tag)
 		mark(item)
 		return true

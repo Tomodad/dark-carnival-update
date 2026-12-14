@@ -69,9 +69,52 @@ local function decode(text)
 	return ok and type(data) == "table" and data or nil
 end
 
+-- The compact hero export contains a separate object per difficulty. Index the
+-- outer rows once and keep the regular JSON decoder for each requested object.
+-- Noncompact, incomplete or unfamiliar layouts use the full decoder.
+local function compact_hero(text)
+	local start,head=text:find(',"by_difficulty":{',1,true)
+	if not start or text:sub(-2)~="}}" then return end
+	local rows,encoded={},{}
+	local pos=head+1
+	while pos<#text-1 do
+		local first,_,key,body=text:find('^"([%w_]+)":()',pos)
+		if first~=pos or (key~="all" and not key:match("^%d+$")) or encoded[key] then return end
+		local a,b=text:find("^%b{}",body)
+		if a~=body then return end
+		encoded[key]=text:sub(a,b)
+		if b==#text-2 then pos=b+1; break end
+		if text:sub(b+1,b+1)~="," then return end
+		pos=b+2
+	end
+	if pos~=#text-1 or not encoded.all then return end
+	local hero=decode(text:sub(1,start-1).."}")
+	if not hero or type(hero.hero)~="string" then return end
+	rows.all=decode(encoded.all)
+	if not rows.all then return end
+	encoded.all=nil
+	hero.by_difficulty=setmetatable(rows,{__index=function(tbl,k)
+		local part=encoded[k]
+		if not part then return nil end
+		encoded[k]=nil
+		local row=decode(part)
+		if row then tbl[k]=row end
+		return row
+	end})
+	return hero
+end
+
+function M.decode_stats(file,text)
+	if type(text)=="string" and file:sub(1,7)=="heroes/" and setmetatable then
+		local hero=compact_hero(text)
+		if hero then return hero end
+	end
+	return decode(text)
+end
+
 ---@param file string path under game/
----@param done fun(data: table?)
-local function fetch(file, done)
+---@param done fun(data: table?, unchanged?:boolean)
+local function fetch(file, done, cached, valid)
 	local i = 0
 	local function try()
 		i = i + 1
@@ -79,7 +122,9 @@ local function fetch(file, done)
 		local timeout_s = (i == 1) and 6 or 15
 		local sent = HTTP.Request("GET", string.format(MIRRORS[i], file), {timeout = timeout_s}, function(res)
 			local body = tonumber(res and res.code) == 200 and res.response or nil
-			local data = decode(body)
+			if not valid() then return end
+			if cached and body and body==read_file(cache_path(file)) then return done(nil,true) end
+			local data = M.decode_stats(file,body)
 			if not data then return try() end
 			write_file(cache_path(file), body)
 			done(data)
@@ -178,14 +223,14 @@ end
 
 -- Cached copy first, then a fresh one: at the first use, after REFRESH, or right after version.txt changes.
 -- Cheap enough to call every frame.
-local function load(file, store)
+local function load(file, store, current)
 	local now = os.clock()
 	local st = M.files[file]
 	if not st then
 		st = {}
 		M.files[file] = st
-		local cached = decode(read_file(cache_path(file)))
-		if cached then store(cached) end
+		local cached = M.decode_stats(file,read_file(cache_path(file)))
+		if cached then store(cached); current=cached end
 		st.cached = cached ~= nil
 	end
 	if st.busy then
@@ -195,17 +240,17 @@ local function load(file, store)
 	if st.ok_at and now - st.ok_at < REFRESH then return end
 	if st.failed_at and now - st.failed_at < RETRY then return end
 	st.busy = now
-	fetch(file, function(data)
+	fetch(file, function(data,unchanged)
 		if M.files[file] ~= st then return end
 		st.busy = nil
-		if data then
-			store(data)
+		if data or unchanged then
+			if data then store(data) end
 			st.ok_at = os.clock()
 		else
 			st.failed_at = os.clock()
 		end
-		M.status = data and "ok" or (st.cached and "cached" or "offline")
-	end)
+		M.status = (data or unchanged) and "ok" or (st.cached and "cached" or "offline")
+	end,current~=nil and current~=false,function() return M.files[file]==st and st.busy==now end)
 end
 
 function M.load_index(force)
@@ -214,7 +259,7 @@ function M.load_index(force)
 	load("index.json", function(data)
 		M.index = data
 		M.views = {}
-	end)
+	end,M.index)
 end
 
 local hero_files = {}
@@ -247,7 +292,7 @@ function M.load_hero(npc, force)
 			M.heroes[oldest_k] = nil
 			M._hero_lru[oldest_k] = nil
 			local ofile = hero_files[oldest_k]
-			if ofile and M.files[ofile] and not M.files[ofile].busy then
+			if ofile then
 				M.files[ofile] = nil
 			end
 			M.views = {}
@@ -259,7 +304,7 @@ function M.load_hero(npc, force)
 		M.heroes[npc] = data
 		M._hero_lru[npc] = os.clock()
 		M.views = {}
-	end)
+	end,M.heroes[npc])
 end
 
 local DIFF_CYR_LO = {
@@ -616,8 +661,8 @@ function M.reset()
 	M.views = {}
 	-- Release old hero stats tables between matches so multi-game sessions never bloat Lua GC
 	M.heroes = {}
-	for f, st in pairs(M.files) do
-		if f ~= "index.json" and not st.busy then M.files[f] = nil end
+	for f in pairs(M.files) do
+		if f ~= "index.json" then M.files[f] = nil end
 	end
 	if collectgarbage then pcall(collectgarbage, "step", 200) end
 end

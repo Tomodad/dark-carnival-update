@@ -1044,7 +1044,7 @@ local function read_craftable_specials(specials, counts)
 end
 
 -- The right column: augment scrolls, the limited-time offer, lives; the re-roll price; and craftable inventory recipes.
-local function read_specials(counts, need_plan)
+local function read_scrolls(need_plan)
 	local specials = {scrolls = {}, offers = {}, crafts = {}}
 	local scrolls = find("EnchantmentScrollsContainer")
 	-- Detect the Pin button beside the AUGMENTS header ONLY when auto-buy needs it (never walk the whole right column while browsing!)
@@ -1094,7 +1094,10 @@ local function read_specials(counts, need_plan)
 			end
 		end
 	end
+	return specials
+end
 
+local function read_limited(specials)
 	local offers = find("LimitedTimeOffersContainer")
 	for i = 0, offers and offers:GetChildCount() - 1 or -1 do
 		local card = offers and offers:GetChild(i)
@@ -1131,11 +1134,9 @@ local function read_specials(counts, need_plan)
 			if entry.item and entry.price then specials.offers[#specials.offers + 1] = entry end
 		end
 	end
+end
 
-	-- Life, Reroll, and Craftable inventory buttons are ONLY used by auto-buy (never drawn in OnDraw!).
-	-- Skipping them while browsing the shop eliminates Panorama.CreatePanel / Engine.RunScript layout reflows!
-	if not need_plan then return specials end
-
+local function read_lives(specials)
 	-- Read real local player hearts directly from the top-bar portrait (#PlayerPortraits -> .PlayerPortrait.LocalPlayer -> .PlayerLives -> .LifeHeart).
 	-- Valve CSS uses `.LifeHeart.Missing` for empty hearts; synchronous Lua HasClass() has zero frame delay.
 	local function read_hud_lives()
@@ -1355,7 +1356,9 @@ try {
 			}
 		end
 	end
+end
 
+local function read_reroll(specials)
 	local reroll = find("RerollItem")
 	if reroll and reroll:IsVisible() then
 		local blocked = reroll:HasClass("Disabled") or reroll:HasClass("OutOfRerolls")
@@ -1382,8 +1385,30 @@ try {
 		specials.reroll_panel = reroll
 		specials.reroll_ready = (not blocked) and (specials.reroll ~= nil)
 	end
-	read_craftable_specials(specials, counts)
-	return specials
+end
+
+-- Keep browsing light. Never touch the life counter or crafting UI without a buyer.
+local function read_specials(job)
+	local start=os.clock()
+	if not job.specials then
+		job.specials=read_scrolls(job.plan)
+		job.section="limited"
+		if os.clock()-start>=0.0015 then return false end
+	end
+	if job.section=="limited" then
+		read_limited(job.specials)
+		if not job.plan then return true end
+		job.section="lives"
+		if os.clock()-start>=0.0015 then return false end
+	end
+	if job.section=="lives" then
+		read_lives(job.specials)
+		read_reroll(job.specials)
+		job.section="craft"
+		if os.clock()-start>=0.0015 then return false end
+	end
+	read_craftable_specials(job.specials,job.state.counts)
+	return true
 end
 --#endregion
 

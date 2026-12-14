@@ -228,6 +228,7 @@ function rd.item_ready(hero, it, t, mana, min_charges)
 end
 
 function rd.cast_item(hero, it, beh, target, tag, push)
+	if fight.item_buff_active(target or hero,it) then return false end
 	if target and target ~= hero then
 		if has(beh, B_UNIT) then
 			if not cast_route_ok(tag, it, Entity.GetAbsOrigin(target)) then return false end
@@ -554,7 +555,7 @@ function fight.reactive_defense_tick(hero, tag, push, opts)
 			if enemies_950 > 0 and not self_disarm and not NPC.HasModifier(hero, "modifier_item_satanic_unholy") then
 				if rd.try_item_self(hero, inv, "item_satanic", t, mana, tag, push, reason) then return true end
 			end
-			if enemies_950 > 0 and not NPC.HasModifier(hero, "modifier_item_bloodstone_active") then
+			if inv.item_bloodstone and fight.need_bloodstone(hero,units) then
 				if rd.try_item_self(hero, inv, "item_bloodstone", t, mana, tag, push, reason) then return true end
 			end
 			if not magic_imm and (self_hp < 0.40 or self_burst >= 0.20 or self_ttk < 1.5) then

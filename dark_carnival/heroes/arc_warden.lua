@@ -319,6 +319,7 @@ end
 function hb.aw_item_ready(unit, it, mana, t)
 	if not (it and hb.valid_ab(it)) then return false end
 	if Ability.IsHidden and Ability.IsHidden(it) then return false end
+	if fight.item_buff_active(unit,it) then return false end
 	local idx = Entity.GetIndex(it)
 	local last = sent[idx]
 	if last then
@@ -442,7 +443,8 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 		local it = inv[nm]
 		if it and hb.aw_item_ready(clone, it, cmana, t) then
 			local ok_use = true
-			if nm == "item_satanic" then ok_use = chp < 0.78
+			if nm == "item_bloodstone" then ok_use = fight.need_bloodstone(clone,units)
+			elseif nm == "item_satanic" then ok_use = chp < 0.78
 			elseif nm == "item_black_king_bar" then ok_use = chp < 0.65 or ctx.big or hb.enemies_in(units, cx, cy, 520) >= 3
 			elseif nm == "item_shivas_guard" then ok_use = hb.enemies_in(units, cx, cy, 850) >= 1 or ctx.big
 			elseif nm == "item_blade_mail" or nm == "item_dc_havoc_hammer" or nm == "item_havoc_hammer" then
@@ -1025,7 +1027,7 @@ function fight.arc_warden_burst_items(hero, ctx, allowed_item)
 					elseif nm == "item_dark_carnival_relic_shukuchi" then
 						ok_use = hp < 0.65 or hb.enemies_in(units, hx, hy, 400) >= 2
 					elseif nm == "item_bloodstone" then
-						ok_use = hp < 0.74 and hb.enemies_in(units, hx, hy, 750) >= 2
+						ok_use = fight.need_bloodstone(hero,units)
 					elseif nm == "item_silver_edge" or nm == "item_invis_sword" then
 						ok_use = (ctx.big or near_d <= frng + 180) and not tight_kite
 					end

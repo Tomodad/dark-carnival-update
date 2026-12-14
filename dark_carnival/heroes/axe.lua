@@ -214,7 +214,7 @@ function fight.legion_burst_items(hero, ctx, allow_fn, spell_enabled)
 		if not it then return nil end
 		local spec = fight.item_spec(it)
 		if allow_fn and spec and not allow_fn(iname, spec, panic) then return nil end
-		if not ready(hero, it) then return nil end
+		if not ready(hero, it) or fight.item_buff_active(hero,it) then return nil end
 		return it
 	end
 	local function fire_nt(iname, panic)

@@ -361,8 +361,9 @@ local function refresh_shop(need_plan)
 end
 
 function B.release_shop()
-	if shop.peak_ms and (shop.profile_enabled or shop.peak_ms>=8) and Log and Log.Write then
-		Log.Write(string.format("[Build Helper Perf] visit peak %.2f ms (%s)",shop.peak_ms,shop.peak_phase or "?"))
+	if shop.peak_ms then
+		shop.report_perf(string.format("visit peak %.2f ms (%s)",shop.peak_ms,shop.peak_phase or "?"))
+		for k in pairs(shop.profile) do shop.profile[k]=0 end
 	end
 	shop.peak_ms,shop.peak_phase=nil,nil
 	shop.batch,shop.plan_tick,shop.plan_visit,shop.visit,shop.next=nil,nil,nil,nil,0
@@ -380,7 +381,10 @@ function build.OnUpdate()
 		if shop.batch or shop.state then B.release_shop() end
 		return
 	end
-	if not Heroes.GetLocal() then return end
+	if not Heroes.GetLocal() then
+		if shop.batch or shop.state then B.release_shop() end
+		return
+	end
 	local t_upd = os.clock()
 	if t_upd >= (B._gs_next or 0) then
 		B._gs_next = t_upd + 0.35
@@ -392,7 +396,7 @@ function build.OnUpdate()
 	B._last_upd_t = t_upd
 	B.observe_combat(Heroes.GetLocal(),t_upd)
 	local active_b = scope.dialog ~= nil or buyer.socket ~= nil or buyer.tool_job ~= nil or B.close_grid_plan ~= nil
-	if shop.batch and t_upd-shop.batch.started>1.5 then shop.batch=nil end
+	if shop.batch and t_upd-shop.batch.started>2.5 then shop.batch=nil end
 	if shop.batch then
 		if shop.batch.dialog~=scope.dialog or not shop_open() then
 			B.release_shop()

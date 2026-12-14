@@ -60,6 +60,13 @@ local function shell_target(hero,ctx,shell,precast)
 			if not precast or a~=hero or hb.future_hits(ctx.units,x,y,radius+235,delay+0.35)==0 then return end
 		end
 		local score=n+0.45*now_n+0.2*weight+(NPC.IsRanged(a) and 0 or 0.2)
+		if a==hero and (now_n>0 or n>0) then
+			if ctx.hp<=0.6 and NPC.HasModifier(hero,"modifier_item_bloodstone_active") then score=score+4 end
+			if ctx.kiting and math.max(now_n,n)>=2 then score=score+2 end
+		elseif Entity.GetHealth(a)<0.20*Entity.GetMaxHealth(a) then
+			-- A carrier about to die rarely keeps the shell in contact.
+			score=score*0.4
+		end
 		if not rank or score>rank then best,rank,near=a,score,n end
 	end)
 	return best,near
@@ -113,7 +120,11 @@ function hb.dark_seer(hero, ctx, allow_fn)
 	if ctx.dodge_only or ctx.exit_rush then return false end
 	local wall=hb.find_ab(hero,{"dark_seer_wall_of_replica_dc","dark_seer_wall_of_replica"},allow_fn)
 	local wall_ready=wall and hb.ready_ok(hero,wall,ctx)
-	local wr=wall_ready and hb.ab_range(hero,wall,1000) or 0
+	local wr=wall and hb.ab_range(hero,wall,1000) or 0
+	local wall_cd=wall and not wall_ready and (Ability.GetCooldown(wall) or 0) or 0
+	local sync=wall_cd>0 and wall_cd<=4 and Ability.GetLevel(wall)>0 and precious_ok(ctx)
+		and ctx.hp>=0.68 and not (ctx.kiting or ctx.trapped or ctx.dodge_pending)
+		and hb.future_hits(units,hx,hy,350,0.2)<3
 	if wall_ready and hb.vac_x and t>=hb.vac_t and t-hb.vac_t<=1.2 and dist(hx,hy,hb.vac_x,hb.vac_y)<=wr then
 		local pulled,score=hb.future_hits(units,hb.vac_x,hb.vac_y,330,0.15)
 		if (pulled>=3 or score>=3.5) and precious_ok(ctx) then
@@ -136,7 +147,9 @@ function hb.dark_seer(hero, ctx, allow_fn)
 		local budget=NPC.GetMana(hero)-(Ability.GetManaCost(vac) or 0)
 		local pair=can_combo and budget>=(Ability.GetManaCost(wall) or 0)
 		local x,y,sc,hits=fight.best_circle(hx,hy,units,rad,pair and math.min(wr,rng) or rng,delay,ctx.focus,true)
-		if x and (hits>=3 or (hits>=2 and sc>=2.8) or sc>=3.5
+		local hold=sync and x and hits<=3 and dist(hx,hy,x,y)<=wr
+			and budget>=(Ability.GetManaCost(wall) or 0)
+		if x and not hold and (hits>=3 or (hits>=2 and sc>=2.8) or sc>=3.5
 			or (press and (hits>=2 or (important and sc>=2.9))))
 			and (not can_combo or pair or ctx.trapped or ctx.hp<0.4) then
 			ctx.aim_log=string.format(" vacuum=%d at=%.0f,%.0f pair=%s",hits,x,y,tostring(pair))
@@ -157,7 +170,7 @@ function hb.dark_seer(hero, ctx, allow_fn)
 			or buffed(hero,"modifier_dark_seer_surge") or NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_ROOTED)
 			or NPC.IsStunned(hero) then return false end
 		local reserve=vac and (Ability.GetManaCost(vac) or 0) or 0
-		if wall_ready then reserve=reserve+(Ability.GetManaCost(wall) or 0) end
+		if wall_ready or sync then reserve=reserve+(Ability.GetManaCost(wall) or 0) end
 		if NPC.GetMana(hero)-(Ability.GetManaCost(surge) or 0)<reserve then return false end
 		local close=hb.future_hits(units,hx,hy,245,0.15)
 		if near>close or (mirror and (near>=2 or important)) then

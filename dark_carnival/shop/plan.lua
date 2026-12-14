@@ -455,7 +455,8 @@ end
 
 -- Realistic gold valuation: save early for real items, relax when gold piles up on a full 6/6 inventory
 -- so late-game slot upgrades actually happen instead of hoarding 9k+
-local function plan_shop(options, money, state, prof)
+local function plan_shop(options, money, state, prof, job)
+	local view=job.view
 	local final_s = B.is_final_shop()
 	local late_s = final_s or B.is_late_shop()
 	local function eff_lambda(rem, st)
@@ -463,7 +464,7 @@ local function plan_shop(options, money, state, prof)
 			-- Final backstage shop before Cogliacci: gold left unspent is wasted!
 			return rem >= 2200 and 0.44 or 0.56
 		end
-		local ph = B.build_phase(st, shop.view)
+		local ph = B.build_phase(st, view)
 		if ph == "affixes" then
 			-- All 6 items are fully upgraded: lower threshold so gold gets converted into affixes/scrolls & lives
 			if rem >= 3000 then return 0.52 end
@@ -486,18 +487,7 @@ local function plan_shop(options, money, state, prof)
 		return late_s and 0.84 or 0.92
 	end
 
-	local ctx=B.shop_context(prof,shop.view)
-	shop.strategy=ctx
-	state.money=money
-	for _,o in ipairs(options) do
-		o.order,o.net,o.part_net=nil,nil,nil
-		o.gain,o.replaced=B.shop_gain(o,state,ctx)
-	end
-	-- Staged parts: a wanted-but-unaffordable card (e.g. Shiva's Guard at 5000g on a 1721g final
-	-- shop) may STILL make progress this visit. Synthesize one "buy next missing part" option per
-	-- wanted card: the part lands in inventory, marks itself owned for the next pass, and costs
-	-- only its own row price. (User report: Veomancer shopped 1266g of leftover gold, wanted
-	-- Shiva's, yet never bought a single Platemail.)
+	local ctx=job.ctx
 	local synth = {}
 	local active_slots_free = (state and state.free) or 0
 	local part_slots_free = active_slots_free + ((state and state.bp_free) or 0)
@@ -555,7 +545,7 @@ local function plan_shop(options, money, state, prof)
 					popt.worth = function() return pw end
 					o.part_net=pw-eff_lambda(money,state)*part.price
 					popt.apply = function(st)
-						apply_purchase(pin,{},st,prof,shop.view,part.price)
+						apply_purchase(pin,{},st,prof,view,part.price)
 					end
 					synth[#synth + 1] = popt
 				end
@@ -602,10 +592,10 @@ local function plan_shop(options, money, state, prof)
 			end
 		end
 	end
-	shop.save_target = save_target
+	job.save_target = save_target
 
 	local picked = {}
-	for _ = 1, 10 do
+	local function choose()
 		state.money = money
 		local lam = eff_lambda(money, state)
 		local best, best_net
@@ -660,7 +650,7 @@ local function plan_shop(options, money, state, prof)
 				end
 			end
 		end
-		if not best then break end
+		if not best then return false end
 		if best.kind==nil and not best.is_ach_relic and not best.is_ach_relic_part then
 			best=B.best_pair(cards,best,money,state,ctx,eff_lambda)
 		end
@@ -669,17 +659,22 @@ local function plan_shop(options, money, state, prof)
 		money = money - best.cost
 		state.money = money
 		best.apply(state)
+		return true
 	end
-	if final_s then
-		-- LAST SHOP BEFORE COGLIACCI: leftover gold evaporates, so keep spending until nothing useful is affordable.
-		-- Ranking of "what is best for the last coins": a missing heart (esp. the 1st/2nd) > real upgrades/crafts >
-		-- biggest positive-gain option we can actually fit & buy. While upgrades are still pending with >=2400g and
-		-- rerolls available, hold back dumping gold on weak non-upgrade scrolls/parts so rerolls hunt item finishes first!
-		local phase_fin = B.build_phase(state, shop.view)
-		local rr_avail = shop.specials and shop.specials.reroll_ready and (shop.specials.reroll or 99999) <= money
-		local hunt_upgrades_first = (phase_fin == "upgrade") and rr_avail and (B.shop_rerolls_done or 0) < 6 and money >= 2400
-		local free_tot_fin = B.free_total_slots and B.free_total_slots() or 0
-		for _ = 1, 8 do
+	local complete,extras=false,0
+	return function()
+		if not complete and #picked<10 and choose() then return false end
+		complete=true
+
+		if final_s and extras<8 then
+			-- LAST SHOP BEFORE COGLIACCI: leftover gold evaporates, so keep spending until nothing useful is affordable.
+			-- Ranking of "what is best for the last coins": a missing heart (esp. the 1st/2nd) > real upgrades/crafts >
+			-- biggest positive-gain option we can actually fit & buy. While upgrades are still pending with >=2400g and
+			-- rerolls available, hold back dumping gold on weak non-upgrade scrolls/parts so rerolls hunt item finishes first!
+			local phase_fin = B.build_phase(state, view)
+			local rr_avail = job.specials and job.specials.reroll_ready and (job.specials.reroll or 99999) <= money
+			local hunt_upgrades_first = (phase_fin == "upgrade") and rr_avail and (B.shop_rerolls_done or 0) < 6 and money >= 2400
+			local free_tot_fin = B.free_total_slots and B.free_total_slots() or 0
 			local best_left, best_gain
 			for _, o in ipairs(options) do
 				if not o.order and not o.defer and o.cost and (o.cost > 0 or o.kind == "craft") and o.cost <= money then
@@ -691,8 +686,8 @@ local function plan_shop(options, money, state, prof)
 							if (state and (state.free or 0) or 0) < 1 or free_tot_fin < 1 then can_pick = false end
 						elseif o.parts and o.slot ~= nil then
 							local owned_l = math.max(B.card_part_counts(o), B.effective_owned_parts(o, state.counts))
-							local pair_l = B.owned_pair_upgrade(o.item, state.counts or {}, shop.view) ~= nil
-							if not B.cap_allows(o.item, owned_l, state, o.is_core, o.cost, pair_l, o.pinned, shop.view)
+							local pair_l = B.owned_pair_upgrade(o.item, state.counts or {}, view) ~= nil
+							if not B.cap_allows(o.item, owned_l, state, o.is_core, o.cost, pair_l, o.pinned, view)
 								or not B.parts_fit(o,state) or (B.slots_can_fit and not B.slots_can_fit(o)) then
 								can_pick = false
 							end
@@ -712,29 +707,28 @@ local function plan_shop(options, money, state, prof)
 					end
 				end
 			end
-			if not best_left then break end
-			Log.Write(string.format("[Build] Финальная лавка: тратим остаток (%dg) на %s (+%d)",
-				math.floor(money), tostring(best_left.item or best_left.tag or best_left.kind or "?"):gsub("^item_", ""), math.floor(best_gain or 0)))
-			best_left.order = #picked + 1
-			picked[#picked + 1] = best_left
-			money = money - best_left.cost
-			state.money = money
-			if best_left.apply then best_left.apply(state) end
-			if money < 2400 then hunt_upgrades_first = false end
+			if best_left then
+				Log.Write(string.format("[Build] Финальная лавка: тратим остаток (%dg) на %s (+%d)",
+					math.floor(money), tostring(best_left.item or best_left.tag or best_left.kind or "?"):gsub("^item_", ""), math.floor(best_gain or 0)))
+				best_left.order = #picked + 1
+				picked[#picked + 1] = best_left
+				money = money - best_left.cost
+				state.money = money
+				if best_left.apply then best_left.apply(state) end
+				extras=extras+1
+				return false
+			end
 		end
+		job.picked,job.left,job.lambda=picked,money,lambda
+		return true
 	end
-	return picked, money, lambda
 end
 
-local function read_shop_body(job)
+local function prepare_shop(job)
 	local v,prof,state,need_plan=job.view,job.prof,job.state,job.plan
 	local autoplay=PAGES.find(PAGES.autoplay,"Self-Play","Enable")
 	local is_bot=autoplay~=nil and autoplay:Get()
-	shop.prof,shop.view,shop.state=prof,v,state
-	if need_plan then shop.money=job.money end
-	shop.counts={}
-	for name,n in pairs(state.counts) do shop.counts[name]=n end
-	shop.read_counts=shop.counts
+	shop.read_counts=state.counts
 	local prev_card_vis, prev_scroll_vis, prev_lto_vis = {}, {}, {}
 	for _, po in ipairs(shop.offers or {}) do
 		if po.visual and po.item then prev_card_vis[tostring(po.slot or -1) .. ":" .. po.item] = po.visual end
@@ -809,7 +803,7 @@ local function read_shop_body(job)
 		if plv and plv.view == v then entry.visual = plv end
 	end
 	if not need_plan then
-		shop.offers, shop.specials = offers, specials
+		job.offers,job.phase=offers,"ready"
 		return
 	end
 	for _, entry in ipairs(specials.crafts or {}) do options[#options + 1] = B.craft_option(entry, prof, v, state) end
@@ -820,14 +814,35 @@ local function read_shop_body(job)
 	-- Deep-clone inventory state before plan_shop simulates purchases!
 	-- Otherwise apply_purchase() mutates shop.state in-place (e.g. turning 5/6 real items into fake 6/6),
 	-- which makes auto_buy's B.cap_allows() block buying the 6th slot and switches build_phase to "upgrade"!
-	local sim_state=B.sim_state(state)
-	sim_state.money=shop.money
-
-	local picked, left, lam = plan_shop(options, shop.money, sim_state, prof)
-	shop.offers, shop.specials, shop.picked, shop.left, shop.lambda = offers, specials, picked, left, lam
+	job.sim=B.sim_state(state)
+	job.sim.money=job.money
+	job.options,job.offers,job.ctx=options,offers,B.shop_context(prof,v)
+	job.phase,job.cursor="score",1
 end
 
--- Build each visit in private. Nothing may buy from an incomplete snapshot.
+local function score_shop(job)
+	local start,first=os.clock(),job.cursor
+	while job.cursor<=#job.options do
+		local o=job.options[job.cursor]
+		o.order,o.net,o.part_net=nil,nil,nil
+		o.gain,o.replaced=B.shop_gain(o,job.sim,job.ctx)
+		job.cursor=job.cursor+1
+		if job.cursor-first>=4 or os.clock()-start>=0.0015 then break end
+	end
+	if job.cursor>#job.options then job.phase="plan" end
+end
+
+local function publish_shop(job)
+	shop.prof,shop.view,shop.state=job.prof,job.view,job.state
+	shop.counts={}
+	for name,n in pairs(job.state.counts) do shop.counts[name]=n end
+	shop.offers,shop.specials=job.offers,job.specials
+	if job.plan then
+		shop.money,shop.strategy,shop.save_target=job.money,job.ctx,job.save_target
+		shop.picked,shop.left,shop.lambda=job.picked,job.left,job.lambda
+	end
+end
+
 local function scan_cards(job)
 	local start=os.clock()
 	local first=job.index
@@ -840,24 +855,23 @@ local function scan_cards(job)
 		job.index=i+1
 		if job.index-first>=2 or os.clock()-start>=0.0015 then break end
 	end
-	if job.index==job.size then job.phase="specials" end
+	if job.index==job.size then job.phase="inventory" end
 end
 
-local function scan_specials(job)
+local function scan_inventory(job)
 	local v=B.stats_view()
 	local prof=hero_profile(v)
 	local state=inventory_state(prof,v,job.plan)
 	job.view,job.prof,job.state=v,prof,state
-	shop.read_counts=state.counts
-	job.specials=read_specials(state.counts,job.plan)
-	job.phase="ready"
+	job.phase="specials"
 end
 
 local function valid_batch(job,final)
 	if scope.dialog~=job.dialog or not job.container:IsValid() or not job.container:IsVisible()
 		or job.size~=job.container:GetChildCount() then return false end
+	if os.clock()-job.started>2.5 then return false end
 	if not final then return true end
-	if os.clock()-job.started>1.5 or B.inv_signature()~=job.inv or (job.plan and gold()~=job.money) then return false end
+	if B.inv_signature()~=job.inv or (job.plan and gold()~=job.money) then return false end
 	for i=0,job.size-1 do
 		local card=job.container:GetChild(i)
 		local offer=job.cards[i]
@@ -881,14 +895,26 @@ local function progress(job)
 		shop.batch=nil
 		return false
 	end
+	if job.state then shop.read_counts=job.state.counts end
 	if job.phase=="cards" then
 		scan_cards(job)
+	elseif job.phase=="inventory" then
+		scan_inventory(job)
 	elseif job.phase=="specials" then
-		scan_specials(job)
+		if not read_specials(job) then return false end
+		if job.plan then job.phase="prepare" else prepare_shop(job) end
+	elseif job.phase=="prepare" then
+		prepare_shop(job)
+	elseif job.phase=="score" then
+		B._pair_cache=job.pairs
+		score_shop(job)
+	elseif job.phase=="plan" then
+		B._pair_cache=job.pairs
+		job.choose=job.choose or plan_shop(job.options,job.money,job.sim,job.prof,job)
+		if job.choose() then job.phase="ready" end
 	else
 		shop.batch=nil
-		B._pair_cache={}
-		read_shop_body(job)
+		publish_shop(job)
 		return true
 	end
 	return false
@@ -897,7 +923,7 @@ end
 function B.advance_shop()
 	local job=shop.batch
 	if not job then return false end
-	local started,phase=os.clock(),job.phase
+	local started,phase=os.clock(),job.phase=="specials" and (job.section or "scrolls") or job.phase
 	local ok,done=pcall(progress,job)
 	local ms=(os.clock()-started)*1000
 	if not shop.peak_ms or ms>shop.peak_ms then shop.peak_ms,shop.peak_phase=ms,phase end
@@ -918,7 +944,7 @@ local function read_shop(need_plan)
 		local container=find("BasicItemsContainer",true)
 		if not container or not container:IsVisible() then return false end
 		shop.batch={dialog=scope.dialog,container=container,size=container:GetChildCount(),index=0,
-			phase="cards",plan=need_plan,cards={},started=os.clock(),inv=B.inv_signature(),money=need_plan and gold() or 0}
+			phase="cards",plan=need_plan,cards={},pairs={},started=os.clock(),inv=B.inv_signature(),money=need_plan and gold() or 0}
 	end
 	return B.advance_shop()
 end

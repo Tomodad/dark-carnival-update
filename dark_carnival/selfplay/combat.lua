@@ -2115,7 +2115,7 @@ local function breakout_step(hero,pos,near,t)
 	if try_phase then
 		for _,name in ipairs({"item_phase_boots","item_spider_legs"}) do
 			local item=NPC.GetItem(hero,name,false)
-			if item and Ability.IsCastable(item,NPC.GetMana(hero) or 0) then
+			if item and Ability.IsCastable(item,NPC.GetMana(hero) or 0) and not fight.item_buff_active(hero,item) then
 				local opens=false
 				for _,c in ipairs(candidates) do
 					if c.requires_item and breakout_safe(hero,pos,c.dest,hull,t) then opens=true break end
@@ -2272,6 +2272,19 @@ end
 -- `exit_rush`: true once backstage gate is OPEN — bias strongly toward entering instead of kiting away forever.
 -- Rhapsody replaces attacks. Stay in song range and leave room for the
 -- next dodge. Never wait for an attack animation that cannot start.
+function spot.clown_overrun(units,x,y,hp)
+	if hp>0.60 or #units<2 then return false end
+	local count=0
+	for _,u in ipairs(units) do
+		if u.name=="npc_dota_cogliacci_box_clown" and u.visible~=false and not u.decoy
+			and (u.hp or 1)>0 and fight.dist(x,y,u.x+(u.vx or 0)*0.18,u.y+(u.vy or 0)*0.18)<355 then
+			count=count+1
+			if count>=3 or (hp<=0.38 and count>=2) then return true end
+		end
+	end
+	return false
+end
+
 function spot.seer_step(hero,units,pos,target,t,range,ready,spa)
 	local boots=NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_proximity_mine")
 	local light=NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_wisp_spirits")
@@ -2822,6 +2835,8 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 				or (adjacent >= limit * (ranged and 0.85 or melee_adj_mul) and (ranged or hp < melee_adj_hp)))
 	end
 	local evade = (runs and (overwhelm or late_crowd)) or run.survive_boss
+		or (not (exit_rush or prio_obj or run.guard_zone or is_rooted or is_tethered or fight.brawl)
+			and spot.clown_overrun(units,hx,hy,hp) and hero_key(hero):gsub("_dc$","")=="dark_seer")
 	if evade then buffer = math.max(buffer or 0, (ranged and 180 or 120) + 150 * (1 - hp)) end
 	-- Pinched: several bodies already on top of us at mid/low HP — widen the berth and commit to
 	-- breaking out instead of continuing to stand in the pack getting trampled.

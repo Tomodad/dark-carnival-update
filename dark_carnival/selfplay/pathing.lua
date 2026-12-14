@@ -1416,7 +1416,7 @@ function plates.use_door_mobility(hero, pos, through_pt, dist_exit, is_stalled)
 		if dist_exit > 120 or is_stalled then
 			for _, spd_name in ipairs({"item_phase_boots", "item_dc_boots_of_bearing", "item_boots_of_bearing", "item_ancient_janggo", "item_dc_mistwoods_striders", "item_spider_legs"}) do
 				local sb = NPC.GetItem(hero, spd_name, true)
-				if sb and not (Ability.IsPassive and Ability.IsPassive(sb)) and Ability.IsCastable(sb, mana_now) then
+				if sb and not (Ability.IsPassive and Ability.IsPassive(sb)) and Ability.IsCastable(sb, mana_now) and not fight.item_buff_active(hero,sb) then
 					Ability.CastNoTarget(sb, false, cb, true, TAG)
 					break
 				end

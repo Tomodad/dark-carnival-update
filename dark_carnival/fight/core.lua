@@ -82,7 +82,7 @@ fight.ITEMS = {
 	item_slippers_of_the_abyss = {role = "buff", when = "danger"},
 	item_silver_edge = {role = "buff", when = "big"},
 	item_invis_sword = {role = "buff", when = "big"},
-	item_bloodstone = {role = "buff", when = "danger"},
+	item_bloodstone = {role = "buff", when = "bloodstone"},
 	item_minotaur_horn = {role = "buff", when = "danger"},
 	item_conjurers_catalyst = {role = "buff", when = "big"},
 	item_dc_conjurers_catalyst = {role = "buff", when = "big"},

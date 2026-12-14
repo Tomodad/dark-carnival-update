@@ -211,6 +211,7 @@ local function pick_score(row, base, allies)
 end
 
 local function draw_cards()
+	if #hud.cards==0 then return end
 	local rows, _, overall = DATA.tiers()
 	if not rows then return end
 	local base = overall and overall.wr or 0.5
@@ -360,23 +361,33 @@ end
 local function tick()
 	local now = os.clock()
 	if now < hud.next then return end
-	DATA.load_index()
 	local hero = Heroes.GetLocal()
 	if not hero then
+		DATA.load_index()
 		hud.next = now + 0.75
 		hud._skill_rect = nil
 		read_hud(nil)
 		return
 	end
 	local uname = NPC.GetUnitName(hero)
+	-- Do not decode both cold caches and walk Panorama in the same frame.
+	if hud.loaded_for~=uname then
+		hud.loaded_for=uname
+		hud.next=now+0.05
+		hud._skill_rect=nil
+		DATA.load_hero(uname)
+		return
+	end
 	DATA.load_hero(uname)
+	DATA.load_index()
 	local has_pts = (Hero.GetAbilityPoints(hero) or 0) > 0
 	hud.next = now + 0.25
-	if #hud.abilities == 0 or now >= (hud._hud_next or 0) then
+	if now >= (hud._hud_next or 0) or (has_pts and not hud._had_pts) then
 		hud._hud_next = now + (has_pts and 0.65 or 3.5)
 		read_hud(hero)
 	end
 	hide_plus()
+	hud._had_pts=has_pts
 	if has_pts then
 		update_next_skill(hero, DATA.view(uname))
 	else
@@ -404,7 +415,6 @@ end
 
 function stats_mod.OnDraw()
 	if not ui.enable:Get() or not in_camp() then return end
-	tick()
 	local r = hud._skill_rect
 	if not r then return end
 	Render.Rect(Vec2(r.x - 2, r.y - 2), Vec2(r.x + r.w + 2, r.y + r.h + 2), DATA.GOLD, 6, Enum.DrawFlags.RoundCornersAll, 2)
@@ -412,6 +422,8 @@ end
 
 function stats_mod.OnGameEnd()
 	DATA.reset()
+	hud.loaded_for,hud._had_pts,hud.next=nil,nil,0
+	hud._by_ref,hud._by_map=nil,nil
 	hud.cards, hud.allies, hud.abilities, hud.nodes, hud.me = {}, {}, {}, {}, nil
 	hud._skill_rect, hud._skill_t, hud._skill_free, hud._hide_next, hud._in_camp_t, hud._hud_next, hud._find_next = nil, nil, nil, nil, nil, nil, nil
 	found = {}

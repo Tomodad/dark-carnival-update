@@ -1327,7 +1327,7 @@ local function shop_frames3817()
     local function visit(i)
         open(i)
         local done
-        for j=1,20 do if tick() then done=true;break end end
+        for j=1,36 do if tick() then done=true;break end end
         assert(done and #s.shop.offers==#items and s.shop.offers[1].item=="item_boots","shop incomplete")
         close()
     end
@@ -1348,8 +1348,31 @@ local function shop_frames3817()
     local box=open(106)
     assert(not tick() and s.shop.batch and #s.shop.offers==0)
     box.children[1].children[1].src="items/heart.png"
-    for i=1,5 do assert(not tick(),"shop: mixed reroll") end
+    for i=1,36 do assert(not tick(),"shop: mixed reroll"); if not s.shop.batch then break end end
     assert(not s.shop.batch and #s.shop.offers==0,"shop: stale offers")
+    close()
+    open(111)
+    for i=1,10 do
+        assert(not tick())
+        if s.shop.batch.phase=="specials" then break end
+    end
+    local prev_clock=os.clock
+    os.clock=function() world.clock=world.clock+0.002;return world.clock end
+    for _,section in ipairs({"limited","lives","craft"}) do
+        assert(not tick() and s.shop.batch.section==section and #s.shop.offers==0,"specials did not yield")
+    end
+    os.clock=prev_clock
+    assert(not tick() and s.shop.batch.phase=="prepare","specials did not resume")
+    close()
+    open(110)
+    for i=1,36 do
+        assert(not tick(),"published before validation")
+        if s.shop.batch.phase=="ready" then break end
+    end
+    assert(s.shop.batch.phase=="ready" and #s.shop.offers==0)
+    local price=assert(s.shop.batch.cards[0].price_label)
+    price.text="Total: 901"
+    assert(not tick() and not s.shop.batch and #s.shop.offers==0,"published stale price")
     close()
     open(107)
     assert(not tick())
@@ -1406,6 +1429,62 @@ local function regressions3817()
     local function enemy(x,y)
         return {npc=npc("enemy",3,x,y), x=x,y=y,vx=0,vy=0,hp=600,hull=24,visible=true,weight=1}
     end
+    do
+        local stats=play.use("assets.dc_stats")
+        local payload='{"hero":"npc_dota_hero_dark_seer","by_difficulty":{"5":{"games":55},"all":{"games":105}}}'
+        local data=assert(stats.decode_stats("heroes/dark_seer.json",payload))
+        assert(data.by_difficulty.all.games==105 and not rawget(data.by_difficulty,"5"))
+        assert(data.by_difficulty["5"].games==55 and rawget(data.by_difficulty,"5").games==55)
+        assert(not stats.decode_stats("heroes/dark_seer.json",payload:sub(1,-5)),"truncated cache")
+        assert(stats.decode_stats("heroes/test.json",'{"by_difficulty": {"5":{"games":8}}}').by_difficulty["5"].games==8)
+        local h,m,prev=hero.hp,hero.max_hp,Ability.CastNoTarget
+        local casts=0
+        Ability.CastNoTarget=function() casts=casts+1; return true end
+        local mob=enemy(210,0)
+        mob.big=true
+        local blood=ability("item_bloodstone",{charges=2})
+        local boots=ability("item_dc_boots_of_bearing",{charges=2})
+        local function press(it,hp)
+            world.t=world.t+0.9
+            hero.hp,hero.max_hp=hp,100
+            return fight.use_item(it,fight.context(hero,{mob},mob,"dc_selfplay",false))
+        end
+        assert(not press(blood,100) and not press(blood,83) and not press(blood,61),"Bloodstone on healthy hero")
+        mob.immune=true
+        assert(not press(blood,23),"immune target")
+        mob.immune=nil
+        mob.x=800
+        assert(not press(blood,23),"Bloodstone far from combat")
+        mob.x=205
+        assert(press(blood,32),"missed healing")
+        hero.mods.modifier_item_bloodstone_active=true
+        assert(not press(blood,21) and not hb.aw_item_ready(hero,blood,999,world.t),"overlapping heal")
+        hero.mods.modifier_item_bloodstone_active=nil
+        assert(press(blood,21),"no second charge after expiry")
+        hero.mods.modifier_item_boots_of_bearing_aura=true
+        assert(press(boots,79),"passive aura blocked boots")
+        hero.mods.modifier_item_ancient_janggo_active=true
+        assert(not press(boots,81),"bearing overlap")
+        hero.mods.modifier_item_ancient_janggo_active=nil
+        hero.mod_list={{name="modifier_event_haste",ability=boots,duration=6}}
+        assert(not press(boots,81),"custom timed buff overlap")
+        hero.mod_list={{name="modifier_event_passive",ability=boots,duration=-1}}
+        assert(press(boots,81) and casts==4,"passive blocked second charge")
+        hero.mods.modifier_item_boots_of_bearing_aura=nil
+        hero.mod_list=nil
+        hero.hp,hero.max_hp,Ability.CastNoTarget=h,m,prev
+        local dodge=play.use("assets.dc_dodger")
+        local crowd={{x=0,y=0},{x=400,y=0,px=45,py=0},{x=130,y=0}}
+        for _,u in ipairs(crowd) do u.name="npc_dota_cogliacci_box_clown" end
+        assert(api.arena.clown_overrun(crowd,0,0,0.23) and not api.arena.clown_overrun(crowd,0,0,0.66))
+        assert(not api.arena.clown_overrun(crowd,0,0,0.5))
+        crowd[2].x=240
+        assert(api.arena.clown_overrun(crowd,0,0,0.5))
+        local risk=dodge.melee_pressure(50,0,crowd,0.51)
+        assert(risk<dodge.melee_pressure(50,0,crowd,1) and risk>=-950)
+        assert(dodge.melee_pressure(50,500,crowd,0.51)==0,"clear wheel route")
+        io.stdout:write("3.8.18: Bloodstone, extra charges, wheel route OK\n")
+    end
     local far={enemy(1150,110)}
     local pack={enemy(520,25),enemy(555,0),enemy(600,15),enemy(645,0)}
     local oldpos,oldtgt,oldvec=Ability.CastPosition,Ability.CastTarget,hb.cast_vec
@@ -1455,6 +1534,16 @@ local function regressions3817()
     act(pack)
     assert(last==wall and x==wallx and y==wally and not hb.vac_x,"lost Vacuum point")
     vac.cd=0
+    local boss=enemy(410,0)
+    boss.big,boss.weight=true,4
+    equip(vac,wall)
+    wall.cd=world.t+4.3
+    act({boss})
+    assert(not last,"spent Vacuum 3.5s before Wall")
+    act({boss},{hp=0.28})
+    assert(last==vac,"saved Vacuum during emergency")
+    wall.cd=0
+    equip(vac,wall,shell,surge)
     act(pack,{exit_rush=true})
     assert(not last,"stopped at open gate")
     act(pack,{dodge_only=true,kiting=true,max_cast_point=0.03})
