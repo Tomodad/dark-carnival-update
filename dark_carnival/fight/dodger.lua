@@ -1264,7 +1264,7 @@ local function collect_wheels(t)
 	local list = HAZ.active_list()
 	for i = 1, #list do
 		local h = list[i]
-		if h.wheel and h.x and h.y then
+		if h.wheel and h.x and h.y and (not h.t_exp or t<h.t_exp) then
 			if not ax and h.ax and h.ay then ax, ay = h.ax, h.ay end
 			if h.sh == "capsule" and h.vx and h.vy and (h.spd or 0) > 100 then
 				flying[#flying + 1] = h
@@ -2101,8 +2101,15 @@ function D.tick(hero, ctx)
 				q.max_tier,q.all_exact_tti,predictive_intercept=path.max_tier,false,true
 			elseif not path.outside_safe and not path.imminent_mid and path.end_danger==0
 				and not path.other_hit and not path.wheel_hits and (not path.wheel_gap or path.wheel_gap>=12) then
-				D.active,D.state,D.last_reason=true,"step","wheel_finish"
-				return true
+				local lanes,spawns=collect_wheels(def.gt)
+				local ft=face_time(hero,c.x,c.y,hz_z)
+				local score=wheel_future_risk(c.x,c.y,def.gt+ft+math.sqrt(left)/def.ms,def.gt,
+					def.hull,lanes,spawns,nil,nil,hx,hy,ft,WHEEL_ORDER.lag)
+				if score<1800 then
+					D.active,D.state,D.last_reason=true,"step","wheel_finish"
+					return true
+				end
+				c.wheel_until=nil
 			end
 		end
 	end
@@ -2361,9 +2368,9 @@ function D.tick(hero, ctx)
 					local cseg = HAZ.eval_segment(hx, hy, D.commit.x, D.commit.y, def.gt, def.ms, filter_fn,ft,{lag=WHEEL_ORDER.lag,look=volley_window(q)})
 					local replan = false
 					if q.primary and q.primary.wheel then
-						local lanes = collect_wheels(def.gt)
+						local lanes,spawns = collect_wheels(def.gt)
 						local score = wheel_future_risk(D.commit.x,D.commit.y,def.gt+ft+cd/def.ms,def.gt,
-							def.hull,lanes,{},nil,nil,hx,hy,ft,WHEEL_ORDER.lag)
+							def.hull,lanes,spawns,nil,nil,hx,hy,ft,WHEEL_ORDER.lag)
 						replan = score >= 1800
 					end
 					if (cseg.pie_slack and cseg.pie_slack<0) or (cseg.blast_hit and not D.commit.corner) then replan=true end

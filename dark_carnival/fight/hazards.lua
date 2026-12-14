@@ -639,6 +639,8 @@ local TRACK_RULES = {
 --   ground_only : require sustained level movement near the floor. CP0 covers airborne landings.
 --   move_min    : require horizontal speed >= move_min to count as active threat (ignores stationary wall boxes!)
 local MOVING_UNITS = {
+	npc_dota_boss_cogliacci = {t=TIER_LETHAL,dt="phys",cc=true,bkb=true,r=225,lead=0.55,dmax=3120,
+		unicycle=true,ability="dark_carnival_cogliacci_unicycle_move"},
 	-- Frost Shield pulses around each moving spire, even when Lich himself has no shield.
 	npc_dota_lich_ice_spire = {t=TIER_LETHAL,dt="magic",r=430,lead=0.68,dmax=825,spire=true,
 		ability="dark_carnival_lich_automaton_lich_frost_shield"},
@@ -2765,7 +2767,8 @@ local function update_moving_units(t)
 				end
 				local sp = m.spec
 				local spd2 = m.vx * m.vx + m.vy * m.vy
-				local suppress = sp.spire and not NPC.HasModifier(ent,"modifier_lich_frost_shield")
+				local suppress = (sp.spire and not NPC.HasModifier(ent,"modifier_lich_frost_shield"))
+				or (sp.unicycle and not NPC.HasModifier(ent,"modifier_dark_carnival_cogliacci_unicycle_move"))
 				if sp.ground_only then
 					-- Airborne balls only damage at the particle's ground target.
 					-- Require sustained level travel before treating a ball as rolling.
@@ -2801,7 +2804,7 @@ local function update_moving_units(t)
 						r = sp.r or 180,
 						src_ent = ent,
 						t0 = t, t_hit = 0, t_exp = t + 0.5,
-						label = sp.spire and "lich_frost_shield" or short_label(m.name), bounce = sp.ground_only,
+						label = sp.unicycle and "cog_unicycle" or sp.spire and "lich_frost_shield" or short_label(m.name), bounce = sp.ground_only,
 						spire=sp.spire, guarded=sp.spire,
 						ability_name = sp.ability,
 					}

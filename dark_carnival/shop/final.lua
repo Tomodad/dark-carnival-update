@@ -1,6 +1,8 @@
 return function(scope)
 local B, buyer, shop = scope.B, scope.buyer, scope.shop
 local F = {}
+	-- Keep failed destinations through a brief reopen of the same shop.
+	local retry
 scope.final_shop = F
 
 -- The normal queue waits for the shop to close. In the last shop use direct
@@ -60,9 +62,13 @@ function F.step(t, money, key)
 	local lib = B.AUG or scope.use("assets.dc_augments")
 	local view, free, occupied, slotted, by_item, counts = board(hero, lib)
 	local sig = B.inv_signature()
+	if not retry or retry.hero~=hero or retry.sig~=sig or t<retry.last or t-retry.last>35 then
+		retry={hero=hero,sig=sig,failed={},misses={},slots={}}
+	end
+	retry.last=t
 	local f = buyer.final
 	if not f or f.sig ~= sig then
-		f = {sig=sig, start=t, misses={}, placed={}}
+		f = {sig=sig, start=t, misses=retry.misses, placed={}}
 		buyer.final=f
 	end
 	local pending = f.pending
@@ -72,11 +78,15 @@ function F.step(t, money, key)
 			B.slotted_affixes = B.slotted_affixes or {}
 			B.slotted_affixes[pending.id] = true
 			f.placed[pending.id] = true
+			retry.failed[pending.id]=nil
+			retry.slots[pending.slot]=nil
 			f.pending = nil
 			Log.Write("[Build] Финал — подтверждена вставка #" .. pending.id)
 		elseif t-pending.at < 1.15 then return wake(t)
 		else
 			f.misses[pending.id] = (f.misses[pending.id] or 0)+1
+			retry.failed[pending.id]=pending.slot
+			retry.slots[pending.slot]=(retry.slots[pending.slot] or 0)+1
 			f.pending = nil
 			Log.Write("[Build] Финал — нет подтверждения вставки #" .. pending.id)
 		end
@@ -88,9 +98,16 @@ function F.step(t, money, key)
 	local prof = scope.hero_profile(v)
 	local ctx = {affix_by_item=by_item, sock_counts=counts, keep_score=B.keep_score,
 		item_data=scope.ITEM_DATA, prof=prof, v=v, state=shop.state}
-	local function target(aug, name)
+	local blocked={}
+	for key,n in pairs(retry.slots) do if n>=2 then blocked[key]=true end end
+	ctx.bad_slots=blocked
+	local function target(aug, name, id)
 		if lib.classify(aug,name) == "curse" then return end
+		local previous=id and retry.failed[id]
+		local avoid=previous and not blocked[previous]
+		if avoid then blocked[previous]=true end
 		local adv=lib.best_socket(view,aug,name,hero,ctx)
+		if avoid then blocked[previous]=nil end
 		if adv and adv.kind=="place" then return adv.target end
 	end
 	local hk = scope.hero_key():lower()
@@ -103,7 +120,7 @@ function F.step(t, money, key)
 	end
 	for id,name in pairs(cur) do
 		local known = queued[id] or (B.deferred_loose and B.deferred_loose[id]) or id==f.bought
-		if allowed(name,hk) and not slotted[id] and not f.placed[id] and (f.misses[id] or 0)<2
+		if allowed(name,hk) and not (B.perm_bad_affixes and B.perm_bad_affixes[id]) and not slotted[id] and not f.placed[id] and (f.misses[id] or 0)<2
 			and (managed or (known and not (B.slotted_affixes and B.slotted_affixes[id]))) then
 			local rank = id==f.bought and 4 or (name:find("affix_"..hk.."_",1,true) and 3 or (known and 2 or 1))
 			candidates[#candidates+1] = {id=id,name=name,rank=rank-(f.misses[id] or 0)*5}
@@ -111,10 +128,10 @@ function F.step(t, money, key)
 	end
 	table.sort(candidates,function(a,b) if a.rank==b.rank then return a.id<b.id end return a.rank>b.rank end)
 	for _,c in ipairs(candidates) do
-		local dst=target(nil,c.name)
+		local dst=target(nil,c.name,c.id)
 		if dst and t-f.start < 12 then
 			local item=Entity.GetIndex(dst.item)
-			f.pending={id=c.id,dest=item..":"..dst.sock.index,at=t}
+			f.pending={id=c.id,dest=item..":"..dst.sock.index,slot=dst.slot..":"..dst.sock.index,at=t}
 			scope.net.send("dark_carnival_move_affix", {{"affix",c.id},{"dest_item",item},{"dest_slot",-1},{"dest_socket",dst.sock.index}})
 			Log.Write(string.format("[Build] Финал — вставляю #%d в %s, гнездо %d", c.id,Ability.GetName(dst.item),dst.sock.index))
 			return wake(t)

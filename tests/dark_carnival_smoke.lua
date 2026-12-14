@@ -1280,6 +1280,124 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3827()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,850
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local hero,play,run=world.hero,api.play,api.match
+    local fight=play.fight
+    hero.name,hero.items,hero.pos="npc_dota_hero_venomancer",{},Vector(0,0,128)
+    hero.hp,hero.max_hp,hero.mana,hero.max_mana=1000,1000,800,800
+    local q=ability("venomancer_venomous_gale",{behavior=B_POINT,range=850})
+    local w=ability("venomancer_snakekiss",{behavior=B_UNIT,range=700,specials={strong_dispel=1}})
+    local e=ability("venomancer_plague_ward",{behavior=B_POINT,range=850})
+    local r=ability("venomancer_noxious_plague",{behavior=B_UNIT,range=850})
+    local function equip(...)
+        hero.abilities={}
+        for i,ab in ipairs({...}) do hero.abilities[i-1]=ab;hero.abilities[ab.name]=ab end
+    end
+    local op,ot,oi,oa,og,oo=Ability.CastPosition,Ability.CastTarget,NPC.IsIllusion,NPC.GetAttacksPerSecond,GridNav.IsTraversable,Entity.GetOwner
+    local oldheroes,oldworld=fight.heroes,fight.world
+    local tank=npc("npc_dota_hero_axe",2,415,0,{is_hero=true,attack_range=180,damage=115})
+    local carry=npc("npc_dota_hero_sniper",2,50,0,{is_hero=true,attack_range=700,damage=110})
+    local function enemy(x,y)
+        return {npc=npc("npc_dota_sven_automaton",3,x,y),x=x,y=y,vx=0,vy=0,hp=12000,hull=28,visible=true,weight=4}
+    end
+    local boss=enemy(530,0)
+    boss.big=true
+    tank.attack,carry.attack=boss.npc,boss.npc
+    fight.heroes=function() return {hero,tank,carry} end
+    NPC.IsIllusion=function(n) return n.illusion==true end
+    NPC.GetAttacksPerSecond=function(n) return n==carry and 3.2 or 1.0 end
+    local last,arg,ctx
+    local function record(ab,tgt) last,arg=ab,tgt; return true end
+    Ability.CastPosition,Ability.CastTarget=record,record
+    local function act(units,opt)
+        world.t=world.t+1.6
+        ctx=fight.engagement(hero,units,units[1].npc,"dc_selfplay")
+        ctx.formation=true
+        for k,v in pairs(opt or {}) do ctx[k]=v end
+        last,arg=nil,nil
+        fight.hero_brain_step(hero,ctx)
+        return last
+    end
+    equip(q,w,e,r)
+    assert(act({boss})==w and arg==carry and ctx.aim_log:find("phys_dps=352"),"3.8.27: W did not prioritize physical DPS")
+    carry.illusion=true
+    assert(act({boss})==w and arg==tank,"3.8.27: illusion")
+    carry.illusion=nil
+    carry.mods.modifier_venomancer_snakekiss=true
+    assert(act({boss})==w and arg==tank,"3.8.27: repeated active W")
+    carry.mods={}
+    carry.pos=Vector(-600,0,128)
+    assert(act({boss})==w and arg==tank,"3.8.27: ally cannot hit")
+    carry.pos=Vector(0,0,128)
+    tank.hp=150
+    assert(act({boss})==w and arg==tank,"3.8.27: save priority")
+    tank.hp=tank.max_hp
+    tank.states[Enum.ModifierState.MODIFIER_STATE_SILENCED]=true
+    assert(act({boss})==w and arg==tank,"3.8.27: dispel priority")
+    tank.states={}
+    assert(not act({boss},{wheels=true}),"3.8.27: stopped under a wheel")
+    assert(not act({boss},{exit_rush=true}) and not fight.cast_spell(e,ctx),"3.8.27: stopped at open door")
+    assert(not act({boss},{dodge_pending=true}) and not fight.cast_spell(q,ctx),"3.8.27: interrupted dodge")
+    equip(q,e,r)
+    assert(act({boss})==r and arg==boss.npc,"3.8.27: no solo boss R")
+    boss.npc.mods.modifier_venomancer_noxious_plague_primary=true
+    assert(act({boss})==q,"3.8.27: already infected")
+    boss.immune=true
+    assert(act({boss})==e,"3.8.27: cast Q/R on immune unit")
+    boss.immune=nil
+    local pack={enemy(580,45),enemy(620,55),enemy(610,-40)}
+    assert(act(pack)==q,"3.8.27: no Gale on aligned pack")
+    equip(e)
+    local far=enemy(2400,0)
+    assert(not act({far}),"3.8.27: empty ward")
+    GridNav.IsTraversable=function(p) return p.y>100 end
+    assert(act(pack)==e and arg.y>100 and arg:Length2D()<850 and ctx.aim_log:find("predicted=3"),"3.8.27: blocked ward")
+    GridNav.IsTraversable=og
+    local nest=npc("npc_dota_venomancer_plague_ward_1",2,280,40)
+    fight.world=function() return {nest} end
+    Entity.GetOwner=function(n) if n==nest then return hero end end
+    hero.mods.modifier_item_dark_carnival_relic_nesting_urn=true
+    assert(act(pack)==e and arg.x==280 and arg.y==40,"3.8.27: no Nesting Urn")
+    nest.alive=false
+    assert(act(pack)==e and ctx.aim_log:find("nest=false"),"3.8.27: dead ward reused")
+    local points,upgrade=Hero.GetAbilityPoints,Ability.CanBeUpgraded
+    Hero.GetAbilityPoints=function() return 1 end
+    Ability.CanBeUpgraded=function() return true end
+    equip(q,w,e)
+    q.level=0
+    play.level_up(hero)
+    assert(run.last_train and run.last_train.index==q.idx,"3.8.27: late Gale")
+    Hero.GetAbilityPoints,Ability.CanBeUpgraded=points,upgrade
+    fight.heroes,fight.world=oldheroes,oldworld
+    Ability.CastPosition,Ability.CastTarget,NPC.IsIllusion,NPC.GetAttacksPerSecond,GridNav.IsTraversable,Entity.GetOwner=op,ot,oi,oa,og,oo
+    local H=api.haz
+    local cog=npc("npc_dota_boss_cogliacci",3,110,0)
+    local mod="modifier_dark_carnival_cogliacci_unicycle_move"
+    H.reset()
+    H.on_entity_create(cog)
+    local function bike()
+        world.t=world.t+0.12
+        H.tick(hero)
+        for _,h in ipairs(H.active_list()) do if h.label=="cog_unicycle" then return h end end
+    end
+    assert(not bike(),"3.8.27: false positive on idle boss")
+    cog.mods[mod]=true
+    local moving=assert(bike(),"3.8.27: missing unicycle")
+    assert(moving.sh=="moving_unit" and H.query(0,0,world.t).primary)
+    cog.pos=Vector(238,0,128)
+    assert(bike().vx>0,"3.8.27: stale position")
+    cog.mods[mod]=nil
+    assert(not bike(),"3.8.27: stale unicycle")
+    H.reset()
+    io.stdout:write("3.8.27: Venomancer W DPS, heal, dispel, Q, R, wards, exit, skills OK\n")
+end
+
 local function regressions3826()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -4129,6 +4247,14 @@ local function regressions382()
     local good=card(1,"item_stat_bonus",500,100)
     s.shop.specials={scrolls={good,card(2,"eldritch",200,900),card(3,"item_stat_bonus",700,800),card(4,"item_active_bonus",400,950)}}
     local function spend(t,gold) return s.final_shop.step(t,gold,function(p) return tostring(p.index) end) end
+    assert(spend(20,609) and count==1)
+    local first=s.buyer.final.pending.dest
+    assert(spend(21.3,609) and count==2 and s.buyer.final.pending.dest~=first,"3.8.27: same failed socket")
+    spend(22.6,609)
+    s.buyer.final=nil
+    spend(23.3,609)
+    assert(count==2,"3.8.27: repeated timed out affix on reopen")
+    count,s.buyer.final=0,nil
     assert(spend(100,609) and count==1,"shop: loose first")
     assert(spend(100.5,609) and count==1 and not s.buyer.done,"shop: pending move not protected")
     local dest=assert(tonumber(s.buyer.final.pending.dest:match(":(%d+)$")))
@@ -4844,7 +4970,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

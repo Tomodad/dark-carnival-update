@@ -4005,6 +4005,11 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	local largo_in_song = (largo_state == "songmode")
 	local hkl = hero_key(hero):lower()
 	if hkl=="dark_seer" or hkl=="dark_seer_dc" then ctx.exit_rush=opts.exit_rush end
+	if hkl=="venomancer" or hkl=="venomancer_dc" then
+		ctx.exit_rush=opts.exit_rush
+		local dd=run._dodger
+		ctx.wheels=shared.dc_dodger_native_active and dd and dd.wheel_pressure and dd.wheel_pressure(Entity.GetAbsOrigin(hero),now())
+	end
 	if hkl=="kunkka" or hkl=="kunkka_dc" then
 		ctx.exit_rush=opts.exit_rush
 		if wants("Survive") and not wants("DefeatBoss") then ctx.wave_left=phase_left() end
@@ -4089,7 +4094,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 			log("brain", hkl, "units", #units, opts.kiting and "(kite)" or "")
 			think_log("BRAIN", "hb:" .. hkl .. ":" .. (ctx.cast_name or ""),
 				string.format("%s применил %s (целей=%d, рядом=%d, hp=%d%%, кайт=%s)",
-					hkl, ctx.cast_name or "комбо", #ctx.units, ctx.near_count, math.floor(ctx.hp * 100), tostring(opts.kiting == true)) .. (ctx.aim_log or ""), 1.8)
+					hkl, ctx.cast_name or "комбо", #ctx.units, ctx.near_count, math.floor(ctx.hp * 100), tostring(opts.kiting == true)) .. (ctx.aim_log or ""), (hkl=="venomancer" or hkl=="venomancer_dc") and 0.10 or 1.8)
 			if hb_inst and (on_the_move or opts.kiting or opts.boss_uptime) then
 				return false
 			end

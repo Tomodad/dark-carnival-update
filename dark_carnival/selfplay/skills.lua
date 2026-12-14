@@ -13,6 +13,14 @@ local function next_skill(hero)
 	local h_lvl = NPC.GetCurrentLevel(hero)
 	local npc_name = NPC.GetUnitName(hero)
 	local hkey = hero_key(hero)
+	if hkey=="venomancer" or hkey=="venomancer_dc" then
+		-- Unlock the whole kit before repeating E/W from the statistics build.
+		for _,name in ipairs({"venomancer_noxious_plague","venomancer_plague_ward","venomancer_snakekiss","venomancer_venomous_gale"}) do
+			local ab=NPC.GetAbility(hero,name) or NPC.GetAbility(hero,name.."_dc")
+			if ab and Ability.GetLevel(ab)==0 and not Ability.IsHidden(ab) and Ability.CanBeUpgraded(ab)
+				and t>=(run.train_blocked[Entity.GetIndex(ab)] or 0) then return ab,"veno_open" end
+		end
+	end
 	if hkey=="largo" or hkey=="largo_dc" then
 		local ult=NPC.GetAbility(hero,"largo_amphibian_rhapsody") or NPC.GetAbility(hero,"largo_amphibian_rhapsody_dc")
 		if ult and Ability.GetLevel(ult)==0 and not Ability.IsHidden(ult) and Ability.CanBeUpgraded(ult)
@@ -183,7 +191,7 @@ local function level_up(hero)
 	if Log and Log.Write then
 		Log.Write(string.format("[SelfPlay] Прокачка: %s -> ур.%d (%s)",
 			tostring(Ability.GetName(ab) or "?"), math.floor((Ability.GetLevel(ab) or 0) + 1),
-			src_tag == "mirror" and "Pocket Mirror" or (src_tag == "brain" and "dc-build-brain" or "HERO_PLAN")))
+			src_tag == "veno_open" and "Venomancer" or src_tag == "mirror" and "Pocket Mirror" or (src_tag == "brain" and "dc-build-brain" or "HERO_PLAN")))
 	end
 	return true
 end

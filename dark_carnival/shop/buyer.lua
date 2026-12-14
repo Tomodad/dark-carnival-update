@@ -1950,7 +1950,8 @@ function B.try_auto_socket_loose(sync_only)
 	local sh=use("assets.dc_shared")
 	if not sync_only and sh and not sh.in_airlock and not B.pending_loose_move then
 		local gap=sh.last_attack_t and GameRules.GetGameTime()-sh.last_attack_t
-		if sh.dc_dodger_pending or (gap and gap>=0 and gap<3) then
+		local finale=sh.run_stage=="combat_15_cogliacci" or sh.run_stage=="combat_16_cogliacci_transformed"
+		if finale or sh.dc_dodger_pending or (gap and gap>=0 and gap<3) then
 			B.loose_next=t+0.45
 			return
 		end
@@ -2990,6 +2991,10 @@ local function auto_buy()
 			local buy_msg = string.format("[Build] Куплено %s за %d (осталось %d%s)",
 				buyer.last_part_name or buyer.key or "?", math.floor(spent), math.floor(money),
 				buyer.active and buyer.active.partial and ", часть" or "")
+			if exp_c and math.abs(spent-exp_c)>2 then
+				buy_msg=string.format("[Build] После запроса %s баланс изменился на %d, ожидалось %d, осталось %d",
+					buyer.last_part_name or buyer.key or "?",math.floor(spent),math.floor(exp_c),math.floor(money))
+			end
 			Log.Write(buy_msg)
 			local sh_bb = use("assets.dc_shared")
 			if sh_bb and sh_bb.push_log then sh_bb.push_log(buy_msg) end
