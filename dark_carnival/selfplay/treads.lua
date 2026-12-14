@@ -12,6 +12,7 @@ function ext.pt_item(hero)
 	if not (ui.pt_abuse and ui.pt_abuse:Get()) or ext.pt_broken then return nil, nil end
 	local pt = NPC.GetItem(hero, "item_power_treads", true)
 	if not pt then return nil, nil end
+	---@cast pt CPowerTreads
 	local ok, cur = pcall(function() return PowerTreads.GetStats(pt) end)
 	if not ok or type(cur) ~= "number" then
 		ext.pt_broken = true

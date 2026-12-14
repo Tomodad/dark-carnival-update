@@ -1275,7 +1275,7 @@ local function stage_step(hero)
 			if drop and plates.approach_pickup(hero, drop, dinfo, 3.0) then
 				return true
 			end
-			if need_res then
+			if need_res and ext.can_break_crate(hero,is_boss_stage) then
 				local crate = nearest_npc(hero, function(name) return name == "npc_dota_crate" or name == "npc_dota_vase" end, 620)
 				if crate then
 					set_task("pickup")
@@ -1503,7 +1503,7 @@ local function stage_step(hero)
 					end
 					local crate_r = need_r2 and 900 or 360
 					local far_crate = nearest_npc(hero, function(name) return name == "npc_dota_crate" or name == "npc_dota_vase" end, crate_r)
-					if far_crate and (Entity.GetAbsOrigin(far_crate) - hold):Length2D() <= (hunt_reach or 2200) then
+					if far_crate and ext.can_break_crate(hero,is_boss_stage) and (Entity.GetAbsOrigin(far_crate) - hold):Length2D() <= (hunt_reach or 2200) then
 						set_task("pickup")
 						if attack_once(hero,far_crate) then return true end
 					end
@@ -1848,6 +1848,24 @@ function ext.busy_at_rest(hero,t)
 		or (run.swing and run.swing.t and run.swing.release and t<=run.swing.release and t>=run.swing.t)
 end
 
+-- Dodge and manual input already run before think. Don't let path checks,
+-- crates or a rune take the short window between launching R and casting Q.
+function ext.ship_followup(hero)
+	if not fight.ship_pending(hero,TAG) or not ui.fight:Get() or run.in_airlock or run.minigame
+		or run.dialog or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending
+		or run.backstage_open or run.boss_killed or backstage_open() or hero_restricted(hero)
+		or __hero_channel_like(hero) then return false end
+	local units=fight.enemies(hero,Entity.GetAbsOrigin(hero),3400)
+	if #units==0 then return false end
+	if not fight_step(hero,units,false,true,{no_dash=true}) then return false end
+	set_task("fight")
+	return true
+end
+
+function ext.can_break_crate(hero,boss_stage)
+	return not boss_stage and not fight.ship_pending(hero,TAG)
+end
+
 local function think(hero)
 	if not Entity.IsAlive(hero) then
 		set_task("dead")
@@ -1858,6 +1876,7 @@ local function think(hero)
 	if run.was_dead then
 		run.was_dead, run.revived, run.revive_cast, run.revive_step, run.revive_done_at = false, now(), nil, 0, nil
 	end
+	if fight.ship_pending(hero,TAG) and (fight.busy(hero) or ext.ship_followup(hero)) then return end
 	if ui.level:Get() and level_up(hero) then return end
 	if fight.invoker_pick_aghanim then fight.invoker_pick_aghanim(hero) end
 	if fight.busy(hero) then return end
@@ -1983,6 +2002,7 @@ function ext.resume_after_dodge(t)
 end
 
 local function selfplay_on_update_body()
+	fight.kunkka_results(false)
 	if run._dodger and run._dodger.running and (not ui.enable:Get() or not run.on or not ui.fight:Get() or combo_held()
 		or run.in_airlock or (run.manual_until and now() < run.manual_until)) then
 		run._dodger.reset()
@@ -2466,6 +2486,7 @@ function selfplay.OnDraw()
 end
 
 function selfplay.OnGameEnd()
+	fight.kunkka_results(true)
 	side.release_globe()
 	scope.routines.summonFocus = nil
 	run.interaction, run.interact_retry = nil, nil

@@ -73,6 +73,80 @@ function fight.cleave_score(cone,units,target,hx,hy)
 	return count*7+major*8
 end
 
+-- Match local spell handles and event time. One cast can deal many ticks.
+-- Unknown orders (interrupted animation, end of match) stay out of the denominator.
+local audit
+local function record(hero,ab,key,lead,x,y,expected)
+	local t=GameRules.GetGameTime()
+	if not audit or audit.hero~=hero or t<audit.last then
+		audit={hero=hero,Q={hit=0,done=0,unknown=0},R={hit=0,done=0,unknown=0},pending={}}
+	end
+	audit.last=t
+	local p={ab=ab,key=key,start=t,impact=t+lead,expires=t+lead+(key=="Q" and 1.8 or 0.85),
+		x=x,y=y,expected=expected,seen={},count=0,damage=0}
+	audit.pending[#audit.pending+1]=p
+end
+
+function fight.kunkka_damage(data)
+	if not audit or #audit.pending==0 or not data or not data.ability or not data.target
+		or not data.source or (tonumber(data.damage) or 0)<=0 then return end
+	local t=GameRules.GetGameTime()
+	local best,dist
+	for _,p in ipairs(audit.pending) do
+		local d=math.abs(t-p.impact)
+		if data.ability==p.ab and t>=p.impact-0.65 and t<=p.expires and (not dist or d<dist) then
+			best,dist=p,d
+		end
+	end
+	if not best or not Entity.IsEntity(data.target) or not Entity.IsNPC(data.target)
+		or not Entity.IsEntity(audit.hero) or Entity.IsSameTeam(audit.hero,data.target) then return end
+	if data.source~=audit.hero then
+		if not Entity.IsEntity(data.source) then return end
+		local ok,owner=pcall(Entity.GetOwner,data.source)
+		if not ok or owner~=audit.hero then return end
+	end
+	if not best.seen[data.target] then
+		best.seen[data.target]=true
+		best.count=best.count+1
+	end
+	best.damage=best.damage+data.damage
+end
+
+function fight.kunkka_results(finish)
+	if not audit or (not finish and #audit.pending==0) then return end
+	local t=GameRules.GetGameTime()
+	if not finish and t<audit.last then audit=nil return end
+	for i=#audit.pending,1,-1 do
+		local p=audit.pending[i]
+		if not finish and not p.confirmed and t>=p.start+0.1 and t<p.impact then
+			local ok,cd=pcall(Ability.GetCooldown,p.ab)
+			p.confirmed=ok and (cd or 0)>0
+		end
+		if finish or t>=p.expires then
+			local s=audit[p.key]
+			local hit=p.count>0
+			local known=hit or (p.confirmed and t>=p.expires)
+			if known then s.done=s.done+1 else s.unknown=s.unknown+1 end
+			if hit then s.hit=s.hit+1 end
+			Log.Write(string.format("[DC-Kunkka] %s t=%.2f point=(%.0f,%.0f) expected=%d result=%s targets=%d damage=%.0f hit=%d/%d unknown=%d",
+				p.key,p.start,p.x,p.y,p.expected,hit and "hit" or (known and "no_damage" or "unknown"),
+				p.count,p.damage,s.hit,s.done,s.unknown))
+			table.remove(audit.pending,i)
+		end
+	end
+	if finish then audit=nil end
+end
+
+-- Don't knock targets out of an incoming Torrent or Ghostship.
+function fight.kunkka_wave_blocked(hero)
+	if not audit or audit.hero~=hero then return false end
+	local t=GameRules.GetGameTime()
+	for _,p in ipairs(audit.pending) do
+		if t>=p.start and t<p.impact+0.1 and (p.confirmed or t<p.start+0.85) then return true end
+	end
+	return false
+end
+
 local function torrent_delay(q)
 	return (Ability.GetCastPoint(q,false) or 0.4)+value(q,"delay",1.6)
 end
@@ -191,6 +265,7 @@ local function aim_torrent(hero,ctx,tor,hx,hy,plan)
 			if hits<2 and not important and (plan or ctx.mana<0.35) then return false end
 			local ok,cp,inst=hb.cast_pos(tor,x,y,ctx)
 			if ok then
+				record(hero,tor,"Q",lead,x,y,hits)
 				ctx.aim_log=string.format(" | Q=(%.0f,%.0f) подъём=%.2f с целей=%d",x,y,lead,hits)
 				cp=cp+(lead-base)
 			end
@@ -259,6 +334,7 @@ local function combo(hero,ctx,allow,hx,hy,tor)
 			if not important and (good<3 or not precious_ok(ctx)) then return end
 			local ok,cp,inst=hb.cast_pos(ship,x,y,ctx)
 			if ok then
+				record(hero,ship,"R",impact,x,y,good)
 				ctx.aim_log=string.format(" | R=(%.0f,%.0f) удар=%.2f с Q через %.2f с целей=%d",x,y,impact,wait,good)
 				cp=cp+(impact-base)
 				hb.ship={hero=hero,tag=ctx.tag,ab=ship,tor=tor,start=now,due=now+wait,
@@ -302,7 +378,7 @@ function hb.kunkka(hero, ctx, allow_fn)
 
 	-- Tidal Wave (Shard knockback wave)
 	local tw = hb.find_ab(hero, {"kunkka_tidal_wave"}, allow_fn)
-	if tw and hb.ready_ok(hero, tw, ctx) then
+	if tw and not fight.kunkka_wave_blocked(hero) and hb.ready_ok(hero, tw, ctx) then
 		local x, y, sc, hits = fight.best_line(hx, hy, units, 550, 1100, 700, 0.2, ctx.focus)
 		if x and (hits >= 2 or sc >= 2.4) then
 			return hb.cast_pos(tw, x, y, ctx)

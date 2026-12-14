@@ -1390,6 +1390,65 @@ local function regressions3813()
     api.combo.OnUpdate()
     assert(last==q and not hb.ship,"manual combo missing Torrent")
     key.down=false
+    -- Reproduce the final boss window where a crate stole Q after Ghostship.
+    fight.kunkka_results(true)
+    reset()
+    local play=api.play
+    play.ui.fight:Set(true)
+    play.ui.items:Set(false)
+    local write=Log.Write
+    local out={}
+    Log.Write=function(s) if s:find("[DC-Kunkka]",1,true) then out[#out+1]=s else write(s) end end
+    assert(step()==r)
+    assert(not play.ext.can_break_crate(hero,false),"crate during combo")
+    local impact=hb.ship.hit
+    world.t=hb.ship.due+0.02
+    fight.kunkka_results(false)
+    api.arena.active=true
+    assert(not play.ext.ship_followup(hero),"ignored spotlight")
+    api.arena.active=false
+    assert(play.ext.ship_followup(hero) and last==q and not hb.ship,"boss follow-up lost to pickup")
+    world.t=world.t+0.5
+    fight.kunkka_results(false)
+    assert(fight.kunkka_wave_blocked(hero),"wave would displace combo")
+    local function hurt(src,target,spell,dmg)
+        play.selfplay.OnEntityHurt({source=src,target=target,ability=spell,damage=dmg})
+    end
+    local enemy=npc("second",3,350,10)
+    hurt(hero,enemy,r,500) -- too early
+    world.t=impact-0.7
+    hurt(hero,u.npc,q,70)
+    hurt(hero,u.npc,q,40)
+    hurt(hero,enemy,q,20)
+    hurt(enemy,u.npc,q,50)
+    hurt(hero,hero,q,800)
+    hurt(hero,enemy,nil,90)
+    world.t=impact
+    hurt(hero,enemy,r,420)
+    world.t=impact+2
+    fight.kunkka_results(false)
+    assert(not fight.kunkka_wave_blocked(hero))
+    assert(play.ext.can_break_crate(hero,false) and not play.ext.can_break_crate(hero,true),"boss crate policy")
+    assert(#out==2 and out[1]:find("targets=2 damage=130 hit=1/1",1,true)
+        and out[2]:find("targets=1 damage=420 hit=1/1",1,true),table.concat(out," / "))
+    reset()
+    r.cd=world.t+5
+    assert(step()==q)
+    world.t=world.t+0.7
+    fight.kunkka_results(false)
+    world.t=world.t+4
+    fight.kunkka_results(false)
+    assert(out[3]:find("result=no_damage",1,true) and out[3]:find("hit=1/2",1,true))
+    reset()
+    assert(step()==r)
+    r.cd=0
+    world.t=world.t+1
+    fight.kunkka_results(false)
+    assert(not fight.kunkka_wave_blocked(hero),"cancelled R locks wave")
+    fight.kunkka_results(true)
+    assert(out[4]:find("result=unknown",1,true) and out[4]:find("hit=1/1 unknown=1",1,true))
+    Log.Write=write
+    io.stdout:write("3.8.14: boss follow-up, spotlight, wave, damage attribution, ticks, interruption OK\n")
     fight.enemies,Ability.CastPosition,NPC.GetTimeToFacePosition=enemies,cast,turn
     io.stdout:write("3.8.13: Kunkka contact, turn, stop, immunity, re-aim, wave clock, manual combo OK\n")
 end

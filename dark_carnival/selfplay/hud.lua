@@ -558,6 +558,7 @@ end
 
 -- Track who recently damaged us (always active for real-time aggro detection) + debug hurt ledger.
 function selfplay.OnEntityHurt(data)
+	fight.kunkka_damage(data)
 	if not data or not data.target or not data.damage then return end
 	local hidx = run._hero_idx
 	if not hidx or Entity.GetIndex(data.target) ~= hidx then return end

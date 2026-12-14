@@ -2491,7 +2491,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	end
 	-- Mid-combat power rune pickup (especially Arc Warden's Summon Runes spawned right beside hero!)
 	-- When actively kiting close mobs, only grab a rune we're practically stepping over (<=210u) and never walk back into mobs!
-	if not door_left and not (run.guard_zone and run.guard_zone == fight.lc_arena) and not shield and not trapped and not exit_rush and hp > 0.30 and plates.grab_nearby_rune then
+	if not door_left and not fight.ship_pending(hero,TAG) and not (run.guard_zone and run.guard_zone == fight.lc_arena) and not shield and not trapped and not exit_rush and hp > 0.30 and plates.grab_nearby_rune then
 		local recent_aw_rune = fight.aw_rune_spawn_t and (t - fight.aw_rune_spawn_t) >= 0 and (t - fight.aw_rune_spawn_t) < 7.0
 		local rune_r = kiting_now and (recent_aw_rune and 240 or 180) or (recent_aw_rune and 560 or 420)
 		local in_sp_r = spot.active and spot.best and ui.spotlight and ui.spotlight:Get()
