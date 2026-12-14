@@ -682,11 +682,6 @@ function fight.spell_info(ability)
 		info.kind = "take_aim"
 		sc[idx] = {lvl = lvl, flags = flags, until_t = now_c + 0.45, info = info}
 		return info
-	elseif ability_name:find("slark_pounce", 1, true) then
-		info.kind = "pounce"
-		info.range = 640
-		sc[idx] = {lvl = lvl, flags = flags, until_t = now_c + 0.45, info = info}
-		return info
 	elseif ability_name:find("focusfire", 1, true) and not ability_name:find("cancel", 1, true) then
 		info.kind = "focusfire"
 		if info.range <= 0 then info.range = 600 end
@@ -817,10 +812,10 @@ end
 -- cluster-dedupe candidates on huge waves (avoiding O(N^3) blowup with 50-100+ creeps), and score
 -- with squared distances.
 ---@return number|nil x, number|nil y, number score, number hits
-function fight.best_circle(hx, hy, units, radius, range, delay, focus, most_hits)
+function fight.best_circle(hx, hy, units, radius, range, delay, focus, most_hits, lead_cap)
 	local n_all = #units
 	if n_all == 0 then return nil, nil, -1, 0 end
-	local t_lead = delay and (delay > 1.2 and 1.2 or delay) or 0
+	local t_lead = math.min(delay or 0, lead_cap or 1.2)
 	local reach_lim = range + radius + 64
 	local reach_lim2 = reach_lim * reach_lim
 	local pxs, pys, ws, lim2s = {}, {}, {}, {}

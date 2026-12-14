@@ -105,9 +105,8 @@ function hb.axe(hero, ctx, allow_fn)
 	if hunger and hb.ready_ok(hero, hunger, ctx) then
 		local rng = hb.ab_range(hero, hunger, 700)
 		local n_near = hb.enemies_in(units, hx, hy, 650)
-		local ally = hb.best_ally(hero, rng, "hurt", units)
-		local ahp = ally and (Entity.GetHealth(ally) / math.max(1, Entity.GetMaxHealth(ally))) or 1
-		if ally and ahp < 0.65 and ctx.hp > ahp + 0.18 then
+		local ally=hb.aid_target(hero,ctx,rng,0.65,false)
+		if ally then
 			return hb.cast_tgt(hunger, ally, ctx)
 		elseif n_near >= 1 and (ctx.hp < 0.88 or ctx.big or n_near >= 3) then
 			return hb.cast_tgt(hunger, hero, ctx)
@@ -118,11 +117,18 @@ function hb.axe(hero, ctx, allow_fn)
 	local cull = hb.find_ab(hero, {"axe_culling_blade_dc", "axe_culling_blade"}, allow_fn)
 	if cull and hb.ready_ok(hero, cull, ctx) and ctx.hp >= 0.38 then
 		local rng = hb.ab_range(hero, cull, 550)
+		local radius = hb.radius(cull,250)
+		local execute = special(cull,{"captain_execute_pct"})
+		if execute>0 and has(hb.ab_beh(cull),B_POINT) and not ctx.kiting then
+			for _,u in ipairs(units) do
+				if (u.name or ""):find("captain",1,true) and u.npc and u.hp>0
+					and u.hp*100<=Entity.GetMaxHealth(u.npc)*execute and dist(hx,hy,u.x,u.y)<=rng
+					and fight.safe_dash(ctx,u.x,u.y) then return hb.cast_pos(cull,u.x,u.y,ctx) end
+			end
+		end
 		if ctx.formation then
 			local flags = hb.ab_beh(cull)
 			local stationary = has(flags, B_NO_TARGET) and not has(flags, B_UNIT) and not has(flags, B_POINT)
-			local radius = special(cull, {"radius", "aoe_radius"})
-			if radius <= 0 then radius = 240 end
 			local target = hb.cull_target(units, hx, hy, stationary and radius or rng, radius, stationary)
 			if not target or (not stationary and not fight.safe_dash(ctx,target.x,target.y)) then return false end
 			if has(flags, B_UNIT) then return hb.cast_tgt(cull, target.npc, ctx) end
@@ -146,7 +152,7 @@ function hb.axe(hero, ctx, allow_fn)
 					local k = 0
 					for j = 1, #units do
 						local o = units[j]
-						if o.hp <= thresh * 1.10 and dist(u.x, u.y, o.x, o.y) <= 230 then k = k + 1 end
+						if o.hp <= thresh * 1.10 and dist(u.x, u.y, o.x, o.y) <= radius then k = k + 1 end
 					end
 					if k > best_k and fight.safe_dash(ctx,u.x,u.y) then best_k, best_x, best_y = k, u.x, u.y end
 				end
@@ -156,7 +162,7 @@ function hb.axe(hero, ctx, allow_fn)
 			end
 		end
 		if not ctx.kiting then
-			local x, y, sc, hits = fight.best_circle(hx, hy, units, 240, rng, 0.25, ctx.focus)
+			local x, y, sc, hits = fight.best_circle(hx, hy, units, radius, rng, 0.25, ctx.focus)
 			if x and (hits >= 3 or (ctx.big and sc >= 3.0)) and fight.safe_dash(ctx,x,y) then
 				return hb.cast_pos(cull, x, y, ctx)
 			end

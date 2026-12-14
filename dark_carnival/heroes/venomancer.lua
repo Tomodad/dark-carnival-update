@@ -18,12 +18,16 @@ function hb.venomancer(hero, ctx, allow_fn)
 	if kiss and hb.ready_ok(hero, kiss, ctx) then
 		local rng = hb.ab_range(hero, kiss, 600)
 		local has_locket = hb.has_mod(hero, "modifier_item_dark_carnival_relic_serpent_locket")
-		local ally = hb.best_ally(hero, rng, "hurt", units)
-		local ahp = ally and (Entity.GetHealth(ally) / math.max(1, Entity.GetMaxHealth(ally))) or 1
-		if ally and (ahp < 0.78 or (not ctx.formation and has_locket and ctx.big)) and ahp <= ctx.hp + 0.12 then
-			return hb.cast_tgt(kiss, ally, ctx)
-		elseif ctx.hp < 0.82 or (not ctx.formation and (has_locket or ctx.big)) then
-			return hb.cast_tgt(kiss, hero, ctx)
+		local dispel=scope.special(kiss,{"strong_dispel"})>0
+		local target=hb.aid_target(hero,ctx,rng,0.80,dispel)
+		if target then return hb.cast_tgt(kiss,target,ctx) end
+		if not ctx.formation and (has_locket or ctx.big) then
+			local ally=hb.best_ally(hero,rng,"frontline",units)
+			local attacker=ally or hero
+			local x,y=origin(attacker)
+			if hb.enemies_in(units,x,y,NPC.GetAttackRange(attacker)+100)>0 then
+				return hb.cast_tgt(kiss,attacker,ctx)
+			end
 		end
 	end
 
@@ -53,7 +57,8 @@ function hb.venomancer(hero, ctx, allow_fn)
 		local rng = hb.ab_range(hero, ward, 850)
 		local urn = hb.has_mod(hero, "modifier_item_dark_carnival_relic_nesting_urn")
 		local wx, wy
-		if urn and hb.ward_x and (t - hb.ward_t) < 25 and dist(hx, hy, hb.ward_x, hb.ward_y) <= rng then
+		if urn and hb.ward_x and (t-hb.ward_t)<25 and dist(hx,hy,hb.ward_x,hb.ward_y)<=rng
+			and hb.future_hits(units,hb.ward_x,hb.ward_y,650,0.3)>0 then
 			wx, wy = hb.ward_x, hb.ward_y
 		else
 			local u = ctx.focus or fight.nearest(hx, hy, units)
@@ -193,7 +198,7 @@ function hb.gyro(hero, ctx, allow_fn)
 				end
 			end
 		else
-			if hb.enemies_in(units, hx, hy, 440) >= 1 then
+			if hb.future_hits(units,hx,hy,hb.radius(rb,400),0.3)>=1 then
 				return hb.cast_nt(rb, ctx)
 			end
 		end

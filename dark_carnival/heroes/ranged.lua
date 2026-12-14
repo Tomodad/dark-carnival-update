@@ -28,7 +28,7 @@ function hb.lina(hero, ctx, allow_fn)
 	local lsa = hb.find_ab(hero, {"lina_light_strike_array"}, allow_fn)
 	if lsa and hb.ready_ok(hero, lsa, ctx) then
 		local rng = hb.ab_range(hero, lsa, 625)
-		local x, y, sc, hits = fight.best_circle(hx, hy, units, 250, rng, 0.6, ctx.focus)
+		local x, y, sc, hits = fight.best_circle(hx, hy, units,hb.radius(lsa,250),rng,0.6,ctx.focus)
 		if x and (hits >= 2 or sc >= 2.0 or ctx.mana >= 0.35) then
 			return hb.cast_pos(lsa, x, y, ctx)
 		end
@@ -52,6 +52,39 @@ end
 -- WINDRANGER: Windrun (+ Bladed Fletchettes!) -> Shackleshot (+ Sunbreeze Twine!) ->
 --             Gale Force (VECTOR peel!) -> Focus Fire (+ Scattering Prism Whirlwind!) -> Powershot
 -- =============================================================================
+-- Score the actual cone behind each possible anchor at projectile arrival.
+local function shackle_target(hero,ab,ctx,hx,hy)
+	local reach=hb.ab_range(hero,ab,800)
+	local speed=scope.special(ab,{"arrow_speed"})
+	local angle=scope.special(ab,{"shackle_angle"})
+	local behind=scope.special(ab,{"shackle_distance"})
+	local edge=math.cos(math.rad(angle>0 and angle or 23))
+	if behind<=0 then behind=575 end
+	local cp=Ability.GetCastPoint(ab,false) or 0
+	local best,rank=nil,-math.huge
+	for _,u in ipairs(ctx.units) do
+		local d=dist(hx,hy,u.x,u.y)
+		if not u.immune and d<=reach then
+			local t=math.min(1.2,cp+d/(speed>0 and speed or 1650))
+			local x,y=u.x+u.vx*t,u.y+u.vy*t
+			local dx,dy=x-hx,y-hy
+			local len=math.max(1,dist(hx,hy,x,y))
+			local score=(u.weight or 1)+(ctx.focus==u and 0.3 or 0)
+			for _,v in ipairs(ctx.units) do
+				if v~=u and not v.immune then
+					local vx,vy=v.x+v.vx*t-x,v.y+v.vy*t-y
+					local gap=vx*vx+vy*vy
+					if gap>1 and gap<=behind*behind and dx*vx+dy*vy>=edge*len*math.sqrt(gap) then
+						score=score+(v.weight or 1)+0.5
+					end
+				end
+			end
+			if score>rank then best,rank=u,score end
+		end
+	end
+	return best
+end
+
 function hb.windrunner(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
 	local units = ctx.units
@@ -80,8 +113,7 @@ function hb.windrunner(hero, ctx, allow_fn)
 	-- 3) Shackleshot (Dark Carnival hits all enemies behind target! Sunbreeze Twine grants dmg amp per hit!)
 	local sh = hb.find_ab(hero, {"windrunner_shackleshot_dc", "windrunner_shackleshot"}, allow_fn)
 	if sh and hb.ready_ok(hero, sh, ctx) then
-		local rng = hb.ab_range(hero, sh, 800)
-		local u = fight.best_unit(hx, hy, units, rng, 280, ctx.focus, true)
+		local u = shackle_target(hero,sh,ctx,hx,hy)
 		if u then return hb.cast_tgt(sh, u.npc, ctx) end
 	end
 
@@ -157,7 +189,7 @@ function hb.mirana(hero, ctx, allow_fn)
 	if star and hb.ready_ok(hero, star, ctx) then
 		local beh = hb.ab_beh(star)
 		if has(beh, B_POINT) then
-			if not ctx.kiting and ctx.hp >= 0.48 and hb.enemies_in(units, hx, hy, 300) == 0 then
+			if ctx.hp>=0.48 and hb.can_channel(ctx,300) then
 				local rng = hb.ab_range(hero, star, 900)
 				local x, y, sc, hits = fight.best_circle(hx, hy, units, 450, rng, 0.3, ctx.focus)
 				if x and (hits >= 2 or sc >= 2.4) then
@@ -165,7 +197,7 @@ function hb.mirana(hero, ctx, allow_fn)
 				end
 			end
 		else
-			local n_s, sc_s = hb.enemies_in(units, hx, hy, 620)
+			local n_s, sc_s = hb.future_hits(units,hx,hy,hb.radius(star,620),Ability.GetCastPoint(star,false) or 0)
 			if n_s >= 2 or sc_s >= 2.4 or (n_s >= 1 and ctx.mana >= 0.35) then
 				return hb.cast_nt(star, ctx)
 			end
@@ -190,8 +222,10 @@ function hb.mirana(hero, ctx, allow_fn)
 	if leap and hb.ready_ok(hero, leap, ctx) then
 		local fx, fy = hb.hero_forward(hero)
 		if fx then
-			local lx, ly = hx + fx * 550, hy + fy * 550
-			local land_n = hb.enemies_in(units, lx, ly, 300)
+			local length=scope.special(leap,{"leap_distance"})
+			if length<=0 then length=550 end
+			local lx,ly=hx+fx*length,hy+fy*length
+			local land_n = hb.future_hits(units,lx,ly,300,0.35)
 			local close_n = hb.enemies_in(units, hx, hy, 320)
 			local moon = hb.has_mod(hero, "modifier_item_dark_carnival_relic_moonstrider_saddle")
 			if land_n == 0 and fight.safe_dash(ctx, lx, ly, true) and ((close_n >= 2 and ctx.hp < 0.55) or (moon and ctx.big and close_n >= 1)) then

@@ -56,7 +56,7 @@ function hb.oracle(hero, ctx, allow_fn)
 		for _, a in ipairs(fight.heroes()) do
 			if Entity.IsAlive(a) and not Entity.IsDormant(a) and not NPC.IsIllusion(a) and Entity.GetTeamNum(a) == team then
 				local ax, ay = origin(a)
-				if dist(hx, hy, ax, ay) <= rng + 40 and (hb.has_mod(a, "modifier_oracle_false_promise")
+				if dist(hx, hy, ax, ay) <= rng and (hb.has_mod(a, "modifier_oracle_false_promise")
 					or hb.has_mod(a, "modifier_oracle_false_promise_timer")) then
 					return hb.cast_tgt(pf, a, ctx)
 				end
@@ -89,21 +89,20 @@ function hb.oracle(hero, ctx, allow_fn)
 		end
 	end
 
-	-- 5) Purifying Flames heal on Fate's-Edicted / low-HP ally, else nuke focus!
-	if pf and hb.ready_ok(hero, pf, ctx) then
-		local rng = hb.ab_range(hero, pf, 850)
-		local ally = hb.best_ally(hero, rng, "hurt", units)
-		local ahp = ally and (Entity.GetHealth(ally) / math.max(1, Entity.GetMaxHealth(ally))) or 1
-		if ally and (ahp < 0.50 or (ahp < 0.78 and hb.has_mod(ally, "modifier_oracle_fates_edict"))) then
-			return hb.cast_tgt(pf, ally, ctx)
-		end
-		local u = fight.best_unit(hx, hy, units, rng, 0, ctx.focus, true)
-		if u then return hb.cast_tgt(pf, u.npc, ctx) end
+	-- Flames deals damage before healing. Never gamble on an unprotected ally.
+	if pf and hb.ready_ok(hero,pf,ctx) then
+		local rng=hb.ab_range(hero,pf,850)
+		local ally=hb.aid_target(hero,ctx,rng,0.78,false)
+		if ally and (hb.has_mod(ally,"modifier_oracle_fates_edict")
+			or hb.has_mod(ally,"modifier_oracle_fates_edict_dc")) then return hb.cast_tgt(pf,ally,ctx) end
+		local u=fight.best_unit(hx,hy,units,rng,0,ctx.focus,true)
+		local damage=scope.special(pf,{"damage"})
+		if u and (u.big or u.hero or (damage>0 and u.hp<=damage*0.65)) then return hb.cast_tgt(pf,u.npc,ctx) end
 	end
 
 	-- 6) Fortune's End (AoE root + dispel + crit with Wheel of Fortune!)
 	local fend = hb.find_ab(hero, {"oracle_fortunes_end_dc", "oracle_fortunes_end"}, allow_fn)
-	if fend and hb.ready_ok(hero, fend, ctx) and not ctx.kiting then
+	if fend and hb.ready_ok(hero, fend, ctx) and hb.can_channel(ctx,250) then
 		local rng = hb.ab_range(hero, fend, 850)
 		local u = fight.best_unit(hx, hy, units, rng, 300, ctx.focus, true)
 		if u then return hb.cast_tgt(fend, u.npc, ctx) end
@@ -129,7 +128,15 @@ function hb.dazzle(hero, ctx, allow_fn)
 		end
 	end
 
-	-- 2) Poison Touch FIRST (applies Weave armor reduction + Hexbloom Orchid spread!)
+	-- A low-health ally may not survive another offensive cast.
+	local sw = hb.find_ab(hero, {"dazzle_shadow_wave_dc", "dazzle_shadow_wave"}, allow_fn)
+	local can_wave=sw and hb.ready_ok(hero,sw,ctx)
+	if can_wave then
+		local hurt=hb.aid_target(hero,ctx,hb.ab_range(hero,sw,800),0.46,false)
+		if hurt then return hb.cast_tgt(sw,hurt,ctx) end
+	end
+
+	-- 2) Poison Touch applies Weave and spreads Hexbloom.
 	local pt = hb.find_ab(hero, {"dazzle_poison_touch"}, allow_fn)
 	if pt and hb.ready_ok(hero, pt, ctx) then
 		local rng = hb.ab_range(hero, pt, 700)
@@ -138,8 +145,9 @@ function hb.dazzle(hero, ctx, allow_fn)
 	end
 
 	-- 3) Shadow Wave (heal hurt ally OR bounce off frontline ally surrounded by melee for huge physical AoE!)
-	local sw = hb.find_ab(hero, {"dazzle_shadow_wave_dc", "dazzle_shadow_wave"}, allow_fn)
-	if sw and hb.ready_ok(hero, sw, ctx) then
+	if can_wave then
+		local wave_radius=scope.special(sw,{"damage_radius"})
+		if wave_radius<=0 then wave_radius=185 end
 		local rng = hb.ab_range(hero, sw, 800)
 		local ally_h = hb.best_ally(hero, rng, "hurt", units)
 		local ahp = ally_h and (Entity.GetHealth(ally_h) / math.max(1, Entity.GetMaxHealth(ally_h))) or 1
@@ -151,11 +159,11 @@ function hb.dazzle(hero, ctx, allow_fn)
 			local ally_f = hb.best_ally(hero, rng, "frontline", units)
 			if ally_f then
 				local ax, ay = origin(ally_f)
-				if hb.enemies_in(units, ax, ay, 240) >= 2 then
+				if hb.enemies_in(units, ax, ay, wave_radius) >= 2 then
 					return hb.cast_tgt(sw, ally_f, ctx)
 				end
 			end
-			if hb.enemies_in(units, hx, hy, 240) >= 2 then
+			if hb.enemies_in(units, hx, hy, wave_radius) >= 2 then
 				return hb.cast_tgt(sw, hero, ctx)
 			end
 		end
@@ -202,7 +210,7 @@ function hb.kotl(hero, ctx, allow_fn)
 		local rng = hb.ab_range(hero, rb, 750)
 		local beh = hb.ab_beh(rb)
 		if has(beh, B_POINT) then
-			local x, y, sc, hits = fight.best_circle(hx, hy, units, 300, rng, 0.2, ctx.focus)
+			local x, y, sc, hits = fight.best_circle(hx, hy, units, hb.radius(rb,300), rng, 0.2, ctx.focus)
 			if x and (hits >= 2 or sc >= 2.2) then
 				return hb.cast_pos(rb, x, y, ctx)
 			end
@@ -228,16 +236,15 @@ function hb.kotl(hero, ctx, allow_fn)
 		local rng = hb.ab_range(hero, bl, 600)
 		local shroud = hb.has_mod(hero, "modifier_item_dark_carnival_relic_sanctified_shroud")
 		if shroud then
-			local ally = hb.best_ally(hero, rng, "hurt", units)
+			local ally = hb.aid_target(hero,ctx,rng,0.65,false)
 			if ally then
-				local ahp = Entity.GetHealth(ally) / math.max(1, Entity.GetMaxHealth(ally))
 				local ax, ay = origin(ally)
-				if ahp < 0.65 and hb.enemies_in(units, ax, ay, 550) >= 1 then
+				if hb.future_hits(units, ax, ay, hb.radius(bl,550), 0.2) >= 1 then
 					return hb.cast_pos(bl, ax, ay, ctx)
 				end
 			end
 		end
-		local x, y, sc, hits = fight.best_circle(hx, hy, units, 550, rng, 0.2, ctx.focus)
+		local x, y, sc, hits = fight.best_circle(hx, hy, units, hb.radius(bl,550), rng, 0.2, ctx.focus)
 		if x and (hits >= 2 or sc >= 2.2 or hb.enemies_in(units, hx, hy, 350) >= 1) then
 			return hb.cast_pos(bl, x, y, ctx)
 		end

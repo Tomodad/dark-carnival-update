@@ -74,13 +74,15 @@ function hb.mars(hero, ctx, allow_fn)
 			local count, _, nearby = fight.contact_targets(reb, units, hx, hy, 500)
 			if count > 0 then
 				local aim, best, hits
+				local angle=scope.special(reb,{"angle"})
+				local edge=math.cos(math.rad((angle>0 and angle<=360 and angle or 140)*0.5))
 				for _, u in ipairs(nearby) do
 					local dx, dy = u.x - hx, u.y - hy
 					local d = math.max(1, dist(hx, hy, u.x, u.y))
 					local sc, n = 0, 0
 					for _, v in ipairs(nearby) do
 						local dot = dx * (v.x - hx) + dy * (v.y - hy)
-						if v == u or dot >= 0.71 * d * dist(hx, hy, v.x, v.y) then
+						if v == u or dot >= edge * d * dist(hx, hy, v.x, v.y) then
 							sc, n = sc + (v.weight or 1), n + 1
 						end
 					end

@@ -45,12 +45,13 @@ function hb.muerta(hero, ctx, allow_fn)
 		if u then
 			if type(B_VECTOR) == "number" and B_VECTOR > 0 and has(beh, B_VECTOR) then
 				local bx, by = u.x + (u.x - hx), u.y + (u.y - hy)
-				local best_d = 99999
-				for i = 1, #units do
-					local o = units[i]
-					if o.npc ~= u.npc then
-						local od = dist(u.x, u.y, o.x, o.y)
-						if od < best_d and od <= 650 then best_d, bx, by = od, o.x, o.y end
+				local best_score = -math.huge
+				for _, o in ipairs(units) do
+					if o.npc ~= u.npc and not o.immune and not o.attack_only and not o.decoy and o.visible ~= false then
+						local x, y = o.x + (o.vx or 0)*0.35, o.y + (o.vy or 0)*0.35
+						local d = dist(u.x, u.y, x, y)
+						local score = (o.weight or 1) - d / 650
+						if d > 1 and d <= 650 and score > best_score then best_score, bx, by = score, x, y end
 					end
 				end
 				return hb.cast_vec(ds, u.x, u.y, bx, by, ctx)
@@ -89,14 +90,18 @@ function hb.hoodwink(hero, ctx, allow_fn)
 		local rng = hb.ab_range(hero, bw, 1000)
 		local net_s = hb.has_mod(hero, "modifier_item_dark_carnival_relic_bandits_net")
 		if hb.acorn_x and (t - hb.acorn_t) <= 3.5 and dist(hx, hy, hb.acorn_x, hb.acorn_y) <= rng then
-			if hb.enemies_in(units, hb.acorn_x, hb.acorn_y, 285) >= 1 then
+			if hb.future_hits(units,hb.acorn_x,hb.acorn_y,hb.radius(bw,265),0.35)>=1 then
 				return hb.cast_pos(bw, hb.acorn_x, hb.acorn_y, ctx)
 			end
-		elseif net_s then
-			local x, y, sc, hits = fight.best_circle(hx, hy, units, 265, rng, 0.35, ctx.focus)
-			if x and (hits >= 2 or sc >= 2.5) then
-				return hb.cast_pos(bw, x, y, ctx)
+		end
+		local radius = hb.radius(bw,265)
+		local x, y, sc, hits = fight.best_circle(hx, hy, units, radius, rng, 0.35, ctx.focus)
+		if x and (hits >= 2 or sc >= 2.5) then
+			if not net_s and Trees and Trees.InRadius then
+				local ok, trees = pcall(Trees.InRadius, Vector(x,y,Entity.GetAbsOrigin(hero).z), radius, true)
+				net_s = ok and type(trees) == "table" and next(trees) ~= nil
 			end
+			if net_s then return hb.cast_pos(bw, x, y, ctx) end
 		end
 	end
 
@@ -180,8 +185,16 @@ function hb.snapfire(hero, ctx, allow_fn)
 		local ally = hb.best_ally(hero, rng, sugar and "hurt" or "frontline", units)
 		if ally then
 			local ax, ay = origin(ally)
-			if hb.enemies_in(units, ax, ay, 520) >= 2 then
-				return hb.cast_tgt(cook, ally, ctx)
+			local fx,fy=hb.hero_forward(ally)
+			local jump=scope.special(cook,{"jump_horizontal_distance","jump_distance"})
+			if jump<=0 then jump=420 end
+			if fx then
+				local x,y=ax+fx*jump,ay+fy*jump
+				local n,score=hb.future_hits(units,x,y,300,0.5)
+				local healthy=Entity.GetHealth(ally)>=Entity.GetMaxHealth(ally)*0.45
+				if healthy and (n>=2 or score>=2.8) and (not ctx.danger_fn or (ctx.danger_fn(x,y) or 0)<=0.25) then
+					return hb.cast_tgt(cook,ally,ctx)
+				end
 			end
 		end
 	end
@@ -281,7 +294,7 @@ function hb.techies(hero, ctx, allow_fn)
 	local sb = hb.find_ab(hero, {"techies_sticky_bomb"}, allow_fn)
 	if sb and hb.ready_ok(hero, sb, ctx) then
 		local rng = hb.ab_range(hero, sb, 1000)
-		local x, y, sc, hits = fight.best_circle(hx, hy, units, 300, rng, 0.35, ctx.focus)
+		local x, y, sc, hits = fight.best_circle(hx, hy, units,hb.radius(sb,300),rng,0.35,ctx.focus)
 		if x and (hits >= 1 or sc >= 1.5) then
 			return hb.cast_pos(sb, x, y, ctx)
 		end

@@ -135,7 +135,7 @@ local TONKO_AOE_HEROES = {
 }
 local TONKO_CDR_HEROES = {
 	invoker = true, oracle = true, dazzle = true, keeper_of_the_light = true,
-	arc_warden = true, void_spirit = true, marci = true, slark = true,
+	arc_warden = true, void_spirit = true, marci = true,
 	legion_commander = true, windrunner = true,
 }
 local ZAPPY_SPELL_HEROES = {

@@ -62,7 +62,7 @@ function hb.sniper(hero, ctx, allow_fn)
 	local sh = hb.find_ab(hero, {"sniper_shrapnel"}, allow_fn)
 	if sh and hb.ready_ok(hero, sh, ctx) then
 		local rng = hb.ab_range(hero, sh, 1600)
-		local x, y, sc, hits = fight.best_circle(hx, hy, units, 450, rng, 0.8, ctx.focus)
+		local x, y, sc, hits = fight.best_circle(hx, hy, units,hb.radius(sh,450),rng,0.8,ctx.focus)
 		if x and (hits >= 2 or sc >= 2.2) then
 			local same_spot = hb.shrap_x and (t - hb.shrap_t) < 4.5 and dist(x, y, hb.shrap_x, hb.shrap_y) < 340
 			if not same_spot then

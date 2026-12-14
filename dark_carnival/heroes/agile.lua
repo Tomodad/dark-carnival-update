@@ -3,7 +3,7 @@ local hb, origin, precious_ok, fight = scope.hb, scope.origin, scope.precious_ok
 local dist, has, B_UNIT, attack_damage = scope.dist, scope.has, scope.B_UNIT, scope.attack_damage
 local B_POINT, B_NO_TARGET, TEAM_ENEMY_BIT, B_PASSIVE = scope.B_POINT, scope.B_NO_TARGET, scope.TEAM_ENEMY_BIT, scope.B_PASSIVE
 
---#region Heroes: Agile (Kez, Marci, Void Spirit, Slark, Ursa, Troll Warlord)
+--#region Heroes: Agile (Kez, Marci, Void Spirit, Ursa, Troll Warlord)
 
 -- =============================================================================
 -- KEZ: Dual-stance Katana + Sai brain!
@@ -78,7 +78,7 @@ function hb.kez(hero, ctx, allow_fn)
 
 	local frush = hb.find_ab(hero, {"kez_falcon_rush"}, allow_fn)
 	if frush and hb.ready_ok(hero, frush, ctx) then
-		if hb.enemies_in(units, hx, hy, 600) >= 1 then
+		if not ctx.kiting and hb.future_hits(units,hx,hy,600,0.3)>=1 then
 			return hb.cast_nt(frush, ctx)
 		end
 	end
@@ -128,6 +128,9 @@ function hb.marci(hero, ctx, allow_fn)
 			end
 		else
 			local rng = hb.ab_range(hero, bg, 600)
+			local cleanse=scope.special(bg,{"strong_dispel"})>0
+			local save=hb.aid_target(hero,ctx,rng,0.38,cleanse)
+			if save then return hb.cast_tgt(bg,save,ctx) end
 			local ally = hb.best_ally(hero, rng, "frontline", units)
 			if ally and (ctx.big or hb.enemies_in(units, hx, hy, 700) >= 2) then
 				return hb.cast_tgt(bg, ally, ctx)
@@ -200,7 +203,7 @@ function hb.void_spirit(hero, ctx, allow_fn)
 	-- 1) Resonant Pulse (physical shield + AoE nuke; Reverberating Gloves adds huge AS!)
 	local rp = hb.find_ab(hero, {"void_spirit_resonant_pulse_dc", "void_spirit_resonant_pulse"}, allow_fn)
 	if rp and hb.ready_ok(hero, rp, ctx) then
-		if hb.enemies_in(units, hx, hy, 500) >= 1 then
+		if hb.future_hits(units,hx,hy,hb.radius(rp,500),Ability.GetCastPoint(rp,false) or 0)>=1 then
 			return hb.cast_nt(rp, ctx)
 		end
 	end
@@ -253,67 +256,6 @@ function hb.void_spirit(hero, ctx, allow_fn)
 end
 
 -- =============================================================================
--- SLARK: Saltwater Shiv autocast -> Shadow Dance save -> Depth Shroud ->
---        Dark Pact (dispel + AoE heal!) -> Facing-checked Pounce
--- =============================================================================
-function hb.slark(hero, ctx, allow_fn)
-	local hx, hy = origin(hero)
-	local units = ctx.units
-
-	-- 1) Shadow Dance (untargetable + massive regen!)
-	local sd = hb.find_ab(hero, {"darkcarnival_slark_shadow_dance", "slark_shadow_dance"}, allow_fn)
-	if sd and hb.ready_ok(hero, sd, ctx) then
-		if ctx.hp < 0.46 or (ctx.big and ctx.hp < 0.62 and hb.enemies_in(units, hx, hy, 450) >= 2) then
-			return hb.cast_nt(sd, ctx)
-		end
-	end
-
-	-- 2) Depth Shroud (Shard AoE cloud on hurt ally or self)
-	local ds = hb.find_ab(hero, {"slark_depth_shroud"}, allow_fn)
-	if ds and hb.ready_ok(hero, ds, ctx) then
-		local rng = hb.ab_range(hero, ds, 800)
-		local ally = hb.best_ally(hero, rng, "hurt", units)
-		local ahp = ally and (Entity.GetHealth(ally) / math.max(1, Entity.GetMaxHealth(ally))) or 1
-		if ally and ahp < 0.45 then
-			local ax, ay = origin(ally)
-			return hb.cast_pos(ds, ax, ay, ctx)
-		elseif ctx.hp < 0.50 and hb.enemies_in(units, hx, hy, 600) >= 1 then
-			return hb.cast_pos(ds, hx, hy, ctx)
-		end
-	end
-
-	-- 3) Dark Pact (strong dispel + AoE damage + heal per enemy hit!)
-	local dp = hb.find_ab(hero, {"darkcarnival_slark_dark_pact", "slark_dark_pact"}, allow_fn)
-	if dp and hb.ready_ok(hero, dp, ctx) then
-		if hb.enemies_in(units, hx, hy, 350) >= 1 then
-			return hb.cast_nt(dp, ctx)
-		end
-	end
-
-	-- 4) Pounce (only when facing focus within leap range!)
-	local pnc = hb.find_ab(hero, {"darkcarnival_slark_pounce", "slark_pounce"}, allow_fn)
-	if pnc and hb.ready_ok(hero, pnc, ctx) and ctx.hp >= 0.36 and ctx.focus and not ctx.kiting then
-		local fd = dist(hx, hy, ctx.focus.x, ctx.focus.y)
-		if fd >= 110 and fd <= 620 then
-			local fx, fy = hb.hero_forward(hero)
-			if fx then
-				local lead=math.min(0.55,fd/1100)
-				local dx=ctx.focus.x-hx+(ctx.focus.vx or 0)*lead
-				local dy=ctx.focus.y-hy+(ctx.focus.vy or 0)*lead
-				local along=dx*fx+dy*fy
-				local width=scope.special(pnc,{"pounce_radius","radius"})
-				if width<=0 or width>300 then width=110 end
-				if along>=0 and along<=620 and math.abs(dx*fy-dy*fx)<=width
-					and fight.safe_dash(ctx, hx+fx*620, hy+fy*620) then
-					return hb.cast_nt(pnc, ctx)
-				end
-			end
-		end
-	end
-	return false
-end
-
--- =============================================================================
 -- URSA: Enrage (+ Rampage Paws!) -> Active Fury Swipes (Bear Scout's Sash!) ->
 --       Overpower (+ Sharp Shredders!) -> Earthshock (+ Dirty Claws!)
 -- =============================================================================
@@ -342,7 +284,7 @@ function hb.ursa(hero, ctx, allow_fn)
 	-- 3) Overpower (keep permanently active in melee/approach; refreshes on kill with Sharp Shredders!)
 	local op = hb.find_ab(hero, {"ursa_overpower"}, allow_fn)
 	if op and hb.ready_ok(hero, op, ctx) and not hb.has_mod(hero, "modifier_ursa_overpower") then
-		if not ctx.kiting and hb.enemies_in(units, hx, hy, 650) >= 1 then
+		if not ctx.kiting and hb.future_hits(units,hx,hy,650,0.35)>=1 then
 			return hb.cast_nt(op, ctx)
 		end
 	end

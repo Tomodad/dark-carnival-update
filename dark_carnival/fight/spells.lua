@@ -300,7 +300,7 @@ function fight.cast_spell(ability, ctx)
 	if not ready(hero, ability) or NPC.HasState(hero, SILENCED) or #ctx.units == 0 then return false end
 	-- Timbersaw Chakrams are owned strictly by hb.timber (never bypassed by generic caster or dodge_cast)
 	local ab_nm_chk = Ability.GetName(ability) or ""
-	if ctx.tag == "dc_selfplay" and (fight.managed_spell(ab_nm_chk) or fight.profile_managed(ability,ctx) or fight.hold_damage(ability,ctx)) then return false end
+	if ctx.tag == "dc_selfplay" and (fight.managed_spell(ab_nm_chk) or fight.hold_damage(ability,ctx)) then return false end
 	-- Dedicated brains already checked these. Generic line/ground scoring
 	-- can otherwise cast past the cone, even during dodge_cast.
 	if ab_nm_chk == "mars_gods_rebuke" or ab_nm_chk == "mars_gods_rebuke_dc"
@@ -535,23 +535,6 @@ function fight.cast_spell(ability, ctx)
 		if not near then return false end
 		local nd = dist(hx, hy, near.x, near.y)
 		if nd < 420 or nd > fighting_range(ctx) + 320 then return false end
-		Ability.CastNoTarget(ability, false, ctx.push == true, true, ctx.tag)
-		mark(ability)
-		return true
-	elseif info.kind == "pounce" then
-		-- Slark Pounce leaps in facing direction: only cast when already facing our target within leap range!
-		if ctx.hp < 0.35 or not ctx.focus then return false end
-		local fd = dist(hx, hy, ctx.focus.x, ctx.focus.y)
-		if fd < 110 or fd > 620 then return false end
-		local ok_r, rot = pcall(Entity.GetRotation, hero)
-		local fwd = ok_r and rot and rot.GetForward and rot:GetForward() or nil
-		if fwd then
-			local fl = math.sqrt(fwd.x * fwd.x + fwd.y * fwd.y)
-			if fl > 0.001 then
-				local dot = ((ctx.focus.x - hx) * fwd.x + (ctx.focus.y - hy) * fwd.y) / (fd * fl)
-				if dot < 0.80 then return false end
-			end
-		end
 		Ability.CastNoTarget(ability, false, ctx.push == true, true, ctx.tag)
 		mark(ability)
 		return true

@@ -37,6 +37,8 @@ local function inspected_session()
             elseif path == "selfplay/status" then api.draw_status, api.display = scope.draw_status, scope.ui
             elseif path == "selfplay/treads" then api.treads = scope.ext
             elseif path == "heroes/axe" then api.axe = scope.hb
+             elseif path == "modern/hero_plan" then api.plans = result
+             elseif path == "shop/strategy" then api.purchases = scope.B.pve_profiles
             elseif path == "selfplay/tactics" then api.arena, api.match = scope.spot, scope.run
             elseif path == "lobby/event" then api.inspect = scope
             elseif path == "modern/updater" then api.stage = result.stage end
@@ -1275,7 +1277,7 @@ local function run(ru)
     return second_orders
 end
 
-local function regressions387()
+local function regressions388()
     language_ru = false
     widgets, orders, commands, config, requests = {}, {}, {}, {}, {}
     world.in_game, world.level, world.hud, world.t = true, "camp", nil, 100
@@ -1314,80 +1316,6 @@ local function regressions387()
     local big=enemy(340,0,true)
     local one=enemy(380,0)
     local pack={big,one,enemy(350,25),enemy(390,-25)}
-    local examples={
-        {"lich","chain_frost",B_UNIT,pack},
-        {"zuus","arc_lightning",B_UNIT,pack},
-        {"witch_doctor","maledict",B_POINT,pack},
-        {"ogre_magi","fireblast",B_UNIT,pack},
-        {"disruptor","kinetic_field",B_POINT,pack},
-        {"skywrath_mage","mystic_flare",B_POINT,{big}},
-        {"juggernaut","omni_slash",B_UNIT,{big}},
-        {"sven","gods_strength",B_NO_TARGET,pack},
-        {"phantom_assassin","phantom_strike",B_UNIT,{big}},
-        {"bristleback","quill_spray",B_NO_TARGET,pack},
-        {"weaver","the_swarm",B_POINT,pack},
-        {"medusa","mystic_snake",B_UNIT,pack},
-    }
-    for i,ex in ipairs(examples) do
-        local ab=equip(ex[1],ex[2],ex[3])
-        if i%2==0 then
-            hero.abilities[ab.name]=nil
-            ab.name=ab.name.."_dc"
-            hero.abilities[ab.name]=ab
-        end
-        local ctx=context(ex[4])
-        assert(hb.DISPATCH[ex[1]] and fight.profile_managed(ab,ctx),ex[1])
-        assert(not act(ctx,function() return false end),ex[1].." disabled")
-        ctx.max_cast_point=0.1
-        assert(not act(ctx),ex[1].." cast window")
-        ctx.max_cast_point=nil
-        assert(not fight.cast_spell(ab,ctx),ex[1].." fallback")
-        assert(act(ctx) and last.ab==ab,ex[1].." primary")
-        ab.behavior=B_PASSIVE
-        assert(not fight.profile_managed(ab,ctx),ex[1].." passive")
-    end
-    equip("lich","chain_frost",B_UNIT)
-    assert(not act(context({big})),"Chain Frost on isolated unit")
-    local immune=enemy(345,0)
-    immune.immune=true
-    assert(not act(context({immune,big})),"immune bounce")
-    equip("zuus","thundergods_wrath",B_NO_TARGET)
-    assert(not act(context(pack)),"Wrath against creeps")
-    equip("witch_doctor","death_ward",B_POINT)
-    local runner=enemy(535,0,true)
-    runner.vx=-420
-    assert(not act(context({runner})),"approaching enemy during channel")
-    runner.vx=0
-    assert(act(context({runner})),"safe channel")
-    equip("skywrath_mage","mystic_flare",B_POINT)
-    assert(not act(context(pack)),"split Flare")
-    runner.vy=350
-    assert(not act(context({runner})),"outrunning Flare")
-    equip("sven","gods_strength",B_NO_TARGET)
-    assert(not act(context({enemy(1300,0,true)})),"distant strength")
-    equip("phantom_assassin","phantom_strike",B_UNIT)
-    local hazard=context({big})
-    hazard.danger_fn=function(x) return x>130 and 1 or 0 end
-    assert(not act(hazard),"unsafe jump")
-    equip("juggernaut","omni_slash",B_UNIT)
-    assert(not act(context(pack)),"diluted slash")
-    equip("bristleback","quill_spray",B_NO_TARGET)
-    local fleeing=enemy(660,0,true)
-    fleeing.vx=420
-    assert(not act(context({fleeing})),"contact expired")
-    equip("medusa","split_shot",512)
-    assert(not act(context({one})) and act(context(pack)),"split toggle")
-    equip("weaver","time_lapse",B_NO_TARGET)
-    hero.hp=400
-    assert(not act(context({big}),nil,2),"unknown past")
-    hero.hp=hero.max_hp
-    for _=1,12 do assert(not act(context({big}),nil,0.5)) end
-    hero.hp=400
-    local bad=context({big})
-    bad.danger_fn=function() return 1 end
-    assert(not act(bad,nil,0.5),"dangerous past")
-    assert(act(context({big}),nil,0.5),"safe Time Lapse")
-    hero.hp=hero.max_hp
     local vac=equip("dark_seer","vacuum_dc",B_POINT)
     refused=true
     assert(not act(context(pack)) and not hb.vac_x,"phantom vacuum")
@@ -1401,35 +1329,7 @@ local function regressions387()
     local corridor=enemy(0,800,true)
     assert(act(context({enemy(600,0,true),corridor,enemy(0,280),enemy(0,500)}))
         and last.arg==corridor.npc,"charge line")
-    equip("slark","pounce",B_NO_TARGET)
-     local crossing=enemy(450,0,true)
-     crossing.vy=500
-     assert(not act(context({crossing})),"Pounce misses moving target")
-     crossing.vy=0
-     assert(act(context({crossing})),"Pounce clear")
-     local other={
-         {"lich","frost_shield",B_UNIT},{"lich","frost_nova",B_UNIT},
-        {"zuus","lightning_bolt",B_UNIT},{"witch_doctor","paralyzing_cask",B_UNIT},
-        {"ogre_magi","bloodlust",B_UNIT},{"ogre_magi","ignite",B_UNIT},
-        {"disruptor","static_storm",B_POINT},{"disruptor","thunder_strike",B_UNIT},
-        {"skywrath_mage","ancient_seal",B_UNIT},{"skywrath_mage","arcane_bolt",B_UNIT},
-        {"juggernaut","blade_fury",B_NO_TARGET},{"juggernaut","healing_ward",B_POINT},
-        {"sven","warcry",B_NO_TARGET},{"sven","storm_bolt",B_UNIT},
-        {"phantom_assassin","stifling_dagger",B_UNIT},{"phantom_assassin","blur",B_NO_TARGET},
-        {"bristleback","viscous_nasal_goo",B_UNIT},{"weaver","shukuchi",B_NO_TARGET},
-        {"medusa","stone_gaze",B_NO_TARGET}
-    }
-    hero.hp=800
     local closepack={enemy(130,0,true),enemy(160,0),enemy(185,0)}
-    for _,ex in ipairs(other) do
-        local ab=equip(ex[1],ex[2],ex[3])
-        assert(act(context(closepack)) and last.ab==ab,ex[2])
-    end
-    hero.hp=hero.max_hp
-    equip("zuus","thundergods_wrath",B_NO_TARGET)
-    local pvp={enemy(300,0,true),enemy(600,0,true)}
-    pvp[1].hero,pvp[2].hero=true,true
-    assert(act(context(pvp)),"Wrath against two heroes")
     local cheap=enemy(110,0)
     cheap.hp=10
     local slave=equip("lina","dragon_slave_dc",B_POINT)
@@ -1452,8 +1352,67 @@ local function regressions387()
     assert(not act(context(pack)) and not hb.shrap_x,"phantom Shrapnel")
     refused=false
     assert(act(context(pack)) and not act(context(pack)),"duplicate Shrapnel")
+    local mate=world.allies[1]
+    mate.pos,mate.hp=Vector(100,0,128),mate.max_hp*0.2
+    local wave=equip("dazzle","shadow_wave_dc",B_UNIT)
+    hero.abilities.dazzle_poison_touch=ability("dazzle_poison_touch",{behavior=B_UNIT,range=800})
+    assert(act(context(pack)) and last.ab==wave and last.arg==mate,"urgent wave before poison")
+    equip("oracle","purifying_flames_dc",B_UNIT)
+    assert(not act(context({one})),"flames without protection")
+    mate.mods.modifier_oracle_fates_edict=true
+    assert(act(context({one})) and last.arg==mate,"flames with protection")
+    mate.mods.modifier_oracle_fates_edict=nil
+    mate.hp=mate.max_hp
+    mate.states[Enum.ModifierState.MODIFIER_STATE_SILENCED]=true
+    for _,pair in ipairs({{"venomancer","snakekiss"},{"marci","bodyguard_dc"}}) do
+        local dispel=equip(pair[1],pair[2],B_UNIT)
+        dispel.specials={strong_dispel=1}
+        assert(act(context({one})) and last.arg==mate,pair[1].." full HP dispel")
+    end
+    mate.states={}
+    local barrage=equip("gyrocopter","rocket_barrage_dc",B_NO_TARGET)
+    barrage.specials={radius=400}
+    local runner=enemy(360,0)
+    runner.vx=350
+    assert(not act(context({runner})),"barrage on escaping target")
+    runner.x,runner.vx=440,-350
+    assert(act(context({runner})),"barrage on incoming target")
+    equip("shredder","twisted_chakram",B_POINT)
+    local flee=context(pack)
+    flee.hp,flee.kiting=0.16,true
+    assert(not act(flee),"offensive saw during escape")
+    local reb=equip("mars","gods_rebuke_dc",B_POINT)
+    reb.specials={radius=500,angle=140}
+    local arc=context({enemy(200,0),enemy(100,173)})
+    arc.mana=0.2
+    assert(act(arc),"rebuke 140 degree cone")
+    local captain=enemy(350,0)
+    captain.name,captain.npc.max_hp="npc_dota_captain",10000
+    captain.hp,captain.npc.hp=900,900
+    local cull=equip("axe","culling_blade_dc",B_POINT)
+    cull.specials={captain_execute_pct=10,damage=150}
+    assert(act(context({captain})),"captain execute threshold")
+    equip("windrunner","shackleshot_dc",B_UNIT)
+    local front=enemy(300,0)
+    assert(act(context({front,enemy(700,0,true),enemy(760,0)})) and last.arg==front.npc,"shackle heavy secondary")
+    local bind=equip("keeper_of_the_light","radiant_bind_dc",B_POINT)
+     local spread={enemy(500,-400),enemy(500,400)}
+     bind.specials={radius=300}
+     assert(not act(context(spread)),"bind cannot reach both")
+     bind.specials.radius=475
+     assert(act(context(spread)),"bind radius upgrade")
+     equip("legion_commander","gladiators_unite",B_POINT)
+    local groups={}
+    for _,x in ipairs({-850,850}) do
+        for y=-30,30,20 do groups[#groups+1]=enemy(x,y) end
+    end
+    groups[8].name="npc_dota_captain"
+    assert(act(context(groups)) and last.arg.x>0,"arena favors captain among equal groups")
+     fight.lc_arena=nil
+     groups[8].name,groups[1].name=nil,"npc_dota_captain"
+     assert(act(context(groups)) and last.arg.x<0,"arena tie independent of list order")
     Ability.CastPosition,Ability.CastNoTarget,Ability.CastTarget,Ability.Toggle=pos,nt,tgt,toggle
-    io.stdout:write("3.8.7: 12 profiles, fallback, toggles, Time Lapse, placement, arrow, charge OK\n")
+    io.stdout:write("3.8.8: placement, arrow, charge, safety and support OK\n")
 end
 
 local function regressions386()
@@ -1477,13 +1436,18 @@ local function regressions386()
     local roster = [[legion_commander hoodwink muerta techies kez venomancer largo snapfire mirana
         lina crystal_maiden sniper shredder gyrocopter troll_warlord kunkka dark_seer axe void_spirit
         invoker marci arc_warden dazzle spirit_breaker ursa oracle keeper_of_the_light windrunner mars dawnbreaker bex]]
+    local allowed = {}
+    for key in roster:gmatch("%S+") do allowed[key] = true end
+    for _,list in ipairs({assert(api.plans),assert(api.purchases),fight.engage_radius,api.axe.DISPATCH}) do
+        for key in pairs(list) do assert(allowed[key],"unexpected hero in Carnival: "..key) end
+    end
     local count = 0
     hero.abilities = {}
     local boss = unit(210,0,true)
     for key in roster:gmatch("%S+") do
         count = count+1
         hero.name = "npc_dota_hero_"..key.."_dc"
-        assert(fight.engage_radius[key],key)
+        assert(fight.engage_radius[key] and api.plans[key] and api.purchases[key],key)
         local ctx = combat({fog,ward,decoy,dead,far,close},fog.npc)
         assert(ctx.focus==close and #ctx.units==2 and #ctx.attack_units==6 and not ctx.big, key)
         assert(combat({boss,close},close.npc).focus==boss and combat({boss}).big,key)
@@ -2720,7 +2684,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions387(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

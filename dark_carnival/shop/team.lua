@@ -40,10 +40,10 @@ B.DIFF4_MOBILITY_ITEMS = {
 
 B.IMMOBILE_HEROES = {
 	sniper = true, crystal_maiden = true, venomancer = true, dazzle = true,
-	oracle = true, witch_doctor = true, lina = true, muerta = true,
+	oracle = true, lina = true, muerta = true,
 	keeper_of_the_light = true, gyrocopter = true, invoker = true, bex = true,
 	axe = true, legion_commander = true, largo = true, dark_seer = true,
-	kunkka = true, sven = true, bristleback = true, snapfire = true,
+	kunkka = true, snapfire = true,
 }
 
 B.SYNERGY_ITEMS = {

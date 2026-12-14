@@ -6,11 +6,9 @@ fight.engage_radius = {
 	axe=420, legion_commander=500, mars=550, dawnbreaker=500, spirit_breaker=800, kunkka=750,
 	oracle=850, dazzle=800, keeper_of_the_light=1050, crystal_maiden=700, dark_seer=600,
 	venomancer=850, gyrocopter=800, sniper=1100, lina=850, windrunner=850, mirana=1050,
-	kez=450, marci=550, void_spirit=500, slark=450, ursa=400, troll_warlord=450,
+	kez=450, marci=550, void_spirit=500, ursa=400, troll_warlord=450,
 	shredder=520, muerta=900, hoodwink=900, snapfire=900, techies=600,
 	arc_warden=850, invoker=1100, largo=800, bex=750,
-	lich=800, zuus=850, witch_doctor=850, ogre_magi=600, disruptor=900, skywrath_mage=900,
-	juggernaut=400, sven=450, phantom_assassin=500, bristleback=550, weaver=750, medusa=800,
 }
 
 function fight.engagement(hero, units, intended, tag)
@@ -37,7 +35,6 @@ function fight.engagement(hero, units, intended, tag)
 		end
 	end
 	local ctx = fight.context(hero, valid, focus, tag, false)
-	ctx.hero_key = key
 	ctx.attack_units = units
 	ctx.big = major or near >= 4
 	ctx.near_count = near
@@ -77,7 +74,6 @@ local hold_damage = {
 	troll_warlord_whirling_axes_ranged=true, gyrocopter_homing_missile=true, mirana_starfall=true,
 	snapfire_scatterblast=true, hoodwink_acorn_shot=true, techies_sticky_bomb=true,
 	sniper_headshot=true, arc_warden_spark_wraith=true, windrunner_shackleshot=true,
-	lich_frost_nova=true, zuus_arc_lightning=true, skywrath_mage_arcane_bolt=true, disruptor_thunder_strike=true,
 }
 function fight.hold_damage(ab,ctx)
 	if not (ctx and ctx.last_hit) or ctx.kiting or ctx.trapped or ctx.dodge_only then return false end
@@ -86,6 +82,10 @@ end
 
 -- Keep generic casts from bypassing a hero-specific safety check.
 local managed = {
+	kez_falcon_rush=true, mirana_starfall=true, hoodwink_bushwhack=true,
+	oracle_purifying_flames=true, oracle_fortunes_end=true, crystal_maiden_frostbite=true,
+	venomancer_snakekiss=true, gyrocopter_rocket_barrage=true, spirit_breaker_nether_strike=true,
+	void_spirit_resonant_pulse=true, windrunner_shackleshot=true,
 	lina_laguna_blade=true, mirana_arrow=true, windrunner_powershot=true, keeper_of_the_light_illuminate=true,
 	techies_land_mines=true, dark_seer_wall_of_replica=true, snapfire_lil_shredder=true,
 	sniper_shrapnel=true, snapfire_firesnap_cookie=true,
@@ -95,7 +95,7 @@ local managed = {
 	venomancer_noxious_plague=true, dawnbreaker_solar_guardian=true,
 	shredder_timber_chain=true, shredder_reactive_armor=true, shredder_flamethrower=true,
 	void_spirit_astral_step=true, spirit_breaker_charge_of_darkness=true,
-	mirana_leap=true, slark_pounce=true, darkcarnival_slark_pounce=true, techies_suicide=true,
+	mirana_leap=true, techies_suicide=true,
 	marci_unleash=true, kez_raptor_dance=true, snapfire_mortimer_kisses=true,
 	hoodwink_sharpshooter=true, muerta_pierce_the_veil=true,
 }

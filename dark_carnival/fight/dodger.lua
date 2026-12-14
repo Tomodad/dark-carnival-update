@@ -1585,7 +1585,6 @@ end
 local forward_escapes = {
 	{"item_dc_force_boots","push_length"}, {"item_force_boots","push_length"},
 	{"mirana_leap","leap_distance"}, {"mirana_leap_dc","leap_distance"},
-	{"slark_pounce","pounce_distance"}, {"slark_pounce_dc","pounce_distance"},
 }
 
 -- Last-Millisecond Defensive Escape (when walking out is impossible or hero is rooted/boxed in)

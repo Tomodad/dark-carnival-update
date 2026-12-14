@@ -43,19 +43,11 @@ function hb.cm(hero, ctx, allow_fn)
 		local rng = hb.ab_range(hero, fb, 600)
 		local igloo = hb.has_mod(hero, "modifier_item_dark_carnival_relic_miniature_igloo")
 		if igloo then
-			if ctx.hp < 0.52 then
-				return hb.cast_tgt(fb, hero, ctx)
-			end
-			local ally = hb.best_ally(hero, rng, "hurt", units)
-			if ally then
-				local ahp = Entity.GetHealth(ally) / math.max(1, Entity.GetMaxHealth(ally))
-				if ahp < 0.58 then
-					return hb.cast_tgt(fb, ally, ctx)
-				end
-			end
+			local target=hb.aid_target(hero,ctx,rng,0.58,false)
+			if target then return hb.cast_tgt(fb,target,ctx) end
 		end
 		local u = fight.best_unit(hx, hy, units, rng, 0, ctx.focus, true)
-		if u and (u.big or u.hero or ctx.mana >= 0.25) then
+		if u and not hb.has_mod(u.npc,"modifier_crystal_maiden_frostbite") and (u.big or u.hero or ctx.mana >= 0.25) then
 			return hb.cast_tgt(fb, u.npc, ctx)
 		end
 	end

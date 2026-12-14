@@ -48,7 +48,7 @@ function hb.kunkka(hero, ctx, allow_fn)
 	local tor = hb.find_ab(hero, {"kunkka_torrent"}, allow_fn)
 	if tor and hb.ready_ok(hero, tor, ctx) then
 		local rng = hb.ab_range(hero, tor, 1300)
-		local x, y, sc, hits = fight.best_circle(hx, hy, units, 240, rng, 1.1, ctx.focus)
+		local x, y, sc, hits = fight.best_circle(hx, hy, units,hb.radius(tor,240),rng,1.1,ctx.focus)
 		if x and (hits >= 2 or sc >= 2.2 or ctx.mana >= 0.35) then
 			return hb.cast_pos(tor, x, y, ctx)
 		end

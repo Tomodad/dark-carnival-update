@@ -28,8 +28,8 @@ for key, value in pairs({
 	},
 	TRUE_TANKS = {
 		axe = true, shredder = true, largo = true, mars = true,
-		legion_commander = true, bristleback = true, dawnbreaker = true,
-		kunkka = true, sven = true, spirit_breaker = true, dark_seer = true,
+		legion_commander = true, dawnbreaker = true,
+		kunkka = true, spirit_breaker = true, dark_seer = true,
 	},
 }) do spot[key] = value end
 

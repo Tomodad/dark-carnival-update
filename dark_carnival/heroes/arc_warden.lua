@@ -1226,14 +1226,9 @@ function hb.arc_warden(hero, ctx, allow_fn)
 		local rng = hb.ab_range(hero, flx, 700)
 		local tteam = Ability.GetTargetTeam and (Ability.GetTargetTeam(flx) or 0) or 0
 		local can_ally = has(tteam, TEAM_FRIENDLY_BIT)
-		if can_ally and ctx.hp < 0.30 then
-			return hb.cast_tgt(flx, hero, ctx)
-		end
 		if can_ally then
-			local ally = hb.best_ally(hero, rng, "hurt", units)
-			if ally and (Entity.GetHealth(ally) / math.max(1, Entity.GetMaxHealth(ally))) < 0.28 then
-				return hb.cast_tgt(flx, ally, ctx)
-			end
+			local save=hb.aid_target(hero,ctx,rng,0.30,false)
+			if save then return hb.cast_tgt(flx,save,ctx) end
 		end
 		-- Prioritize close rushing melee while kiting (slow + Flux Repulsor peel!), else focus/boss!
 		local u = nil

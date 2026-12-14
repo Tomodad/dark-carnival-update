@@ -166,6 +166,7 @@ function hb.timber(hero, ctx, allow_fn)
 		end
 	end
 
+	if ctx.kiting and ctx.hp < 0.25 then return false end
 	local flame = hb.find_ab(hero, {"shredder_flamethrower","shredder_flamethrower_dc"}, allow_fn)
 	if flame and hb.ready_ok(hero,flame,ctx) and mana >= reserve+(Ability.GetManaCost(flame) or 0) then
 		local length = special(flame, {"length","range"})

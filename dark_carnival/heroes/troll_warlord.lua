@@ -43,7 +43,7 @@ function hb.troll_warlord(hero, ctx, allow_fn)
 		local nd = near and dist(hx, hy, near.x, near.y) or 9999
 		local hold_d = near and dist(hx,hy,near.x+near.vx*0.3,near.y+near.vy*0.3) or nd
 		local want_melee = (not ctx.kiting) and nd <= 270 and hold_d<=320 and ctx.hp >= 0.40
-		local want_ranged = ctx.kiting or nd > 380 or ctx.hp < 0.34
+		local want_ranged = ctx.kiting or (nd>380 and hold_d>320) or ctx.hp<0.34
 		local trick = hb.has_mod(hero, "modifier_item_dark_carnival_relic_trick_hatchets")
 		local weave_trick = trick and (not ctx.kiting) and ctx.hp >= 0.44 and nd <= 520
 			and (t - (hb.troll_hatchet_t or -99)) >= 3.3
@@ -65,7 +65,6 @@ end
 hb.DISPATCH.kez           = hb.kez
 hb.DISPATCH.marci         = hb.marci
 hb.DISPATCH.void_spirit   = hb.void_spirit
-hb.DISPATCH.slark         = hb.slark
 hb.DISPATCH.ursa          = hb.ursa
 hb.DISPATCH.troll_warlord = hb.troll_warlord
 --#endregion

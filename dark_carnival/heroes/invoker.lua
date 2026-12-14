@@ -626,13 +626,13 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		end
 		-- Ground Sun Strike: read dynamic radius/delay (supports Solar Mirror souvenir charges + bigger AoE + faster land)
 		local ss_rad = 180
-		local ss_delay = 1.35
+		local ss_delay = 1.7
 		local has_mirror = NPC.HasModifier(hero, "modifier_item_dark_carnival_relic_solar_mirror")
 		if ab and inv_valid_ab(ab) then
 			local ok_a, aoe = pcall(Ability.GetLevelSpecialValueFor, ab, "area_of_effect", 1)
 			if ok_a and type(aoe) == "number" and aoe > 100 then ss_rad = aoe end
 			local ok_d, dl = pcall(Ability.GetLevelSpecialValueFor, ab, "delay", 1)
-			if ok_d and type(dl) == "number" and dl > 0.2 and dl < 2.5 then ss_delay = dl * 0.85 end
+			if ok_d and type(dl) == "number" and dl > 0.2 and dl < 2.5 then ss_delay = dl end
 		end
 		if has_mirror then ss_rad = math.max(ss_rad, 280); ss_delay = math.min(ss_delay, 0.9) end
 		local best_u, best_sc = nil, -1
@@ -645,7 +645,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 			end
 			if sc > best_sc then best_sc, best_u = sc, u end
 		end
-		local x, y, score, hits = fight.best_circle(hx, hy, units, ss_rad, 2000, ss_delay, best_u or ctx.focus)
+		local x, y, score, hits = fight.best_circle(hx, hy, units, ss_rad, 2000, ss_delay, best_u or ctx.focus, false, 1.9)
 		if not x or hits <= 0 then return false, 0 end
 		if not has_mirror and not ctx.big and hits < 2 and score < 1.8 and (ctx.mana or 1) < 0.45 then return false, 0 end
 		if do_cast and ab then

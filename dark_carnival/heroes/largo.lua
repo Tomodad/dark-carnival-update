@@ -695,15 +695,10 @@ function fight.largo_step(hero, ctx)
 						if not cast_point(frog, bx, by, ctx) then return false end
 						return "basic", cp
 					end
-					local ft = best_enemy_for(frog, 950)
-					if ft then
-						if not cast_point(frog, ft.x, ft.y, ctx) then return false end
-						return "basic", cp
-					end
 				elseif has(fflags, B_NO_TARGET) then
 					local near_f = 0
 					for _, u in ipairs(ctx.units) do
-						if not u.immune and dist(hx, hy, u.x, u.y) <= radius + (u.hull or 24) + 80 then
+						if not u.immune and dist(hx, hy, u.x + (u.vx or 0)*cp, u.y + (u.vy or 0)*cp) <= radius + (u.hull or 24)*0.5 then
 							near_f = near_f + 1
 						end
 					end

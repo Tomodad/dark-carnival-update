@@ -10,7 +10,7 @@ function hb.dawnbreaker(hero, ctx, allow_fn)
 	-- 1) Active Luminosity (Solar Battery souvenir: huge AS + powered-up crit heals!)
 	local lum = hb.find_ab(hero, {"dawnbreaker_luminosity_dc"}, allow_fn)
 	if lum and hb.ready_ok(hero, lum, ctx) and has(hb.ab_beh(lum), B_NO_TARGET) then
-		if hb.enemies_in(units, hx, hy, 550) >= 1 then
+		if hb.future_hits(units, hx, hy, 550, 0.3) >= 1 then
 			return hb.cast_nt(lum, ctx)
 		end
 	end
@@ -95,13 +95,13 @@ function hb.spirit_breaker(hero, ctx, allow_fn)
 		local beh = hb.ab_beh(ns)
 		local rng = hb.ab_range(hero, ns, 750)
 		if has(beh, B_POINT) then
-			local x, y, sc, hits = fight.best_circle(hx, hy, units, 350, rng, 0.4, ctx.focus)
-			if x and (hits >= (pshift and 2 or 3) or sc >= (pshift and 2.2 or 3.0)) then
+			local x, y, sc, hits = fight.best_circle(hx, hy, units, hb.radius(ns,400), rng, 0.4, ctx.focus)
+			if x and (hits >= (pshift and 2 or 3) or sc >= (pshift and 2.2 or 2.8)) and fight.safe_dash(ctx,x,y) then
 				return hb.cast_pos(ns, x, y, ctx)
 			end
 		elseif has(beh, B_UNIT) then
 			local u = fight.best_unit(hx, hy, units, rng, 0, ctx.focus, false)
-			if u and (u.big or u.hero or pshift) then
+			if u and (u.big or u.hero or pshift) and fight.safe_dash(ctx,u.x,u.y) then
 				return hb.cast_tgt(ns, u.npc, ctx)
 			end
 		end

@@ -14,7 +14,7 @@ function hb.dark_seer(hero, ctx, allow_fn)
 		local rng = hb.ab_range(hero, wall, 1000)
 		local wx, wy
 		if hb.vac_x and (t - hb.vac_t) <= 1.8 and dist(hx, hy, hb.vac_x, hb.vac_y) <= rng
-			and hb.enemies_in(units,hb.vac_x,hb.vac_y,360)>0 then
+			and hb.future_hits(units,hb.vac_x,hb.vac_y,360,0.25)>0 then
 			wx, wy = hb.vac_x, hb.vac_y
 		else
 			local x, y, sc, hits = fight.best_circle(hx, hy, units, 320, rng, 0.3, ctx.focus)

@@ -32,14 +32,14 @@ team.hero_key = norm_hero_name
 team.ROLE_AFFINITY = {
 	TANK_AURA = {
 		axe = 100, legion_commander = 95, largo = 90, shredder = 90, mars = 88,
-		kunkka = 86, bristleback = 86, dawnbreaker = 84, dark_seer = 82,
-		sven = 78, spirit_breaker = 76, ursa = 64, marci = 60,
+		kunkka = 86, dawnbreaker = 84, dark_seer = 82,
+		spirit_breaker = 76, ursa = 64, marci = 60,
 	},
 	-- ONLY real sustain/aura heroes. Damage dealers (Venomancer wards, Snapfire, Marci, LC...) are NOT supports in this
 	-- mode: labelling them SUPPORT_HEAL made them buy Pipe/Greaves/Vladmir instead of damage and hang back. A hero whose
 	-- score here is < SUPPORT_MIN is never assigned the role (see team.roles).
 	SUPPORT_HEAL = {
-		largo = 100, dazzle = 96, oracle = 94, witch_doctor = 92,
+		largo = 100, dazzle = 96, oracle = 94,
 		keeper_of_the_light = 88, crystal_maiden = 86, dark_seer = 80,
 		dawnbreaker = 55,
 	},
@@ -70,10 +70,10 @@ team.SUPPORT_MIN = 60
 -- Primary role for draft balancing (autoplay.lua)
 team.PRIMARY_ROLE = {
 	axe = "TANK_AURA", shredder = "TANK_AURA", mars = "TANK_AURA",
-	legion_commander = "TANK_AURA", bristleback = "TANK_AURA", dawnbreaker = "TANK_AURA",
-	kunkka = "TANK_AURA", sven = "TANK_AURA", spirit_breaker = "TANK_AURA",
+	legion_commander = "TANK_AURA", dawnbreaker = "TANK_AURA",
+	kunkka = "TANK_AURA", spirit_breaker = "TANK_AURA",
 	largo = "SUPPORT_HEAL", dazzle = "SUPPORT_HEAL", oracle = "SUPPORT_HEAL",
-	witch_doctor = "SUPPORT_HEAL", crystal_maiden = "SUPPORT_HEAL",
+	crystal_maiden = "SUPPORT_HEAL",
 	dark_seer = "SUPPORT_HEAL", keeper_of_the_light = "SUPPORT_HEAL",
 	venomancer = "CARRY_AOE", gyrocopter = "CARRY_AOE", snapfire = "CARRY_AOE",
 	hoodwink = "CARRY_AOE", lina = "CARRY_AOE", bex = "CARRY_AOE",

@@ -63,7 +63,8 @@ local function cluster(hero, units, radius, reach, delay)
 	for _, u in ipairs(units) do
 		if eligible(u) then
 			group[#group+1] = {x=u.x+(u.vx or 0)*delay, y=u.y+(u.vy or 0)*delay,
-				vx=0, vy=0, hull=0, weight=1, source=u}
+				vx=0, vy=0, hull=0, source=u,
+				weight=(u.name or ""):find("captain",1,true) and 2 or 1}
 		end
 	end
 	if #group == 0 then return end

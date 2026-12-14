@@ -156,10 +156,10 @@ function fight.bex_step(hero, ctx, allow_fn)
 	local push = ctx.push == true
 	local mass = bex_in_mass(hero)
 
-	local function count_in(px, py, rad)
+	local function count_in(px, py, rad, delay)
 		local n, score = 0, 0
 		for i = 1, #units do
-			if dist(px, py, units[i].x, units[i].y) <= rad then
+			if dist(px,py,units[i].x+units[i].vx*(delay or 0),units[i].y+units[i].vy*(delay or 0)) <= rad then
 				n = n + 1
 				score = score + (units[i].weight or 1)
 			end
@@ -173,7 +173,8 @@ function fight.bex_step(hero, ctx, allow_fn)
 		local glvl = math.max(1, math.min(4, Ability.GetLevel(grasp) or 1))
 		local grab_r = ({425, 475, 525, 575})[glvl] or 575
 		local cr = math.max(Ability.GetCastRange(grasp) or 700, 700) + bonus
-		local anchor, best_n, best_sc = hero, count_in(hx, hy, grab_r)
+		local delay=Ability.GetCastPoint(grasp,false) or 0
+		local anchor, best_n, best_sc = hero, count_in(hx,hy,grab_r,delay)
 		local team = Entity.GetTeamNum(hero)
 		local ok_r, allies = pcall(Heroes.InRadius, Vector(hx, hy, hz), cr + 25, team, Enum.TeamType.TEAM_FRIEND, true, true)
 		if ok_r and type(allies) == "table" then
@@ -182,7 +183,7 @@ function fight.bex_step(hero, ctx, allow_fn)
 				if a ~= hero and Entity.IsAlive(a) and not NPC.IsIllusion(a) then
 					local ap = Entity.GetAbsOrigin(a)
 					if dist(hx, hy, ap.x, ap.y) <= cr + 25 then
-						local n, sc = count_in(ap.x, ap.y, grab_r)
+						local n,sc=count_in(ap.x,ap.y,grab_r,delay)
 						if sc > best_sc then anchor, best_n, best_sc = a, n, sc end
 					end
 				end
