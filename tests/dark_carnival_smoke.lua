@@ -1556,6 +1556,59 @@ local function regressions382()
     io.stdout:write("3.8.4: boss detour, attack resume, transition, Legion, watchdog OK\n")
     fight.combo_order=combo
     D.reset()
+    do
+        local other=assert(world.allies[2])
+        local a,b,c=hero.pos,mate.pos,other.pos
+        local ls={items=false,diff=5,encounter="combat_4_life_stealer_automaton"}
+        local mod={name="modifier_dark_carnival_life_stealer_automaton_infest",duration=3}
+        local cooldown={name=mod.name.."_cooldown"}
+        local function tick()
+            world.t=world.t+0.07
+            world.clock=world.clock+0.07
+            hero.move_to=nil
+            H.tick(hero)
+            return D.tick(hero,ls)
+        end
+        hero.pos,mate.pos,other.pos=Vector(4500,0,128),Vector(4780,0,128),Vector(4280,0,128)
+        hero.attack,hero.mod_list,mate.mod_list=nil,{}, {mod}
+        H.reset()
+        H.on_modifier_create(mate,mod)
+        assert(tick() and D.issued_step and hero.move_to and D.last_reason=="ls_infest_ally","Infest ally: no dodge")
+        assert((hero.move_to-mate.pos):Length2D()>500,"Infest ally: still in explosion")
+        hero.pos=hero.move_to
+        assert(not tick(),"Infest ally: still fleeing at a safe distance")
+        local k,dst=D.filter_order(hero,Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,mate.pos,5,ls)
+        assert(k=="block" or (k=="redirect" and (dst-mate.pos):Length2D()>500),"Infest ally: walked back in")
+        mate.pos=hero.pos+Vector(90,0,0)
+        assert(tick() and hero.move_to and (hero.move_to-mate.pos):Length2D()>500,"Infest ally: lost moving host")
+        mate.mod_list={cooldown}
+        H.on_modifier_destroy(mate,mod)
+        assert(not tick() and not next(H.infest.zones),"Infest: stale after dispel")
+        hero.pos,mate.pos,other.pos=Vector(4500,0,128),Vector(4780,0,128),Vector(4280,0,128)
+        hero.mod_list={mod}
+        H.on_modifier_create(hero,mod)
+        assert(tick() and D.issued_step and hero.move_to and D.last_reason=="ls_infest_self","Infest self: no dodge")
+        assert((hero.move_to-mate.pos):Length2D()>500 and (hero.move_to-other.pos):Length2D()>500,"Infest self: endangered another ally")
+        hero.pos=hero.move_to
+        assert(not tick(),"Infest self: chased own explosion")
+        local bait=unit(4780,0,1200)
+         local actBack,destBack=D.filter_order(hero,Enum.UnitOrder.DOTA_UNIT_ORDER_ATTACK_TARGET,bait.npc,nil,5,ls)
+         assert(actBack=="block" or (actBack=="redirect" and (destBack-mate.pos):Length2D()>500 and (destBack-other.pos):Length2D()>500),"Infest self: attack dragged hero back")
+         local short=ability("test_short_cast",{range=115})
+         assert(not D.can_cast_at(hero,short,mate.pos),"Infest self: cast dragged hero back")
+         bait.npc.alive=false
+         mate.alive,other.alive=false,false
+        hero.pos=Vector(4500,0,128)
+        assert(not tick() and not next(H.infest.zones),"Infest self: ran from dead allies")
+        mate.alive,other.alive=true,true
+        hero.mod_list,mate.mod_list={},{}
+        H.on_modifier_destroy(hero,mod)
+        assert(not tick() and not next(H.infest.zones),"Infest self: stale zones")
+        hero.pos,mate.pos,other.pos=a,b,c
+        D.reset()
+        H.reset()
+        io.stdout:write("3.8.5: Infest ally, self, moving host, no re-entry, cleanup OK\n")
+    end
     local s=api.storefront
     local b=s.B
     local olditems=hero.items

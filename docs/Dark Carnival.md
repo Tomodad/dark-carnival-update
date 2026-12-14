@@ -12,7 +12,7 @@ tags:
   - lua
   - dark-carnival
 updated: 2026-12-14
-version: "3.8.4"
+version: "3.8.5"
 upstream_version: "3.5.0"
 repository: "https://github.com/int3re/dark-carnival-update"
 ---
@@ -21,7 +21,7 @@ repository: "https://github.com/int3re/dark-carnival-update"
 
 [Репозиторий](https://github.com/int3re/dark-carnival-update) · [Установка](https://github.com/int3re/dark-carnival-update#установка) · [Карта модулей](#карта-модулей) · [Обновление и восстановление](#обновление-и-восстановление) · [Журнал изменений](#журнал-изменений)
 
-В 3.8.4 для каждого типа этапа работает одна тактика. Навигация, бой, уклонение и закупки используют общее состояние матча. При ручной установке скопируйте в `scripts` загрузчик `dark_carnival.lua` и папку `dark_carnival` со всеми 91 модулем.
+В 3.8.5 для каждого типа этапа работает одна тактика. Навигация, бой, уклонение и закупки используют общее состояние матча. При ручной установке скопируйте в `scripts` загрузчик `dark_carnival.lua` и папку `dark_carnival` со всеми 92 модулями.
 
 ## Как устроено меню
 
@@ -89,6 +89,17 @@ repository: "https://github.com/int3re/dark-carnival-update"
 - Dark Seer отдаёт приоритет спасению союзника с помощью Surge и ищет бойца ближнего боя для Ion Shell. Crystal Maiden и Venomancer учитывают размер группы и состояние союзников.
 - Базовые правила Sniper и Arc Warden сохранены. Для ручного режима по-прежнему доступны отдельные настройки комбо и Sniper.
 - Повторный поиск отсутствующей панели HUD откладывается на 80 мс. Разбор итогового экрана для Telegram выполняется при включённой записи матчей.
+
+## Гуля и Infest
+
+Включите встроенный доджер в настройках боя. Радиус взрыва в данных режима равен 450. При выборе точки бот добавляет запас 50 и учитывает размер героя.
+
+| Событие | Действие | Метка журнала |
+| --- | --- | --- |
+| Гуля в союзнике | Отойти от него и пересчитывать путь при его перемещении | `ls_infest_ally` |
+| Гуля в нашем герое | Найти путь из группы с учётом всех живых союзников. В одиночестве отход не нужен | `ls_infest_self` |
+
+Ограничение действует до исчезновения эффекта. При возвращении в бой бот проверяет и маршрут атаки, и подход для применения способности. Для проверки отыщите в журнале `[DC-Dodger] STEP` с нужной меткой.
 
 ## Финал шоу
 
@@ -162,6 +173,7 @@ repository: "https://github.com/int3re/dark-carnival-update"
 | Легионка | [heroes/legion_commander.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/heroes/legion_commander.lua), [selfplay/tactics.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/tactics.lua) | Выбор союзника для W, размещение арены, возврат в круг и добивание |
 | Сундуки и аванпосты | [selfplay/interactions.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/interactions.lua) | Подход, команда взаимодействия, ожидание подтверждения и повтор после неудачи |
 | Катание на мяче | [selfplay/globe_guard.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/globe_guard.lua) | Снос против направления взгляда, отсеивание инерции после поворота и проверка Mad Dash |
+| Infest | [fight/infest.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/infest.lua) | Поиск носителя эффекта, обновление зон и расчёт отхода между союзниками |
 | Опасные зоны | [fight/hazards.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/hazards.lua), [fight/dodger.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/dodger.lua) | Направление и рост снежка Туска, место и время падения глыб, выбор безопасного шага |
 | Автопик, билеты и роли | [lobby/event.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/lobby/event.lua), [selection.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/lobby/selection.lua), [modern/team.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/modern/team.lua) | Чужой аккаунт, акт, равный баланс, приоритет 5+ и выбор союзников |
 | Лавка, планирование и крафт | [shop/plan.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/plan.lua), [buyer.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/buyer.lua), [locks.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/locks.lua) | Отказ покупки, ручные блокировки, продажа и стоимость |
@@ -209,7 +221,7 @@ end
 | Симптом | Что проверить |
 | --- | --- |
 | Много строк `file access denied` с `path=''` | Проверьте версию корневого загрузчика. У 3.7.0 он может обращаться к пустому пути ещё до старта автообновлённого модуля. При необходимости обновите файл в корне `scripts` вместе с каталогом модулей. |
-| Неясно, загрузился ли скрипт | Найдите `[DarkCarnival] 3.8.4 loaded`. Общий статус перезагрузки не подтверждает запуск отдельного скрипта. |
+| Неясно, загрузился ли скрипт | Найдите `[DarkCarnival] 3.8.5 loaded`. Общий статус перезагрузки не подтверждает запуск отдельного скрипта. |
 | Ошибка про `_ENV` до запуска | Старая сборка не успевает обновиться. Скопируйте загрузчик и папку модулей по пути из журнала клиента. |
 | Не найден `dark_carnival.main` | Рядом с загрузчиком должен быть файл `dark_carnival/main.lua`. Проверьте вложенность после распаковки архива. |
 | Изменение в исходниках не видно | Посмотрите активную версию. При необходимости переключитесь на встроенную сборку и перезагрузите скрипты. |
@@ -231,6 +243,11 @@ lua tests/dark_carnival_smoke.lua
 Для выпуска измените `DC_VERSION` в `core/settings.lua`, номер в `latest.txt` и запись журнала. После тестов зафиксируйте модули в `main`. Для тега создайте отдельный коммит на основе этого состояния, добавив результат сборки по пути `dark_carnival/dark_carnival.lua`. Опубликуйте тег и указатель версии одновременно. Сравните файл из тега с локальным результатом сборки. Не изменяйте опубликованные теги.
 
 ## Журнал изменений
+
+### 2026-12-14 — отход от Infest 3.8.5
+
+- [Версия 3.8.5](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v3.8.5) распознаёт Infest на герое и союзниках независимо от статистики босса. Доджер пересчитывает расстояние до каждого союзника, пока действует эффект.
+- Автономные тесты проверяют отход от движущегося союзника, выход между двумя героями, защиту от повторного сближения при атаке и применении способности, завершение эффекта и поведение без живых союзников.
 
 ### 2026-12-14 — возврат к боссу после уклонения 3.8.4
 

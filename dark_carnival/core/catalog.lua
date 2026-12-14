@@ -12,6 +12,7 @@ return {
 		["assets.dc_updater"] = "modern/updater",
 		["assets.dc_stats"] = "modern/stats",
 		["assets.dc_ach"] = "achievements/tracker",
+		["assets.dc_infest"] = "fight/infest",
 		["assets.dc_hazard"] = "fight/hazards",
 		["assets.dc_dodger"] = "fight/dodger",
 		["assets.dc_fight"] = "fight",

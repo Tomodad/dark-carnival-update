@@ -193,6 +193,7 @@ local CHIP_THRESH = { [1] = 0.18, [2] = 0.18, [3] = 0.14, [4] = 0.10, [5] = 0.07
 -- Returns: want_dodge (bool), tag (string: "bkb"|"ethereal"|"barrier"|"grave"|"tank_chip"|"rush_door"|"lethal"|"cc"|"dmg"|"spotlight")
 local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult)
 	if not hz then return false, "none" end
+	if hz.infest then return true,"infest" end
 	if hz.sh == "safe_zone" then return true, "spotlight" end
 	local t_in = tonumber(tti) or 0
 	if hz.landing and hz.eta then t_in = math.max(t_in, hz.eta - def.gt) end
@@ -868,6 +869,7 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 	end
 
 	local pri = q.primary
+	if pri and pri.infest then HAZ.infest.exits(add,hx,hy,hull,RAY_COS,RAY_SIN) end
 	if pri and (pri.pugna_ray or pri.pugna_warning) then pugna_gaps(add,hx,hy,hull,t,pri) end
 	local d_out = math.max(64, (q.max_dout or 120) + 40)
 	-- Short exits also fit between the edge of a blast and a nearby wall.
@@ -1838,6 +1840,9 @@ function D.filter_order(hero, kind, target, pos, diff, context)
 	if dl < 1 then return "allow", pos end
 	-- Cover at least a turn and one reaction window, including fast heroes.
 	local check_d = math.min(dl, kind == ORDER_ATK and 1200 or math.max(200, math.min(480, def.ms*0.75)))
+	-- A long return order can otherwise pass the short movement check
+	-- and pull an isolated host back into the group.
+	if next(HAZ.infest.zones) then check_d=math.min(dl,1200) end
 	if inside.primary and (inside.primary.nether_pre or inside.primary.landing == "smash" or inside.primary.pie_size) then
 		-- A slowed hero may need more than the standard lookahead to exit.
 		check_d = math.min(dl,math.max(check_d,2*(inside.primary.r+def.hull)+1))
@@ -2352,6 +2357,7 @@ function D.tick(hero, ctx)
 
 	-- Recentring alone has zero danger. A simultaneous lethal hit still needs a defence.
 	if walk_too_late and q.danger > 0 and not finishing_commit and not predictive_intercept
+		and not (q.primary and q.primary.self_host)
 		and (q.max_tier >= TIER_HEAVY or q.has_cc or q.outside_safe or not can_walk) then
 		local used, esc_name = try_defensive_escape(hero, hpos, def, q, best_pt, items_allowed)
 		if used then
