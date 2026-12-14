@@ -657,7 +657,7 @@ local function stage_step(hero)
 			set_task("backstage","cross")
 			shared.goal={x=through_pt.x,y=through_pt.y,until_t=t_now+0.5}
 			local direct=NAV.clear_line_wide(pos,through_pt,22)
-			if not direct and route.step~=0 then
+			if route.step~=0 and (not direct or route.step==1 or route.step==2) then
 				local nudge=plates.door_side_step(route,pos)
 				if nudge then move_to(nudge,false); return true end
 			end
@@ -792,7 +792,7 @@ local function stage_step(hero)
 			-- When R'shan is closing in (< 1400u), NEVER stop to cast spells or swing at creeps: pure sprint to backstage!
 			if ui.fight:Get() and #units > 0 and not (roshan_live and roshan_dist < 1400) and not sprint_only then
 				-- Instant/fast spells, shields (Crimson/Pipe), heals on the move
-				if fight_step(hero, units, true, true, {kiting = true, max_cp = eff_exit > 480 and 0.22 or 0.05}) then
+				if fight_step(hero, units, true, true, {kiting = true, exit_rush = true, max_cp = eff_exit > 480 and 0.22 or 0.05}) then
 					set_task("backstage")
 					return true
 				end

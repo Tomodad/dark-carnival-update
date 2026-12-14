@@ -726,24 +726,15 @@ local function plan_shop(options, money, state, prof)
 	return picked, money, lambda
 end
 
-local function read_shop_body(need_plan, container)
-	local v = B.stats_view()
-	local prof = hero_profile(v)
-	shop.prof, shop.view = prof, v
-	local autoplay = PAGES.find(PAGES.autoplay, "Self-Play", "Enable")
-	local is_bot = autoplay ~= nil and autoplay:Get()
-	if need_plan == nil then need_plan = is_bot end
-	if need_plan then
-		shop.money = gold()
-	end
-	local state = inventory_state(prof, v, need_plan)
-	shop.state = state
-	shop.counts = {}
-	for name, n in pairs(state.counts) do shop.counts[name] = n end
-	-- Snapshot of real slots 0..8, separate from the simulated inventory.
-	shop.read_counts = shop.counts
-
-	-- Index previous visual caches so periodic refreshes never force OnDraw to recompute core_of/tag_row/measure!
+local function read_shop_body(job)
+	local v,prof,state,need_plan=job.view,job.prof,job.state,job.plan
+	local autoplay=PAGES.find(PAGES.autoplay,"Self-Play","Enable")
+	local is_bot=autoplay~=nil and autoplay:Get()
+	shop.prof,shop.view,shop.state=prof,v,state
+	if need_plan then shop.money=job.money end
+	shop.counts={}
+	for name,n in pairs(state.counts) do shop.counts[name]=n end
+	shop.read_counts=shop.counts
 	local prev_card_vis, prev_scroll_vis, prev_lto_vis = {}, {}, {}
 	for _, po in ipairs(shop.offers or {}) do
 		if po.visual and po.item then prev_card_vis[tostring(po.slot or -1) .. ":" .. po.item] = po.visual end
@@ -758,10 +749,9 @@ local function read_shop_body(need_plan, container)
 	local options = {}
 	local offers = {}
 	local fit_rank = {curse = 4, great = 3, good = 2, weak = 1, bad = 0}
-	for i = 0, container:GetChildCount() - 1 do
-		local card = container:GetChild(i)
-		if card and card:IsVisible() then
-			local offer = read_offer(card, need_plan)
+	for i=0,job.size-1 do
+		local offer=job.cards[i]
+		if offer then
 			offer.slot = i
 			-- Sync with direct dark_carnival_lock_item toggle memory (never double-toggle a pinned card!)
 			B.locked_slots = B.locked_slots or {}
@@ -809,7 +799,7 @@ local function read_shop_body(need_plan, container)
 			end
 		end
 	end
-	local specials = read_specials(state.counts, need_plan)
+	local specials = job.specials
 	for _, entry in ipairs(specials.scrolls or {}) do
 		local psv = entry.aug and prev_scroll_vis[tostring(entry.index or -1) .. ":" .. tostring(entry.aug.ability or "")]
 		if psv and psv.view == v then entry.visual = psv end
@@ -837,13 +827,100 @@ local function read_shop_body(need_plan, container)
 	shop.offers, shop.specials, shop.picked, shop.left, shop.lambda = offers, specials, picked, left, lam
 end
 
-local function read_shop(need_plan)
-	local container = find("BasicItemsContainer", true)
-	if not container then return false end
-	local ok, err = pcall(read_shop_body, need_plan, container)
-	shop.read_counts = nil
-	if not ok then error(err, 0) end
+-- Build each visit in private. Nothing may buy from an incomplete snapshot.
+local function scan_cards(job)
+	local start=os.clock()
+	local first=job.index
+	while job.index<job.size do
+		local i=job.index
+		local card=job.container:GetChild(i)
+		if card and card:IsVisible() then
+			job.cards[i]=read_offer(card,job.plan)
+		end
+		job.index=i+1
+		if job.index-first>=2 or os.clock()-start>=0.0015 then break end
+	end
+	if job.index==job.size then job.phase="specials" end
+end
+
+local function scan_specials(job)
+	local v=B.stats_view()
+	local prof=hero_profile(v)
+	local state=inventory_state(prof,v,job.plan)
+	job.view,job.prof,job.state=v,prof,state
+	shop.read_counts=state.counts
+	job.specials=read_specials(state.counts,job.plan)
+	job.phase="ready"
+end
+
+local function valid_batch(job,final)
+	if scope.dialog~=job.dialog or not job.container:IsValid() or not job.container:IsVisible()
+		or job.size~=job.container:GetChildCount() then return false end
+	if not final then return true end
+	if os.clock()-job.started>1.5 or B.inv_signature()~=job.inv or (job.plan and gold()~=job.money) then return false end
+	for i=0,job.size-1 do
+		local card=job.container:GetChild(i)
+		local offer=job.cards[i]
+		if card and card:IsVisible() then
+			if not offer or not offer.panel:IsValid() or not offer.panel:IsVisible() then return false end
+			if offer.panel~=card and job.container:GetChild(i)==card then return false end
+			if offer.icon and (not offer.icon:IsValid() or image_src(offer.icon)~=offer.icon_src) then return false end
+			if offer.price_label and (not offer.price_label:IsValid() or offer.price_label:GetText()~=offer.price_text) then return false end
+		elseif offer then return false end
+	end
+	for _,group in ipairs({job.specials.scrolls,job.specials.offers,job.specials.crafts}) do
+		for _,entry in ipairs(group) do
+			if entry.panel and (not entry.panel:IsValid() or not entry.panel:IsVisible()) then return false end
+		end
+	end
 	return true
+end
+
+local function progress(job)
+	if not valid_batch(job,job.phase=="ready") then
+		shop.batch=nil
+		return false
+	end
+	if job.phase=="cards" then
+		scan_cards(job)
+	elseif job.phase=="specials" then
+		scan_specials(job)
+	else
+		shop.batch=nil
+		B._pair_cache={}
+		read_shop_body(job)
+		return true
+	end
+	return false
+end
+
+function B.advance_shop()
+	local job=shop.batch
+	if not job then return false end
+	local started,phase=os.clock(),job.phase
+	local ok,done=pcall(progress,job)
+	local ms=(os.clock()-started)*1000
+	if not shop.peak_ms or ms>shop.peak_ms then shop.peak_ms,shop.peak_phase=ms,phase end
+	shop.read_counts,B._pair_cache=nil,nil
+	if not ok then
+		shop.batch=nil
+		-- Panorama may dispose of a card while a reroll is being processed.
+		if not job.container:IsValid() then return false end
+		error(done,0)
+	end
+	return done
+end
+
+local function read_shop(need_plan)
+	local job=shop.batch
+	if job and (job.dialog~=scope.dialog or job.plan~=need_plan) then shop.batch=nil end
+	if not shop.batch then
+		local container=find("BasicItemsContainer",true)
+		if not container or not container:IsVisible() then return false end
+		shop.batch={dialog=scope.dialog,container=container,size=container:GetChildCount(),index=0,
+			phase="cards",plan=need_plan,cards={},started=os.clock(),inv=B.inv_signature(),money=need_plan and gold() or 0}
+	end
+	return B.advance_shop()
 end
 --#endregion
 

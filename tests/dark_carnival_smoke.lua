@@ -1280,6 +1280,269 @@ local function run(ru)
     return second_orders
 end
 
+local function shop_frames3817()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,200
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local s=api.storefront
+    local items={"boots","broadsword","chainmail","blades_of_attack","gloves","staff_of_wizardry","ogre_axe","belt_of_strength"}
+    local reads,peak,slices=0,0,0
+    local getChild=PanelMT.GetChild
+    PanelMT.GetChild=function(p,i) reads=reads+1; return getChild(p,i) end
+    local weak=setmetatable({},{__mode="v"})
+    local function open(index)
+        local cards={}
+        for i,k in ipairs(items) do
+            local function icon() return panel("Icon",nil,nil,{kind="Image",src="items/"..k..".png"}) end
+            local function amount(text) return panel("Price",nil,nil,{kind="Label",text=text}) end
+            cards[i]=panel("Offer",nil,{icon(),amount("Total: 500"),panel("PinButton",nil,nil,{kind="Button"}),
+                panel("ItemComponentContainer",nil,{panel("Part",nil,{icon(),amount("500")})})})
+        end
+        local container=panel("BasicItemsContainer",nil,cards)
+        world.hud=panel("DotaHud",nil,{panel("CustomUIRoot",{"ShopIsOpen"},{
+            panel("ShopFrame",nil,{container,panel("RecipeItemsContainer"),panel("Currency",nil,nil,{kind="Label",text="3500"})})
+        })})
+        weak[index]=container
+        s.dialog={npc=s.SHOPKEEPER,opened=world.clock}
+        return container
+    end
+    local function tick()
+        world.clock,world.t=world.clock+0.016,world.t+0.016
+        reads=0
+        local ok=s.read_shop(true)
+        slices=slices+1
+        peak=math.max(peak,reads)
+        return ok
+    end
+    local function close()
+        kill(world.hud)
+        world.hud=nil
+        s.dialog=nil
+        s.B.release_shop()
+        world.clock=world.clock+2
+    end
+    local function visit(i)
+        open(i)
+        local done
+        for j=1,20 do if tick() then done=true;break end end
+        assert(done and #s.shop.offers==#items and s.shop.offers[1].item=="item_boots","shop incomplete")
+        close()
+    end
+    local function retained()
+        collectgarbage("collect"); collectgarbage("collect")
+        return collectgarbage("count")
+    end
+    for i=1,5 do visit(i) end
+    local start=retained()
+    local clock=real_clock()
+    peak,slices=0,0
+    for i=6,105 do visit(i) end
+    local delta=retained()-start
+    local bench_peak,bench_slices,elapsed=peak,slices,(real_clock()-clock)*1000
+    local count=0
+    for _ in pairs(weak) do count=count+1 end
+    assert(count==0 and delta<64 and peak<35 and slices>=600,"shop: retained panels or full-frame scan")
+    local box=open(106)
+    assert(not tick() and s.shop.batch and #s.shop.offers==0)
+    box.children[1].children[1].src="items/heart.png"
+    for i=1,5 do assert(not tick(),"shop: mixed reroll") end
+    assert(not s.shop.batch and #s.shop.offers==0,"shop: stale offers")
+    close()
+    open(107)
+    assert(not tick())
+    s.build.OnGameEnd()
+    assert(not s.shop.batch and not s.shop.state and not s.B._pair_cache,"shop: unfinished scan retained")
+    close()
+    open(108)
+    s.ui.enable:Set(true)
+    s.B._upd_next=0
+    for _=1,14 do
+        world.clock=world.clock+0.02
+        s.build.OnUpdate()
+    end
+    assert(#s.shop.offers==8 and not s.shop.batch,"shop: normal updates did not publish")
+    world.hud.children[1].classes.ShopIsOpen=nil
+    world.clock=world.clock+1
+    s.build.OnUpdate()
+    assert(not s.shop.state and not s.shop.batch and #s.shop.offers==0,"shop: closed visit not released")
+    close()
+    open(109)
+    api.play.ui.enable:Set(true)
+    local planned=false
+    for _=1,70 do
+        world.clock=world.clock+0.02
+        s.build.OnUpdate()
+        if s.shop.plan_tick then planned=true; break end
+    end
+    assert(planned and #s.shop.offers==8 and not s.shop.batch,"shop: buyer did not finish")
+    api.play.ui.enable:Set(false)
+    close()
+    PanelMT.GetChild=getChild
+    io.stdout:write(string.format("shop: 100 visits x 8 cards, peak %d GetChild/call, %d slices, retained %.1f KB, %d trees, %.1f ms total\n",bench_peak,bench_slices,delta,count,elapsed))
+end
+
+local function regressions3817()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,200
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local hero,play,run=world.hero,api.play,api.match
+    local hb,fight=api.axe,play.fight
+    hero.name,hero.items,hero.pos="npc_dota_hero_dark_seer",{},Vector(0,0,128)
+    local ally=npc("npc_dota_hero_axe",2,550,0,{is_hero=true,hp=1000,max_hp=1000})
+    local shell=ability("dark_seer_ion_shell",{range=600,behavior=B_UNIT,specials={radius=250}})
+    local vac=ability("dark_seer_vacuum_dc",{range=610,behavior=B_POINT,specials={radius=360}})
+    local wall=ability("dark_seer_wall_of_replica_dc",{range=900,behavior=B_POINT})
+    local surge=ability("dark_seer_surge_dc",{range=610,behavior=B_UNIT,cast_point=0.1})
+    local function equip(...)
+        hero.abilities={}
+        for i,ab in ipairs({...}) do hero.abilities[i-1]=ab; hero.abilities[ab.name]=ab end
+    end
+    local function enemy(x,y)
+        return {npc=npc("enemy",3,x,y), x=x,y=y,vx=0,vy=0,hp=600,hull=24,visible=true,weight=1}
+    end
+    local far={enemy(1150,110)}
+    local pack={enemy(520,25),enemy(555,0),enemy(600,15),enemy(645,0)}
+    local oldpos,oldtgt,oldvec=Ability.CastPosition,Ability.CastTarget,hb.cast_vec
+    local oldil=NPC.IsIllusion
+    NPC.IsIllusion=function() return false end
+    local last,arg,wallx,wally
+    local function record(ab,a) last,arg=ab,a; return true end
+    Ability.CastPosition,Ability.CastTarget=record,record
+    hb.cast_vec=function(ab,x,y,xx,yy,ctx)
+        assert((x-xx)^2+(y-yy)^2>1)
+        wallx,wally=x,y
+        ctx.cast_name=ab.name
+        last=ab
+        return true,0.2,false
+    end
+    local function act(units,opt)
+        world.t=world.t+0.8
+        last,arg=nil,nil
+        local ctx=fight.engagement(hero,units,nil,"dc_selfplay")
+        for k,v in pairs(opt or {}) do ctx[k]=v end
+        local ok=fight.hero_brain_step(hero,ctx)
+        assert((last~=nil)==ok,"wrong result")
+        return ctx
+    end
+    equip(shell)
+    act(far)
+    assert(not last,"idle carrier")
+    act(pack)
+    assert(last==shell and arg==ally,"wrong shell carrier")
+    ally.mods.modifier_dark_seer_ion_shell=true
+    act(pack)
+    assert(not last,"overwrote active shell")
+    ally.mods.modifier_dark_seer_ion_shell=nil
+    ally.pos=Vector(670,0,128)
+    act(pack)
+    assert(not last,"walked after out-of-range ally")
+    ally.pos=Vector(550,0,128)
+    equip(vac,wall,shell,surge)
+    ally.hp=240
+    act(pack)
+    assert(last==surge and arg==ally,"missed emergency Surge")
+    ally.hp=1000
+    act(pack)
+    assert(last==vac and arg and hb.vac_x==arg.x,"wall before Vacuum")
+    local x,y=arg.x,arg.y
+    vac.cd=world.t+9
+    act(pack)
+    assert(last==wall and x==wallx and y==wally and not hb.vac_x,"lost Vacuum point")
+    vac.cd=0
+    act(pack,{exit_rush=true})
+    assert(not last,"stopped at open gate")
+    act(pack,{dodge_only=true,kiting=true,max_cast_point=0.03})
+    assert(not last,"interrupted dodge")
+    act({enemy(90,0)},{kiting=true,exit_rush=true})
+    assert(last==surge and arg==hero,"no escape Surge")
+    local ctx=fight.engagement(hero,{enemy(200,0)},nil,"dc_selfplay")
+    assert(not fight.cast_spell(vac,ctx) and not fight.cast_spell(shell,ctx),"generic bypass")
+    equip(shell)
+    shell.behavior=B_POINT
+    hero.mods.modifier_item_dark_carnival_relic_ishkafels_kaleidoscope=true
+    act(pack)
+    assert(last==shell and arg.x>250,"ground Shell")
+    hero.mods.modifier_item_dark_carnival_relic_ishkafels_kaleidoscope=nil
+    hero.mods.modifier_item_dark_carnival_relic_pocket_mirror=true
+    equip(surge)
+    act(pack)
+    assert(last==surge and arg==hero,"no Mirror Surge")
+    act(pack,{mana=0.1})
+    assert(not last,"spent emergency mana")
+    act(pack,{dodge_pending=true})
+    assert(not last,"started chase during dodge")
+    equip(shell)
+    shell.behavior=B_UNIT
+    act({enemy(435,0)})
+    assert(last==shell and arg==ally,"ignored front line")
+    ally.pos=Vector(1000,0,128)
+    act({enemy(435,0)})
+    assert(last==shell and arg==hero,"no pre-cast on approach")
+    ally.pos=Vector(550,0,128)
+    equip(vac,wall)
+    local oldpoints,oldcan,oldlevel=Hero.GetAbilityPoints,Ability.CanBeUpgraded,wall.level
+    Hero.GetAbilityPoints=function() return 1 end
+    Ability.CanBeUpgraded=function() return true end
+    wall.level=0
+    play.level_up(hero)
+    assert(run.last_train and run.last_train.index==wall.idx,"did not unlock Mirror wall")
+    Hero.GetAbilityPoints,Ability.CanBeUpgraded,wall.level=oldpoints,oldcan,oldlevel
+    hero.mods.modifier_item_dark_carnival_relic_pocket_mirror=nil
+    run.last_train=nil
+    local close,captain=enemy(145,0),enemy(420,0)
+    captain.name="npc_dota_captain"
+    local function step(u,ready)
+        return api.arena.seer_step(hero,{close,captain},hero.pos,u,world.t,174,ready,1)
+    end
+    hero.speed=360
+    run.anim={t=world.t-0.35,point=0.3}
+    assert(not step(close,false),"no relic")
+    hero.mods.modifier_item_dark_carnival_relic_proximity_mine=true
+    local p=step(close,false)
+    assert(p and math.abs(p.y)>60 and (p-close.npc.pos):Length2D()<185,"mine arc")
+    hero.pos=Vector(0,-50,128)
+    local follow=step(close,false)
+    assert(follow and follow.x==p.x and follow.y==p.y,"moving waypoint")
+    hero.pos=Vector(0,0,128)
+    assert(not step(close,true),"delayed swing")
+    run.anim.t=world.t-0.1
+    assert(not step(close,false),"cancelled windup")
+    run.anim=nil
+    hero.mods.modifier_item_dark_carnival_relic_proximity_mine=nil
+    hero.mods.modifier_item_dark_carnival_relic_wisp_spirits=true
+    close.decoy=true
+    p=step(nil,true)
+    assert(p and p.x>150 and p.x<260,"no captain approach")
+    local danger=play.shared.danger_at
+    play.shared.danger_at=function(x) return x>65 and x<140 and 1 or 0 end
+    assert(not step(nil,true),"crossed hazard")
+    play.shared.danger_at=danger
+    hero.mods.modifier_item_dark_carnival_relic_wisp_spirits=nil
+    Ability.CastPosition,Ability.CastTarget,hb.cast_vec=oldpos,oldtgt,oldvec
+    NPC.IsIllusion=oldil
+    hero.move_to=nil
+    play.shared.dc_dodger_native_active=true
+    run.backstage_since,run.task,run.last_move=world.t,"backstage",nil
+    local dest=Vector(400,0,128)
+    play.move_to(dest,false)
+    local sent=assert(run.last_move).sent_t
+    hero.move_to=nil
+    world.t=world.t+0.09
+    play.move_to(dest,false)
+    assert(run.last_move.sent_t==sent,"gate move spam")
+    world.t=world.t+0.25
+    play.move_to(dest,false)
+    assert(run.last_move.sent_t>sent,"gate retry suppressed")
+    play.shared.dc_dodger_native_active=nil
+    io.stdout:write("3.8.17: Dark Seer rescue, carrier, ground, Vacuum / Wall, dodge, gate OK\n")
+end
+
 local function regressions3816()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -1391,6 +1654,58 @@ local function regressions3816()
     assert(#calls==n or calls[#calls]~=ult,"repeated fast retry")
     Ability.Toggle=toggle
     fight.largo_results(true)
+    -- A hit between the cached snapshot and the beat must affect that very beat.
+    heal.hidden,haste.hidden,blitz.hidden=false,false,false
+    hero.move_to=nil
+    ally.hp=1000
+    step(120)
+    world.t=120.98
+    fight.largo_support(hero,world.t)
+    ally.hp=290
+    step(121.02)
+    assert(calls[#calls]==heal,"3.8.17: stale HP on beat")
+    mod.stacks=mod.stacks+1
+    world.t=121.58
+    fight.largo_results(false)
+    ally.hp=1000
+    world.t=121.61
+    fight.largo_support(hero,world.t)
+    ally.hp=820
+    world.t=121.73
+    assert(fight.largo_support(hero,world.t).urgent)
+    step(122.02)
+    mod.stacks=mod.stacks+1
+    world.t=122.6
+    fight.largo_results(false)
+    -- Burst damage just after a beat must still be considered on the next beat.
+    ally.hp=1000
+    world.t=123.05
+    fight.largo_support(hero,world.t)
+    ally.hp=830
+    world.t=123.15
+    fight.largo_support(hero,world.t)
+    world.t=123.65
+    fight.largo_support(hero,world.t)
+    local count=#calls
+    step(124.01)
+    assert(#calls==count+1 and calls[#calls]==heal,"3.8.17: burst forgotten before next beat")
+    world.t=124.15
+    fight.largo_on_particle({entity=hero,name="largo_amphibian_rhapsody_fightsong_buff"})
+    world.t=124.61
+    fight.largo_results(false)
+    assert(out[#out]:find("UNKNOWN",1,true),"3.8.17: wrong song FX confirmed a heal")
+    ally.hp=350
+    heal.hidden,haste.hidden,blitz.hidden=true,true,true
+    fight.largo_results(true)
+    world.t=130
+    local prev=fight.enemies
+    fight.enemies=function() return {} end
+    count=#calls
+    assert(not fight.largo_idle(hero,"dc_selfplay",false,false) and #calls==count,"3.8.17: disabled idle rescue cast R")
+    assert(fight.largo_idle(hero,"dc_selfplay",false,true) and calls[#calls]==ult,"3.8.17: rescue failed")
+    fight.enemies=prev
+    fight.largo_results(true)
+    io.stdout:write("3.8.17: fresh beat HP, post-burst triage, matching FX, idle rescue OK\n")
     Ability.CastNoTarget,Log.Write,NPC.IsIllusion=oldcast,oldwrite,oldil
     Modifier.GetStackCount,Modifier.GetDieTime,Modifier.GetLastAppliedTime=stack,die,app
     io.stdout:write("3.8.16: Largo rhythm, heal range, urgent heal, no speed spam, path recovery OK\n")
@@ -2782,6 +3097,27 @@ local function regressions382()
      play.ext.resume_after_dodge(world.t)
      play.combat_step(hero,{tide},nil,nil,nil,nil,false)
      assert(hero.move_to and hero.move_to.x>hero.pos.x and hero.move_to.x<=hero.pos.x+281,"Tide: no short step after dodge")
+     do
+        local prevName=hero.name
+        hero.name="npc_dota_hero_dark_seer"
+        local frog=unit(165,124,300)
+        hero.attack,hero.move_to,run.swing,run.last_move,run.anim,run.last_shot=nil,nil,nil,nil,nil,nil
+        world.t=world.t+2
+        play.ext.resume_after_dodge(world.t-0.1)
+        shared.last_attack_t=world.t-2
+        play.combat_step(hero,{frog,tide},nil,nil,nil,nil,false)
+        assert(hero.move_to and hero.move_to.x>hero.pos.x and hero.move_to.x<=hero.pos.x+281,"Dark Seer: stuck after Gush with add")
+        hero.attack,hero.move_to,run.swing,run.last_move,run.anim,run.last_shot=nil,nil,nil,nil,nil,nil
+        tide.x,tide.npc.pos.x=290,290
+        world.t=world.t+2
+        play.ext.resume_after_dodge(world.t-0.1)
+        shared.last_attack_t=world.t-2
+        play.combat_step(hero,{frog,tide},nil,nil,nil,nil,false)
+        assert(hero.attack==tide.npc,"Dark Seer: hit frog over safe Tide")
+        hero.name,frog.npc.alive=prevName,false
+        hero.attack,run.anim,run.last_shot,run.swing=nil,nil,nil,nil
+        io.stdout:write("3.8.17: Dark Seer closes gap and attacks Tide with adds OK\n")
+     end
      tide.npc.alive=false
      run.encounter=ctx.encounter
      local blocker=unit(265,0,5000)
@@ -3632,7 +3968,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

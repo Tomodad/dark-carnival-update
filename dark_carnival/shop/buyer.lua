@@ -2793,7 +2793,7 @@ local function force_read_shop(t)
 	local loaded = read_shop(true)
 	shop.profile_finish("read", profile_started)
 	if not loaded then
-		buyer.next = t + 0.20
+		buyer.next = shop.batch and t or t + 0.20
 		return false
 	end
 	shop.plan_tick, shop.plan_visit = t, buyer.visit
@@ -2939,7 +2939,7 @@ local function auto_buy()
 					buyer.skip[ce.key or buyer.key or "?"] = true
 					buyer.craft_disabled = true
 					buyer.misses, buyer.way, buyer.gold = 0, 1, nil
-					if not force_read_shop(t) then return end
+					shop.next = 0
 					buyer.next = t + 0.50
 					return
 				end
@@ -2961,7 +2961,7 @@ local function auto_buy()
 				if buyer.last_kind == "scroll" or (buyer.active and buyer.active.kind == "scroll") then buyer.socket = nil end
 				buyer.pending_tool, buyer.pending_tool_aff = nil, nil
 				buyer.misses, buyer.way, buyer.gold, buyer.expect_cost, buyer.shop_sig = 0, 1, nil, nil, nil
-				if not force_read_shop(t) then return end
+				shop.next = 0
 				buyer.next = t + 0.45
 				return
 			end

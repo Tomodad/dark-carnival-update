@@ -2272,6 +2272,70 @@ end
 -- `exit_rush`: true once backstage gate is OPEN — bias strongly toward entering instead of kiting away forever.
 -- Rhapsody replaces attacks. Stay in song range and leave room for the
 -- next dodge. Never wait for an attack animation that cannot start.
+function spot.seer_step(hero,units,pos,target,t,range,ready,spa)
+	local boots=NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_proximity_mine")
+	local light=NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_wisp_spirits")
+	if not (boots or light) or (ready and target) or spot.point_hazard(pos.x,pos.y,t)>=0.6 then return end
+	local function safe(x,y)
+		return spot.point_hazard(x,y,t)<0.6 and walkable(x,y,pos.z,pos.x,pos.y,t)
+	end
+	local function step(x,y)
+		local dest=Vector(x,y,pos.z)
+		if clear_line(pos,dest) and safe(x,y) and safe((x+pos.x)/2,(y+pos.y)/2) then
+			for _,u in ipairs(units) do
+				if u.name and u.name:find("flamethrower",1,true) and fight.dist(x,y,u.x,u.y)<850
+					and spot.boss_front_dot(u.npc,x,y)>0.75 then return end
+			end
+			return dest
+		end
+	end
+	local function valid(u)
+		return u.npc and u.visible~=false and not (u.decoy or u.attack_only or u.prio_destroy or u.immune)
+			and Entity.IsAlive(u.npc) and not NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
+	end
+	if target then
+		-- One short arc after the attack point, ending within melee reach.
+		local anim=run.anim
+		if not boots or not anim or t<anim.t+anim.point+0.03 or not valid(target) then return end
+		local arc=run.seer_arc
+		if arc and arc.t==anim.t and arc.hero==hero and arc.target==target.npc then
+			if fight.dist(pos.x,pos.y,arc.x,arc.y)>35 and fight.dist(arc.x,arc.y,target.x,target.y)<range+(target.hull or 24)-8 then
+				return step(arc.x,arc.y)
+			end
+			return
+		end
+		local budget=math.min(145,(anim.t+spa-t-0.18)*(NPC.GetMoveSpeed(hero) or 300))
+		local d=fight.dist(pos.x,pos.y,target.x,target.y)
+		if budget<60 or d<70 or d>range+(target.hull or 24)-8 then return end
+		local r=math.min(d,range+(target.hull or 24)-22)
+		local a=math.atan(pos.y-target.y,pos.x-target.x)
+		local angle=math.min(1.05,budget/d)
+		for side=1,-1,-2 do
+			local p=step(target.x+r*math.cos(a+angle*side),target.y+r*math.sin(a+angle*side))
+			if p then
+				run.seer_arc={t=anim.t,hero=hero,target=target.npc,x=p.x,y=p.y}
+				return p
+			end
+		end
+		return
+	end
+	local best,rank
+	for _,u in ipairs(units) do
+		local d=fight.dist(pos.x,pos.y,u.x,u.y)
+		if d<=680 and valid(u) then
+			if d<=range+(u.hull or 24)-8 then return end
+			local elite=light and fight.elite(u)
+			local cost=d-(elite and 220 or 0)
+			if (boots or elite) and (not rank or cost<rank) then best,rank=u,cost end
+		end
+	end
+	if not best then return end
+	local x,y=best.x+(best.vx or 0)*0.18,best.y+(best.vy or 0)*0.18
+	local d=fight.dist(pos.x,pos.y,x,y)
+	local len=math.min(225,d-range-(best.hull or 24)+36)
+	if len>40 then return step(pos.x+(x-pos.x)*len/d,pos.y+(y-pos.y)*len/d) end
+end
+
 function spot.largo_position(hero,units,pos,goal,anchor,t,hp)
 	local hx,hy,z=pos.x,pos.y,pos.z
 	local lead=fight.nearest(hx,hy,units)
@@ -2560,6 +2624,9 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	-- Resume on the first safe attack frame. A nearby add doesn't make an
 	-- already reachable boss disappear, and a long attack cooldown can outlast 200 ms.
 	local resumed=shared.dodge_resume_at
+	local seer_resume=resumed and t>=resumed and t-resumed<=1.2 and hp>=0.55 and not ranged
+		and not (spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending or kiting_now)
+		and hero_key(hero):gsub("_dc$","")=="dark_seer"
 	if ready and resumed and t>=resumed and t-resumed<=math.min(1.2,spa+0.20)
 		and (not shared.last_attack_t or shared.last_attack_t<resumed)
 		and not (exit_rush or goal or trapped or is_tethered or run.guard_zone or fight.brawl)
@@ -2568,7 +2635,9 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		if not ranged then
 			for _,u in ipairs(units) do
 				if u.prio_destroy then hit=nil; break end
-				if spot.finale(u) and (u.hp or 0)>1 and boss_attack_safe(hero,u,pos,hp,false)
+				if (spot.finale(u) or (seer_resume and u.big and u.name and u.name:find("_automaton$")
+					and not NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)))
+					and (u.hp or 0)>1 and boss_attack_safe(hero,u,pos,hp,false)
 					and fight.dist(hx,hy,u.x,u.y)<=range+(u.hull or 24)-8
 					and clear_line(pos,Vector(u.x,u.y,pos.z)) and spot.point_hazard(hx,hy,t)<0.8 then
 					hit=u
@@ -2884,9 +2953,16 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	end
 	-- After a hook the previous target may be a distant add. Close the gap
 	-- in short, filtered steps even while the next melee attack is on cooldown.
+	if not (ranged or exit_rush or door_left or goal or run.guard_zone or run.minigame or fight.brawl
+		or evade or pinched or kiting_now or trapped or is_tethered or is_rooted or shield or prio_obj
+		or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending or boss_tgt or boss_fight_mode)
+		and hp>=0.55 and hero_key(hero):gsub("_dc$","")=="dark_seer" then
+		local dest=spot.seer_step(hero,units,pos,target,t,range,ready,spa)
+		if dest then return move(dest.x,dest.y,"approach") end
+	end
 	if boss_fight_mode and boss_tgt and not ranged and not spot.active and not shared.dc_spotlight_active
 		and (spot.finale(boss_tgt) or (resumed and t>=resumed and t-resumed<=1.2 and hp>=0.55
-			and #units==1 and boss_tgt.name and boss_tgt.name:find("_automaton$")
+			and (#units==1 or (seer_resume and close_melee<=2.5)) and boss_tgt.name and boss_tgt.name:find("_automaton$")
 			and (not boss_tgt.boss_state or (not boss_tgt.boss_state.enraged
 				and (boss_tgt.boss_state.aura_r or 0)<=0 and (boss_tgt.boss_state.cast_r or 0)<=0))))
 		and not NPC.HasState(boss_tgt.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
@@ -3884,6 +3960,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	end
 	local largo_in_song = (largo_state == "songmode")
 	local hkl = hero_key(hero):lower()
+	if hkl=="dark_seer" or hkl=="dark_seer_dc" then ctx.exit_rush=opts.exit_rush end
 	if hkl=="kunkka" or hkl=="kunkka_dc" then
 		ctx.exit_rush=opts.exit_rush
 		if wants("Survive") and not wants("DefeatBoss") then ctx.wave_left=phase_left() end
@@ -4065,6 +4142,13 @@ function dodge_cast(hero)
 	ctx.caster = is_caster
 	ctx.kiting = true
 	ctx.dodge_only = true
+	if hero_key(hero):gsub("_dc$","")=="dark_seer" then
+		ctx.max_cast_point=0.03
+		if fight.hero_brain_step(hero,ctx,spell_user_enabled) then
+			log("cast",ctx.cast_name,"while dodging",ctx.aim_log or "")
+			return
+		end
+	end
 
 	-- Let Largo keep strumming instant Rhapsody songs (heal/speed/dmg) while dodging!
 	if hero_key(hero):lower():find("largo", 1, true) ~= nil and fight.largo_step then

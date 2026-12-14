@@ -346,8 +346,9 @@ local function refresh_shop(need_plan)
 	end
 	if now < shop.next then return end
 	local profile_started = shop.profile_start()
-	read_shop(need_plan)
+	local done=read_shop(need_plan)
 	shop.profile_finish("read", profile_started)
+	if not done then shop.next=shop.batch and now or now+0.20; return end
 	-- When user is browsing manually (or auto-buy finished), refresh every 2.5s instead of hammering DOM every 1s;
 	-- if Panorama hadn't populated cards yet on the first frame, retry quickly in 0.55s.
 	if need_plan then
@@ -359,9 +360,26 @@ local function refresh_shop(need_plan)
 	end
 end
 
+function B.release_shop()
+	if shop.peak_ms and (shop.profile_enabled or shop.peak_ms>=8) and Log and Log.Write then
+		Log.Write(string.format("[Build Helper Perf] visit peak %.2f ms (%s)",shop.peak_ms,shop.peak_phase or "?"))
+	end
+	shop.peak_ms,shop.peak_phase=nil,nil
+	shop.batch,shop.plan_tick,shop.plan_visit,shop.visit,shop.next=nil,nil,nil,nil,0
+	shop.offers,shop.specials,shop.picked={}, {scrolls={},offers={}},nil
+	shop.prof,shop.state,shop.counts,shop.view,shop.read_counts,shop.save_target,shop.strategy=nil,nil,nil,nil,nil,nil,nil
+	shop._draw_c,B._gold_panel,B._craft_box_c,B._last_grid_snap=nil,nil,nil,nil
+	B._shop_vis_t,B._shop_vis_v,B._npc_vis_t,B._npc_vis_p=nil,nil,nil,nil
+	scope.guide_cache={at=0}
+	B.clear_panel_cache()
+end
+
 function build.OnUpdate()
 	routines.unlock_parts(not ui.enable:Get() or not in_mode())
-	if not ui.enable:Get() or not in_mode() then return end
+	if not ui.enable:Get() or not in_mode() then
+		if shop.batch or shop.state then B.release_shop() end
+		return
+	end
 	if not Heroes.GetLocal() then return end
 	local t_upd = os.clock()
 	if t_upd >= (B._gs_next or 0) then
@@ -374,12 +392,30 @@ function build.OnUpdate()
 	B._last_upd_t = t_upd
 	B.observe_combat(Heroes.GetLocal(),t_upd)
 	local active_b = scope.dialog ~= nil or buyer.socket ~= nil or buyer.tool_job ~= nil or B.close_grid_plan ~= nil
+	if shop.batch and t_upd-shop.batch.started>1.5 then shop.batch=nil end
+	if shop.batch then
+		if shop.batch.dialog~=scope.dialog or not shop_open() then
+			B.release_shop()
+		elseif shop.batch.phase~="ready" then
+			local started=shop.profile_start()
+			B.advance_shop()
+			shop.profile_finish("read",started)
+			return
+		else
+			if shop.batch.plan and (buyer.socket or buyer.tool_job or t_upd<(buyer.next or 0)) then
+				shop.batch=nil
+			else
+				B._upd_next=0
+			end
+		end
+	end
 	if t_upd < (B._upd_next or 0) then return end
 	B._upd_next = t_upd + (active_b and 0.08 or 0.14)
 	shop.profile_enabled = ui.profile:Get()
 	recover_dialog()
 	update_sockets()
 	local is_shop = shop_open()
+	if not is_shop and shop.state and (not scope.dialog or scope.dialog.npc~=scope.SHOPKEEPER) then B.release_shop() end
 	if not (scope.dialog and is_shop) then publish_npc_pick() end
 	-- the socket prompt may replace the shop view, so this runs whether or not the shop reads open
 	B.tick_close_grid()
@@ -434,7 +470,7 @@ function build.OnDraw()
 	if not scope.dialog then return end
 	if shop_open() then
 		-- Only run DOM read_shop() inside OnDraw when game is paused (OnUpdate isn't ticking)
-		if os.clock() - (B._last_upd_t or 0) > 0.35 then
+		if os.clock() - (B._last_upd_t or 0) > 0.35 and not (shop.batch and shop.batch.plan) then
 			refresh_shop(false)
 		end
 		draw_shop()
@@ -444,6 +480,7 @@ function build.OnDraw()
 end
 
 function build.OnGameEnd()
+	B.release_shop()
 	routines.unlock_parts(true)
 	if shop.profile.read_count + shop.profile.draw_count > 0 then shop.report_perf("end") end
 	for k in pairs(shop.profile) do shop.profile[k] = 0 end
@@ -486,6 +523,6 @@ function build.OnGameEnd()
 	Config.WriteString("dc_shared", "shop_done", "")
 end
 
-function build.OnPreReload() routines.unlock_parts(true) end
+function build.OnPreReload() B.release_shop(); routines.unlock_parts(true) end
 return build
 end

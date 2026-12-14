@@ -272,12 +272,20 @@ function fight.largo_on_particle(data)
 	if not hero or not Entity.IsAlive(hero) then return end
 	if data.entity~=hero and data.entityForModifiers~=hero then return end
 	if largo_mem.on then
+		local p=largo_mem.pending_note
 		local t = GameRules.GetGameTime()
+		if not p or t<p.at or t>p.expire then return end
 		-- Every successful on-beat note spawns song AoE/buff particles on Largo (authoritative HIT signal even at max stacks!)
 		if nm:find("aoe", 1, true) or nm:find("buff_caster", 1, true) or nm:find("fightsong", 1, true)
 			or nm:find("double_time", 1, true) or nm:find("good_vibrations", 1, true)
 			or nm:find("vibrat", 1, true) or nm:find("heal", 1, true) or nm:find("speed", 1, true) then
-			largo_mem.last_hit_fx_t = t
+			local heal_fx=nm:find("vibrat",1,true) or nm:find("heal",1,true)
+			local speed_fx=nm:find("double_time",1,true) or nm:find("speed",1,true)
+			local damage_fx=nm:find("fightsong",1,true)
+			if (heal_fx and p.heal) or (speed_fx and p.speed) or (damage_fx and p.damage)
+				or (not heal_fx and not speed_fx and not damage_fx and nm:find("amphibian_rhapsody",1,true)) then
+				largo_mem.last_hit_fx_t=t
+			end
 		end
 
 		largo_mem.fx_seen = largo_mem.fx_seen or {}
@@ -291,7 +299,7 @@ end
 
 -- Sample real allies on a short cadence. A wounded hero just outside the
 -- radius can steer the next step but must never trigger an empty heal.
-local function support(hero,elixir,t)
+local function support(hero,elixir,t,refresh)
 	local m=largo_mem
 	if not m.health or m.health.hero~=hero or t<m.health.t then
 		m.health={hero=hero,t=t,history={},radius=780}
@@ -303,7 +311,7 @@ local function support(hero,elixir,t)
 		local radius=special(elixir,{"radius","aoe_radius","song_radius","aura_radius"}) or 0
 		state.radius=radius>=350 and radius<=1600 and radius or 780
 	end
-	if state.sample and t-state.t<0.055 then return state.sample end
+	if state.sample and (t==state.t or (not refresh and t-state.t<0.055)) then return state.sample end
 	local hx,hy=origin(hero)
 	local out={radius=state.radius,near=1,hurt=0,allies={},min=1,urgent=false}
 	local function sample(unit,self)
@@ -311,8 +319,13 @@ local function support(hero,elixir,t)
 		local x,y=origin(unit)
 		local d=dist(hx,hy,x,y)
 		local h=state.history[unit]
-		if not h or t-h.t>1 then h={t=t,hp=hp,until_t=0}; state.history[unit]=h end
-		if h.hp-hp>=0.075 then h.until_t=t+0.65 end
+		if not h or t-h.seen>1 then h={t=t,hp=hp,until_t=0}; state.history[unit]=h end
+		h.seen=t
+		if hp>=0.87 then h.until_t=0
+		elseif t-h.t<=0.45 and h.hp-hp>=0.075 then
+			h.until_t=t+1.25
+			h.hp,h.t=hp,t
+		end
 		if t-h.t>0.4 or hp>h.hp then h.hp,h.t=hp,t end
 		local falling=t<h.until_t and hp<0.87
 		if d<=state.radius and (hp<0.76 or falling) then h.since=h.since or t else h.since=nil end
@@ -455,7 +468,7 @@ local function largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 		return false
 	end
 
-	local team=support(hero,elixir,t)
+	local team=support(hero,elixir,t,true)
 	local min_hp=math.min(ctx.hp or 1,team.min)
 	local hx,hy=origin(hero)
 	local running=NPC.IsRunning(hero) and team.moving
@@ -515,6 +528,8 @@ local function largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 	if second then name=name.."+"..(Ability.GetName(second) or "?") end
 	largo_mem.pending_note={hero=hero,idx=beat_idx,at=t,late=t-beat_t,check=t+math.min(0.35,beat*0.42),
 		expire=t+math.min(0.65,beat*0.82),name=name,stacks=stacks,die=die,app=app,
+		heal=elixir~=nil and (note==elixir or second==elixir),speed=hustle~=nil and (note==hustle or second==hustle),
+		damage=blitz~=nil and (note==blitz or second==blitz),
 		target=a.npc,unit=NPC.GetUnitName(a.npc) or "?",hp=a.hp,distance=a.d,wait=a.wait,ally=team.near,hurt=team.hurt}
 	largo_mem.order_hero=hero
 	largo_mem.hold_until=t+math.max(0.10,math.min(0.3,(Ability.GetCastPoint(note,false) or 0)+0.04))
@@ -876,7 +891,7 @@ function fight.largo_beat_tick(hero, tag, push, dodging)
 	end
 	local ctx = fight.context(hero, units, nil, tag, push)
 	local team=support(hero,elixir,t)
-	if not in_fight and team.hurt==0 then return false end
+	if not in_fight and team.hurt==0 and support(hero,elixir,t,true).hurt==0 then return false end
 	ctx.dodge_only=dodging==true
 	return largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 end
@@ -887,8 +902,8 @@ function fight.largo_idle(hero, tag, push, rescue)
 	if not ult then return false end
 	local t = GameRules.GetGameTime()
 	if not largo_is_singing(hero, ult, blitz, hustle, elixir, t) then
-		largo_mem.on=false
 		song_state(hero,ult,blitz,hustle,elixir,t,false)
+		if not rescue or not elixir then return false end
 		local team=support(hero,elixir,t)
 		if team.near>=0.55 and team.hurt<2 then return false end
 	end

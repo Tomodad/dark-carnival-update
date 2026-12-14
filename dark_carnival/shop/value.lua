@@ -212,25 +212,34 @@ function B.is_semi_component(name)
 	return B.is_raw_component(name) or (name ~= nil and B.SEMI_COMPONENTS[name] == true)
 end
 
-local function base_item(name)
-	return (name:gsub("^item_dc_", "item_"))
+-- Alias lookup stays bounded by the static item catalog.
+local bases,aliases={},{}
+for name in pairs(ITEM_DATA) do
+	local base=name:gsub("^item_dc_","item_")
+	local alias=base:gsub("^item_","item_dc_")
+	bases[base],bases[alias]=base,base
+	aliases[base],aliases[alias]=alias,base
 end
-function B.same_item(a, b)
+local function base_item(name)
+	return bases[name] or (name:gsub("^item_dc_","item_"))
+end
+
+function B.same_item(a,b)
 	return a~=nil and b~=nil and (a==b or base_item(a)==base_item(b))
 end
 
-function B.same_count(counts, name)
+function B.same_count(counts,name)
 	if not (counts and name) then return 0 end
-	local n = counts[name] or 0
-	if n > 0 then return n end
-	for k, cnt in pairs(counts) do
-		if cnt > 0 and B.same_item(k, name) then return cnt end
+	local n=counts[name] or 0
+	if n>0 then return n end
+	local alias=aliases[name]
+	if not alias then
+		local base=base_item(name)
+		alias=base~=name and base or name:gsub("^item_","item_dc_")
 	end
-	return 0
+	return math.max(0,counts[alias] or 0)
 end
 
--- Static reverse recipe index. Looking ahead at two cards must not
--- recursively scan the entire shop catalogue for every simulated slot.
 local parents_by_part={}
 do
 	local function index_parts(parent,id,depth)
@@ -257,12 +266,19 @@ function B.is_part_of(part,parent,depth)
 	return false,nil
 end
 
+local last_items,by_name
 function B.plan_index(name)
-	local list = plan().items or {}
-	for i, it in ipairs(list) do
-		if B.same_item(it, name) then return i end
+	if not name then return nil end
+	local list=plan().items
+	if not list then return nil end
+	if list~=last_items then
+		last_items,by_name=list,{}
+		for i,it in ipairs(list) do
+			local key=base_item(it)
+			if not by_name[key] then by_name[key]=i end
+		end
 	end
-	return nil
+	return by_name[base_item(name)]
 end
 
 function B.path_step(v, name)
@@ -503,7 +519,7 @@ function B.is_wrong_boot_sibling(name, branch, counts)
 	return false
 end
 
-function B.pair_upgrade_info(name, counts, v)
+local function pair_info(name, counts, v)
 	if not (name and counts) then return nil, false, nil, 0 end
 	local parents=parents_by_part[base_item(name)]
 	if not parents or not next(counts) then return nil,false,nil,0 end
@@ -644,6 +660,30 @@ function B.pair_upgrade_info(name, counts, v)
 		end
 	end
 	return best_p, best_auto, best_sib, best_miss
+end
+
+-- Simulated purchases mutate counts in place. Reuse an answer only for the same
+-- snapshot, including removals and repeated components, during one planning pass.
+function B.pair_upgrade_info(name,counts,v)
+	local cache=B._pair_cache
+	if not (cache and name and counts) then return pair_info(name,counts,v) end
+	local row=cache[counts]
+	if row and row.view==v then
+		for k,n in pairs(counts) do if row.snapshot[k]~=n then row=nil; break end end
+		if row then
+			for k in pairs(row.snapshot) do if counts[k]==nil then row=nil; break end end
+		end
+		local hit=row and row.items[name]
+		if hit then return hit[1],hit[2],hit[3],hit[4] end
+	end
+	if not row or row.view~=v then
+		row={view=v,snapshot={},items={}}
+		for k,n in pairs(counts) do row.snapshot[k]=n end
+		cache[counts]=row
+	end
+	local a,b,c,d=pair_info(name,counts,v)
+	row.items[name]={a,b,c,d}
+	return a,b,c,d
 end
 
 function B.owned_pair_upgrade(name, counts, v)

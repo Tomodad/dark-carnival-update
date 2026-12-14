@@ -90,6 +90,7 @@ local managed = {
 	void_spirit_resonant_pulse=true, windrunner_shackleshot=true,
 	lina_laguna_blade=true, mirana_arrow=true, windrunner_powershot=true, keeper_of_the_light_illuminate=true,
 	techies_land_mines=true, dark_seer_wall_of_replica=true, snapfire_lil_shredder=true,
+	dark_seer_vacuum=true, dark_seer_ion_shell=true, dark_seer_surge=true,
 	sniper_shrapnel=true, snapfire_firesnap_cookie=true,
 	marci_companion_run=true, axe_culling_blade=true, axe_berserkers_call=true, kez_grappling_claw=true,
 	ursa_enrage=true, ursa_overpower=true, troll_warlord_battle_trance=true,

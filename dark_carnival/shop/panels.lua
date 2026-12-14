@@ -479,6 +479,7 @@ local function read_offer(card, need_plan)
 			local itn = item_from_src(src_i)
 			if itn and not itn:find("pin", 1, true) and not itn:find("lock", 1, true) then
 				offer.item = itn
+				offer.icon,offer.icon_src=p,src_i
 			end
 		end
 		if pt == "Label" then
@@ -490,11 +491,13 @@ local function read_offer(card, need_plan)
 					local tail = t:match(":%s*(.+)$")
 					if tail and not offer.price and is_number(tail) then
 						offer.price = number_of(tail)
+						offer.price_label,offer.price_text=p,t
 					elseif not t:find("%d") then
 						after_total = true
 					end
 				elseif after_total and not offer.price and is_number(t) then
 					offer.price = number_of(t)
+					offer.price_label,offer.price_text=p,t
 				end
 			end
 		end

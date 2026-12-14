@@ -144,6 +144,9 @@ local function move_to(pos, attack_move, skip_clip)
 	local last = run.last_move
 	local t = now()
 	attack_move = attack_move == true
+	if run.backstage_since and run.task=="backstage" and not attack_move and last and last.pos
+		and last.attack==false and last.sent_t and t>=last.sent_t and t-last.sent_t<0.30
+		and (last.pos-pos):Length2D()<65 then return end
 	if last and last.pos and last.attack == attack_move and (last.pos - pos):Length2D() < 60 and t < last.until_t then
 		if NPC.IsRunning(hero) then return end
 		-- Never flood 15 move orders/sec while stunned or blocked against a counter/wall

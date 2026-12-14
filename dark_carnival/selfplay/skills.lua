@@ -15,6 +15,11 @@ local function next_skill(hero)
 	local hkey = hero_key(hero)
 	-- Largo's trainable skills are cast by fight.largo_step (only skipped by the generic caster),
 	-- so NEVER block leveling Frogstomp / Croak of Genius / Catchy Lick / Amphibian Rhapsody!
+	if (hkey=="dark_seer" or hkey=="dark_seer_dc") and NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_pocket_mirror") then
+		local wall=NPC.GetAbility(hero,"dark_seer_wall_of_replica_dc") or NPC.GetAbility(hero,"dark_seer_wall_of_replica")
+		if wall and Ability.GetLevel(wall)==0 and not Ability.IsHidden(wall) and Ability.CanBeUpgraded(wall)
+			and t>=(run.train_blocked[Entity.GetIndex(wall)] or 0) then return wall,"mirror" end
+	end
 	local is_invoker = hkey == "invoker"
 	-- Invoker's orbs and Invoke are OUR play tools: they must be leveled even though the
 	-- generic caster never presses them (they are in SKIP for cast purposes only).
@@ -173,7 +178,7 @@ local function level_up(hero)
 	if Log and Log.Write then
 		Log.Write(string.format("[SelfPlay] Прокачка: %s -> ур.%d (%s)",
 			tostring(Ability.GetName(ab) or "?"), math.floor((Ability.GetLevel(ab) or 0) + 1),
-			src_tag == "brain" and "dc-build-brain" or "HERO_PLAN"))
+			src_tag == "mirror" and "Pocket Mirror" or (src_tag == "brain" and "dc-build-brain" or "HERO_PLAN")))
 	end
 	return true
 end
