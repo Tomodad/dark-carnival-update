@@ -30,6 +30,7 @@ local side = {
 }
 
 function side.reset_fx()
+	if side.release_globe then side.release_globe() end
 	side.uni_watch = nil
 	side.hazards, side.rewards, side.pads, side.projs, side.seen_fx = {}, {}, {}, {}, {}
 	side.pick_ents, side.prop_ents, side.next_ent_scan = {}, {}, 0
@@ -213,6 +214,13 @@ function side.on_particle_update(data)
 	if rw then
 		if cp == 2 and rw.is_globe_drop then
 			local val, lbl, bad = side_decode_globe_cp2(p)
+			if (run.encounter or ""):find("rolling_globe",1,true) then
+				-- Rolling Globe model indices differ from mystery-box rewards.
+				local ix=math.floor(p.x+0.5)
+				local kind=math.abs(p.x-ix)<=0.08 and ({[0]="gold","bomb","tome","life"})[ix] or nil
+				rw.kind=kind
+				val,lbl,bad=({gold=30,tome=115,life=175})[kind] or 0,kind,not kind or kind=="bomb"
+			end
 			rw.val, rw.bad = val, bad
 			if lbl then rw.name = "globe_drop:" .. lbl end
 			if ui.debug:Get() and bad then
@@ -222,6 +230,7 @@ function side.on_particle_update(data)
 		end
 		if p.x == 0 and p.y == 0 and p.z == 0 then return end
 		if cp == 0 then
+			if rw.is_globe_drop then side.sample_drop(rw,p,now()) end
 			rw.pos = Vector(p.x, p.y, p.z)
 			rw.expires = now() + (rw.is_globe_drop and 35 or 18)
 		elseif cp == 1 and rw.is_globe_drop then
@@ -672,8 +681,7 @@ end
 -- Unicycle Derby autoplay REMOVED: Umbrella now plays the race itself (its built-in autoplay).
 -- The bot only WALKS to the minigame (see sideshow_step). Fixed track + coin loop code deleted.
 
--- Rolling Globe autoplay REMOVED: Umbrella's Rolling Globe Helper plays the globe run.
--- The bot only walks to the globe / start and waits out the round (see sideshow_step).
+-- Mounted controls are implemented in selfplay/globe_pilot.
 
 -- Balance Act: Umbrella's Tightrope Helper plays the rope walk. The bot ONLY walks to the green
 -- start pad / into the room pre-start (rope_setup), then waits out the walk without ordering anything.
@@ -4625,11 +4633,13 @@ local function sideshow_step(hero, forced_kind)
 		return true
 
 	elseif kind == "globe" then
-		-- Umbrella's Rolling Globe Helper plays the globe run: the bot handles ONLY entry (mounting a free
-		-- globe directly), yields 100% while mounted, and exits once backstage opens (never re-mounting once done)!
+		-- Acquire the room centre before the balls start moving.
 		local pos = Entity.GetAbsOrigin(hero)
 		local g = side.globe
 		local open_g = backstage_open()
+		if not g.center and not g.mounted_ever and not open_g then
+			g.center=sready.find_room_origin(hero,"globe")
+		end
 		if side.globe_done then
 			if open_g and sready.post_round_loot(hero, pos) then return true end
 			return false
@@ -4656,6 +4666,7 @@ local function sideshow_step(hero, forced_kind)
 			end
 		end
 		local cur_left = phase_left()
+		if open_g or not has_mount_mod then side.release_globe() end
 		if has_mount_mod and cur_left ~= nil and cur_left > 0 then
 			g.min_left = g.min_left and math.min(g.min_left, cur_left) or cur_left
 		end
@@ -4668,7 +4679,7 @@ local function sideshow_step(hero, forced_kind)
 			plates.clear_nav_cache()
 			return false
 		end
-		-- 2) Mounted on globe: yield 100% to Umbrella (with exit escape if backstage is open & hero sits still / lingering mod)!
+		-- Keep steering until the exit opens.
 		if has_mount_mod then
 			if not g.open then
 				g.open = true
@@ -4686,6 +4697,7 @@ local function sideshow_step(hero, forced_kind)
 				end
 			else
 				g.exit_pos, g.exit_still_t = nil, nil
+				side.drive_globe(hero,t,dash_live and dash_ab or nil)
 			end
 			set_task("sideshow", "globe")
 			return true

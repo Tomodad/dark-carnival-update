@@ -70,7 +70,7 @@ local KV_ABILITIES = {
 	["dark_carnival_morphling_automaton_axe_culling_blade"] = {t=3, sh="circle", dt="pure", pbaoe=true, bkb=true, dly=2.7, r=420, d=500, dmax=2000},
 	["dark_carnival_morphling_automaton_bex_shriek"] = {t=2, sh="cone", dt="magic", cp=0.5, ch=6, ang=0.45, r=1100, dmax=750},
 	["dark_carnival_morphling_automaton_crystal_maiden_freezing_field"] = {t=3, sh="zone", dt="magic", pbaoe=true, ch=8, r=1000, dmax=1400},
-	["dark_carnival_morphling_automaton_dark_seer_ion_shell"] = {t=1, sh="zone", dt="magic", cp=0.2, dly=1, r=360, dur=8, dmin=350, dmax=490},
+	["dark_carnival_morphling_automaton_dark_seer_ion_shell"] = {t=3, sh="zone", dt="magic", cp=0.2, dly=1, r=360, dur=8, dmin=350, dmax=490},
 	["dark_carnival_morphling_automaton_dawnbreaker_starbreaker"] = {t=3, sh="capsule", dt="phys", bkb=true, cc=true, cp=0.5, w=300, d=660, dmax=840},
 	["dark_carnival_morphling_automaton_gyrocopter_homing_missile"] = {t=3, sh="tracking", dt="magic", cc=true, cp=0.5, r=200, spd=200, dur=1.8, dmin=1800, dmax=2520},
 	["dark_carnival_morphling_automaton_hoodwink_sharpshooter"] = {t=3, sh="capsule", dt="magic", w=125, d=3000, spd=2200, dmax=2520},
@@ -497,7 +497,7 @@ local PARTICLE_RULES = {
 	{pat = "void_spirit_dissimilate_parent_dc",            sh = "circle",    t = TIER_LETHAL, dt = "magic", cc = true, r = 320, dly = 1.10, ttl = 1.8, dmax = 1100, enemy_only = true, ally_hero = "void_spirit"},
 	{pat = "warlock_upheaval_dc",                          sh = "zone",      t = TIER_HEAVY,  dt = "magic", r = 550, ttl = 6.0, dmax = 600, cp_rad = 1, enemy_only = true, ally_hero = "warlock"},
 	{pat = "kunkka_ghost_ship",                            sh = "circle",    t = TIER_LETHAL, dt = "magic", cc = true, r = 425, dly = 1.60, ttl = 3.0, dmax = 1200, enemy_only = true, ally_hero = "kunkka"},
-	{pat = "morphling_automaton_ion_shell",                sh = "zone",      t = TIER_CHIP,   dt = "magic", r = 360, ttl = 8.0, dmax = 490, follow_ent = true, ability = "dark_carnival_morphling_automaton_dark_seer_ion_shell"},
+	{pat = "morphling_automaton_ion_shell",                sh = "zone",      t = TIER_LETHAL,   dt = "magic", r = 360, ttl = 8.0, dmax = 980, guarded = true, ability = "dark_carnival_morphling_automaton_dark_seer_ion_shell"},
 
 	-- ===== 09-10. Aghanim & Roshan =====
 	{pat = "aghanim_crystal_attack",                       sh = "circle",    t = TIER_LETHAL, dt = "phys",  cc = true, r = 250, dly = 0.85, ttl = 1.6, dmax = 2550, ability = "dark_carnival_aghanim_crystal_attack"},
@@ -551,7 +551,7 @@ local PARTICLE_RULES = {
 	{pat = "lina_spell_light_strike_array_ray",            sh = "circle",    t = TIER_HEAVY,  dt = "magic", cc = true, r = 250, dly = 0.50, ttl = 0.9, dmax = 850, cp_rad = 1, enemy_only = true, ally_hero = "lina"},
 	{pat = "sniper_shrapnel",                              sh = "zone",      t = TIER_CHIP,   dt = "magic", r = 300, ttl = 8.0, dmax = 420, cp_rad = 1, enemy_only = true, ally_hero = "sniper", ability = "dark_carnival_morphling_automaton_sniper_shrapnel"},
 	{pat = "cm_freezing_field",                            sh = "zone",      t = TIER_LETHAL, dt = "magic", r = 1000, ttl = 7.0, dmax = 1400, enemy_only = true, ally_hero = "crystal_maiden", follow_ent = true, ability = "dark_carnival_morphling_automaton_crystal_maiden_freezing_field"},
-	{pat = "muerta_calling",                               sh = "zone",      t = TIER_LETHAL, dt = "magic", cc = true, r = 420, ttl = 6.5, dmax = 700, cp_rad = 1, enemy_only = true, ally_hero = "muerta"},
+	{pat = "muerta_calling",                               sh = "zone",      t = TIER_LETHAL, dt = "magic", cc = true, r = 550, ttl = 8, dmax = 700, guarded = true, ability = "dark_carnival_morphling_automaton_muerta_the_calling", enemy_only = true, ally_hero = "muerta"},
 	{pat = "arc_warden_wraith", sh = "zone", t = TIER_LETHAL, dt = "magic", cc = true, r = 375, ttl = 7.0, dmax = 910, cp_rad = 1, enemy_only = true, ally_hero = "arc_warden", ability = "dark_carnival_morphling_automaton_arc_warden_spark_wraith"},
 	{pat = "invoker_chaos_meteor_fly", sh = "circle", t = TIER_HEAVY, dt = "magic", r = 150, dly = 0.40, ttl = 0.55, dmax = 700, ability = "dark_carnival_morphling_automaton_invoker_chaos_meteor", enemy_only = true, ally_hero = "invoker"},
 	{pat = "techies_blast_off", ability = "dark_carnival_morphling_automaton_techies_suicide", sh = "circle",    t = TIER_LETHAL, dt = "magic", cc = true, r = 480, dly = 0.95, ttl = 1.4, dmax = 1540, enemy_only = true, ally_hero = "techies"},
@@ -664,7 +664,7 @@ local THINKER_MOD_RULES = {
 	{pat = "invoker_chaos_meteor", sh = "circle", t = TIER_HEAVY, dt = "magic", r = 150, dly = 0.4, dmax = 700, enemy_only = true, ally_hero = "invoker", ability = "dark_carnival_morphling_automaton_invoker_chaos_meteor"},
 	{pat = "dragon_slave_trail", sh = "zone", t = TIER_HEAVY, dt = "magic", r = 250, dly = 3, dmax = 1050, enemy_only = true, ally_hero = "lina", ability = "dark_carnival_morphling_automaton_lina_dragon_slave"},
 	{pat = "will_o_wisp", sh = "zone", t = TIER_HEAVY, dt = "magic", cc = true, r = 825, dly = 1, dmax = 125, enemy_only = true, ally_hero = "keeper_of_the_light", ability = "dark_carnival_morphling_automaton_keeper_of_the_light_will_o_wisp"},
-	{pat = "ion_shell", sh = "zone", t = TIER_HEAVY, dt = "magic", r = 360, dly = 8, dmax = 490, enemy_only = true, ally_hero = "dark_seer", ability = "dark_carnival_morphling_automaton_dark_seer_ion_shell"},
+	{pat = "ion_shell", sh = "zone", t = TIER_LETHAL, dt = "magic", r = 360, dly = 8, dmax = 980, enemy_only = true, ally_hero = "dark_seer", ability = "dark_carnival_morphling_automaton_dark_seer_ion_shell"},
 	{pat = "agi_adaptive_strike", sh = "circle", t = TIER_HEAVY, dt = "magic", cc = true, r = 350, dly = 1.4, ability = "dark_carnival_morphling_automaton_agi_adaptive_strike"},
 	{pat = "mirana_starstorm", sh = "circle", t = TIER_HEAVY, dt = "magic", r = 110, dly = 0.6, enemy_only = true, ally_hero = "mirana", ability = "dark_carnival_morphling_automaton_mirana_starstorm"},
 	{pat = "dark_carnival_primal_spring", sh = "circle", t = TIER_HEAVY, dt = "magic", r = 375, dly = 1, dmax = 100, ability = "dark_carnival_primal_spring"},
@@ -699,7 +699,7 @@ local THINKER_MOD_RULES = {
 	{pat = "nether_blast",          nether_pre = true, sh = "circle",    t = TIER_HEAVY,  dt = "magic", r = 250, dly = 1.50, dmax = 475, enemy_only = true, ally_hero = "pugna", ability = "dark_carnival_pugna_automaton_nether_blast"},
 	{pat = "freezing_field",        sh = "zone",      t = TIER_LETHAL, dt = "magic", r = 1000, dmax = 1400, enemy_only = true, ally_hero = "crystal_maiden", ability = "dark_carnival_morphling_automaton_crystal_maiden_freezing_field"},
 	{pat = "shrapnel",              sh = "zone",      t = TIER_CHIP,   dt = "magic", r = 300, dmax = 420, enemy_only = true, ally_hero = "sniper", ability = "dark_carnival_morphling_automaton_sniper_shrapnel"},
-	{pat = "the_calling",           sh = "zone",      t = TIER_LETHAL, dt = "magic", cc = true, r = 420, dmax = 700, enemy_only = true, ally_hero = "muerta", ability = "dark_carnival_morphling_automaton_muerta_the_calling"},
+	{pat = "the_calling",           sh = "zone",      t = TIER_LETHAL, dt = "magic", cc = true, r = 550, dly = 8, dmax = 700, enemy_only = true, ally_hero = "muerta", ability = "dark_carnival_morphling_automaton_muerta_the_calling"},
 	{pat = "spark_wraith",          sh = "zone",    t = TIER_LETHAL, dt = "magic", cc = true, r = 375, dly = 7.0, dmax = 910, enemy_only = true, ally_hero = "arc_warden", ability = "dark_carnival_morphling_automaton_arc_warden_spark_wraith"},
 	{pat = "sun_strike",            sh = "circle",    t = TIER_LETHAL, dt = "pure",  bkb = true, r = 200, dly = 1.70, dmax = 1500, enemy_only = true, ally_hero = "invoker"},
 	{pat = "torrent",               sh = "circle",    t = TIER_HEAVY,  dt = "magic", cc = true, r = 250, dly = 1.60, dmax = 900, enemy_only = true, ally_hero = "kunkka"},
@@ -990,6 +990,15 @@ end
 local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, name, previous)
 	local low = name:lower()
 	local rule = match_rule(LINEAR_RULES, low)
+	-- The boss reuses the waveform effect. Only the slow, long fronts
+	-- have the rectangular Tidal Wave hitbox. Use their observed heading.
+	local source=safe_uname(data.source) or ""
+	local length=linear_range(data.distance) or linear_range(data.max_dist)
+	if (not rule or rule.pat=="waveform") and math.abs(spd-400)<=16
+		and (source:find("morphling_automaton",1,true) or (not data.source and length and math.abs(length-2000)<50
+			and tostring(shared.boss_active_name or ""):find("morphling",1,true))) then
+		rule=match_rule(LINEAR_RULES,"tidal_wave")
+	end
 	local pending_wave
 	if rule and rule.pat=="dragon_slave" and not data.source and not low:find("morphling",1,true)
 		and not tostring(shared.boss_active_name or ""):find("morphling",1,true) then rule=nil end
@@ -1247,7 +1256,7 @@ local function retain_strike(h, t)
 		return
 	end
 	-- Landing markers already have their own bounded retention below.
-	if not h or h.landing or not h.guarded or not h.x or not h.y then return end
+	if not h or h.ground_effect or h.landing or not h.guarded or not h.x or not h.y then return end
 	landing_seq = landing_seq + 1
 	h.id, h.pt_idx, h.src_ent = "strike:" .. landing_seq, nil, nil
 	h.layer = "guard"
@@ -1331,9 +1340,18 @@ local function update_landing(hz, cp, p)
 	if hz.landing=="marker" and cp==1 and tostring(shared.boss_active_name or ""):find("morphling",1,true) then
 		-- Correlate with a recent observed cast. Radius alone is ambiguous.
 		local recent=recent_adaptive
-		if recent and t>=recent.t and t-recent.t<2.8 and math.abs(hz.r-recent.r)<=2 then
+		local r=hz.r
+		if recent and t>=recent.t and t-recent.t<2.8 and math.abs(r-recent.r)<=12 then
 			hz.ability_name,hz.source_idx=recent.name,recent.idx
+		elseif math.abs(r-350)<=5 or math.abs(r-450)<=5 then
+			hz.ability_name=MORPH..(r<400 and "agi_adaptive_strike" or "str_adaptive_strike")
+		elseif math.abs(r-360)<=3 then
+			hz.ability_name=MORPH.."dark_seer_ion_shell"
+		end
+		if hz.ability_name then
 			hz.cc,hz.t,hz.guarded=true,TIER_LETHAL,true
+			hz.eta=hz.eta or hz.t0+(hz.ability_name==MORPH.."dark_seer_ion_shell" and 1 or 1.4)
+			hz.t_hit=hz.eta
 		end
 	end
 	hz.pie_size = is_pie_marker(hz, t)
@@ -1357,6 +1375,11 @@ local function retain_landing(hz, t)
 	if not hz.rock and hz.landing ~= "pie" and not is_pie_marker(hz, t) then
 		local boss_nm = shared.boss_active_name
 		local guard = (boss_nm and boss_nm:find("cogliacci", 1, true)) and 0.26 or 0.15
+		if hz.eta and hz.guarded and is_morph_spell(hz.ability_name) then
+			hz.t_exp=math.max(t,hz.eta)+0.18
+			active[hz.id]=hz
+			return
+		end
 		if hz.bounce then
 			-- A disappearing marker can precede impact. Keep each landing
 			-- independent, including several waves reusing the same particle ID.
@@ -1387,11 +1410,13 @@ function H.on_particle_create(data)
 	if pt_ignored(low) and not low:find("dragon_slave_trail",1,true) then return end
 	local rule = match_rule(PARTICLE_RULES, low)
 	if not rule then return end
-	if rule.pat=="calldown_marker" and low:find("calldown_marker_ring",1,true)
-		and tostring(shared.boss_active_name or ""):find("morphling",1,true) then return end
+	local shell=rule.pat=="morphling_automaton_ion_shell"
+	local calling=rule.pat=="muerta_calling"
+	local center=calling and low:find("calling_aoe",1,true)
+	local marker=rule.pat=="calldown_marker" and tostring(shared.boss_active_name or ""):find("morphling",1,true)
 	if rule.nether_pre or rule.pat=="morphling_automaton_ion_shell" then
 		local stem = (low:match("([^/]+)$") or low):gsub("%.vpcf_c$", ""):gsub("%.vpcf$", "")
-		if stem~=rule.pat then return end -- child emitters share the prefix
+		if stem~=rule.pat and not (shell and (stem==rule.pat.."_fallback_low" or stem==rule.pat.."_fallback_mid")) then return end
 	end
 	local ent = data.entity or data.entityForModifiers
 	if ent and is_ally_npc(ent) then return end
@@ -1436,7 +1461,16 @@ function H.on_particle_create(data)
 		end
 	end
 	local is_cog_marker = (rule.pat == "calldown_marker" and in_cogliacci() ~= nil)
-	if is_cog_marker or rule.pat == "cogliacci_bounce_burn" then
+	if shell or calling or marker then
+		-- An effect may be owned by Morphling while its CP0 is far from him.
+		-- Only a thinker or a moving revenant can supply its position.
+		local owner=safe_uname(ent) or ""
+		if owner~="npc_dota_thinker" and not (calling and not center and owner:find("revenant",1,true)) then
+			x,y,ent=nil,nil,nil
+		end
+		local at=data.position
+		if at and (at.x~=0 or at.y~=0 or (at.z or 0)~=0) then x,y,z=at.x,at.y,at.z end
+	elseif is_cog_marker or rule.pat == "cogliacci_bounce_burn" then
 		x,y,ent = nil,nil,nil -- wait for CP0, never follow the airborne owner
 	elseif rule.pat=="dragon_slave_trail" and safe_uname(ent)~="npc_dota_thinker" then
 		local p=data.position
@@ -1477,6 +1511,15 @@ function H.on_particle_create(data)
 		linger = rule.linger,
 		label = short_label(fn),
 	}
+	if calling or shell then
+		local a=active[id]
+		a.ground_effect=true
+		a.revenant=calling and not center
+		a.follow_ent=a.revenant or safe_uname(ent)=="npc_dota_thinker"
+		-- Orbit radius 400 plus the 150 impact radius. Only the centre
+		-- covers that disk. Individual moving spirits need a short lead.
+		if a.revenant then a.r=235 end
+	end
 	if rule.rolling and x then
 		active[id].last_x, active[id].last_y, active[id].last_t = x,y,t
 	end
@@ -1795,6 +1838,10 @@ function H.on_particle_update_ent(data)
 		end
 		hz.src_ent = data.entity
 		local is_th = (safe_uname(data.entity) == "npc_dota_thinker")
+		if hz.ground_effect and not is_th and not (hz.revenant and (safe_uname(data.entity) or ""):find("revenant",1,true)) then
+			hz.src_ent=nil
+			return
+		end
 		if is_th then hz.src_is_thinker = true end
 		local cp = tonumber(data.controlPoint) or 0
 		if cp == (hz.cp_pos or 0) then
@@ -1933,7 +1980,7 @@ function H.on_modifier_create(npc, mod, updating)
 		if (is_hero_caster or is_morph_spell(rule.ability)) and is_ally_npc(caster) then return end
 	elseif rule.enemy_only then
 		if not shared.boss_active_name then return end
-		if rule.ally_hero and team_has_hero(rule.ally_hero) then return end
+		if rule.ally_hero and team_has_hero(rule.ally_hero) and not mn:find(MORPH,1,true) then return end
 	end
 	local ok_p, p = pcall(Entity.GetAbsOrigin, npc)
 	if not (ok_p and p) then return end
@@ -2027,7 +2074,8 @@ function H.on_modifier_create(npc, mod, updating)
 		r = rule.r or 260,
 		exact_tti = has_die and (exp - t) >= 0.85,
 		src_ent = npc,
-		t0 = t, t_hit = has_die and t_hit or 0, t_exp = exp,
+		t0 = t, t_hit = (has_die or is_morph_spell(rule.ability)) and t_hit or 0, t_exp = exp,
+		guarded = is_morph_spell(rule.ability),
 		label = short_label(mn), ability_name = rule.ability,
 		source_idx = caster and Entity.GetIndex(caster) or nil,
 	}

@@ -36,6 +36,7 @@ local function inspected_session()
             elseif path == "selfplay/history" then api.history = result
             elseif path == "selfplay/status" then api.draw_status, api.display = scope.draw_status, scope.ui
             elseif path == "selfplay/treads" then api.treads = scope.ext
+            elseif path == "fight/defense" then api.rd = scope.rd
             elseif path == "heroes/axe" then api.axe = scope.hb
              elseif path == "modern/hero_plan" then api.plans = result
              elseif path == "shop/strategy" then api.purchases = scope.B.pve_profiles
@@ -1277,6 +1278,148 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3810()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,100
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hb,hero,H=api.play,api.axe,assert(world.hero),api.haz
+    local fight,rd=play.fight,api.rd
+    local function unit(x,y,big)
+        return {npc=npc("enemy",3,x,y),x=x,y=y,vx=0,vy=0,hp=600,hull=24,visible=true,weight=big and 3 or 1,big=big}
+    end
+    hero.name="npc_dota_hero_kunkka_dc"
+    local ship=ability("kunkka_ghostship",{behavior=B_POINT,range=1000,mana_cost=225})
+    local q=ability("kunkka_torrent",{behavior=B_POINT,cast_point=0.4,range=1300,mana_cost=90})
+    local w=ability("kunkka_tidebringer",{behavior=B_UNIT,level=4,specials={cleave_distance=1100,cleave_ending_width=650}})
+    hero.abilities={[0]=q,[1]=w,[5]=ship,[q.name]=q,[w.name]=w,[ship.name]=ship}
+    local pos,toggle,state=Ability.CastPosition,Ability.Toggle,Ability.GetToggleState
+    local cast,point,deny
+    Ability.CastPosition=function(ab,p)
+        if deny then return false end
+        cast,point=ab,p
+        ab.cd=world.t+12
+        return true
+    end
+    local captain=unit(360,0,true)
+    captain.vx=75
+    local function ctx()
+        return fight.engagement(hero,{captain},captain.npc,"dc_selfplay")
+    end
+    q.cd=world.t+4
+    assert(not fight.hero_brain_step(hero,ctx()) and not fight.cast_spell(ship,ctx()),"solo ship with Q on cooldown")
+    q.cd=0
+    deny=true
+    assert(not fight.hero_brain_step(hero,ctx()) and not hb.ship,"rejected ship")
+    deny=false
+    hero.mana=300
+    fight.hero_brain_step(hero,ctx())
+    assert(cast~=ship and not hb.ship,"combined mana")
+    hero.mana,q.cd,world.t=900,0,world.t+2
+    assert(fight.hero_brain_step(hero,ctx()) and cast==ship and point.x>490,"ship aim at interception")
+    local plan=assert(hb.ship)
+    local landing=point.x
+    world.t=plan.due-0.15
+    assert(fight.ship_pending(hero,"dc_selfplay",0.30) and not fight.ship_pending(hero,"dc_selfplay",0.1),"hold swing before torrent")
+    assert(not fight.hero_brain_step(hero,ctx()) and not fight.cast_spell(q,ctx()),"premature torrent")
+    world.t=plan.due+0.03
+    captain.x=captain.x+75*(world.t-plan.start)
+    local evade=ctx()
+    evade.max_cast_point=0.1
+    assert(not fight.hero_brain_step(hero,evade),"torrent cancelled sidestep")
+    assert(fight.hero_brain_step(hero,ctx()) and cast==q and math.abs(point.x-landing)<75,"torrent outside ship")
+    assert(world.t+2<plan.hit and plan.hit<world.t+3.4 and not hb.ship,"torrent timing")
+    local cone=fight.tide_cone(hero,0.3)
+    local a,b=unit(130,0),unit(0,130)
+    local flank=unit(1100,530,true)
+    local list={a,b,unit(450,90),flank,unit(0,520)}
+    assert(fight.cleave_score(cone,list,a,0,0)>fight.cleave_score(cone,list,b,0,0),"wide cleave")
+    flank.vy=900
+    assert(fight.cleave_score(cone,list,a,0,0)==7,"cleave target moving out")
+    assert(not fight.cast_spell(w,ctx()),"Tidebringer spam")
+    for _,name in ipairs({"item_armlet","item_berserkers_sabatons"}) do
+        rd.reset()
+        local arm=ability(name,{mana_cost=0,specials={toggle_cooldown=0.036}})
+        hero.items={[0]=arm,[name]=arm}
+        local on,n=true,0
+        hero.hp=300
+        Ability.GetToggleState=function() return on end
+        Ability.Toggle=function(ab) assert(ab==arm); on,n=not on,n+1; return true end
+        local function cycle()
+            return rd.armlet(hero,arm,world.t,0.125,1,1,0,false,false,false,"dc_selfplay")
+        end
+        rd.shared.ext_toggle_at={[name]=world.t}
+        assert(not cycle(),"external toggle")
+        world.t=world.t+2
+        rd.shared.danger_at=function() return 1 end
+        assert(not cycle(),"armlet drop in hazard")
+        rd.shared.danger_at=nil
+        assert(cycle() and not on and n==1,"armlet off "..name)
+        assert(not rd.restore(hero,world.t+0.01,false,"dc_selfplay"),"toggle cooldown")
+        world.t=world.t+0.06
+        assert(rd.restore(hero,world.t,false,"dc_selfplay") and on and n==2,"armlet restore "..name)
+        assert(not cycle(),"repeated toggle")
+    end
+    Ability.CastPosition,Ability.Toggle,Ability.GetToggleState=pos,toggle,state
+    hero.hp=hero.max_hp
+    local morph=npc("npc_dota_morphling_automaton",3,1200,0)
+    H.reset()
+    play.shared.boss_active_name="npc_dota_morphling_automaton"
+    H.tick(hero)
+    local D=play.use("assets.dc_dodger")
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    local function expect_step(label)
+        hero.move_to=nil
+        local acted=D.tick(hero,{items=false,diff=4,encounter="combat_9_morphling_automaton"})
+        assert(acted and D.issued_step and hero.move_to,label.." no step "..tostring(D.state).."/"..tostring(D.last_reason))
+        D.reset()
+    end
+    local function spawn(id,name,x,y,owner)
+        H.on_particle_create({index=id,fullName="particles/"..name..".vpcf",entity=owner or morph,position=Vector(x,y,128)})
+        H.tick(hero)
+    end
+    local function query(x,y) return H.query(x,y,world.t).primary end
+    spawn(720,"morphling_automaton_ion_shell_fallback_low",90,0)
+    assert(query(0,0) and query(0,0).guarded and not query(1200,0),"Dark Seer centre")
+    expect_step("Dark Seer")
+    world.t=world.t+7.8
+    H.tick(hero)
+    assert(query(0,0),"shell expired early")
+    world.t=world.t+0.3
+    H.tick(hero)
+    assert(not query(0,0),"shell expiry")
+    spawn(721,"muerta_calling_aoe",0,0)
+    H.on_particle_update({index=721,controlPoint=1,position=Vector(400,0,0)})
+    world.t=world.t+7
+    H.tick(hero)
+    assert(query(525,0) and not query(650,0),"Muerta orbital reach or duration")
+    expect_step("Muerta")
+    H.on_particle_destroy({index=721})
+    spawn(722,"muerta_calling_aoe",0,0,world.allies[1])
+    assert(not query(0,0),"allied Muerta")
+    spawn(723,"calldown_marker_ring",0,0)
+    H.on_particle_update({index=723,controlPoint=1,position=Vector(350,0,0)})
+    H.tick(hero)
+    assert(query(0,0) and query(0,0).guarded and query(0,0).ability_name:find("agi_adaptive"),"adaptive marker")
+    H.on_particle_destroy({index=723})
+    world.t=world.t+0.5
+    H.tick(hero)
+    assert(query(0,0),"early marker deletion")
+    expect_step("Adaptive Strike")
+    H.reset()
+    H.on_linear_create({handle=502,source=morph,name="morphling_waveform",origin=Vector(-415,0,128),
+        velocity=Vector(400,0,0),distance=2000})
+    H.tick(hero)
+    assert(query(0,0) and query(0,0).depth==100 and not query(0,500),"tidal wave vs waveform")
+    expect_step("Tidal Wave")
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    io.stdout:write("3.8.10: Kunkka timing and cleave, both armlets, Morphling forms OK\n")
+end
+
 local function regressions389()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -1346,7 +1489,64 @@ local function regressions389()
     world.t=world.t+0.4
     H.tick(hero)
     assert(not H.query(-1000,2200,world.t).primary,"slide stopped")
-    io.stdout:write("3.8.9: fire and slide OK\n")
+    local play,run=api.play,api.match
+    local side=play.side
+    local helper=group_of("Miscellaneous/Other/Dark Carnival//Minigames Helpers"):Switch("Rolling Globe Helper",true)
+    play.ui.enable:Set(true)
+    run.on,run.minigame,run.encounter=true,true,"bonus_rolling_globe"
+    local g=side.globe
+    local dash=ability("dark_carnival_rolling_globe_mad_dash")
+    hero.abilities[dash.name]=dash
+    hero.mods.modifier_dark_carnival_rolling_globe_on_ball=true
+    g.center=Vector(0,0,128)
+    hero.pos=Vector(740,0,128)
+     assert(play.sideshow_step(hero,"globe") and g.pilot and not helper:Get()
+         and hero.move_to and hero.move_to.x<740,"globe: no steering order on mount")
+     side.release_globe()
+     local saved=play.order
+     local last,casts,orders_sent=nil,0,0
+    play.order=function(kind,_,pos)
+        if kind==Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET then casts=casts+1
+        else last=pos; orders_sent=orders_sent+1 end
+        return true
+    end
+    local function step(x,y)
+        world.t=world.t+0.12
+        hero.pos=Vector(x,y,128)
+        side.sample_drift(hero,world.t)
+        side.drive_globe(hero,world.t,dash)
+    end
+    step(740,0)
+    assert(last and last.x<740 and not helper:Get(),"globe: return from edge or helper conflict")
+    side.release_globe()
+    assert(helper:Get(),"globe: restore helper")
+    local function drop(id,kind,x,y,z)
+        side.on_particle_create({index=id,name="rolling_globe_drop"})
+        side.on_particle_update({index=id,controlPoint=2,position=Vector(kind,1,0)})
+        side.on_particle_update({index=id,controlPoint=0,position=Vector(x,y,z)})
+    end
+    drop(412,1,160,0,590)
+    drop(413,2,170,0,790)
+    assert(side.rewards[412].bad and side.rewards[413].kind=="tome","globe: bomb classified as reward")
+    step(0,0)
+    assert(last.x<0 and casts==0,"globe: prize behind bomb")
+    side.on_particle_destroy({index=412})
+    side.release_globe()
+    step(0,0)
+    assert(last.x>0 and g.pilot.target==413,"globe: reachable tome")
+    side.on_particle_destroy({index=413})
+    side.release_globe()
+    for _=1,10 do step(0,0) end
+    assert(casts==0 and orders_sent<10,"globe: calm centre order spam")
+    for i=1,7 do step(-520-i*14,0) end
+    assert(casts==1,"globe: missing or repeated dash into confirmed drift")
+    side.release_globe()
+    g.drift=nil
+    for i=1,7 do step(650-i*14,0) end
+    assert(casts==1,"globe: dash facing edge")
+    play.order=saved
+    side.release_globe()
+    io.stdout:write("3.8.9: fire, slide and rolling globe OK\n")
 end
 
 local function regressions388()
@@ -1631,7 +1831,7 @@ local function regressions386()
     local pack = {boss,unit(180,20),unit(200,20),unit(220,20)}
     local examples = {
         {"axe","axe_berserkers_call_dc"}, {"legion_commander","legion_commander_overwhelming_odds_dc"},
-        {"mars","mars_spear_dc",B_POINT}, {"kunkka","kunkka_ghostship",B_POINT},
+        {"mars","mars_spear_dc",B_POINT}, {"kunkka","kunkka_torrent",B_POINT},
         {"dawnbreaker","dawnbreaker_celestial_hammer",B_POINT},
         {"dark_seer","dark_seer_vacuum_dc",B_POINT}, {"crystal_maiden","crystal_maiden_frostbite_dc",B_UNIT},
         {"keeper_of_the_light","keeper_of_the_light_spirit_form"},
@@ -2756,7 +2956,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

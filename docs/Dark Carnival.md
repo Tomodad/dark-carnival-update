@@ -12,7 +12,7 @@ tags:
   - lua
   - dark-carnival
 updated: 2026-12-14
-version: "3.8.9"
+version: "3.8.10"
 upstream_version: "3.5.0"
 repository: "https://github.com/int3re/dark-carnival-update"
 ---
@@ -21,7 +21,7 @@ repository: "https://github.com/int3re/dark-carnival-update"
 
 [Репозиторий](https://github.com/int3re/dark-carnival-update) · [Установка](https://github.com/int3re/dark-carnival-update#установка) · [Карта модулей](#карта-модулей) · [Обновление и восстановление](#обновление-и-восстановление) · [Журнал изменений](#журнал-изменений)
 
-В 3.8.9 для каждого типа этапа работает одна тактика. Навигация, бой, уклонение и закупки используют общее состояние матча. При ручной установке скопируйте в `scripts` загрузчик `dark_carnival.lua` и папку `dark_carnival` со всеми 94 модулями.
+В 3.8.10 для каждого типа этапа работает одна тактика. Навигация, бой, уклонение и закупки используют общее состояние матча. При ручной установке скопируйте в `scripts` загрузчик `dark_carnival.lua` и папку `dark_carnival` со всеми 95 модулями.
 
 ## Как устроено меню
 
@@ -176,6 +176,7 @@ repository: "https://github.com/int3re/dark-carnival-update"
 | Финальная лавка | [shop/final.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/final.lua), [shop/buyer.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/buyer.lua) | Совместимость гнёзд, подтверждение вставки и докупка свитков |
 | Легионка | [heroes/legion_commander.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/heroes/legion_commander.lua), [selfplay/tactics.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/tactics.lua) | Выбор союзника для W, размещение арены, возврат в круг и добивание |
 | Сундуки и аванпосты | [selfplay/interactions.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/interactions.lua) | Подход, команда взаимодействия, ожидание подтверждения и повтор после неудачи |
+| Управление мячом | `selfplay/globe_pilot.lua` | Выбор направления, расчёт сноса и точки падения, оценка угроз и наград. |
 | Катание на мяче | [selfplay/globe_guard.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/globe_guard.lua) | Снос против направления взгляда, отсеивание инерции после поворота и проверка Mad Dash |
 | Infest | [fight/infest.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/infest.lua) | Поиск носителя эффекта, обновление зон и расчёт отхода между союзниками |
 | Опасные зоны | [fight/hazards.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/hazards.lua), [fight/dodger.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/dodger.lua) | Направление и рост снежка Туска, место и время падения глыб, выбор безопасного шага |
@@ -225,7 +226,7 @@ end
 | Симптом | Что проверить |
 | --- | --- |
 | Много строк `file access denied` с `path=''` | Проверьте версию корневого загрузчика. У 3.7.0 он может обращаться к пустому пути ещё до старта автообновлённого модуля. При необходимости обновите файл в корне `scripts` вместе с каталогом модулей. |
-| Неясно, загрузился ли скрипт | Найдите `[DarkCarnival] 3.8.9 loaded`. Общий статус перезагрузки не подтверждает запуск отдельного скрипта. |
+| Неясно, загрузился ли скрипт | Найдите `[DarkCarnival] 3.8.10 loaded`. Общий статус перезагрузки не подтверждает запуск отдельного скрипта. |
 | Ошибка про `_ENV` до запуска | Старая сборка не успевает обновиться. Скопируйте загрузчик и папку модулей по пути из журнала клиента. |
 | Не найден `dark_carnival.main` | Рядом с загрузчиком должен быть файл `dark_carnival/main.lua`. Проверьте вложенность после распаковки архива. |
 | Изменение в исходниках не видно | Посмотрите активную версию. При необходимости переключитесь на встроенную сборку и перезагрузите скрипты. |
@@ -247,6 +248,13 @@ lua tests/dark_carnival_smoke.lua
 Для выпуска измените `DC_VERSION` в `core/settings.lua`, номер в `latest.txt` и запись журнала. После тестов зафиксируйте модули в `main`. Для тега создайте отдельный коммит на основе этого состояния, добавив результат сборки по пути `dark_carnival/dark_carnival.lua`. Опубликуйте тег и указатель версии одновременно. Сравните файл из тега с локальным результатом сборки. Не изменяйте опубликованные теги.
 
 ## Журнал изменений
+
+### 2026-12-14 — 3.8.10
+
+- Кунка запускает Ghostship, когда готов Torrent и хватает маны на обе способности. Бот рассчитывает момент подъёма цели, уточняет её положение перед Torrent и даёт уклонению приоритет. Для Tidebringer сравнивает доступные цели по числу и типу врагов в расширяющемся секторе к моменту удара.
+- Armlet и Berserker’s Sabatons получили общий алгоритм переключения при низком здоровье. Бот ждёт подтверждения выключения и проверяет перезарядку. После внешнего приказа временно уступает управление.
+- На Морфлинге бот учитывает области Ion Shell и The Calling до восьми секунд, сохраняет предупреждение об Adaptive Strike при раннем исчезновении метки и различает Tidal Wave и Waveform по скорости и источнику.
+- При катании на мяче скрипт выбирает направление с учётом сноса, края арены, бомб, других игроков и положения наград. На время управления он приостанавливает Rolling Globe Helper и восстанавливает прежнее значение при выходе.
 
 ### 2026-12-14 — 3.8.9
 

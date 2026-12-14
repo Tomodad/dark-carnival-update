@@ -300,6 +300,7 @@ function fight.cast_spell(ability, ctx)
 	if not ready(hero, ability) or NPC.HasState(hero, SILENCED) or #ctx.units == 0 then return false end
 	-- Timbersaw Chakrams are owned strictly by hb.timber (never bypassed by generic caster or dodge_cast)
 	local ab_nm_chk = Ability.GetName(ability) or ""
+	if ab_nm_chk:match("^kunkka_") and (fight.managed_spell(ab_nm_chk) or fight.ship_pending(ctx.hero,ctx.tag)) then return false end
 	if ctx.tag == "dc_selfplay" and (fight.managed_spell(ab_nm_chk) or fight.hold_damage(ability,ctx)) then return false end
 	-- Dedicated brains already checked these. Generic line/ground scoring
 	-- can otherwise cast past the cone, even during dodge_cast.

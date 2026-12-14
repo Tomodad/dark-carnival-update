@@ -1,5 +1,5 @@
 return function(scope)
-local use, integration, fight, sent = scope.use, scope.integration, scope.fight, scope.sent
+local use, fight, sent = scope.use, scope.fight, scope.sent
 local item_is_active, item_charges, has, B_UNIT = scope.item_is_active, scope.item_charges, scope.has, scope.B_UNIT
 local cast_route_ok, mark, B_NO_TARGET, B_POINT = scope.cast_route_ok, scope.mark, scope.B_NO_TARGET, scope.B_POINT
 local ready, B_TOGGLE, log, HEXED = scope.ready, scope.B_TOGGLE, scope.log, scope.HEXED
@@ -21,8 +21,7 @@ local rd = {
 	last_t = -99,
 	airlock_t = -99,
 	armlet_toggle_t = -99,
-	ext_armlet_next = 0,
-	ext_armlet_cb = false,
+
 	hist = {},
 	spell_c = nil,
 }
@@ -44,43 +43,85 @@ rd.TEAM_SAVE_SPELLS = {
 function rd.reset()
 	rd.last_t = -99
 	rd.armlet_toggle_t = -99
-	rd.ext_armlet_next = 0
-	rd.ext_armlet_cb = false
+	rd.next_cycle,rd.rearm=0,nil
 	rd.hist = {}
 	rd.spell_c = nil
 end
 
--- Detects an active external Armlet Abuse script (seen toggle orders or registered callback identifier).
-function rd.ext_armlet_active(iname, t)
-	local sh = rd.shared
-	if sh and sh.ext_toggle_at and sh.ext_toggle_at[iname] then return true end
-	if iname ~= "item_armlet" then return false end
-	if t >= rd.ext_armlet_next then
-		rd.ext_armlet_next = t + 3.0
-		local found = false
-		local cm = integration("callbacks")
-		if type(cm) == "table" and type(cm.callbacks_identifiers) == "table" then
-			local ok, res = pcall(function()
-				for _, slot in pairs(cm.callbacks_identifiers) do
-					if type(slot) == "table" then
-						for k in pairs(slot) do
-							if type(k) == "string" and k:lower():find("armlet", 1, true) then
-								return true
-							end
-						end
-					end
-				end
-				return false
-			end)
-			if ok and res == true then found = true end
-		end
-		rd.ext_armlet_cb = found
-	end
-	return rd.ext_armlet_cb
+-- Yield to observed external orders, including manual toggles, for a short
+-- window. A loaded but idle helper does not own the item for the whole game.
+function rd.ext_armlet_active(iname,t)
+	local sh=rd.shared
+	local last=sh and sh.ext_toggle_at and sh.ext_toggle_at[iname]
+	return last~=nil and t>=last and t-last<1.5
 end
 
 function fight.ext_armlet_active(iname)
-	return rd.ext_armlet_active(iname, GameRules.GetGameTime())
+	return rd.ext_armlet_active(iname,GameRules.GetGameTime()) or rd.rearm~=nil
+end
+
+local function toggle(arm,t,push,tag)
+	if Ability.Toggle(arm,false,push,true,tag)==false then return false end
+	mark(arm)
+	rd.armlet_toggle_t=t
+	return true
+end
+
+-- Both items have a short switch cooldown. Wait for the off state before
+-- attempting the second order. Never send another off order on a stale read.
+function rd.restore(hero,t,push,tag)
+	local p=rd.rearm
+	if not p then return false end
+	if p.hero~=hero or t<p.start or t-p.start>1 or rd.ext_armlet_active(p.name,t)
+		or NPC.GetItem(hero,p.name,true)~=p.item then rd.rearm=nil return false end
+	if t<p.due then return false end
+	if Ability.GetToggleState(p.item) then
+		if p.sent or t-p.start>0.22 then rd.rearm=nil end
+		return false
+	end
+	if NPC.IsStunned(hero) or NPC.HasState(hero,MUTED) or NPC.HasState(hero,HEXED)
+		or (Ability.GetCooldown(p.item) or 0)>0 then return false end
+	if toggle(p.item,t,push,tag) then
+		p.sent=true
+		p.due=t+0.12
+		return true
+	end
+	p.due=t+0.05
+	return false
+end
+
+function rd.armlet(hero,arm,t,hp,near,melee,burst,invulnerable,channeling,push,tag)
+	local name=Ability.GetName(arm)
+	if rd.rearm or rd.ext_armlet_active(name,t) or channeling or invulnerable
+		or t-rd.armlet_toggle_t<0.6 or (Ability.GetCooldown(arm) or 0)>0 then return false end
+	local on=Ability.GetToggleState(arm)
+	if not on then
+		if near>0 and (hp<0.30 or melee>0 or name=="item_berserkers_sabatons") and
+			Ability.IsCastable(arm,NPC.GetMana(hero)) then return toggle(arm,t,push,tag) end
+		return false
+	end
+	local sh=rd.shared
+	local pos=Entity.GetAbsOrigin(hero)
+	local unsafe=sh and (sh.dc_dodger_pending or (sh.dodge_until or 0)>t
+		or (sh.danger_at and sh.danger_at(pos.x,pos.y)>0))
+	local drain=scope.special(arm,{"unholy_health_drain_per_second"})
+	if unsafe or burst*Entity.GetMaxHealth(hero)>math.max(45,drain)*rd.WINDOW+3 or melee>1 then return false end
+	if near==0 then
+		if hp<0.92 then return toggle(arm,t,push,tag) end
+		return false
+	end
+	local str=scope.special(arm,{"unholy_bonus_strength"})
+	if str<=0 then str=name=="item_armlet" and 25 or 30 end
+	local health=Entity.GetHealth(hero)
+	if hp>0.32 or health>str*22*0.88 or t<(rd.next_cycle or 0) then return false end
+	local cd=scope.special(arm,{"toggle_cooldown"})
+	if cd>0.12 then return false end
+	if toggle(arm,t,push,tag) then
+		rd.rearm={hero=hero,item=arm,name=name,start=t,due=t+math.max(cd,0.04)}
+		rd.next_cycle=t+1.4
+		return true
+	end
+	return false
 end
 
 function rd.sample(idx, t, hp_frac, ignore_burst)
@@ -293,18 +334,18 @@ function fight.reactive_defense_tick(hero, tag, push, opts)
 	local in_airlock = (opts ~= nil and opts.in_airlock == true)
 	-- Inside airlock (between waves): zero enemies exist — skip full Heroes/NPCs.GetAll() scan!
 	-- Only run lightweight Armlet/Sabatons drain toggle-off at 2 Hz.
+	if not allow_items or in_airlock then rd.rearm=nil
+	elseif rd.restore(hero,t,push,tag) then return true end
 	if in_airlock then
 		if t - (rd.airlock_t or -99) < 0.45 then return false end
 		rd.airlock_t = t
 		if allow_items and not NPC.IsStunned(hero) and not NPC.HasState(hero, HEXED) and not NPC.HasState(hero, MUTED) then
 			local inv_al = rd.scan_inv(hero)
 			local arm_al = inv_al.item_armlet or inv_al.item_berserkers_sabatons
-			if arm_al and Ability.GetToggleState(arm_al) and not rd.ext_armlet_active(t) then
+			if arm_al and Ability.GetToggleState(arm_al) and not rd.ext_armlet_active(Ability.GetName(arm_al),t) then
 				local hp_al = Entity.GetHealth(hero) / math.max(1, Entity.GetMaxHealth(hero))
 				if hp_al < 0.90 then
-					Ability.Toggle(arm_al, false, push, true, tag)
-					rd.armlet_toggle_t = t
-					return true
+					return toggle(arm_al,t,push,tag)
 				end
 			end
 		end
@@ -375,6 +416,7 @@ function fight.reactive_defense_tick(hero, tag, push, opts)
 	local self_hex = NPC.HasState(hero, HEXED)
 	local self_sil = NPC.HasState(hero, SILENCED)
 	local self_muted = NPC.HasState(hero, MUTED)
+	local channeling=__hero_channel_like(hero)
 	local self_invuln = NPC.HasState(hero, INVULNERABLE) or NPC.HasState(hero, OUT_OF_GAME)
 
 	-- 0) Smart Toggle Off (Armlet / Berserker's Sabatons / Revenant's Brooch / Voodoo Restoration)
@@ -382,25 +424,9 @@ function fight.reactive_defense_tick(hero, tag, push, opts)
 	local inv = nil
 	if allow_items and not self_muted and not self_stun and not self_hex then
 		inv = rd.scan_inv(hero)
-		local arm = inv["item_armlet"] or inv["item_berserkers_sabatons"]
-		if arm and (t - rd.armlet_toggle_t) >= 0.60 and Ability.GetToggleState(arm) then
-			local aname = Ability.GetName(arm) or ""
-			local ext_owned = rd.ext_armlet_active(aname, t)
-			local last_ext = (rd.shared and rd.shared.ext_toggle_at and rd.shared.ext_toggle_at[aname]) or -99
-			local want_off = false
-			if ext_owned then
-				-- Respect Armlet Abuse in combat; only switch off if left draining idle between waves
-				want_off = (#units == 0 and self_hp < 0.85 and (in_airlock or (t - last_ext) >= 2.5))
-			else
-				want_off = (#units == 0 and self_hp < 0.85) or (self_hp < 0.16 and melee_hitting == 0 and self_burst < 0.08)
-			end
-			if want_off then
-				Ability.Toggle(arm, false, push, true, tag)
-				mark(arm)
-				rd.armlet_toggle_t = t
-				log("reactive", "toggle_off", aname, string.format("hp=%.2f units=%d ext=%s", self_hp, #units, tostring(ext_owned)))
-				return true
-			end
+		local arm=inv.item_berserkers_sabatons or inv.item_armlet
+		if arm and rd.armlet(hero,arm,t,self_hp,enemies_950,melee_hitting,self_burst,self_invuln,channeling,push,tag) then
+			return true
 		end
 		local brooch = inv["item_revenants_brooch"]
 		if brooch and Ability.GetToggleState(brooch) and (#units == 0 or mana_frac < 0.12) then
@@ -459,7 +485,6 @@ function fight.reactive_defense_tick(hero, tag, push, opts)
 		return false
 	end
 
-	local channeling = __hero_channel_like(hero)
 	local magic_imm = NPC.HasState(hero, MAGIC_IMMUNE)
 	local atk_imm = NPC.HasState(hero, rd.ATTACK_IMMUNE)
 	local untarget = NPC.HasState(hero, UNTARGETABLE)

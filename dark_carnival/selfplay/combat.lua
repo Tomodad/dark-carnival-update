@@ -1545,6 +1545,7 @@ end
 -- Cache only a real attack. After a short allowance for turning and
 -- latency, the animation or the engine must confirm that it started.
 local function start_swing(hero,target,t,point,units)
+	if fight.ship_pending(hero,TAG,point+0.08) then return false end
 	local pending=shared.dc_dodger_pending
 	if pending and pending.free_window and pending.free_window<face_time(hero,target)+point+0.05 then return false end
 	local sent,_,redirected,reason=order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET,target)
@@ -1609,6 +1610,7 @@ local function target_in_range(hero, units, hx, hy, range, z)
 	local focus_npc = run.focus
 	local team_prio = (not fight.brawl) and TEAM.priority_target(units) or nil
 	local prio_npc = team_prio and team_prio.npc or nil
+	local cone=run.cleave and fight.tide_cone(hero,attack_point(hero))
 	local has_real = false
 	for i = 1, #units do
 		local u = units[i]
@@ -1625,9 +1627,6 @@ local function target_in_range(hero, units, hx, hy, range, z)
 				local d = math.sqrt(d2)
 				-- Optimistic score (assuming clear LOS): skip expensive clear_line raycast if it can't beat best!
 				local score = math.min(5, u.hp / dmg) + d / 300
-				if run.cleave and not u.prio_destroy and not u.big then
-					score = score - fight.cleave_score(hero, units, u, hx, hy)
-				end
 				if u.prio_destroy then
 					-- Boss wards/summons (Ice Spire, Nether Ward, Homing Missile, Anchor, Tonic Vessel, Tombstone, Crystal, Eggs)
 					-- ALWAYS outrank the boss so the hero deletes them immediately!
@@ -1651,6 +1650,11 @@ local function target_in_range(hero, units, hx, hy, range, z)
 					local zone = run.guard_zone
 					if zone and fight.dist(zone.center.x, zone.center.y, u.x, u.y) > zone.radius + 60 then score = score + 16 end
 				end
+				end
+				if cone and u.prio_destroy then
+					score=score-1000
+				elseif cone and not run.guard_zone and not (team_prio and team_prio.prio_destroy) then
+					score=score-fight.cleave_score(cone,units,u,hx,hy)
 				end
 				if focus_npc == u.npc then score = score - 0.5 end
 				if not best or score < best_score then
@@ -2314,7 +2318,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 	if run.guard_zone and not goal and (pos - run.guard_zone.center):Length2D() > run.guard_zone.radius - 115 then
 		goal, pull = run.guard_zone.center, 1.3
 	end
-	run.cleave = ui.formation:Get() and hero_key(hero):find("kunkka", 1, true) and not exit_rush and not fight.brawl
+	run.cleave = hero_key(hero):find("kunkka", 1, true) and not exit_rush and not fight.brawl
 	local target = target_in_range(hero, units, hx, hy, range, pos.z)
 	local team_focus = (not fight.brawl) and TEAM.priority_target(units) or nil
 	if team_focus and team_focus.npc then
@@ -2328,7 +2332,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 	local nearest = fight.nearest(hx, hy, units)
 	if run.priority and not (target and target.prio_destroy) and not (team_focus and team_focus.prio_destroy) then
 		team_focus = run.priority
-		if not (not ranged and spot.finale(run.priority)) and (not run.guard_zone or run.guard_zone ~= fight.lc_arena) and target and not fight.elite(target) and not run.swing and not goal then
+		if not (run.cleave and target and fight.cleave_score(fight.tide_cone(hero,attack_point(hero)),units,target,hx,hy)>=8) and not (not ranged and spot.finale(run.priority)) and (not run.guard_zone or run.guard_zone ~= fight.lc_arena) and target and not fight.elite(target) and not run.swing and not goal then
 			local p = Vector(run.priority.x, run.priority.y, pos.z)
 			if clear_line(pos, p) and (not shared.danger_at or shared.danger_at(p.x, p.y) <= 0.25) then
 				target, goal, pull = nil, p, 1.1

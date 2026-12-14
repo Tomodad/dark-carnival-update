@@ -82,6 +82,7 @@ end
 
 -- Keep generic casts from bypassing a hero-specific safety check.
 local managed = {
+	kunkka_ghostship=true, kunkka_torrent=true, kunkka_tidebringer=true,
 	kez_falcon_rush=true, mirana_starfall=true, hoodwink_bushwhack=true,
 	oracle_purifying_flames=true, oracle_fortunes_end=true, crystal_maiden_frostbite=true,
 	venomancer_snakekiss=true, gyrocopter_rocket_barrage=true, spirit_breaker_nether_strike=true,

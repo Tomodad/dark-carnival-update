@@ -2078,7 +2078,7 @@ local function selfplay_on_update_body()
 		if run._ui_fight and fight.reactive_defense_tick then
 			local ro = run._rd_opts
 			if not ro then ro = {}; run._rd_opts = ro end
-			ro.items = run._ui_items
+			ro.items = run._ui_items and not run.minigame
 			ro.in_airlock = run.in_airlock
 			fight.reactive_defense_tick(hero, TAG, false, ro)
 		end
@@ -2308,6 +2308,13 @@ end
 
 function selfplay.OnUpdate()
 	local ok, err = pcall(selfplay_on_update_body)
+	if side.globe.pilot then
+		local hero=Heroes.GetLocal()
+		if not ok or not run.on or not run.minigame or not ui.sideshows:Get() or run.in_airlock
+			or not hero or not Entity.IsAlive(hero) or now()-side.globe.pilot.t>0.65 then
+			side.release_globe()
+		end
+	end
 	if not ok then
 		local key = tostring(err)
 		run.err_seen = run.err_seen or {}
@@ -2450,6 +2457,7 @@ function selfplay.OnDraw()
 end
 
 function selfplay.OnGameEnd()
+	side.release_globe()
 	scope.routines.summonFocus = nil
 	run.interaction, run.interact_retry = nil, nil
 	run.final_transition,run.boss_path = nil,nil
@@ -2514,6 +2522,7 @@ function selfplay.OnGameEnd()
 end
 
 function selfplay.OnPreReload()
+	side.release_globe()
 	run.breakout,run.phase_retry_at,run.boss_stop_at,run.body_trapped_until,run.body_trapped_pos=nil,nil,nil,nil,nil
 	shared.stage_boss, shared.is_stage_boss, shared.dodge_resume_at, shared.boss_active_name = nil,nil,nil,nil
 	ext.release_camera()

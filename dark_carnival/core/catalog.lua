@@ -63,6 +63,7 @@ return {
 			"selfplay/sideshows",
 			"selfplay/interactions",
 			"selfplay/globe_guard",
+			"selfplay/globe_pilot",
 			"selfplay/status",
 			"selfplay/brain",
 		},

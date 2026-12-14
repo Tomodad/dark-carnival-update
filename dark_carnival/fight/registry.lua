@@ -35,6 +35,7 @@ local hb = {
 }
 
 function hb.reset()
+	hb.ship=nil
 	hb.vac_x, hb.vac_y, hb.vac_t = nil, nil, -99
 	hb.acorn_x, hb.acorn_y, hb.acorn_t = nil, nil, -99
 	hb.ward_x, hb.ward_y, hb.ward_t = nil, nil, -99
