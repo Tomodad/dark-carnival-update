@@ -77,22 +77,127 @@ local function torrent_delay(q)
 	return (Ability.GetCastPoint(q,false) or 0.4)+value(q,"delay",1.6)
 end
 
-local function targets(ctx,dt,ship)
+-- Project to the lift and to the crash separately. A stopped or attacking
+-- unit should not inherit the previous frame's smoothed running speed.
+local function forecast(u,hx,hy,dt,gap,now)
+	local n,s=u.npc,u.track
+	local vx,vy=u.vx or 0,u.vy or 0
+	if not n or not Entity.IsAlive(n) or Entity.IsDormant(n) then return end
+	local root=Enum.ModifierState.MODIFIER_STATE_ROOTED
+	if NPC.IsStunned(n) or (root and NPC.HasState(n,root)) or NPC.IsChannellingAbility(n)
+		or (NPC.IsAttacking(n) and not NPC.IsRunning(n)) then
+		vx,vy=0,0
+	elseif s then
+		if not s.steady then
+			if NPC.IsRunning(n) then return end
+			vx,vy=0,0
+		elseif s.raw_x^2+s.raw_y^2<25^2 then
+			vx,vy=0,0
+		else
+			-- Wait for fresh samples after a sharp turn, a blink or a knockback.
+			if now-s.steady<0.14 or now-s.t>0.35 then return end
+			vx,vy=s.raw_x*0.75+vx*0.25,s.raw_y*0.75+vy*0.25
+		end
+	end
+	local speed=math.sqrt(vx*vx+vy*vy)
+	if speed>math.max(550,(NPC.GetMoveSpeed(n) or 0)*1.25) then return end
+	local travel=dt+gap
+	if speed>25 and not u.caster_boss and (u.closing or u.chase_x or u.closing==nil) then
+		local dx,dy=(u.chase_x or hx)-u.x,(u.chase_y or hy)-u.y
+		local along=(dx*vx+dy*vy)/speed
+		local side=(dx*vy-dy*vx)/speed
+		local reach=(NPC.GetAttackRange(n) or 0)+(u.hull or 24)
+		if along>0 and reach>50 and side^2<reach^2 then
+			travel=math.min(travel,math.max(0,along-math.sqrt(reach^2-side^2))/speed)
+		end
+	end
+	local lift=math.min(dt,travel)
+	local crash=gap>0 and NPC.HasModifier(n,"modifier_absolute_no_cc") and travel or lift
+	return u.x+vx*lift,u.y+vy*lift,u.x+vx*crash,u.y+vy*crash
+end
+
+local function targets(ctx,hx,hy,dt,gap,plan)
 	local list={}
+	local t=GameRules.GetGameTime()
 	for _,u in ipairs(ctx.units) do
 		if not u.immune and not u.attack_only and not u.decoy and u.visible~=false and (u.hp or 1)>0 then
-			local x,y=u.x+(u.vx or 0)*dt,u.y+(u.vy or 0)*dt
-			-- A boss immune to control may keep moving through Torrent.
-			local free=u.npc and NPC.HasModifier(u.npc,"modifier_absolute_no_cc")
-			local gap=ship and math.max(0,ship.hit-GameRules.GetGameTime()-dt) or 0
-			local ex,ey=x+(u.vx or 0)*gap,y+(u.vy or 0)*gap
-			if not ship or ((x-ship.x)^2+(y-ship.y)^2<=ship.r^2 and
-				(not free or (ex-ship.x)^2+(ey-ship.y)^2<=ship.r^2)) then
-				list[#list+1]={x=x,y=y,vx=0,vy=0,hull=0,weight=u.weight or 1,unit=u}
+			local x,y,ex,ey=forecast(u,hx,hy,dt,gap,t)
+			if x and (not plan or (ex-plan.x)^2+(ey-plan.y)^2<=plan.r^2) then
+				local weight=(u.weight or 1)+(fight.elite(u) and 2 or 0)
+				if ctx.tag=="dc_combo" and ctx.focus==u then weight=weight+3 end
+				if plan and plan.victims[u.npc] then weight=weight+2 end
+				list[#list+1]={x=x,y=y,ex=ex,ey=ey,vx=0,vy=0,hull=0,weight=weight,unit=u}
 			end
 		end
 	end
 	return list
+end
+
+-- Prefer a centre with room for a course correction. Keep the chosen point
+-- inside cast range and preserve every hit when shifting it towards the group.
+local function center(hx,hy,list,radius,reach)
+	local r=radius*0.9
+	local x,y,_,hits=fight.best_circle(hx,hy,list,r,reach,0,nil,false)
+	if not x then return end
+	local sx,sy,total=0,0,0
+	for _,v in ipairs(list) do
+		if (v.x-x)^2+(v.y-y)^2<=r*r then
+			sx,sy,total=sx+v.x*v.weight,sy+v.y*v.weight,total+v.weight
+		end
+	end
+	if total>0 then
+		local cx,cy=sx/total,sy/total
+		if (cx-hx)^2+(cy-hy)^2<=reach^2 then
+			for _,v in ipairs(list) do
+				if (v.x-x)^2+(v.y-y)^2<=r*r and (v.x-cx)^2+(v.y-cy)^2>r*r then return x,y,hits end
+			end
+			x,y=cx,cy
+		end
+	end
+	return x,y,hits
+end
+
+local function turn_time(hero,x,y)
+	if NPC.GetTimeToFacePosition then
+		local ok,sec=pcall(NPC.GetTimeToFacePosition,hero,Vector(x,y,Entity.GetAbsOrigin(hero).z))
+		if ok and type(sec)=="number" and sec>0 then return math.min(0.45,sec) end
+	end
+	return 0
+end
+
+local function aim_torrent(hero,ctx,tor,hx,hy,plan)
+	local lead=torrent_delay(tor)
+	local base=lead
+	local reach,r=hb.ab_range(hero,tor,1300),hb.radius(tor,250)
+	local now=GameRules.GetGameTime()
+	for pass=1,2 do
+		if ctx.wave_left and ctx.wave_left<=lead+0.15 then return false end
+		local gap=plan and plan.hit-now-lead or 0
+		if plan and gap<0.08 then return false end
+		local list=targets(ctx,hx,hy,lead,gap,plan)
+		local x,y,hits=center(hx,hy,list,r,reach)
+		if not x then return false end
+		local turn=pass==1 and turn_time(hero,x,y) or 0
+		if turn>0.04 then
+			lead=lead+turn
+		else
+			local important=false
+			for _,v in ipairs(list) do
+				if (v.x-x)^2+(v.y-y)^2<=r*r and (fight.elite(v.unit) or (plan and plan.victims[v.unit.npc])) then
+					important=true
+					break
+				end
+			end
+			if hits<2 and not important and (plan or ctx.mana<0.35) then return false end
+			local ok,cp,inst=hb.cast_pos(tor,x,y,ctx)
+			if ok then
+				ctx.aim_log=string.format(" | Q=(%.0f,%.0f) подъём=%.2f с целей=%d",x,y,lead,hits)
+				cp=cp+(lead-base)
+			end
+			return ok,cp,inst
+		end
+	end
+	return false
 end
 
 local function combo(hero,ctx,allow,hx,hy,tor)
@@ -104,52 +209,64 @@ local function combo(hero,ctx,allow,hx,hy,tor)
 	end
 	if p then
 		if now<p.due then return false end
-		-- An accepted order can still be interrupted during the cast point.
 		if (Ability.GetCooldown(p.ab) or 0)<=0 then hb.ship=nil return false end
 		if ctx.dodge_only or not hb.ready_ok(hero,tor,ctx) then return false end
-		local near=targets(ctx,torrent_delay(tor),p)
-		local x,y,_,hits=fight.best_circle(hx,hy,near,hb.radius(tor,250),hb.ab_range(hero,tor,1300),0,nil,true)
-		if x and hits>0 and (x-p.x)^2+(y-p.y)^2<=p.r^2 then
-			local ok,cp,inst=hb.cast_pos(tor,x,y,ctx)
-			if ok then hb.ship=nil end
-			return ok,cp,inst
-		end
-		return false
+		local ok,cp,inst=aim_torrent(hero,ctx,tor,hx,hy,p)
+		if ok then hb.ship=nil end
+		return ok,cp,inst
 	end
 	local ship=hb.find_ab(hero,{"kunkka_ghostship","kunkka_ghostship_dc"},allow)
-	if not ship or not tor or ctx.kiting or ctx.exit_rush or ctx.dodge_pending or not precious_ok(ctx)
+	if not ship or not tor or ctx.kiting or ctx.exit_rush or ctx.dodge_only or ctx.dodge_pending
 		or not hb.ready_ok(hero,ship,ctx) or not hb.ready_ok(hero,tor,ctx)
 		or NPC.GetMana(hero)<(Ability.GetManaCost(ship) or 0)+(Ability.GetManaCost(tor) or 0) then return end
 	local launch=Ability.GetCastPoint(ship,false) or 0.3
 	local impact=launch+value(ship,"ghostship_distance",2000)/value(ship,"ghostship_speed",650)
+	local base=impact
 	local stun=value(tor,"stun_duration",1.4)
 	local lead=torrent_delay(tor)
-	local wait=math.max(launch+0.12,impact-lead-stun*0.52)
-	if wait+lead>impact-0.1 then return end
-	local reach=math.min(hb.ab_range(hero,ship,1000),hb.ab_range(hero,tor,1300))
-	local radius=math.min(hb.radius(tor,250),value(ship,"ghostship_width",450))
-	local group=targets(ctx,wait+lead)
-	local x,y,_,hits=fight.best_circle(hx,hy,group,radius,reach,0,nil,true)
-	if not x or hits<1 then return end
-	local r=value(ship,"ghostship_width",450)
-	local good=0
-	local important=false
-	for _,v in ipairs(group) do
-		local u=v.unit
-		local gap=impact-wait-lead
-		if (v.x-x)^2+(v.y-y)^2<=radius^2 and (not NPC.HasModifier(u.npc,"modifier_absolute_no_cc")
-			or (v.x-x+(u.vx or 0)*gap)^2+(v.y-y+(u.vy or 0)*gap)^2<=r^2) then
-			good=good+1
-			important=important or u.big or u.hero or fight.elite(u)
+	local wait=math.max(launch+0.12,impact-lead-math.min(0.80,stun*0.6))
+	local gap=impact-wait-lead
+	if gap<0.15 or gap>=stun then return end
+	local qr,sr=hb.radius(tor,250),value(ship,"ghostship_width",450)
+	local qreach,sreach=hb.ab_range(hero,tor,1300),hb.ab_range(hero,ship,1000)
+	for pass=1,2 do
+		if ctx.wave_left and ctx.wave_left<=impact+0.25 then return end
+		local group=targets(ctx,hx,hy,wait+lead,gap)
+		local qx,qy=center(hx,hy,group,qr,qreach)
+		if not qx then return end
+		local landing={}
+		for _,v in ipairs(group) do
+			if (v.x-qx)^2+(v.y-qy)^2<=qr^2 then
+				v.x,v.y=v.ex,v.ey
+				landing[#landing+1]=v
+			end
+		end
+		local x,y=center(hx,hy,landing,sr,sreach)
+		if not x then return end
+		local turn=pass==1 and turn_time(hero,x,y) or 0
+		if turn>0.04 then
+			impact,wait=impact+turn,wait+turn
+		else
+			local good,important,victims=0,false,{}
+			for _,v in ipairs(landing) do
+				if (v.x-x)^2+(v.y-y)^2<=(sr*0.9)^2 then
+					local u=v.unit
+					victims[u.npc]=true
+					good=good+1
+					if fight.elite(u) then important=true end
+				end
+			end
+			if not important and (good<3 or not precious_ok(ctx)) then return end
+			local ok,cp,inst=hb.cast_pos(ship,x,y,ctx)
+			if ok then
+				ctx.aim_log=string.format(" | R=(%.0f,%.0f) удар=%.2f с Q через %.2f с целей=%d",x,y,impact,wait,good)
+				cp=cp+(impact-base)
+				hb.ship={hero=hero,tag=ctx.tag,ab=ship,tor=tor,start=now,due=now+wait,
+					deadline=now+impact-lead-0.08,hit=now+impact,x=x,y=y,r=sr,victims=victims}
+			end
+			return ok,cp,inst
 		end
 	end
-	if good<3 and not important then return end
-	local ok,cp,inst=hb.cast_pos(ship,x,y,ctx)
-	if ok then
-		hb.ship={hero=hero,tag=ctx.tag,ab=ship,tor=tor,start=now,due=now+wait,
-			deadline=now+impact-lead-0.08,hit=now+impact,x=x,y=y,r=r}
-	end
-	return ok,cp,inst
 end
 
 function fight.ship_pending(hero,tag,window)
@@ -163,6 +280,7 @@ function hb.kunkka(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
 	local units = ctx.units
 
+	if ctx.dodge_only or ctx.exit_rush then return false end
 	local tor=hb.find_ab(hero,{"kunkka_torrent","kunkka_torrent_dc"},allow_fn)
 	local fired,cp,instant=combo(hero,ctx,allow_fn,hx,hy,tor)
 	if fired~=nil then return fired,cp,instant end
@@ -178,11 +296,8 @@ function hb.kunkka(hero, ctx, allow_fn)
 
 	-- Torrent (with Tiny Boat souvenir automatically sends a mini-Ghostship too!)
 	if tor and hb.ready_ok(hero, tor, ctx) then
-		local rng = hb.ab_range(hero, tor, 1300)
-		local x, y, sc, hits = fight.best_circle(hx, hy, units,hb.radius(tor,250),rng,torrent_delay(tor),ctx.focus,false,2.4)
-		if x and (hits >= 2 or sc >= 2.2 or ctx.mana >= 0.35) then
-			return hb.cast_pos(tor, x, y, ctx)
-		end
+		local ok,cast,inst=aim_torrent(hero,ctx,tor,hx,hy)
+		if ok then return ok,cast,inst end
 	end
 
 	-- Tidal Wave (Shard knockback wave)

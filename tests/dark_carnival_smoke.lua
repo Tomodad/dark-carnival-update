@@ -42,6 +42,7 @@ local function inspected_session()
              elseif path == "shop/strategy" then api.purchases = scope.B.pve_profiles; api.B=scope.B
             elseif path == "selfplay/tactics" then api.arena, api.match = scope.spot, scope.run
             elseif path == "lobby/event" then api.inspect = scope
+            elseif path == "shared/combo" then api.combo = result
             elseif path == "modern/updater" then api.stage = result.stage end
             return result
         end
@@ -1276,6 +1277,121 @@ local function run(ru)
     io.stdout:write(string.format("%s: матч 1 — приказов %d, убито %d из 8; матч 2 (время с нуля) — приказов %d; волна из 45 врагов — %.3f мс на кадр\n",
         tag, first_orders, first_killed, second_orders, wave_ms))
     return second_orders
+end
+
+local function regressions3813()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,100
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local hero,fight,hb=assert(world.hero),api.play.fight,api.axe
+    hero.name,hero.items="npc_dota_hero_kunkka_dc",{}
+    local q=ability("kunkka_torrent",{behavior=B_POINT,cast_point=0.4,range=1300,mana_cost=90})
+    local r=ability("kunkka_ghostship",{behavior=B_POINT,range=1000,mana_cost=225})
+    hero.abilities={[0]=q,[5]=r,[q.name]=q,[r.name]=r}
+    local u={npc=npc("captain",3,350,0),x=350,y=0,vx=0,vy=0,hp=900,hull=24,visible=true,big=true,weight=3}
+    local cast,turn=Ability.CastPosition,NPC.GetTimeToFacePosition
+    local last,pt
+    NPC.GetTimeToFacePosition=function() return 0 end
+    Ability.CastPosition=function(ab,p)
+        last,pt,ab.cd=ab,p,world.t+5
+        return true
+    end
+    local function step(left)
+        last,pt=nil,nil
+        local ctx=fight.engagement(hero,{u},u.npc,"dc_selfplay")
+        ctx.wave_left=left
+        fight.hero_brain_step(hero,ctx)
+        return last
+    end
+    local function reset()
+        world.t=world.t+10
+        hb.reset()
+        u.npc.mods,u.npc.states,u.npc.attack={},{},nil
+        u.x,u.y,u.vx,u.vy,u.track,u.closing,u.chase_x,u.chase_y=350,0,0,0,nil,nil,nil,nil
+        r.cd,q.cd=0,0
+    end
+    assert(not step(1),"cast into stage transition")
+    assert(step(3)==q,"enough time for Torrent only")
+    reset()
+    u.x,u.vx,u.closing=630,-300,true
+    assert(step()==r and pt.x>140 and pt.x<210,"ship went through melee target")
+    world.t=hb.ship.due+0.01
+    u.x=450
+    assert(step()==q and pt.x>140 and pt.x<210,"Torrent overshot contact")
+    reset()
+    u.x,u.vx,u.chase_x,u.chase_y=920,-295,460,0
+    assert(step()==r and pt.x>600 and pt.x<670,"ignored pursuit of ally")
+    reset()
+    u.vx,u.npc.mods.modifier_absolute_no_cc=160,true
+    assert(step()==r and pt.x>870,"ship ignored immunity to control")
+    local ship_x=pt.x
+    world.t=hb.ship.due+0.02
+    u.x=350+160*(world.t-hb.ship.start)
+    assert(step()==q and pt.x<ship_x-90,"Q and R require separate aim points")
+    reset()
+    u.vx=100
+    assert(step()==r and pt.x>580,"no lead")
+    world.t=hb.ship.due+0.02
+    u.x,u.vx,u.vy=415,0,120
+    assert(step()==q and pt.y>210 and pt.x<435,"no correction after turn")
+    reset()
+    assert(step()==r)
+    world.t=hb.ship.due+0.02
+    u.x,u.vx=870,160
+    assert(not step(),"wasted followup on escaped target")
+    reset()
+    r.cd=world.t+6
+    NPC.GetTimeToFacePosition=function() return 0.2 end
+    u.vx=170
+    assert(step()==q and math.abs(pt.x-724)<2,"turn time missing for solo Torrent")
+    reset()
+    r.cd=world.t+6
+    u.vx,u.npc.attack=250,hero
+    assert(step()==q and pt.x==350,"led attacking unit past its stop")
+    reset()
+    r.cd=world.t+6
+    local function sample(x,dt)
+        world.t=world.t+dt
+        u.npc.pos=Vector(x,0,128)
+        u.x,u.y,u.vx,u.vy,_,u.track=fight.motion(u.npc,nil,world.t)
+    end
+    sample(300,0)
+    sample(330,0.1)
+    sample(360,0.1)
+    sample(390,0.1)
+    sample(365,0.1)
+    assert(not step(),"fired immediately on reversal")
+    sample(365,0.1)
+    assert(step()==q and math.abs(pt.x-365)<1,"inertia after stop")
+    reset()
+    u.vx=1300
+    assert(not step(),"blink treated as walking")
+    reset()
+    local mob={u}
+    for _,y in ipairs({-150,150}) do
+        mob[#mob+1]={npc=npc("enemy",3,400,y),x=400,y=y,vx=0,vy=-y/3,hp=600,weight=1,hull=24}
+    end
+    NPC.GetTimeToFacePosition=function() return 0 end
+    assert(fight.hero_brain_step(hero,fight.engagement(hero,mob,u.npc,"dc_selfplay")) and last==r)
+    assert(pt.x>350 and pt.x<400 and math.abs(pt.y)<5,"aim away from cluster centre")
+    reset()
+    local enemies=fight.enemies
+    fight.enemies=function() return {u} end
+    local key
+    for path,w in pairs(widgets) do if path:find("/Combo/Combo Key$") then key=w end end
+    assert(key).down=true
+    last=nil
+    api.combo.OnUpdate()
+    assert(last==r and hb.ship and hb.ship.tag=="dc_combo","manual combo missing ship")
+    world.t=hb.ship.due+0.03
+    api.combo.OnUpdate()
+    assert(last==q and not hb.ship,"manual combo missing Torrent")
+    key.down=false
+    fight.enemies,Ability.CastPosition,NPC.GetTimeToFacePosition=enemies,cast,turn
+    io.stdout:write("3.8.13: Kunkka contact, turn, stop, immunity, re-aim, wave clock, manual combo OK\n")
 end
 
 local function bossChecks3812()
@@ -3212,7 +3328,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

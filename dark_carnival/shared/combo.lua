@@ -129,6 +129,14 @@ local function try_items(ctx, early)
 end
 
 local function try_spells(ctx)
+	local name=NPC.GetUnitName(ctx.hero)
+	if name=="npc_dota_hero_kunkka" or name=="npc_dota_hero_kunkka_dc" then
+		local fired,cp=fight.hero_brain_step(ctx.hero,ctx,function(ab)
+			return ui.abilities:Get(Ability.GetName(ab))
+		end)
+		if fired then return cp end
+		if fight.ship_pending(ctx.hero,TAG) then return nil end
+	end
 	for _, ab in ipairs(fight.hero_spells(ctx.hero)) do
 		if ui.abilities:Get(Ability.GetName(ab)) and fight.cast_spell(ab, ctx) then
 			return Ability.GetCastPoint(ab, true) or 0
@@ -187,7 +195,7 @@ function combo.OnUpdate()
 	local ctx = fight.context(hero, units, focus, TAG, push)
 
 	if #units > 0 then
-		if try_items(ctx, true) then
+		if not fight.ship_pending(hero,TAG) and try_items(ctx, true) then
 			state.next_action = now + 0.1
 			return
 		end
@@ -197,6 +205,7 @@ function combo.OnUpdate()
 			state.attack_target = nil
 			return
 		end
+		if fight.ship_pending(hero,TAG) then return end
 		if try_items(ctx, false) then
 			state.next_action = now + 0.1
 			return

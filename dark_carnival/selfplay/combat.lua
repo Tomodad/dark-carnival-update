@@ -545,6 +545,7 @@ local function size_up(units, hero)
 			end
 			-- Per-enemy aggro & intent classification: distinguish who is actually hitting/chasing US
 			-- from mobs/bosses busy fighting a teammate (e.g. Tidehunter hitting Axe while Gyro pumps DPS!).
+			u.chase_x,u.chase_y=nil,nil
 			local on_me, is_closing, ally_engaged, aggro_w, fdot_me = true, false, false, 1.0, nil
 			if hpos and not u.caster_boss then
 				local dx_m, dy_m = hx_s - u.x, hy_s - u.y
@@ -591,6 +592,7 @@ local function size_up(units, hero)
 								swinging_al = is_atk
 							end
 							if near_al or chasing_al or facing_al or swinging_al then
+								if chasing_al then u.chase_x,u.chase_y=al.x,al.y end
 								ally_engaged = true
 								break
 							end
@@ -1545,7 +1547,7 @@ end
 -- Cache only a real attack. After a short allowance for turning and
 -- latency, the animation or the engine must confirm that it started.
 local function start_swing(hero,target,t,point,units,tide_only)
-	if fight.ship_pending(hero,TAG,point+0.08) then return false end
+	if fight.ship_pending(hero,TAG) then return false end
 	local pending=shared.dc_dodger_pending
 	if pending and pending.free_window and pending.free_window<face_time(hero,target)+point+0.05 then return false end
 	local sent,_,redirected,reason
@@ -2481,7 +2483,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	local tide=run.cleave and ready and target and not (kiting_now or goal or run.guard_zone or is_tethered
 		or spot.active or run.survive_boss or shared.dc_spotlight_active or (run.flee_lock and t<run.flee_lock.t))
 		and hp>=0.40 and spot.point_hazard(hx,hy,t)<0.8 and target.npc
-	if not shield and fight_step(hero, units, kiting_now, true, {tide=tide,kiting=kiting_now, max_cp=cast_max_cp, trapped=trapped, boss_uptime=solo_boss,
+	if not shield and fight_step(hero, units, kiting_now, true, {tide=tide,exit_rush=exit_rush,kiting=kiting_now, max_cp=cast_max_cp, trapped=trapped, boss_uptime=solo_boss,
 		no_dash=is_tethered or is_rooted or exit_rush, chain_escape=kiting_now and not spot.active}) then return true end
 	if is_rooted then
 		if ready and target then start_swing(hero,target.npc,t,point,units) end
@@ -3766,6 +3768,10 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	end
 	local largo_in_song = (largo_state == "songmode")
 	local hkl = hero_key(hero):lower()
+	if hkl=="kunkka" or hkl=="kunkka_dc" then
+		ctx.exit_rush=opts.exit_rush
+		if wants("Survive") and not wants("DefeatBoss") then ctx.wave_left=phase_left() end
+	end
 	local is_invoker = hkl:find("invoker", 1, true) ~= nil
 	local is_bex = hkl:find("bex", 1, true) ~= nil
 	local is_arc = hkl:find("arc_warden", 1, true) ~= nil
@@ -3815,7 +3821,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 				or iname == "item_crimson_guard" or iname == "item_pipe"
 			local aw_skip = (is_arc and fight.aw_item_managed and fight.aw_item_managed(iname))
 				or (is_lc and fight.lc_item_managed and fight.lc_item_managed(iname))
-			if role and early and not aw_skip and (not on_the_move or move_ok) and fight.use_item(item, ctx) then
+			if role and early and not aw_skip and (role=="heal" or not fight.ship_pending(hero,TAG)) and (not on_the_move or move_ok) and fight.use_item(item, ctx) then
 				log("item", iname)
 				think_log("ITEM", "e:" .. tostring(iname),
 					string.format("Прожал ранний предмет %s (врагов=%d, hp=%d%%)", tostring(iname):gsub("^item_", ""), #units, math.floor(ctx.hp * 100)), 1.5)
@@ -3837,7 +3843,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 			return true
 		end
 	end
-	if opts.tide and start_swing(hero,opts.tide,now(),attack_point(hero),units,true) then return true end
+	if opts.tide and not fight.ship_pending(hero,TAG) and start_swing(hero,opts.tide,now(),attack_point(hero),units,true) then return true end
 	if not largo_in_song and not is_invoker and not is_bex then
 	if fight.hero_brain_step then
 		local hb_fired, hb_cp, hb_inst = fight.hero_brain_step(hero, ctx, spell_user_enabled)
@@ -3846,7 +3852,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 			log("brain", hkl, "units", #units, opts.kiting and "(kite)" or "")
 			think_log("BRAIN", "hb:" .. hkl .. ":" .. (ctx.cast_name or ""),
 				string.format("%s применил %s (целей=%d, рядом=%d, hp=%d%%, кайт=%s)",
-					hkl, ctx.cast_name or "комбо", #ctx.units, ctx.near_count, math.floor(ctx.hp * 100), tostring(opts.kiting == true)), 1.8)
+					hkl, ctx.cast_name or "комбо", #ctx.units, ctx.near_count, math.floor(ctx.hp * 100), tostring(opts.kiting == true)) .. (ctx.aim_log or ""), 1.8)
 			if hb_inst and (on_the_move or opts.kiting or opts.boss_uptime) then
 				return false
 			end
@@ -3896,7 +3902,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 				or iname == "item_veil_of_discord" or iname == "item_crellas_crozier"
 			local aw_skip = (is_arc and fight.aw_item_managed and fight.aw_item_managed(iname))
 				or (is_lc and fight.lc_item_managed and fight.lc_item_managed(iname))
-			if role and not aw_skip and (not on_the_move or is_instant_aoe) and fight.use_item(item, ctx) then
+			if role and not aw_skip and (role=="heal" or not fight.ship_pending(hero,TAG)) and (not on_the_move or is_instant_aoe) and fight.use_item(item, ctx) then
 				log("item", iname)
 				if (on_the_move or shared.dc_dodger_native_active) and is_instant_aoe then break end
 				run.next_order = now() + 0.08

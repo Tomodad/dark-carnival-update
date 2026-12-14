@@ -286,13 +286,13 @@ end
 ---@param npc CNPC
 ---@param pos Vector?
 ---@param now_t number?
----@return number x, number y, number vx, number vy, number z
+---@return number x, number y, number vx, number vy, number z, table track
 local function motion(npc, pos, now_t)
 	pos = pos or Entity.GetAbsOrigin(npc)
 	local now = now_t or GameRules.GetGameTime()
 	local key = Entity.GetIndex(npc)
 	local s = seen[key]
-	if not s then
+	if not s or s.npc~=npc or now<s.t then
 		if seen_n > 320 then
 			local kept = 0
 			for k, v in pairs(seen) do
@@ -304,22 +304,28 @@ local function motion(npc, pos, now_t)
 			end
 			seen_n = kept
 		end
-		seen[key] = {x = pos.x, y = pos.y, t = now, vx = 0, vy = 0}
+		seen[key] = {npc=npc, x = pos.x, y = pos.y, t = now, vx = 0, vy = 0}
 		seen_n = seen_n + 1
-		return pos.x, pos.y, 0, 0, pos.z
+		return pos.x, pos.y, 0, 0, pos.z, seen[key]
 	end
 	local dt = now - s.t
 	if dt > 0.05 then
 		if dt < 0.6 then
 			-- smoothed, so one stutter step doesn't throw the aim
-			s.vx = s.vx * 0.4 + (pos.x - s.x) / dt * 0.6
-			s.vy = s.vy * 0.4 + (pos.y - s.y) / dt * 0.6
+			local vx,vy=(pos.x-s.x)/dt,(pos.y-s.y)/dt
+			local ax,ay=s.raw_x or 0,s.raw_y or 0
+			if not s.steady or (vx-ax)^2+(vy-ay)^2>math.max(65^2,0.20*(vx*vx+vy*vy)) then
+				s.steady=now
+			end
+			s.raw_x,s.raw_y=vx,vy
+			s.vx,s.vy=s.vx*0.4+vx*0.6,s.vy*0.4+vy*0.6
 		else
 			s.vx, s.vy = 0, 0
+			s.raw_x,s.raw_y,s.steady=nil,nil,nil
 		end
 		s.x, s.y, s.t = pos.x, pos.y, now
 	end
-	return pos.x, pos.y, s.vx, s.vy, pos.z
+	return pos.x, pos.y, s.vx, s.vy, pos.z, s
 end
 
 fight.brain_resets = {}
@@ -428,7 +434,7 @@ function fight.enemies(hero, center, radius)
 					local name = NPC.GetUnitName(npc)
 					if name and not IGNORE_UNITS[name] then
 						local lname = name:lower()
-						local x, y, vx, vy, oz = motion(npc, nil, now_t)
+						local x, y, vx, vy, oz, track = motion(npc, nil, now_t)
 						if not is_hero then is_hero = NPC.IsHero(npc) end
 						local prio_d, atk_only = match_prio_destroy(lname)
 						-- finale & mid-stage bosses by name too, in case engine flags don't say so (never tag boss summons as boss!)
@@ -438,7 +444,7 @@ function fight.enemies(hero, center, radius)
 						-- finish off what is already low
 						weight = weight + (1 - hp / max) * 0.5
 						-- a local server shows units in the dark too, but only visible ones can be targeted
-						all[#all + 1] = {npc = npc, name = name, x = x, y = y, z = oz, vx = vx, vy = vy, hero = is_hero, big = big, hp = hp,
+						all[#all + 1] = {npc = npc, name = name, x = x, y = y, z = oz, vx = vx, vy = vy, track = track, hero = is_hero, big = big, hp = hp,
 							weight = weight, hull = NPC.GetHullRadius(npc) or 24,
 							immune = NPC.HasState(npc, MAGIC_IMMUNE) or atk_only,
 							visible = NPC.IsVisible(npc),
