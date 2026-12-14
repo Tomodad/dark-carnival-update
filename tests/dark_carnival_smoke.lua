@@ -1280,6 +1280,106 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3822()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,300
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero=api.play,world.hero
+    local fight=play.fight
+    hero.name,hero.items,hero.pos="npc_dota_hero_largo",{},Vector(0,0,128)
+    hero.hp,hero.max_hp,hero.mana,hero.max_mana=1000,1000,600,600
+    local ally=npc("npc_dota_hero_ursa",2,330,0,{is_hero=true,hp=1000,max_hp=1000})
+    local boss={npc=npc("npc_dota_lich_automaton",3,470,0),x=470,y=0,vx=0,vy=0,hp=8000,hull=44,visible=true,big=true,weight=4}
+    local e=ability("largo_croak_of_genius",{behavior=B_UNIT,target_team=Enum.TargetTeam.DOTA_UNIT_TARGET_TEAM_FRIENDLY})
+    local w=ability("largo_frogstomp",{behavior=B_POINT,range=780,specials={radius=220}})
+    local r=ability("largo_amphibian_rhapsody",{cast_point=0,mana_cost=0})
+    local heal=ability("largo_song_good_vibrations",{cast_point=0,hidden=true})
+    local damage=ability("largo_song_fight_song",{cast_point=0,hidden=true})
+    hero.abilities={[1]=w,[2]=e,[5]=r,[6]=heal,[7]=damage}
+    local op,ot,on,oi=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget,NPC.IsIllusion
+    NPC.IsIllusion=function() return false end
+    local calls={}
+    local function record(ab,target) calls[#calls+1]={ab,target}; return true end
+    Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=record,record,record
+    local function step(dt,opts)
+        world.t=world.t+dt
+        local ctx=fight.engagement(hero,{boss},boss.npc,"dc_selfplay")
+        for k,v in pairs(opts or {}) do ctx[k]=v end
+        local n=#calls
+        local state=fight.largo_step(hero,ctx)
+        assert(#calls<=n+1,"3.8.22: overlapping orders")
+        return calls[n+1] and calls[n+1][1],state
+    end
+    ally.hp=540
+    r.cd=world.t+1.32
+    assert(not step(1),"3.8.22: W delayed R by a cast while Ursa was hurt")
+    assert(step(0.35)==r,"3.8.22: R not used when ready")
+    fight.largo_results(true)
+    local toggle=Ability.Toggle
+    Ability.Toggle=function() error("unexpected alternate mode") end
+    heal.mana_cost,damage.mana_cost=31,41
+    ally.hp=600
+    assert(step(1)==r)
+    heal.hidden,damage.hidden=false,false
+    step(0.1)
+    assert(step(1.2)==heal,"3.8.22: boundary beat at 200 ms")
+    fight.largo_on_particle({entity=hero,name="largo_amphibian_rhapsody_heal"})
+    world.t=world.t+0.4
+    fight.largo_results(false)
+    hero.mana=34
+    step(0.16)
+    ally.hp=820
+    assert(not step(0.12),"3.8.22: lost last heal during brief recovery")
+    ally.hp=570
+    assert(step(0.13)==heal,"3.8.22: missed next heal")
+    hero.mana=600
+    heal.hidden,damage.hidden=true,true
+    assert(step(3)==r,"3.8.22: second R")
+    assert(not step(0.50),"3.8.22: basic interrupted emergency retry")
+    assert(step(0.09)==r,"3.8.22: did not reuse confirmed R mode")
+    hero.mana=31
+    assert(not step(0.61),"3.8.22: spent last heal or retried twice")
+    Ability.Toggle=toggle
+    fight.largo_results(true)
+    hero.mana,hero.hp,ally.hp=600,620,1000
+    local D,H=play.use("assets.dc_dodger"),api.haz
+    play.ui.enable:Set(true)
+    play.ui.items:Set(false)
+    H.reset()
+    D.reset()
+    H.tick(hero)
+    local list=H.active_list()
+    local wheel={sh="capsule",layer="lin",t=3,dt="pure",wheel=true,w=70,spd=800,dist=3000,
+        x=-600,y=0,vx=800,vy=0,ux=1,uy=0,t0=world.t,t_exp=world.t+3.75,bkb=true,label="cog_wheel_projectile_l"}
+    list[#list+1]=wheel
+    assert(D.wheel_pressure(hero.pos,world.t) and not D.wheel_pressure(hero.pos,world.t+4))
+    assert(not D.wheel_pressure(Vector(0,800,128),world.t),"3.8.22: distant wheel blocked setup")
+    assert(step(0.01,{wheels=true})==r,"3.8.22: started E/W in wheel lane")
+    fight.largo_results(true)
+    hero.hp=1000
+    local ctx={diff=5,encounter="combat_16_cogliacci_transformed"}
+    assert(D.tick(hero,ctx) and D.commit and D.commit.wheel_until,"3.8.22: no wheel escape")
+    local y=D.commit.y>0 and 150 or -150
+    hero.pos,hero.move_to=Vector(0,y,128),Vector(0,y*2,128)
+    D.commit.y,D.commit.x,D.commit.sent,D.commit.remaining=y*2,0,true,300
+    world.t=world.t+0.12
+    assert(D.tick(hero,ctx) and D.last_reason=="wheel_finish" and not D.issued_step,"3.8.22: kite interrupted wheel escape")
+    wheel.y=y*2
+    world.t=world.t+0.04
+    D.tick(hero,ctx)
+    assert(D.last_reason~="wheel_finish","3.8.22: ignored second crossing")
+    table.remove(list)
+    world.t=world.t+1
+    assert(not D.tick(hero,ctx),"3.8.22: held after volley")
+    D.reset()
+    H.reset()
+    Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget,NPC.IsIllusion=op,ot,on,oi
+    io.stdout:write("3.8.22: Largo emergency retry, mana, beat edge, wheel escape and crossing OK\n")
+end
+
 local function regressions3821()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -4379,7 +4479,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

@@ -3983,6 +3983,8 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 			if ((u.prio_destroy or u.attack_only) and (u.npc==intended or #ctx.units==0)) then ctx.physical_only=true; break end
 		end
 		ctx.exit_rush,ctx.breakout,ctx.enabled=opts.exit_rush,opts.breakout,spell_user_enabled
+		local dd=run._dodger
+		ctx.wheels=shared.dc_dodger_native_active and dd and dd.wheel_pressure and dd.wheel_pressure(Entity.GetAbsOrigin(hero),now())
 		largo_state, largo_cp = fight.largo_step(hero, ctx)
 		if largo_state == "basic" then
 			run.next_order = now() + math.max(0.28, (largo_cp or 0.25) + 0.14)

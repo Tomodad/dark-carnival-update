@@ -426,7 +426,7 @@ function fight.largo_results(finish)
 	if m.pending_note then resolve_note(m.pending_note.hero,GameRules.GetGameTime(),finish) end
 	if finish then
 		m.pending_note,m.counts,m.health,m.order_hero=nil,nil,nil,nil
-		m.prep,m.rest,m.last_exit=nil,nil,nil
+		m.prep,m.rest,m.last_exit,m.confirmed_mode,m.ult_mode,m.setup=nil,nil,nil,nil,nil,nil
 		m.last_hit_fx_t,m.last_strum_at,m.speed_at=nil,0,nil
 		m.phase_off,m.phase_seq_idx,m.miss_streak=0,1,0
 		m.on,m.last_toggle,m.pending_toggle,m.in_fight_until=false,0,nil,nil
@@ -480,7 +480,7 @@ local function largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 	-- Fire centered on the server beat (with ping lead in `phase_off`), never way late (+0.22s+) where it misses!
 	if t < beat_t - 0.015 then return false end
 	if (ctx.healing_only or ctx.exit_rush) and support(hero,elixir,t,true).hurt==0 then return false end
-	if t > beat_t + math.min(0.20,beat*0.23) then
+	if t > beat_t + math.min(0.20,beat*0.23) + 0.0005 then
 		largo_log("t=%.2f beat=%d SKIP late=%.0fms",t,beat_idx,(t-beat_t)*1000)
 		-- Missed this window while stunned/silenced: skip cleanly to the next beat without strumming off-beat!
 		largo_mem.last_beat_idx = beat_idx
@@ -565,12 +565,15 @@ end
 
 local function song_state(hero,ult,blitz,hustle,elixir,t,active)
 	local m=largo_mem
-	if active then m.prep,m.last_exit=nil,nil end
+	if active then m.prep,m.last_exit,m.setup=nil,nil,nil end
 	if active==m.on then return end
 	if not active then m.last_exit=t end
-	m.on,m.leave_at,m.last_beat_idx,m.last_prev_tick=active,nil,0,0
+	m.on,m.leave_at,m.last_beat_idx,m.last_prev_tick,m.injured_at=active,nil,0,0,nil
 	m.using_pt,m.miss_streak=false,0
-	if m.pending_toggle and m.pending_toggle.hero==hero and m.pending_toggle.want==active then m.pending_toggle=nil end
+	if m.pending_toggle and m.pending_toggle.hero==hero and m.pending_toggle.want==active then
+		if active then m.confirmed_mode=m.pending_toggle.mode end
+		m.pending_toggle=nil
+	end
 	m.song_since,m.beat_t0=nil,nil
 	if active then
 		local rmod=largo_rhapsody_mod(hero,t)
@@ -589,7 +592,7 @@ function fight.largo_step(hero, ctx)
 		largo_mem.retry_until,largo_mem.failures=nil,0
 		largo_mem.next_beat, largo_mem.on, largo_mem.leave_at, largo_mem.diag = 0, false, nil, false
 		largo_mem.toggled_on_at, largo_mem.last_toggle, largo_mem.song_since = 0, 0, nil
-		largo_mem.ult_mode, largo_mem.pending_toggle = nil, nil
+		largo_mem.ult_mode, largo_mem.pending_toggle, largo_mem.confirmed_mode = nil, nil, nil
 		largo_mem.beat_t0, largo_mem.last_beat_idx, largo_mem.last_prev_tick, largo_mem.last_strum_at, largo_mem.using_pt = nil, 0, 0, 0, false
 		largo_mem.phase_off, largo_mem.phase_seq_idx, largo_mem.miss_streak = 0, 1, 0
 
@@ -609,10 +612,15 @@ function fight.largo_step(hero, ctx)
 				largo_mem.failures=(largo_mem.failures or 0)+1
 				largo_mem.retry_until=largo_mem.failures==1 and t+0.9 or nil
 			end
-			largo_mem.ult_mode = (largo_mem.pending_toggle.mode == "toggle") and "cast" or "toggle"
+			-- A single interrupted order does not invalidate a previously working R.
+			if not largo_mem.pending_toggle.want or not largo_mem.confirmed_mode or (largo_mem.failures or 0)>=2 then
+				largo_mem.ult_mode = (largo_mem.pending_toggle.mode == "toggle") and "cast" or "toggle"
+			else
+				largo_mem.ult_mode = largo_mem.confirmed_mode
+			end
 			local ok_ts, tv = pcall(Ability.GetToggleState, ult)
-			largo_log("переключили режим ульта -> %s (ab=%s fl=%s ts=%s want=%s in=%s)",
-				largo_mem.ult_mode, tostring(largo_mem.pending_toggle.name),
+			largo_log("t=%.2f нет подтверждения R, режим %s (ab=%s fl=%s ts=%s want=%s in=%s)",
+				t,largo_mem.ult_mode, tostring(largo_mem.pending_toggle.name),
 				tostring(largo_mem.pending_toggle.uflags), tostring(ok_ts and tv or "?"),
 				tostring(largo_mem.pending_toggle.want), tostring(in_song))
 		end
@@ -638,7 +646,7 @@ function fight.largo_step(hero, ctx)
 	local team=support(hero,elixir,t)
 	local ahp=team.near
 	local hurt_team=team.hurt>0 or ctx.hp<0.76
-	local urgent_heal=team.urgent or ctx.hp<0.55 or team.hurt>=2 or ahp<0.76
+	local urgent_heal=team.urgent or ctx.hp<0.55 or team.hurt>=2 or ahp<0.76 or (ctx.wheels and ctx.hp<0.76)
 	local has_songs = (blitz or hustle or elixir) ~= nil
 	local silenced = NPC.HasState(hero, SILENCED)
 	local cr_bonus = NPC.GetCastRangeBonus(hero) or 0
@@ -684,18 +692,35 @@ function fight.largo_step(hero, ctx)
 		local needed=hurt_team and heal_cost or attack_cost+(#team.allies>0 and heal_cost or 0)
 		local recent_exit=largo_mem.last_exit and t>=largo_mem.last_exit and t-largo_mem.last_exit<1.8
 		local retry=urgent_heal and (t<(largo_mem.retry_until or 0) or (recent_exit and not largo_mem.pending_toggle))
-		local can_sing=not silenced and (not ctx.enabled or (ult and ctx.enabled(ult))) and (not ctx.physical_only or urgent_heal) and has_songs and ult and Ability.GetLevel(ult)>0
-			and t-(largo_mem.last_toggle or 0)>=(retry and 0.55 or 1.8) and ready(hero,ult) and fight.cast_window(ult,ctx)
+		local sing_ready=not silenced and (not ctx.enabled or (ult and ctx.enabled(ult))) and (not ctx.physical_only or urgent_heal) and has_songs and ult and Ability.GetLevel(ult)>0
+			and ready(hero,ult) and fight.cast_window(ult,ctx)
 			and (ctx.mana>=0.15 or (urgent_heal and elixir~=nil))
 			and NPC.GetMana(hero)>=needed+(Ability.GetManaCost(ult) or 0)
 
+		local elapsed=t-(largo_mem.last_toggle or 0)
+		local can_sing=sing_ready and elapsed>=(retry and 0.55 or 1.8)
+		-- The order lock ends at 450 ms, before the emergency retry at 550 ms.
+		-- Do not start a basic cast or spend the last healing mana in this gap.
+		local brief_retry=retry and elapsed>=0 and elapsed<0.55
+		local almost_ready=urgent_heal and not can_sing and team.first and t-team.first.since<0.42
+			and ult and (Ability.GetCooldown(ult) or 0)<=0.42 and (retry or elapsed>=1.38)
+		if (brief_retry or almost_ready) and elixir and ult and not silenced
+			and not (ctx.dodge_only or ctx.dodge_pending or ctx.breakout or ctx.trapped)
+			and (not ctx.enabled or ctx.enabled(ult)) and Ability.GetLevel(ult)>0
+			and NPC.GetMana(hero)>=heal_cost+(Ability.GetManaCost(ult) or 0) then
+			return "song"
+		end
 		local pack=heavy>=2 and (ctx.near_count or #ctx.units)>=3
 		local want_song=urgent_heal or (not ctx.dodge_only and not ctx.exit_rush and (bossish or hurt_team or pack))
 		local rescue=can_sing and urgent_heal and elixir~=nil
 		local pressure=ctx.trapped or ctx.breakout or (close_p and (ctx.kiting or ctx.hp<0.6))
 		-- One cast per decision. Keep progress across cast locks, even with charges or delayed cooldown updates.
 		local prep=largo_mem.prep
-		local planned=can_sing and want_song and not (rescue or ctx.dodge_only or ctx.dodge_pending
+		local recent=largo_mem.setup
+		if recent and (recent.hero~=hero or recent.ult~=ult or t<recent.at or t-recent.at>2.2) then
+			recent,largo_mem.setup=nil,nil
+		end
+		local planned=can_sing and want_song and not (rescue or ctx.wheels or ctx.dodge_only or ctx.dodge_pending
 			or ctx.exit_rush or ctx.physical_only or ctx.last_hit or ctx.breakout or ctx.trapped) and #ctx.units>0
 		if not planned then
 			largo_mem.prep=nil
@@ -706,10 +731,13 @@ function fight.largo_step(hero, ctx)
 		elseif t<(prep.resume or 0) then
 			return "basic",prep.resume-t
 		end
-		if not (ctx.dodge_only or ctx.exit_rush or ctx.physical_only or ctx.last_hit or silenced or rescue
+		if not (ctx.dodge_only or ctx.wheels or ctx.exit_rush or ctx.physical_only or ctx.last_hit or silenced or rescue
 			or (ctx.dodge_pending and can_sing and want_song)) and #ctx.units>0 then
 			local mana=NPC.GetMana(hero)
 			local reserve=can_sing and want_song and (needed+(Ability.GetManaCost(ult) or 0)) or 0
+			if urgent_heal and elixir and ult and Ability.GetLevel(ult)>0 and (not ctx.enabled or ctx.enabled(ult)) then
+				reserve=math.max(reserve,heal_cost+(Ability.GetManaCost(ult) or 0))
+			end
 			if prep then
 				-- Do not pay for a setup that would leave R unavailable on the next tick.
 				reserve=math.max(reserve,0.15*NPC.GetMaxMana(hero))
@@ -733,6 +761,7 @@ function fight.largo_step(hero, ctx)
 					mark(ab)
 				else return end
 				if prep then
+					largo_mem.setup=prep
 					prep.resume=t+math.max(0.14,cp+0.07)
 					if ab==croak then prep.croak=true end
 					if ab==frog then prep.frog=true end
@@ -846,11 +875,11 @@ function fight.largo_step(hero, ctx)
 			if not largo_switch_ult(hero, ult, ctx.push, ctx.tag, true, t) then return nil end
 			-- Do NOT prematurely lock largo_mem.on / beat_t0 before the server actually enters Rhapsody:
 			-- let frame-accurate largo_beat_tick capture the exact server activation tick & modifier CreationTime!
-			largo_mem.prep=nil
+			largo_mem.prep,largo_mem.setup=nil,nil
 			largo_mem.toggled_on_at = t
 			largo_mem.leave_at = nil
 			largo_log("t=%.2f запрос на вход в ноты (boss=%s hp=%.2f ahp=%.2f) E=%s W=%s rescue=%s",t,tostring(bossish),ctx.hp,ahp,
-				tostring(prep and prep.croak or false),tostring(prep and prep.frog or false),tostring(rescue==true))
+				tostring(recent and recent.croak or false),tostring(recent and recent.frog or false),tostring(rescue==true))
 			return "song"
 		end
 		return nil
@@ -888,22 +917,27 @@ function fight.largo_step(hero, ctx)
 	-- AND we just played a beat (clean window > 0.25s before next beat, never right before a note!)
 	local heal_cost=elixir and (Ability.GetManaCost(elixir) or 0) or 0
 	local attack_cost=blitz and (Ability.GetManaCost(blitz) or 0) or 0
-	local dry=NPC.GetMana(hero)<(hurt_team and heal_cost or attack_cost+(#team.allies>0 and heal_cost or 0))
+	local mana_now=NPC.GetMana(hero)
+	local dry=mana_now<(hurt_team and heal_cost or attack_cost+(#team.allies>0 and heal_cost or 0))
+	-- Retain a payable heal through a brief lull when an ally is still recovering.
+	if team.hurt>0 then largo_mem.injured_at=t end
+	local recovering=elixir and heal_cost>0 and mana_now>=heal_cost and team.near<0.87
+		and largo_mem.injured_at and t>=largo_mem.injured_at and t-largo_mem.injured_at<1.15
 	local basic_back = ((frog and Ability.GetLevel(frog) > 0 and (Ability.GetCooldown(frog) or 99) <= 0.1)
 		or (croak and Ability.GetLevel(croak) > 0 and (Ability.GetCooldown(croak) or 99) <= 0.1 and frog and (Ability.GetCooldown(frog) or 99) <= 1.5))
 	local since_strum = t - (largo_mem.last_strum_at or 0)
 	local clean_exit_win = (since_strum >= 0.08 and since_strum <= 0.45) or since_strum > 2.5
-	local cycle_out = basic_back and #ctx.units > 0 and team.min>=0.88
+	local cycle_out = not ctx.wheels and basic_back and #ctx.units > 0 and team.min>=0.88
 			and not (bossish or hurt_team or ctx.kiting or ctx.dodge_pending) and clean_exit_win
 		and (t - (largo_mem.song_since or t)) >= 12.0 and ctx.mana >= 0.22
 	local physical=ctx.physical_only==true
 	for _,u in ipairs(ctx.units) do
 		if (u.prio_destroy or u.attack_only) and (not ctx.focus or ctx.focus.npc==u.npc) then physical=true; break end
 	end
-	local finish_creep=#ctx.units==1 and not (ctx.units[1].big or ctx.units[1].hero or hurt_team or ctx.kiting) and clean_exit_win
+	local finish_creep=not ctx.wheels and #ctx.units==1 and not (ctx.units[1].big or ctx.units[1].hero or hurt_team or ctx.kiting) and clean_exit_win
 		and t-(largo_mem.song_since or t)>=2.0
 	local need_attack=not ctx.dodge_only and not urgent_heal and not silenced and (physical or finish_creep)
-	if not ctx.dodge_only and can_toggle_off and (dry or (ctx.mana < 0.08 and not urgent_heal) or cycle_out or need_attack) then
+	if not ctx.dodge_only and can_toggle_off and (((dry or (ctx.mana < 0.08 and not urgent_heal)) and not recovering) or cycle_out or need_attack) then
 		if not largo_switch_ult(hero, ult, ctx.push, ctx.tag, false, t) then return "songmode" end
 		largo_mem.toggled_on_at = 0
 
@@ -961,7 +995,7 @@ function fight.largo_rest(hero,tag)
 	-- The shop and ready plates keep showing song slots even though the round is over.
 	local m,t=largo_mem,GameRules.GetGameTime()
 	if m.rest==hero then return end
-	m.prep,m.health,m.in_fight_until,m.leave_at=nil,nil,nil,nil
+	m.prep,m.health,m.in_fight_until,m.leave_at,m.setup=nil,nil,nil,nil,nil
 	m.pending_toggle,m.hold_until,m.order_hero=nil,nil,nil
 	local ult,blitz,hustle,elixir=largo_kit(hero)
 	if not ult or not performing(ult,blitz,hustle,elixir) then

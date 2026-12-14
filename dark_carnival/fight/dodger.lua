@@ -1815,6 +1815,24 @@ local function count_nearby_barrage(hx, hy)
 	return n
 end
 
+function D.wheel_pressure(pos,t)
+	for _,h in ipairs(HAZ.active_list()) do
+		if h.wheel and h.x and h.y and (not h.t_exp or t<h.t_exp) then
+			local dt=math.max(0,t-(h.t0 or t))
+			local dx,dy=h.x+(h.vx or 0)*dt-pos.x,h.y+(h.vy or 0)*dt-pos.y
+			local vx,vy=h.vx or 0,h.vy or 0
+			local speed2=vx*vx+vy*vy
+			if speed2>0 then
+				local lead=math.min(1.25,math.max(0,-(dx*vx+dy*vy)/speed2))
+				dx,dy=dx+vx*lead,dy+vy*lead
+			end
+			local reach=speed2>0 and 440 or 880
+			if dx*dx+dy*dy<=reach*reach then return true end
+		end
+	end
+	return false
+end
+
 -- A breakout must be safe over the entire segment, even when starting
 -- in a warning. A redirected endpoint may be behind another creep.
 function D.breakout_clear(hero,dest,ctx)
@@ -1894,7 +1912,7 @@ function D.filter_order(hero, kind, target, pos, diff, context)
 		-- Never replace a pending escape with a chase. Stationary attacks
 		-- already returned above. Movement out of the zone remains possible.
 		if kind == ORDER_ATK then return "block", nil end
-		if not (inside.primary and (inside.primary.nether_pre or inside.primary.guarded or inside.primary.pie_size or inside.primary.whoopie)) then return "allow", pos end
+		if not (inside.primary and (inside.primary.wheel or inside.primary.nether_pre or inside.primary.guarded or inside.primary.pie_size or inside.primary.whoopie)) then return "allow", pos end
 	end
 	local dx, dy = dest_x - hx, dest_y - hy
 	local dl = math.sqrt(dx * dx + dy * dy)
@@ -2069,6 +2087,25 @@ function D.tick(hero, ctx)
 	-- 3) Predictive "Running Into Hazard" Intercept: intercept IMMINENT HEAVY/LETHAL/CC/landing (<=0.45s) and fast Wheels (<=0.80s) ahead!
 	--    Never bounce back from non-lethal static ground puddles (`sh == "zone"`): D.filter_order steers around them smoothly!
 	local predictive_intercept = false
+	-- Crossing the edge of a lane clears the point query before the step is complete.
+	-- Keep a short safe run, or replan if the next wheel now cuts across it.
+	local c=D.commit
+	if c and c.wheel_until and c.sent and def.gt<c.wheel_until and can_walk and not rush_door
+		and not spot_sz and not track and q.danger<=0 and not q.outside_safe and NPC.IsRunning(hero) then
+		local left=(c.x-hx)^2+(c.y-hy)^2
+		if left>38^2 and left<(c.remaining+20)^2 then
+			local path=HAZ.eval_segment(hx,hy,c.x,c.y,def.gt,def.ms,filter_fn,
+				face_time(hero,c.x,c.y,hz_z),WHEEL_ORDER)
+			if path.wheel_hits and path.first_hit and path.first_hit.wheel then
+				q.primary,q.min_tti,q.danger=path.first_hit,path.min_tti,path.max_danger
+				q.max_tier,q.all_exact_tti,predictive_intercept=path.max_tier,false,true
+			elseif not path.outside_safe and not path.imminent_mid and path.end_danger==0
+				and not path.other_hit and not path.wheel_hits and (not path.wheel_gap or path.wheel_gap>=12) then
+				D.active,D.state,D.last_reason=true,"step","wheel_finish"
+				return true
+			end
+		end
+	end
 	if q.danger <= 0 and not q.outside_safe and can_walk and NPC.IsRunning(hero) then
 		local fx, fy = hero_forward(hero)
 		if fx and fy then
@@ -2475,6 +2512,7 @@ function D.tick(hero, ctx)
 				x = best_pt.x, y = best_pt.y, z = best_pt.z,
 				corner = best_pt.corner, hazard = best_pt.corner and q.primary or nil,
 				radial = q.primary and (q.primary.radial_ray or q.primary.pugna_warning or q.primary.icicle_warning) and q.primary or nil,
+				wheel_until = q.primary and q.primary.wheel and best_pt.safe and def.gt+math.min(0.55,t_reach+0.12) or nil,
 				finish_by = def.gt + t_reach + 0.30,
 				set_t = t_now, stall_t = stationary and prev.stall_t or t_now + face_time(hero,best_pt.x,best_pt.y,hz_z) + math.min(0.10, math.max(0, live_lat - 0.06)),
 				remaining = math.sqrt((best_pt.x-hx)^2+(best_pt.y-hy)^2),
