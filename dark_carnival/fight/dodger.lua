@@ -723,10 +723,17 @@ local function nearest_spotlight(hx, hy)
 	return best, best_d
 end
 
--- Combat orders stay within the inner band. Emergency sidesteps can
--- use the whole lit area, then D.tick brings the hero back to center.
-local function light_core(sz)
+-- Keep the same margin in the planner, order filter and recentering test.
+local function light_core(sz,hero)
+	if not NPC.IsRanged(hero) then
+		return math.max(45,(sz.r or 305)-math.max(64,(NPC.GetHullRadius(hero) or 24)+42))
+	end
 	return math.max(45,math.min(100,(sz.r or 305)*0.32))
+end
+
+local function melee_hulls(hero,target)
+	if not target or NPC.IsRanged(hero) or not Entity.IsNPC(target) then return 0 end
+	return (NPC.GetHullRadius(hero) or 24) + (NPC.GetHullRadius(target) or 24)
 end
 
 local function spotlight_lead(sz)
@@ -1793,7 +1800,7 @@ function D.filter_order(hero, kind, target, pos, diff, context)
 		-- Range padding can make the engine walk forward on a right-click.
 		local dx, dy = tp.x - hx, tp.y - hy
 		-- Already in attack range (zero movement needed) -> ALLOW 100% DPS!
-		if dx * dx + dy * dy <= math.max(1, atk_r - 8) ^ 2 then
+		if dx * dx + dy * dy <= math.max(1, atk_r + melee_hulls(hero,target) - 8) ^ 2 then
 			return "allow", pos
 		end
 		local dl = math.sqrt(dx * dx + dy * dy)
@@ -1812,7 +1819,7 @@ function D.filter_order(hero, kind, target, pos, diff, context)
 		-- An attack order will keep chasing a moving target indefinitely.
 		-- Only spotlight_action may request a bounded approach step.
 		if kind==ORDER_ATK or kind==ORDER_AMOVE then return "block",nil end
-		local radius = light_core(light)
+		local radius = light_core(light,hero)
 		local dt = math.min(0.55,math.sqrt((dest_x-hx)^2+(dest_y-hy)^2)/def.ms+0.12)
 		local rx,ry = dest_x-light.x,dest_y-light.y
 		if rx*rx+ry*ry>radius^2 or (rx-(light.vx or 0)*dt)^2+(ry-(light.vy or 0)*dt)^2>radius^2 then
@@ -2018,9 +2025,10 @@ function D.tick(hero, ctx)
 	shared.dc_spotlight_active = (spot_sz ~= nil)
 	if spot_sz then
 		local lx,ly = spotlight_lead(spot_sz)
-		local core = light_core(spot_sz)
+		local core = light_core(spot_sz,hero)
 		local moving = (spot_sz.vx or 0)^2+(spot_sz.vy or 0)^2 > 45^2
 		local threshold = D.recentering and 32 or (moving and math.min(60,core) or core)
+		if not NPC.IsRanged(hero) then threshold = core - (D.recentering and 14 or 0) end
 		local lead_d = math.sqrt((hx-lx)^2+(hy-ly)^2)
 		if q.outside_safe or lead_d > threshold or (spot_d > core and lead_d > 25) then
 			spotlight_drift = not q.outside_safe
@@ -2547,7 +2555,7 @@ end
 
 -- Choose a firing position without chasing beyond the light. The solver
 -- still owns emergencies and may interrupt any of these short steps.
-function D.spotlight_action(hero, tx, ty)
+function D.spotlight_action(hero, tx, ty, target)
 	local p = Entity.GetAbsOrigin(hero)
 	local sz = nearest_spotlight(p.x,p.y)
 	if not sz or not tx or not ty then return "wait" end
@@ -2555,10 +2563,11 @@ function D.spotlight_action(hero, tx, ty)
 	local dx,dy = tx-p.x,ty-p.y
 	local dist = math.sqrt(dx*dx+dy*dy)
 	local range = (NPC.GetAttackRange(hero) or 150) + (NPC.GetAttackRangeBonus and NPC.GetAttackRangeBonus(hero) or 0)
+	range = range + melee_hulls(hero,target)
 	if dist <= range-8 then return "attack" end
-	local radius = light_core(sz)-10
-	-- Do not walk toward a target that cannot be attacked from the core.
-	if math.sqrt((tx-sz.x)^2+(ty-sz.y)^2)>radius+range-8 then return "wait" end
+	local melee = not NPC.IsRanged(hero)
+	local radius = math.max(24,light_core(sz,hero)-20)
+	if not melee and math.sqrt((tx-sz.x)^2+(ty-sz.y)^2)>radius+range-8 then return "wait" end
 	local step = math.min(dist,math.max(28,dist-range+24),def.ms*0.52)
 	local best, gain = nil, 12
 	local _,blockers = collect_enemies(hero,p,false,def.gt)
@@ -2569,7 +2578,7 @@ function D.spotlight_action(hero, tx, ty)
 		local r = math.sqrt(rx*rx+ry*ry)
 		if r > radius then x,y = sz.x+radius*rx/r,sz.y+radius*ry/r end
 		local progress = dist-math.sqrt((tx-x)^2+(ty-y)^2)
-		if progress > gain and dist-progress<=range-8 then
+		if progress > gain and (melee or dist-progress<=range-8) then
 			local ok,clear = check_walkable(p.x,p.y,x,y,p.z)
 			if ok and clear and not segment_bodyblocked(p.x,p.y,x,y,def.hull,blockers) then
 				local turn = face_time(hero,x,y,p.z)

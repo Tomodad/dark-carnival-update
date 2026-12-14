@@ -1812,10 +1812,24 @@ local function socket_step()
 	job.next = t + 0.3
 	local cur_aff = affix_set()
 	local new
-	for idx in pairs(cur_aff) do
-		if not job.before[idx] then new = idx break end
+	local want = job.final and job.aug and job.aug.ability
+	local n = 0
+	for idx, name in pairs(cur_aff) do
+		if not job.before[idx] then
+			n = n + 1
+			new = idx
+			if not want or name:find(want:lower():gsub("_dc$", ""),1,true) then n = 1; break end
+		end
 	end
+	if n > 1 then return end
 	if not new then return end
+	if job.final and buyer.final and shop_open() then
+		buyer.final.bought, buyer.final.start = new, t
+		B.loose_queue = B.loose_queue or {}
+		B.loose_queue[#B.loose_queue+1] = new
+		buyer.socket = nil
+		return
+	end
 	local view = read_grid(true)
 	if not view then job.why = "no socket grid" return end
 	local hero = Heroes.GetLocal()
@@ -2652,8 +2666,8 @@ local function send_purchase(pick, way, forced_part)
 		return true, nil
 	elseif pick.kind == "scroll" and pick.index ~= nil then
 		-- the scroll lands as a loose augment; socket_step puts it in the best long-term item
-		buyer.socket = {before = affix_set(), started = os.clock(), until_t = os.clock() + 2.8, aug = pick.aug}
-		if way == 2 and pick.panel then
+		buyer.socket = {before = affix_set(), started = os.clock(), until_t = os.clock() + 2.8, aug = pick.aug, final = buyer.final ~= nil}
+		if not buyer.final and way == 2 and pick.panel then
 			local ok_v, val = pcall(pick.panel.IsValid, pick.panel)
 			if ok_v and val and pcall(Engine.RunScript, B.BUY_PANEL_JS, pick.panel) then return true, nil end
 		end
@@ -2770,7 +2784,7 @@ local function log_shop_plan(money)
 	local ph_ru = ph == "affixes" and "примочки" or (ph == "upgrade" and "апгрейд" or "сбор")
 	local plan_msg = string.format("[Build] План (%s, gold=%d%s, offers=%d, items=%d/%d [%s], lam=%.2f): %s%s%s",
 		src, math.floor(money), gnote, math.floor(off_n), math.floor(cap_n), math.floor(B.max_items_cap()), ph_ru, shop.lambda or 0.95,
-		#items > 0 and table.concat(items, " ") or "копить", save_txt, craft_txt)
+		#items > 0 and table.concat(items, " ") or (B.is_final_shop() and "проверить примочки" or "копить"), save_txt, craft_txt)
 	local ctx=shop.strategy
 	if ctx then
 		local skipped={}
@@ -2902,6 +2916,9 @@ local function auto_buy()
 				if not force_read_shop(t) then return end
 				buyer.next = t + 0.45
 				return
+			end
+			if buyer.final and buyer.last_kind == "scroll" and not buyer.active and buyer.key then
+				buyer.skip[buyer.key] = true
 			end
 			if buyer.last_mode then B.preferred_buy_way = buyer.last_mode end
 			local buy_msg = string.format("[Build] Куплено %s за %d (осталось %d%s)",
@@ -3104,6 +3121,10 @@ local function auto_buy()
 
 	local cur_sig = B.inv_signature()
 	local final_s = B.is_final_shop()
+	if final_s and buyer.final and (buyer.final.pending or buyer.final.bought) then
+		if scope.final_shop.step(t,money,pick_key) then return end
+		buyer.final.bought = nil
+	end
 	local sh_act = use("assets.dc_shared")
 	local life = shop.specials and shop.specials.life
 	local life_key = life and pick_key(life) or "life:0"
@@ -3121,7 +3142,7 @@ local function auto_buy()
 	if not pick then
 		for _, p in ipairs(shop.picked or {}) do
 			local k = pick_key(p)
-			if not buyer.skip[k] then
+			if not buyer.skip[k] and not (final_s and p.kind == "scroll") then
 				if p.kind == "craft" and (p.cost or 0) <= money then
 					if buyer.craft_disabled then
 						buyer.skip[k] = true
@@ -3280,6 +3301,13 @@ local function auto_buy()
 			end
 		end
 
+		if final_s then
+			local busy
+			busy, pick = scope.final_shop.step(t, money, pick_key)
+			if busy then return end
+		end
+	end
+	if not pick then
 		-- Manage Pin/Lock toggles BEFORE rerolling or exiting so partially crafted / save_target cards survive!
 		if B.manage_pins(money) then
 			if sh_act then sh_act.shop_active_at = t end

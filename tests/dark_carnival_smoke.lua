@@ -31,6 +31,7 @@ local function inspected_session()
             local result = factory(scope)
             if path == "core/settings" then api = result.routines
             elseif path == "selfplay/interactions" then api.play = scope
+            elseif path == "shop/final" then api.storefront = scope
             elseif path == "fight/hazards" then api.haz = result
             elseif path == "selfplay/history" then api.history = result
             elseif path == "selfplay/status" then api.draw_status, api.display = scope.draw_status, scope.ui
@@ -1396,7 +1397,6 @@ local function regressions382()
     fight.combo_order = function() return {} end
     play.ui.items:Set(false)
     play.combat_step(hero,enemies,nil,nil,nil,nil,false)
-    fight.combo_order=combo
     assert(hero.attack==close.npc,"LC: did not issue attack on the wounded creep in the ring")
     api.arena.formation_focus(hero,swarm,hero.pos,1,world.t,true)
     assert(not run.guard_zone, "LC: ignored urgent exit")
@@ -1440,11 +1440,145 @@ local function regressions382()
         world.t=world.t+0.5
         H.tick(hero)
         assert(H.query(45,0,world.t).primary,"rock lost after particle split")
-        world.t=world.t+4
-        H.tick(hero)
-        assert(not H.query(45,0,world.t).primary, "stale rock")
+        world.t=h.eta-0.42
+         H.tick(hero)
+         dodge(name)
+         world.t=world.t+4
+         H.tick(hero)
+         assert(not H.query(45,0,world.t).primary, "stale rock")
         H.reset()
     end
+    H.on_particle_create({index=951,fullName="particles/cogliacci_spotlight_lightshaft.vpcf"})
+     H.on_particle_update({index=951,controlPoint=0,position=Vector(0,0,128)})
+     H.on_particle_create({index=952,fullName="particles/cogliacci_spotlight_hook.vpcf"})
+     H.on_particle_update({index=952,controlPoint=0,position=Vector(-570,0,128)})
+     H.on_particle_update({index=952,controlPoint=1,position=Vector(850,0,128)})
+     H.tick(hero)
+     assert(#H.safe_zones()>0 and H.query(0,0,world.t).primary,"melee: missing spotlight hook")
+     dodge("hook")
+     H.on_particle_destroy({index=952})
+     world.t=world.t+0.12
+     H.tick(hero)
+    hero.ranged,hero.attack_range,hero.pos=false,150,Vector(0,0,128)
+    local boss=unit(630,0,90000)
+    boss.big,boss.name,boss.npc.name=true,"npc_dota_boss_cogliacci","npc_dota_boss_cogliacci"
+    local act,step=D.spotlight_action(hero,630,0,boss.npc)
+    assert(act=="move" and step.x>60 and step.x<240,"melee: no bounded step after a hook")
+    local ctx={diff=3,encounter="combat_15_cogliacci"}
+    assert(D.filter_order(hero,Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,step,3,ctx)=="allow","melee: approach cancelled")
+    assert(D.filter_order(hero,Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,Vector(305,0,128),3,ctx)=="block","melee: unlit chase")
+    local shared=play.use("assets.dc_shared")
+    shared.dc_dodger_native_active,shared.dc_spotlight_active=true,true
+    run._dodger,run._dctx,run.encounter=D,ctx,ctx.encounter
+    hero.attack,hero.move_to,run.swing,run.last_move,run.anim,run.last_shot=nil,nil,nil,nil,nil,nil
+    run.objectives,run.next_order,run.next_think={DefeatBoss=false},0,0
+    fight.lc_arena=nil
+    assert(not D.tick(hero,ctx) and shared.dc_spotlight_active,"melee: active dodge after hook disappeared")
+     play.ext.resume_after_dodge(world.t)
+    play.combat_step(hero,{boss},nil,nil,nil,nil,false)
+    assert(hero.move_to and hero.move_to.x>0 and hero.move_to.x<240,"melee: no approach order in light")
+    hero.pos=Vector(140,0,128)
+    assert(D.spotlight_action(hero,310,0,boss.npc)=="attack","melee: ignored collision radii")
+    H.on_particle_destroy({index=951})
+    H.reset()
+    shared.dc_spotlight_active=false
+    hero.move_to,run.last_move,run.swing,run.next_order=nil,nil,nil,0
+    world.t=world.t+1
+    play.ext.resume_after_dodge(world.t)
+    play.combat_step(hero,{boss},nil,nil,nil,nil,false)
+    assert(hero.move_to and hero.move_to.x>hero.pos.x and hero.move_to.x<=hero.pos.x+281,"melee: no gap close after spotlight")
+    fight.combo_order=combo
+    D.reset()
+    local s=api.storefront
+    local b=s.B
+    local olditems=hero.items
+    local item=ability("item_greater_crit")
+    hero.items={[0]=item}
+    local id=item.idx
+    local lib=s.use("assets.dc_augments")
+    local mgr,send=s.B.AUG,s.net.send
+    local slots,by,filled={},{},{}
+    local amount=2
+    b.AUG=setmetatable({read_affix_manager=function() return {[id]=by},filled,{[id]=amount},{[id]=slots} end},{__index=lib})
+    local loose={[10001]="item_dark_carnival_affix_item_stat_bonus"}
+    s.affix_set=function() return loose end
+    s.read_grid=function() return nil end
+    s.hero_key=function() return "legion_commander" end
+    b.inv_signature=function() return "stable" end
+    b.stats_view=function() return {} end
+    s.hero_profile=function() return {} end
+    b.keep_score=function() return 20 end
+    local count=0
+    local function send_loose(name,args)
+        assert(name=="dark_carnival_move_affix" and args[1][2]==10001 and args[2][2]==id)
+        count=count+1
+    end
+    s.net.send=send_loose
+    b.loose_queue={10001}
+    local function card(i,n,price,worth)
+        return {kind="scroll",index=i,price=price,aug={ability=n,worth=worth,rarity=2}}
+    end
+    local good=card(1,"item_stat_bonus",500,100)
+    s.shop.specials={scrolls={good,card(2,"eldritch",200,900),card(3,"item_stat_bonus",700,800),card(4,"item_active_bonus",400,950)}}
+    local function spend(t,gold) return s.final_shop.step(t,gold,function(p) return tostring(p.index) end) end
+    assert(spend(100,609) and count==1,"shop: loose first")
+    assert(spend(100.5,609) and count==1 and not s.buyer.done,"shop: pending move not protected")
+    local dest=assert(tonumber(s.buyer.final.pending.dest:match(":(%d+)$")))
+    slots[dest],by[dest],filled[10001]=10001,loose[10001],true
+    local busy,pick=spend(101,609)
+    assert(not busy and pick==good and count==1,"shop: affordable compatible scroll skipped")
+    assert(select(2,spend(102,499))==nil,"shop: overspent or bought incompatible scroll")
+    slots[1-dest]=10002
+    assert(select(2,spend(103,609))==nil,"shop: bought without sockets")
+    slots[1-dest]=nil
+    s.buyer.skip["1"]=true
+    assert(select(2,spend(104,609))==nil,"shop: repeated purchased scroll")
+    -- Exercise the real buyer decision and network queue, including the case
+    -- where planning returned no profitable equipment for the last 609 gold.
+    local all=Abilities.GetAll
+    local loose_items={}
+    Abilities.GetAll=function() return loose_items end
+    s.gold=function() return s.shop.money end
+    s.shop_open=function() return true end
+    s.read_shop=function() return true end
+    require("dark_carnival.shop.buyer")(s)
+    require("dark_carnival.shop.final")(s)
+    b.is_final_shop=function() return true end
+    b.try_swap_weak_slot=function() return false end
+    b.pick_partial_craft=function() return nil end
+    b.want_life_priority=function() return false end
+    b.shop_signature=function() return "one-scroll" end
+    b.manage_pins,b.can_reroll=function() return false end,function() return false end
+    s.shop.offers,s.shop.picked,s.shop.money={}, {},609
+    s.buyer.plan_logged=true
+    local purchases,moves=0,0
+    s.net.send=function(name,args)
+        if name=="dark_carnival_purchase_enchantment_scroll" then
+            assert(args[1][2]==1,"shop: wrong scroll")
+            purchases=purchases+1
+        else
+            assert(name=="dark_carnival_move_affix" and args[1][2]==loose_items[1].idx,"shop: wrong move")
+            moves=moves+1
+        end
+    end
+    local function buy()
+        s.buyer.next=0
+        s.auto_buy()
+    end
+    buy()
+    assert(purchases==1 and s.buyer.socket,"shop: closed with 609 gold")
+    s.shop.money=109
+    loose_items[1]=ability("item_dark_carnival_affix_item_stat_bonus")
+    buy()
+    buy()
+    buy()
+    assert(moves==1 and purchases==1 and not s.buyer.done,"shop: missing socket order after purchase")
+    slots[1-dest],filled[loose_items[1].idx]=loose_items[1].idx,true
+    buy()
+    assert(s.buyer.done and purchases==1 and moves==1,"shop: final confirmation missing")
+    Abilities.GetAll=all
+    hero.items,b.AUG,s.net.send=olditems,mgr,send
+    io.stdout:write("3.8.3: final shop, spotlight and melee re-engagement OK\n")
     Humanizer.OrdersCanBeCastedThisTick, Humanizer.IsSafeToCastOrder=budget,safe
    collect_errors("3.8.2")
     io.stdout:write("3.8.2: globe, capture, chest, Legion, Tusk, rock landings OK\n")

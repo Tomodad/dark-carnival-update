@@ -76,6 +76,7 @@ return {
 			"shop/plan",
 			"shop/npc",
 			"shop/buyer",
+			"shop/final",
 			"shop/team",
 			"shop/strategy",
 		},

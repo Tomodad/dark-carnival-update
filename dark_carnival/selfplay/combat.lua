@@ -2645,7 +2645,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 	if shared.dc_dodger_native_active and shared.dc_spotlight_active and run._dodger then
 		local focus_sp = target or boss_tgt or nearest
 		if focus_sp and focus_sp.visible ~= false and focus_sp.npc then
-			local action, dest = run._dodger.spotlight_action(hero,focus_sp.x,focus_sp.y)
+			local action, dest = run._dodger.spotlight_action(hero,focus_sp.x,focus_sp.y,focus_sp.npc)
 			if action == "move" and not is_rooted and not is_tethered then
 				return move(dest.x,dest.y,"approach")
 			elseif action == "attack" then
@@ -2656,6 +2656,15 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 				return true
 			end
 		end
+		-- Strike an accessible add while the boss is beyond the moving light.
+		if ready and not ranged then
+			for _,u in ipairs(units) do
+				if u~=focus_sp and u.visible~=false and not u.decoy and u.npc and Entity.IsAlive(u.npc)
+					and fight.dist(hx,hy,u.x,u.y)<=range+(u.hull or 24)-8
+					and run._dodger.spotlight_action(hero,u.x,u.y,u.npc)=="attack"
+					and start_swing(hero,u.npc,t,point,units) then return true end
+			end
+		end
 		-- A wait is a decision: never fall through into the ordinary boss chase.
 		if NPC.IsRunning(hero) and t >= (run.light_stop_at or 0) then
 			run.light_stop_at=t+0.20
@@ -2664,6 +2673,28 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 		end
 		set_task("spotlight_in")
 		return true
+	end
+	-- After a hook the previous target may be a distant add. Close the gap
+	-- in short, filtered steps even while the next melee attack is on cooldown.
+	if boss_fight_mode and boss_tgt and not ranged and not spot.active and not shared.dc_spotlight_active
+		and (boss_tgt.name=="npc_dota_boss_cogliacci" or boss_tgt.name=="npc_dota_practice_cogliacci")
+		and not (evade or pinched or is_tethered or is_rooted or prio_obj or trapped or goal or run.guard_zone)
+		and hp>=0.35 and here_haz<0.8 and not shared.dc_dodger_pending
+		and boss_attack_safe(hero,boss_tgt,pos,hp,false) then
+		local dx,dy = boss_tgt.x-hx,boss_tgt.y-hy
+		local d = math.sqrt(dx*dx+dy*dy)
+		local reach = range+(boss_tgt.hull or 24)-8
+		if d>reach then
+			local step = math.min(280,d-reach+35)
+			local dest = Vector(hx+dx*step/d,hy+dy*step/d,pos.z)
+			if clear_line(pos,dest) and walkable(dest.x,dest.y,pos.z,hx,hy,t) and spot.point_hazard(dest.x,dest.y,t)<0.8 then
+				run.focus = boss_tgt.npc
+				return move(dest.x,dest.y,"approach")
+			end
+		elseif ready and start_swing(hero,boss_tgt.npc,t,point,units) then
+			set_task("boss")
+			return true
+		end
 	end
 	local ring = run.guard_zone
 	if ring and ring == fight.lc_arena and not evade and not pinched and here_haz < 0.8

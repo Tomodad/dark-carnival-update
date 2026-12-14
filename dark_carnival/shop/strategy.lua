@@ -403,6 +403,7 @@ function build.OnUpdate()
 	end
 	if buying and scope.dialog then
 		if buyer.visit ~= scope.dialog.opened then
+			buyer.final = nil
 			buyer.visit, buyer.done, buyer.gold, buyer.key, buyer.misses, buyer.way, buyer.skip = scope.dialog.opened, false, nil, nil, 0, 1, {}
 			buyer.bought_at = {}
 			buyer.active, buyer.last_part_name, buyer.plan_logged, buyer.zero_gold_tries = nil, nil, false, 0
@@ -462,6 +463,7 @@ function build.OnGameEnd()
 	B._gs_val, B._gs_next = nil, nil
 	scope.sizes, scope.sizes_n = {}, 0
 	B.room,B.sample_at,shop.strategy,B._gm_scan=nil,nil,nil,nil
+	buyer.final = nil
 	scope.dialog, shop.offers, shop.picked, shop.save_target, shop.state, shop.view = nil, {}, nil, nil, nil, nil
 	buyer.active, buyer.socket, buyer.tool_job, buyer.done, buyer.gold, buyer.plan_logged = nil, nil, nil, false, nil, false
 	buyer.rerolls, buyer.free_rerolls, buyer.reroll_wait, buyer.reroll_blocked = 0, 0, nil, false

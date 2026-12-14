@@ -12,7 +12,7 @@ tags:
   - lua
   - dark-carnival
 updated: 2026-12-14
-version: "3.8.2"
+version: "3.8.3"
 upstream_version: "3.5.0"
 repository: "https://github.com/int3re/dark-carnival-update"
 ---
@@ -21,7 +21,7 @@ repository: "https://github.com/int3re/dark-carnival-update"
 
 [Репозиторий](https://github.com/int3re/dark-carnival-update) · [Установка](https://github.com/int3re/dark-carnival-update#установка) · [Карта модулей](#карта-модулей) · [Обновление и восстановление](#обновление-и-восстановление) · [Журнал изменений](#журнал-изменений)
 
-В 3.8.2 для каждого типа этапа работает одна тактика. Навигация, бой, уклонение и закупки используют общее состояние матча. При ручной установке скопируйте в `scripts` загрузчик `dark_carnival.lua` и папку `dark_carnival` со всеми 90 модулями.
+В 3.8.3 для каждого типа этапа работает одна тактика. Навигация, бой, уклонение и закупки используют общее состояние матча. При ручной установке скопируйте в `scripts` загрузчик `dark_carnival.lua` и папку `dark_carnival` со всеми 91 модулем.
 
 ## Как устроено меню
 
@@ -90,6 +90,14 @@ repository: "https://github.com/int3re/dark-carnival-update"
 - Базовые правила Sniper и Arc Warden сохранены. Для ручного режима по-прежнему доступны отдельные настройки комбо и Sniper.
 - Повторный поиск отсутствующей панели HUD откладывается на 80 мс. Разбор итогового экрана для Telegram выполняется при включённой записи матчей.
 
+## Финал шоу
+
+**Лавка с 13-го раунда.** После проверки жизней, предметов и крафта бот смотрит, какие гнёзда свободны в шести активных слотах. Сначала он распределяет имеющиеся примочки, затем перед обновлением витрины проверяет доступные по цене свитки. Бот пропускает проклятия и усиления активной способности, если нет подходящего предмета.
+
+**Проверка вставки.** Строка «Финал — вставляю» означает отправку команды. Строка «Финал — подтверждена вставка» появляется после обновления состояния. После двух неудачных попыток бот пропускает эту примочку. Очередь ограничена по времени, чтобы герой не застрял в лавке.
+
+**Прожектор.** После хука герой ближнего боя выбирает промежуточную точку внутри света. При выборе точки учитываются движение прожектора, граница зоны, препятствия и летящие снаряды. Если путь к боссу перекрыт, герой может ударить доступную цель рядом. После выключения света герой старается вернуться к Коглиаччи, если позволяет здоровье и путь безопасен.
+
 ## Легионка в бою
 
 | Умение | Когда бот его применяет |
@@ -146,6 +154,7 @@ repository: "https://github.com/int3re/dark-carnival-update"
 | Навигация и мини-игры | [pathing.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/pathing.lua), [objectives.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/objectives.lua), [sideshows.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/sideshows.lua) | Плиты, препятствия, комнаты и выход |
 | Решения героя в бою | [fight/registry.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/registry.lua), [heroes/](https://github.com/int3re/dark-carnival-update/tree/main/dark_carnival/heroes/), [selfplay/combat.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/combat.lua) | Доступность способности, дальность, выбранная цель и повторный приказ |
 | Призывы и иллюзии | [fight/summons.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/summons.lua), [selfplay/orders.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/orders.lua) | Выбор цели в `pick_summon_focus`, недоступная цель и выключенное управление |
+| Финальная лавка | [shop/final.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/final.lua), [shop/buyer.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/buyer.lua) | Совместимость гнёзд, подтверждение вставки и докупка свитков |
 | Легионка | [heroes/legion_commander.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/heroes/legion_commander.lua), [selfplay/tactics.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/tactics.lua) | Выбор союзника для W, размещение арены, возврат в круг и добивание |
 | Сундуки и аванпосты | [selfplay/interactions.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/interactions.lua) | Подход, команда взаимодействия, ожидание подтверждения и повтор после неудачи |
 | Катание на мяче | [selfplay/globe_guard.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/globe_guard.lua) | Снос против направления взгляда, отсеивание инерции после поворота и проверка Mad Dash |
@@ -196,7 +205,7 @@ end
 | Симптом | Что проверить |
 | --- | --- |
 | Много строк `file access denied` с `path=''` | Проверьте версию корневого загрузчика. У 3.7.0 он может обращаться к пустому пути ещё до старта автообновлённого модуля. При необходимости обновите файл в корне `scripts` вместе с каталогом модулей. |
-| Неясно, загрузился ли скрипт | Найдите `[DarkCarnival] 3.8.2 loaded`. Общий статус перезагрузки не подтверждает запуск отдельного скрипта. |
+| Неясно, загрузился ли скрипт | Найдите `[DarkCarnival] 3.8.3 loaded`. Общий статус перезагрузки не подтверждает запуск отдельного скрипта. |
 | Ошибка про `_ENV` до запуска | Старая сборка не успевает обновиться. Скопируйте загрузчик и папку модулей по пути из журнала клиента. |
 | Не найден `dark_carnival.main` | Рядом с загрузчиком должен быть файл `dark_carnival/main.lua`. Проверьте вложенность после распаковки архива. |
 | Изменение в исходниках не видно | Посмотрите активную версию. При необходимости переключитесь на встроенную сборку и перезагрузите скрипты. |
@@ -218,6 +227,12 @@ lua tests/dark_carnival_smoke.lua
 Для выпуска измените `DC_VERSION` в `core/settings.lua`, номер в `latest.txt` и запись журнала. После тестов зафиксируйте модули в `main`. Для тега создайте отдельный коммит на основе этого состояния, добавив результат сборки по пути `dark_carnival/dark_carnival.lua`. Опубликуйте тег и указатель версии одновременно. Сравните файл из тега с локальным результатом сборки. Не изменяйте опубликованные теги.
 
 ## Журнал изменений
+
+### 2026-12-14 — финальная лавка и ближний бой 3.8.3
+
+- В [версии 3.8.3](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v3.8.3) бот обрабатывает свободные примочки до выхода из лавки. Сравнивает доступные свитки с остатком золота и проверяет, куда их можно вставить.
+- Милишник может сближаться с боссом за несколько шагов. Доджер и боевой модуль используют одинаковый отступ от края света и учитывают размеры героя и цели.
+- Автономные тесты проверяют закупку с остатком 609 золота, подтверждение вставки, блокировку выхода из света и возобновление движения после уклонения. В клиенте проверьте вставку по журналу и движение героя после хука.
 
 ### 2026-12-14 — уклонение, Легионка и задания 3.8.2
 
