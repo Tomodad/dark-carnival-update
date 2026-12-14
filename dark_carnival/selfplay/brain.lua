@@ -20,6 +20,17 @@ local survey_optional, crowd_weight, mark_ground = scope.survey_optional, scope.
 local __reset_pchan, TEAM = scope.__reset_pchan, scope.TEAM
 
 --#region Brain
+function ext.loot_unsafe(hero,near)
+	if #near==0 then return false end
+	local hp=hp_frac(hero)
+	if hp>0.40 and crowd_weight(hero,near,650)<engage_limit(hero,hp) then return false end
+	if run.task=="pickup" or run.task=="chest" or run.pickup_watch or run.chest_watch then
+		run.pickup_watch,run.chest_watch,run.chest_stick,run.chest_loot_until=nil,nil,nil,nil
+		run.path,run.last_move=nil,nil
+	end
+	return true
+end
+
 local function airlock_step(hero)
 	-- Blue backstage barrier open detection: while teammates are still entering the vestibule,
 	-- `phase_left()` is nil and the dynamic blue energy barrier blocks access to the shopkeeper/NPCs/plates.
@@ -114,13 +125,15 @@ local function airlock_step(hero)
 
 	-- 1) Open required elite chests AND proactive backstage chests IMMEDIATELY upon entering backstage (before shopping!)
 	local required = wants("OpenEliteChest")
-	if required or (run.in_airlock and run.objectives.OpenEliteChest == nil and now() - (run.airlock_at or now()) < 70) then
+	local skip_loot = run.al_suspect or NPC.HasModifier(hero,PLATE) or (al_left and al_left<=15)
+		or ext.loot_unsafe(hero,fight.enemies(hero,Entity.GetAbsOrigin(hero),650))
+	if (required and not run.al_suspect) or (not skip_loot and run.in_airlock and run.objectives.OpenEliteChest == nil and now() - (run.airlock_at or now()) < 70) then
 		local chest = pick_room_npc(function(name, n)
 			return is_backstage_chest(name, n, true)
 		end, required and 4200 or 3200)
 		if chest and open_chest_npc(chest) then return true end
 	end
-	if run.in_airlock and (now() - (run.airlock_at or now())) < 70 then
+	if not skip_loot and run.in_airlock and (now() - (run.airlock_at or now())) < 70 then
 		local _, r_al = plates.ally_info(hero)
 		local bc_range = (#r_al >= 2) and 1400 or 2600
 		local t_bc = now()
@@ -340,7 +353,7 @@ local function airlock_step(hero)
 	end
 	-- Multi-NPC / silent-HUD airlocks: visit any unvisited event NPC, shopkeeper,
 	-- and sweep any remaining dropped coins / bonus lives / own affixes before parking on the pressure plate!
-	if run.in_airlock and (now() - (run.airlock_at or now())) < 70 then
+	if not skip_loot and run.in_airlock and (now() - (run.airlock_at or now())) < 70 then
 		local extra = pick_room_npc(function(name, n)
 			local idx = Entity.GetIndex(n)
 			return is_event_npc(name) and not run.talked[idx] and (run.visits[idx] or 0) == 0
@@ -424,6 +437,7 @@ local function stage_step(hero)
 	-- Never interrupt an active outpost/objective channel (unless spotlight forces moving, the door is open,
 	-- a washout crowd is closing in, or we're critically hurt — then the channel is over, run!)
 	local ch_foes = ui.fight:Get() and fight.enemies(hero, pos, 520) or {}
+	local unsafe_loot = ext.loot_unsafe(hero,fight.enemies(hero,pos,650))
 	if __hero_channel_like(hero)
 		and not spot.active and not backstage_open() and hp_frac(hero) >= 0.24 and #ch_foes < 6 then
 		set_task("optional", "channel")
@@ -926,7 +940,7 @@ local function stage_step(hero)
 			if ui.optional:Get() and (carrying_crystal(hero) or escort_live) and optional_safe(hero) and optional_step(hero) then return true end
 			-- Never start walking 2000u away to an optional capture point when within 8s of the exit-flood window!
 			local opt_time_ok = (not flood) and (left > travel + buf + 8.0)
-			if opt_time_ok and ui.optional:Get() and optional_safe(hero) and optional_step(hero) then return true end
+			if not unsafe_loot and opt_time_ok and ui.optional:Get() and optional_safe(hero) and optional_step(hero) then return true end
 			-- Smooth time-scaled roam radius around the gate: when already close with 10-15s left, stay free
 			-- to fight packs within ~1200-2300u instead of idling at an empty closed door!
 			local safe_roam = math.max(240, (left - (in_danger and 8 or 5)) * speed * 0.65)
@@ -1050,7 +1064,7 @@ local function stage_step(hero)
 		end
 	end
 	-- optional objective first, unless something is already on top of us
-	if not hold and ui.optional:Get() and wants("Survive") and optional_safe(hero) and optional_step(hero) then return true end
+	if not unsafe_loot and not hold and ui.optional:Get() and wants("Survive") and optional_safe(hero) and optional_step(hero) then return true end
 	-- On non-timed gauntlet/corridor stages (no Survive / DefeatBoss), keep advancing toward exit/hint while fighting
 	-- NEVER pull toward the closed exit during Big Top Brawl or ANY bonus_* minigame before backstage_open()!
 	local is_brawl = (run.encounter == "bonus_player_battle") and not open
@@ -1265,7 +1279,7 @@ local function stage_step(hero)
 			return stand_on_plate(hero)
 		end
 	end
-	if not hold and ui.optional:Get() and wants("Survive") and optional_step(hero) then return true end
+	if not unsafe_loot and not hold and ui.optional:Get() and wants("Survive") and optional_step(hero) then return true end
 	if sustain(hero) then return true end
 	if ui.fight:Get() then
 		local hp_l = hp_frac(hero)
@@ -1273,7 +1287,7 @@ local function stage_step(hero)
 		local need_res = hp_l < 0.72 or mp_l < 0.50
 		-- When healthy (full HP/MP), ONLY grab high-value drops (life/affix/tome/coin) right along our path
 		-- BEFORE hunting the next creep pack — never wander backwards for heal orbs or distant crates!
-		if not spot.active then
+		if not spot.active and not unsafe_loot then
 			local p_opts = {
 				safe_only = true,
 				include_physical = true,
@@ -1487,10 +1501,10 @@ local function stage_step(hero)
 				return true
 			end
 			if hp >= 0.48 and hold_left and hold_left > min_roam_t then
-				if hold_left > min_roam_t + 3 and ui.optional:Get() and optional_safe(hero) and optional_step(hero) then
+				if not unsafe_loot and hold_left > min_roam_t + 3 and ui.optional:Get() and optional_safe(hero) and optional_step(hero) then
 					return true
 				end
-				if not spot.active then
+				if not spot.active and not unsafe_loot then
 					local need_r2 = hp < 0.72 or plates.mana_frac(hero) < 0.50
 					local far_drop, fdinfo = nearest_pickup(hero, need_r2 and 1200 or 720, {
 						safe_only = true,
@@ -2187,6 +2201,8 @@ local function selfplay_on_update_body()
 			dctx.stop_kisses = run._is_snapfire and scope.stop_kisses or nil
 			local combat_saves=run._ui_fight and not backstage_open()
 			dctx.lifesteal = combat_saves and scope.satanic_step or nil
+			dctx.cm_enabled = run._is_cm and combat_saves and scope.spell_user_enabled or nil
+			dctx.cm_escape = dctx.cm_enabled and fight.cm_escape or nil
 			dctx.cookie_enabled = run._is_snapfire and combat_saves and scope.spell_user_enabled or nil
 			dctx.encounter = run.encounter
 			dctx.in_airlock = run.in_airlock
@@ -2246,7 +2262,7 @@ local function selfplay_on_update_body()
 				if run._is_largo and ui.fight:Get() and not largo_paused and not dd.issued_step and not fight.busy(hero)
 					and fight.largo_beat_tick(hero,TAG,false,true,run.task=="backstage",scope.spell_user_enabled) then return end
 				-- Cast-While-Stepping: fire instant no-turn items/spells only once moving (never race frame-0 move!)
-				if dd.last_reason=="stop_freezing_field" or dd.last_reason=="spotlight_stop_kisses" or (dd.cookie_until and t<dd.cookie_until) then return end
+				if (dd.cm_until and t<dd.cm_until) or dd.last_reason=="stop_freezing_field" or dd.last_reason=="spotlight_stop_kisses" or (dd.cookie_until and t<dd.cookie_until) then return end
 				if ui.fight:Get() and t >= (run.next_dodge_cast or 0) and NPC.IsRunning(hero) then
 					run.next_dodge_cast = t + 0.16
 					dodge_cast(hero)
@@ -2342,7 +2358,7 @@ local function selfplay_on_update_body()
 			log("objectives", key)
 		end
 	end
-	if t < run.next_order then return end
+	if ext.book_pending(hero,t) or t < run.next_order then return end
 	-- An ally can need a dispel even with no enemy in Legion's attack radius.
 	if run._is_largo and not in_combat_tick and ui.fight:Get() and not fight.largo_between_rounds(run)
 		and not run.minigame and not run.dialog and not run.interaction and not run.swing
@@ -2635,6 +2651,7 @@ function selfplay.OnGameEnd()
 	run.plate_unmet_since, run.shop_click_at = nil, nil
 	run.explore_steps, run.plate_settled, run.plate_recheck, run.plate_ready_cnt = 0, nil, nil, 0
 	run.revive_cast, run.revive_step, run.revive_at, run.revive_done_at = nil, 0, nil, nil
+	run.book_order=nil
 	run.next_order, run.next_pickup_scan, run.hazard_hold = 0, 0, nil
 	run.next_think, run.next_ground, run.focus, run.last_shot, run.err_seen = 0, 0, nil, nil, nil
 	run.box_anchor, run.body_trapped_until, run.body_trapped_pos = nil, nil, nil

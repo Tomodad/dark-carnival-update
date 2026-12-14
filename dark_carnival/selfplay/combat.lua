@@ -4139,6 +4139,29 @@ local function combat_spell_enabled(ab)
 	return spell_user_enabled(ab)
 end
 
+-- A second order in the same frame can cancel a summon before the server sees it.
+function scope.ext.book_order(name)
+	run.book_order={name=name,at=now()}
+end
+
+function scope.ext.book_pending(hero,t)
+	local job=run.book_order
+	if not job then return false end
+	local age=t-job.at
+	local item=NPC.GetItem(hero,job.name,false)
+	if age<0 or not item then run.book_order=nil return false end
+	if (Ability.GetCooldown(item) or 0)>0 then
+		run.book_order=nil
+		log("book cooldown confirmed",job.name)
+		return false
+	end
+	if age>=0.45 then
+		run.book_order=nil
+		log("book cooldown not observed",job.name)
+	end
+	return age<0.16
+end
+
 function fight_step(hero, units, on_the_move, no_attack, opts)
 	local plan_entry = HERO_PLAN[hero_key(hero)]
 	local is_caster = not (plan_entry and plan_entry.attacker)
@@ -4255,6 +4278,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 				log("item", iname)
 				think_log("ITEM", "e:" .. tostring(iname),
 					string.format("Прожал ранний предмет %s (врагов=%d, hp=%d%%)", tostring(iname):gsub("^item_", ""), #units, math.floor(ctx.hp * 100)), 1.5)
+				if spec.when=="necronomicon" then scope.ext.book_order(iname) return true end
 				if (on_the_move or shared.dc_dodger_native_active) and move_ok then
 					-- Zero-cast-point item: keep attacking/moving without halting for 0.1s!
 					break
@@ -4338,6 +4362,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 				or (is_lc and fight.lc_item_managed and fight.lc_item_managed(iname))
 			if role and not aw_skip and (role=="heal" or not fight.ship_pending(hero,TAG)) and (not on_the_move or is_instant_aoe) and fight.use_item(item, ctx) then
 				log("item", iname)
+				if spec.when=="necronomicon" then scope.ext.book_order(iname) return true end
 				if (on_the_move or shared.dc_dodger_native_active) and is_instant_aoe then break end
 				run.next_order = now() + 0.08
 				return true
@@ -4412,6 +4437,7 @@ function dodge_cast(hero)
 				or iname == "item_shivas_guard" or iname == "item_veil_of_discord" or iname == "item_crellas_crozier"
 			if dodge_ok and fight.use_item(item, ctx) then
 				log("item", iname, "while dodging")
+				if spec.when=="necronomicon" then scope.ext.book_order(iname) end
 				return
 			end
 		end

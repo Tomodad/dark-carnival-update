@@ -498,6 +498,9 @@ function fight.use_item(item, ctx)
 		Ability.Toggle(item, false, ctx.push == true, true, ctx.tag)
 		mark(item)
 		return true
+	elseif spec.when == "necronomicon" then
+		-- The gate already checked nearby targets. A distant focus must not veto a local wave.
+		return cast_friendly_item(item, beh, ctx, false)
 	elseif role == "buff" or role == "self" then
 		local max_d = (spec.when == "hurt" or ctx.hp < 0.65) and 1200 or math.max(fighting_range(ctx), 950)
 		if not target or dist(hx, hy, target.x, target.y) > max_d then return false end

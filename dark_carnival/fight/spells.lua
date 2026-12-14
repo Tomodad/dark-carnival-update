@@ -904,6 +904,19 @@ local function gate(spec, ctx, target, item)
 		return ch >= spec.charges and (ctx.hp < 0.70 or ctx.mana < 0.38)
 	end
 	if ch ~= nil and ch < spec.charges then return false end
+	if when == "necronomicon" then
+		local hx,hy=origin(ctx.hero)
+		local count=0
+		for _,u in ipairs(ctx.units) do
+			local d=dist(hx,hy,u.x,u.y)
+			if u.visible~=false and not u.decoy and not u.attack_only and not u.prio_destroy and d<=1050 then
+				if u.big or u.hero or u.captain or (ctx.hp<0.55 and d<=550) then return true end
+				count=count+1
+				if count>=2 then return true end
+			end
+		end
+		return false
+	end
 	if when == "big" then return ctx.big end
 	if when == "danger" then
 		if ctx.big or ctx.hp < 0.78 then return true end
@@ -969,7 +982,7 @@ local function cast_friendly_item(item, beh, ctx, prefer_ally)
 	local hero = ctx.hero
 	if has(beh, B_NO_TARGET) then
 		if fight.item_buff_active(hero,item) then return false end
-		Ability.CastNoTarget(item, false, ctx.push == true, true, ctx.tag)
+		if Ability.CastNoTarget(item, false, ctx.push == true, true, ctx.tag)==false then return false end
 		mark(item)
 		return true
 	elseif has(beh, B_UNIT) then

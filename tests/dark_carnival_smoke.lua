@@ -26,7 +26,7 @@ local function inspected_session()
     local api = {}
     local function import(path)
         local factory = require("dark_carnival." .. path:gsub("/", "."))
-        if path == "core/catalog" then return factory end
+        if path == "core/catalog" or path == "core/config" then return factory end
         return function(scope)
             local result = factory(scope)
             if path == "core/settings" then api = result.routines
@@ -44,7 +44,7 @@ local function inspected_session()
             elseif path == "selfplay/tactics" then api.arena, api.match = scope.spot, scope.run
             elseif path == "lobby/event" then api.inspect = scope
             elseif path == "shared/combo" then api.combo = result
-            elseif path == "modern/updater" then api.stage = result.stage end
+            elseif path == "modern/updater" then api.stage, api.updater, api.releases = result.stage, result, scope.releases end
             return result
         end
     end
@@ -1278,6 +1278,212 @@ local function run(ru)
     io.stdout:write(string.format("%s: матч 1 — приказов %d, убито %d из 8; матч 2 (время с нуля) — приказов %d; волна из 45 врагов — %.3f мс на кадр\n",
         tag, first_orders, first_killed, second_orders, wave_ms))
     return second_orders
+end
+
+local function regressions3835()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,1010
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,H=api.play,world.hero,api.haz
+    local fight,D=play.fight,play.use("assets.dc_dodger")
+    hero.name,hero.items,hero.pos="npc_dota_hero_crystal_maiden_dc",{},Vector(0,0,128)
+    local shard=ability("crystal_maiden_crystal_clone",{behavior=B_POINT,cast_point=0,mana_cost=150,range=-1,
+        specials={hop_distance=275,hop_duration=0.3,frostbite_radius=425}})
+    hero.abilities={[0]=shard,[shard.name]=shard}
+    local cast,budget,safe=Ability.CastPosition,Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    local chosen,count,accept
+    Ability.CastPosition=function(ab,p,queue,push,fast,tag)
+        assert(ab==shard and tag=="dc_dodger","CM dodge: unexpected ability")
+        chosen,count=p,count+1
+        return accept
+    end
+    local ctx={diff=5,encounter="combat_04",items=false,cm_escape=fight.cm_escape}
+    local function setup(tti)
+        D.reset()
+        H.reset()
+        world.t=world.t+3
+        hero.move_to,hero.mana,hero.speed,hero.states=nil,160,280,{}
+        shard.hidden,shard.cd=false,0
+        ctx.cm_enabled=play.spell_user_enabled
+        chosen,count,accept=nil,0,true
+        H.tick(hero)
+        local list=H.active_list()
+        for i=#list,1,-1 do list[i]=nil end
+        list[1]={sh="circle",label="elite_meteoric_target",x=-120,y=0,r=275,t=3,cc=true,dt="magic",
+            t_hit=world.t+tti,t_exp=world.t+tti+0.25,exact_tti=true,dmax=1500}
+        return list
+    end
+    setup(0.52)
+    assert(D.tick(hero,ctx) and count==1 and D.last_reason=="cm_clone_dodge","CM: missing emergency hop")
+    assert(math.abs(chosen:Length2D()-275)<0.1 and (chosen-Vector(-120,0,128)):Length2D()>325,"CM: wrong landing")
+    world.t=world.t+0.1
+    assert(D.tick(hero,ctx) and count==1 and not hero.move_to,"CM: interrupted hop")
+    world.t=world.t+0.5
+    hero.pos=chosen
+    D.tick(hero,ctx)
+    assert(not D.cm_until and count==1,"CM: hop not released")
+    hero.pos=Vector(0,0,128)
+    local function no_cast(reason)
+        D.tick(hero,ctx)
+        assert(count==0 and not D.cm_until,"CM: unsafe jump "..reason)
+    end
+    setup(2.2); no_cast("easy walk")
+    setup(0.12); no_cast("too late")
+    setup(0.52); hero.mana=149; no_cast("mana")
+    setup(0.52); shard.hidden=true; no_cast("no shard")
+    setup(0.52); shard.cd=world.t+10; no_cast("cooldown")
+    setup(0.52); ctx.cm_enabled=function() return false end; no_cast("disabled")
+    setup(0.52); hero.states[Enum.ModifierState.MODIFIER_STATE_SILENCED]=true; no_cast("silence")
+    local list=setup(0.52)
+    list[2]={sh="circle",label="second",x=295,y=0,r=140,t=3,dt="magic",cc=true,t_hit=world.t+0.7,t_exp=world.t+1}
+    assert(D.tick(hero,ctx) and chosen and (chosen-Vector(295,0,128)):Length2D()>175,"CM: missed side exit")
+    list=setup(0.52)
+    list[2]={sh="circle",label="second",x=150,y=0,r=300,t=3,dt="magic",cc=true,t_hit=world.t+0.7,t_exp=world.t+1}
+    no_cast("second blast")
+    list=setup(0.52)
+    list[2]={sh="circle",wheel=true,label="ringmaster_wheel_aoe",x=285,y=0,r=50,t=3,dt="magic",
+        t_hit=world.t+1.15,t_exp=world.t+1.45,exact_tti=true,dmax=1500}
+    D.tick(hero,ctx)
+    assert(not chosen or (chosen-Vector(285,0,128)):Length2D()>150,"CM: landed on next wheel")
+    setup(0.52); accept=false
+    D.tick(hero,ctx)
+    assert(count==1 and hero.move_to and not D.cm_until,"CM: rejected hop prevented walk")
+    local function projectile(dodgeable)
+        local hazards=setup(0.18)
+        hazards[1]={sh="tracking",label="hammer",target_ent=hero,dodgeable=dodgeable,t=3,dt="magic",cc=true,
+            x=-300,y=0,impact=world.t+0.18,t_exp=world.t+0.5,dmax=900}
+    end
+    projectile(false); no_cast("undisjointable projectile")
+    projectile(true)
+    assert(D.tick(hero,ctx) and count==1 and D.last_reason=="cm_clone_disjoint","CM: missing disjoint")
+    Ability.CastPosition,Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=cast,budget,safe
+    D.reset()
+    H.reset()
+    local run,ext=play.run,play.ext
+    local prev_enemies=fight.enemies
+    local foes={}
+    fight.enemies=function() return foes end
+    local t=world.t
+    run.airlock_at=t-30
+    assert(not ext.live_wave_over_airlock(true,1,t))
+    foes={{name="npc_dota_crate"}}
+    assert(not ext.live_wave_over_airlock(true,119,t+1),"shop decoration started combat")
+    foes={{name="cosmic_jelly",x=85,y=0,weight=1}}
+    assert(ext.live_wave_over_airlock(true,119,t+2),"stale airlock after timer reset")
+    foes={}
+    assert(ext.live_wave_over_airlock(true,112,t+8),"lost override between packs")
+    assert(not ext.live_wave_over_airlock(false,105,t+15))
+    run.task,run.chest_watch,run.pickup_watch,run.path="pickup",{},{},{}
+    hero.hp,hero.max_hp=10,2548
+    local pack={{name="creep",x=85,y=0,weight=1}}
+    assert(ext.loot_unsafe(hero,pack) and not run.chest_watch and not run.pickup_watch and not run.path)
+    hero.hp=2548
+    assert(not ext.loot_unsafe(hero,{}))
+    pack[1].weight=50
+    assert(ext.loot_unsafe(hero,pack))
+    local cast_item=Ability.CastNoTarget
+    local attempts=0
+    Ability.CastNoTarget=function() attempts=attempts+1 return attempts~=1 end
+    local ic={hero=hero,units=pack,focus={x=2300,y=0},big=false,hp=1,tag="dc_test"}
+    pack[1].weight=1
+    for _,suffix in ipairs({"","_2","_3","_4"}) do
+        local book=ability("item_necronomicon"..suffix,{behavior=B_NO_TARGET})
+        pack[2]=nil
+        assert(not fight.use_item(book,ic),"book wasted on straggler")
+        pack[2]={name="creep",x=640,y=0,weight=1}
+        if attempts==0 then assert(not fight.use_item(book,ic),"failed book order recorded as cast") end
+        assert(fight.use_item(book,ic),"book ignored wave "..suffix)
+        assert(not fight.use_item(book,ic),"duplicate book order")
+    end
+    assert(attempts==5)
+    local book=ability("item_necronomicon_2",{behavior=B_NO_TARGET})
+    hero.items[book.name]=book
+    ext.book_order(book.name)
+    assert(ext.book_pending(hero,world.t+0.07))
+    book.cd=world.t+25
+    assert(not ext.book_pending(hero,world.t+0.11) and not run.book_order)
+    book.cd=0
+    ext.book_order(book.name)
+    assert(not ext.book_pending(hero,world.t+0.46) and not run.book_order)
+    Ability.CastNoTarget=cast_item
+    local U=api.updater
+    local cb,calls,real_request,real_time= nil,0,HTTP.Request,os.time
+    local clock=real_time()
+    os.time=function() return clock end
+    HTTP.Request=function(_,url,opts,fn) cb=fn calls=calls+1 return true end
+    local panel_root=panel("CustomUIRoot")
+    world.hud=panel("DotaHud",{},{panel_root,panel("DarkCarnivalGameHUD",{"Airlock"})})
+    run.clear_hud_cache()
+    run.in_airlock,play.shared.in_airlock,run.al_read_at,run.al_clock=true,true,t,60
+    run.objectives={GoShopping=true,StandOnPressurePlate=false}
+    local real_phase=play.phase_left
+    play.phase_left=function() return run.al_clock end
+    local window=play.shared.backstage_update_window
+    assert(window()==run.airlock_at,"missing backstage window")
+    panel_root.classes.ShopIsOpen=true
+    assert(not window() and window(true),"shop allowed reload")
+    panel_root.classes.ShopIsOpen=nil
+    foes=pack
+    assert(not window(),"combat allowed reload")
+    foes={}
+    run.al_clock=19
+    assert(not window(),"late reload")
+    run.al_clock=60
+    U.ui.auto:Set(true)
+    api.releases:Set(true)
+    assert(not U.ui.backstage:Get())
+    U.tick()
+    assert(calls==0)
+    U.ui.backstage:Set(true)
+    clock=clock+1
+    U.tick()
+    assert(calls==1,"missing backstage check")
+    cb({code=200,response="9.9.9"})
+    assert(calls==2 and U.pending)
+    run.in_airlock=false
+    cb({code=200,response="invalid"})
+    assert(U.queued and not U.reload_at and not U.activated,"late response was not deferred")
+    local reloads,reload=0,Engine.ReloadScriptSystem
+    Engine.ReloadScriptSystem=function() reloads=reloads+1 end
+    run.in_airlock=true
+    clock=clock+1
+    U.tick()
+    assert(calls==3 and U.pending and not U.queued,"did not retry during break")
+    if os.getenv("DC_BUNDLE") then
+        local bundle=read_text(os.getenv("DC_BUNDLE")):gsub('local DC_VERSION = "[%d%.]+"','local DC_VERSION = "9.9.9"')
+        local disk,open={},io.open
+        io.open=function(path,mode)
+            if mode=="rb" and disk[path]==nil then return nil end
+            return {write=function(self,data) disk[path]=data return self end,read=function() return disk[path] end,close=function() return true end}
+        end
+        cb({code=200,response=bundle})
+        io.open=open
+        assert(U.activated and U.reload_at and config["dc_int3re/installed"]=="9.9.9","failed backstage install")
+    else
+        cb({code=200,response="invalid"})
+        assert(not U.activated)
+        U.reload_at=clock
+    end
+    run.in_airlock=false
+    clock=clock+1
+    U.tick()
+    assert(reloads==0 and U.reload_at)
+    run.in_airlock=true
+    clock=clock+1
+    U.tick()
+    assert(reloads==1 and not U.reload_at)
+    clock=clock+1
+    U.tick()
+    assert(calls==3,"repeated backstage check")
+    Engine.ReloadScriptSystem,HTTP.Request,os.time=reload,real_request,real_time
+    play.phase_left,fight.enemies,world.hud=real_phase,prev_enemies,nil
+    io.stdout:write("3.8.35: stale airlock, loot retreat, four books and backstage windows OK\n")
+    io.stdout:write("3.8.35: CM defensive hop, timing, safe landing, mana, fallback and disjoint OK\n")
 end
 
 local function regressions3834()
@@ -5714,7 +5920,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

@@ -25,10 +25,73 @@ local function hud_panel(id)
 end
 
 -- objective type -> done, straight from the stage list classes
+-- Panorama can keep a valid but stale Airlock panel after the next wave starts.
+local function has_hostiles(hero, radius)
+	for _,u in ipairs(fight.enemies(hero,Entity.GetAbsOrigin(hero),radius)) do
+		local name=u.name or ""
+		if not u.attack_only and not u.prio_destroy and u.visible~=false and not name:find("crate",1,true)
+			and not name:find("vase",1,true) and not name:find("chest",1,true) and not name:find("dummy",1,true) then
+			return true
+		end
+	end
+	return false
+end
+
+function ext.live_wave_over_airlock(raw,left,t)
+	if not raw then
+		run.al_clock,run.al_suspect,run.al_wave=nil,nil,nil
+		return false
+	end
+	local prev=run.al_clock
+	if left then
+		run.al_clock=left
+		if prev and prev<=8 and left>=40 and left<=180 and run.airlock_at and t-run.airlock_at>=8 then
+			run.al_suspect=t+15
+			run.clear_hud_cache()
+			run._obj_hud_next=0
+		end
+	end
+	if run.al_wave then
+		if t<run.al_wave then return true end
+		run.al_wave,run.al_suspect=nil,nil
+	end
+	if not run.al_suspect then return false end
+	if t>run.al_suspect then run.al_suspect=nil return false end
+	local hero=Heroes.GetLocal()
+	if not hero or not Entity.IsAlive(hero) or not has_hostiles(hero,850) then return false end
+	run.al_wave,run.al_suspect=t+(left or 120)+3,nil
+	run.chest_stick,run.dialog,shared.shop_entindex=nil,nil,nil
+	log("airlock: timer restarted with enemies nearby, resuming combat")
+	return true
+end
+
+-- Revalidate on download completion and again immediately before reloading.
+function shared.backstage_update_window(check_only)
+	local t=now()
+	if not run.in_airlock or not shared.in_airlock or not run.airlock_at or t-run.airlock_at<2
+		or run.al_suspect or run.al_wave or not in_mode()
+		or not run.al_read_at or t<run.al_read_at or t-run.al_read_at>0.75 then return nil end
+	local o=run.objectives or {}
+	if o.StandOnPressurePlate~=false or o.Survive~=nil or o.DefeatBoss~=nil then return nil end
+	local left=scope.phase_left()
+	if not left or left<20 or left>180 or not run.al_clock or left>run.al_clock+2 then return nil end
+	local hero=Heroes.GetLocal()
+	local panel,root=hud_panel("DarkCarnivalGameHUD"),hud_panel("CustomUIRoot")
+	if not panel or not panel:HasClass("Airlock") or not root
+		or not hero or not Entity.IsAlive(hero) or NPC.IsChannellingAbility(hero) or NPC.HasModifier(hero,PLATE)
+		or has_hostiles(hero,900) then return nil end
+	if not check_only and (run.dialog or shared.shop_entindex or root:HasClass("ShopIsOpen")
+		or o.GoShopping==false or o.OpenEliteChest==false or o.TalkToEventNPC==false) then return nil end
+	return run.airlock_at
+end
+
 local function read_hud()
 	local was_airlock = run.in_airlock
 	local game_hud = hud_panel("DarkCarnivalGameHUD")
-	run.in_airlock = game_hud ~= nil and game_hud:HasClass("Airlock")
+	local raw = game_hud ~= nil and game_hud:HasClass("Airlock")
+	run.al_read_at=now()
+	local wave=ext.live_wave_over_airlock(raw,raw and scope.phase_left(),run.al_read_at)
+	run.in_airlock = raw and not wave
 	shared.in_airlock = run.in_airlock
 	if run.in_airlock and not was_airlock then
 		local hero = Heroes.GetLocal()
@@ -229,6 +292,10 @@ local function read_hud()
 			local gm=run.gamemode
 			local left=gm and Entities.Contains(gm) and Entity.GetField(gm,"m_nPhaseTimeLeft")
 			if type(left)=="number" and left>3 then out.Survive=false end
+		end
+		if wave then
+			out.GoShopping,out.OpenEliteChest,out.StandOnPressurePlate,out.TalkToEventNPC=nil,nil,nil,nil
+			if out.DefeatBoss==nil and out.Survive==nil then out.Survive=false end
 		end
 		run.objectives = out
 	end
@@ -480,7 +547,8 @@ local function on_event(name, data)
 		run.safe, run.hold, run.goal_stuck, run.wall_reset_at = nil, nil, nil, nil
 		-- a stage started: forget the airlock
 		run.talked, run.visits, run.talk_retries, run.talk_watch, run.shop_finishes = {}, {}, {}, nil, {}
-		run.plate_try, run.plate_spot, run.airlock, run.plate_arrived, run.airlock_at, run.last_dialog_end, run.plate_lock_until = 0, nil, nil, nil, nil, nil, nil
+		run.al_clock,run.al_suspect,run.al_wave,run.al_read_at=nil,nil,nil,nil
+	run.plate_try, run.plate_spot, run.airlock, run.plate_arrived, run.airlock_at, run.last_dialog_end, run.plate_lock_until = 0, nil, nil, nil, nil, nil, nil
 		run.airlock_entry, run.entry_airlocks, run.bad_airlocks = nil, {}, {}
 		run.backstage_since, run.plate_direct_until, run.talk_direct_until, run.shop_closed, run.walk_direct = nil, nil, nil, nil, nil
 		Config.WriteString("dc_shared", "shop_done", "")

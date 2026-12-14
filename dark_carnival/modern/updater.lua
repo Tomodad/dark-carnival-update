@@ -126,6 +126,14 @@ function U.auto_on()
 	return false
 end
 
+local shared=scope.use("assets.dc_shared")
+local function backstage(check_only)
+	if not (U.auto_on() and U.ui.backstage and U.ui.backstage:Get() and releases:Get()
+		and shared.backstage_update_window) then return nil end
+	local ok,room=pcall(shared.backstage_update_window,check_only)
+	if ok then return room end
+end
+
 local function failed(reason)
 	U.state, U.err = "error", reason
 	U.next_check = os.time() + 600
@@ -163,7 +171,8 @@ function U.install(manual)
 		U.state, U.queued = "available", {version=want, manual=manual, activate=activate}
 		U.render()
 	end
-	if Engine.IsInGame() then defer() return end
+	local room=Engine.IsInGame() and backstage(false)
+	if Engine.IsInGame() and not room then defer() return end
 	U.state, U.err = "loading", nil
 	U.render()
 	fetch(TAG .. want .. FILE, function(body)
@@ -173,9 +182,9 @@ function U.install(manual)
 			return
 		end
 		if not body then failed("err_net") return end
+		if Engine.IsInGame() and (not room or backstage(false)~=room) then defer() return end
 		local files = release.unpack(body, want, UPDATE_REPO)
 		if not files then failed("err_file") return end
-		if Engine.IsInGame() then defer() return end
 		local saved
 		if activate then
 			local folder = Engine.GetCheatDirectory():gsub("[\\/]$", "") .. "\\assets\\data\\"
@@ -214,7 +223,23 @@ end
 function U.tick()
 	local now = os.time()
 	if U.pending and now >= U.deadline then U.pending(nil) end
-	if Engine.IsInGame() then return end
+	if Engine.IsInGame() then
+		-- Both OnUpdate and OnUpdateEx call tick. Poll only once per second.
+		if U.pending or U.room_poll==now then return end
+		U.room_poll=now
+		local room=backstage(not U.queued and not U.reload_at)
+		if not room then return end
+		if not U.queued and not U.reload_at then
+			if room~=U.checked_room then
+				U.checked_room=room
+				U.check(false)
+			end
+			return
+		end
+		U.checked_room=room
+	else
+		U.room_poll,U.checked_room=nil,nil
+	end
 	if U.reload_at then
 		if now < U.reload_at then return end
 		U.reload_at = nil
@@ -259,12 +284,16 @@ function U.render()
 		text, btn = LT[st] or LT.idle, LT.check
 	end
 	if U.queued then
-		text = ru and "Установка отложена до выхода из матча" or "Installation deferred until the match ends"
+		if U.ui.backstage:Get() and U.auto_on() and releases:Get() then
+			text = ru and "Жду перерыва за кулисами или выхода в меню" or "Waiting for a backstage break or main menu"
+		else
+			text = ru and "Установка отложена до выхода из матча" or "Installation deferred until the match ends"
+		end
 		btn = nil
 	end
 	if U.state == "done" and U.activated then text = (ru and "Установлена версия " or "Installed version ") .. U.latest end
 	if U.reload_at then
-		text = ru and "Версия int3re установлена. Перезапуск в меню." or "int3re release installed. Reloading in menu."
+		text = ru and "Версия int3re установлена. Ожидаю безопасного перезапуска." or "int3re release installed. Waiting for a safe reload."
 	end
 	if U.ui.status and text ~= U.ui.shown_text then
 		U.ui.shown_text = text

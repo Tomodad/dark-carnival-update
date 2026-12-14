@@ -257,6 +257,23 @@ local function clone_start(hero,ctx,allow_fn)
 	return fired,cp,inst
 end
 
+-- A defensive hop never requires Nova. Use the statue opportunistically
+-- only if Nova is available and the dodge has already finished.
+function fight.cm_escape(hero,ab,pt,tag,hold,allow_fn)
+	if not scope.ready(hero,ab) or fight.cm_field_active(hero) then return false end
+	local p=Entity.GetAbsOrigin(hero)
+	local ok,sent=pcall(Ability.CastPosition,ab,pt,false,false,true,tag)
+	if not ok or sent==false then return false end
+	scope.mark(ab)
+	hb.cm_clone=nil
+	local nova=hb.find_ab(hero,{"crystal_maiden_crystal_nova_dc","crystal_maiden_crystal_nova"},allow_fn)
+	if nova and scope.ready(hero,nova) and NPC.GetMana(hero)>=(Ability.GetManaCost(ab) or 0)+(Ability.GetManaCost(nova) or 0) then
+		local t=GameRules.GetGameTime()
+		hb.cm_clone={x=p.x,y=p.y,at=t+hold,expires=t+hold+0.65,radius=value(ab,{"frostbite_radius"},425),defensive=true}
+	end
+	return true
+end
+
 function fight.cm_follow(hero,ctx,allow_fn)
 	local c=hb.cm_clone
 	if not c then return false end
@@ -264,7 +281,10 @@ function fight.cm_follow(hero,ctx,allow_fn)
 	if t>c.expires or t<c.at-1 or not Entity.IsAlive(hero) then hb.cm_clone=nil return false end
 	if t<c.at or ctx.dodge_only or ctx.dodge_pending then return false end
 	local q=hb.find_ab(hero,{"crystal_maiden_crystal_nova_dc","crystal_maiden_crystal_nova"},allow_fn)
-	if not q or not hb.ready_ok(hero,q,ctx) then return false end
+	if not q or not hb.ready_ok(hero,q,ctx) then
+		if c.defensive then hb.cm_clone=nil end
+		return false
+	end
 	local hx,hy=origin(hero)
 	if dist(hx,hy,c.x,c.y)>hb.ab_range(hero,q,700) then hb.cm_clone=nil return false end
 	local delay=Ability.GetCastPoint(q,false) or 0.3
@@ -273,7 +293,10 @@ function fight.cm_follow(hero,ctx,allow_fn)
 	local x,y,_,hits=fight.best_circle(hx,hy,ctx.units,radius,hb.ab_range(hero,q,700),delay,ctx.focus,true)
 	if not x or dist(x,y,c.x,c.y)>radius-45 or hits<hb.future_hits(ctx.units,c.x,c.y,radius,delay) then x,y=c.x,c.y end
 	local sent,cp,inst=hb.cast_pos(q,x,y,ctx)
-	if sent then hb.cm_clone=nil end
+	if sent then
+		hb.cm_clone=nil
+		if Log and Log.Write then Log.Write("[DC-CM] Nova order after "..(c.defensive and "defensive" or "offensive").." Clone") end
+	end
 	return sent,cp,inst
 end
 

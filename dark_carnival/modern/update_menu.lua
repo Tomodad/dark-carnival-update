@@ -5,8 +5,8 @@ local UPD = use("assets.dc_updater")
 local PAGES = use("assets.dc_menu")
 
 local TEXT = {
-	en = {group="Updates", auto="Auto-update", auto_tip="Check int3re/dark-carnival-update on startup and hourly. Apply outside matches only. With int3re releases disabled, only save the file.", check="Check Now", status="Status"},
-	ru = {group="Обновления", auto="Автообновление", auto_tip="Проверять int3re/dark-carnival-update при запуске и раз в час. Применять обновление только вне матча. При отключённых версиях int3re только сохранять файл.", check="Проверить", status="Статус"},
+	en = {group="Updates", auto="Auto-update", auto_tip="Check int3re/dark-carnival-update on startup and hourly. In-match installation requires the backstage switch. With int3re releases disabled, only save the file.", check="Check Now", status="Status"},
+	ru = {group="Обновления", auto="Автообновление", auto_tip="Проверять int3re/dark-carnival-update при запуске и раз в час. Для установки в матче включите обновление за кулисами. При отключённых версиях int3re только сохранять файл.", check="Проверить", status="Статус"},
 }
 
 local S = PAGES.is_ru and TEXT.ru or TEXT.en
@@ -24,6 +24,11 @@ ui.auto:SetCallback(function()
 end)
 ui.auto:ForceLocalization(S.auto)
 ui.auto:ToolTip(S.auto_tip .. "\nGitHub  ·  " .. UPDATE_REPO)
+ui.backstage = upd_group:Find("Update backstage") or upd_group:Switch("Update backstage", false)
+ui.backstage:ForceLocalization(PAGES.is_ru and "Обновлять за кулисами" or "Update backstage")
+ui.backstage:ToolTip(PAGES.is_ru
+	and "При включённом автообновлении и версиях int3re проверять каждый перерыв. После магазина при запасе от 20 с перезапускает все Lua-скрипты."
+	or "With auto-update and int3re releases enabled, check each break. After shopping with at least 20s left, reloads all Lua scripts.")
 ui.status = upd_group:Find("Status") or upd_group:Label("Status")
 pcall(function() ui.status:ForceLocalization(S.status) end)
 ui.button = upd_group:Find("Check") or upd_group:Button("Check", function() end)

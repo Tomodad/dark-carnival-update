@@ -1783,6 +1783,86 @@ local function cookie_save(hero,pos,def,q,ctx,lat)
 	return true
 end
 
+-- Crystal Clone is a fixed-distance hop. A walk destination can be safe
+-- while the actual landing point past it is inside a different hazard.
+local function cm_evade(hero,pos,def,q,ctx,lat,walk,walk_time)
+	local h=q.primary
+	if not h or q.outside_safe or def.tethered or h.infest or h.self_host or h.break_tether
+		or (h.t<TIER_HEAVY and not h.cc) or NPC.IsChannellingAbility(hero)
+		or NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_SILENCED) then return false end
+	local tracking=h.sh=="tracking"
+	local tti=q.min_tti
+	if tracking then
+		if h.dodgeable~=true or h.target_ent~=hero or tti>lat+0.20 then return false end
+	else
+		if h.landing and h.eta and q.count==1 then tti=math.max(tti,h.eta-def.gt) end
+		local stuck=h.wheel and stall_streak.n>0 and os.clock()-stall_streak.last_t<0.45
+			and (pos.x-stall_streak.x)^2+(pos.y-stall_streak.y)^2<55^2
+		if tti>1.25 or (not stuck and walk and walk.safe and walk_time+lat+0.05<=tti) then return false end
+	end
+	local t=os.clock()
+	if tti<=lat+0.025 or (last_escape_t>0 and t-last_escape_t<0.20) then return false end
+	local ab=NPC.GetAbility(hero,"crystal_maiden_crystal_clone") or NPC.GetAbility(hero,"crystal_maiden_crystal_clone_dc")
+	if not can_cast_ab(ab,NPC.GetMana(hero),t) or Ability.GetLevel(ab)<1 or Ability.IsHidden(ab)
+		or not ctx.cm_enabled(ab) then return false end
+	local length=cookie_value(ab,"hop_distance",275)
+	local flight=cookie_value(ab,"hop_duration",0.30)
+	local start=lat+math.max(0,Ability.GetCastPoint(ab,false) or 0)
+	if start+0.025>=tti then return false end
+	local function avoid(hz) return hz.sh~="tracking" end
+	local best,rank
+	local enemies,blockers=collect_enemies(hero,pos,false,def.gt,true)
+	local flying,spawns,ax,ay=collect_wheels(def.gt)
+	local pad=meteor(h) and 28 or 14
+	local function check(ux,uy)
+		local x,y=pos.x+ux*length,pos.y+uy*length
+		local ok,clear=check_walkable(pos.x,pos.y,x,y,pos.z)
+		if not ok or not clear or segment_bodyblocked(x-ux*24,y-uy*24,x,y,def.hull,blockers) then return end
+		local arrival=def.gt+start+flight
+		local land=HAZ.query(x,y,arrival,avoid,pad)
+		if land.danger>0 or land.outside_safe then return end
+		local path=HAZ.eval_segment(pos.x,pos.y,x,y,def.gt,length/flight,avoid,start)
+		if path.imminent_mid or path.end_danger>0 or path.outside_safe or path.meteor_late then return end
+		if not tracking then
+			local f=math.min(1,(tti-start-0.035)/flight)
+			if f<=0 then return end
+			local hit=HAZ.query(pos.x+ux*length*f,pos.y+uy*length*f,def.gt+tti,avoid,pad)
+			if hit.danger>0 or hit.outside_safe then return end
+		end
+		local after=HAZ.query(x,y,arrival+0.20,avoid,pad)
+		if after.danger>0 or after.outside_safe then return end
+		local score=dead_end_penalty(x,y,pos.z)
+		if #flying>0 or #spawns>0 then
+			if path.wheel_hits or (path.wheel_gap and path.wheel_gap<12) then return end
+			local risk=wheel_future_risk(x,y,arrival,def.gt,def.hull,flying,spawns,ax,ay,pos.x,pos.y,start,0)
+			if risk>=1800 then return end
+			score=score-risk
+		end
+		if walk then score=score-math.sqrt((x-walk.x)^2+(y-walk.y)^2) end
+		if h.x and h.y then score=score+math.min(850,math.sqrt((x-h.x)^2+(y-h.y)^2))*0.25 end
+		for _,u in ipairs(enemies) do
+			local d2=(x-u.x)^2+(y-u.y)^2
+			if d2<320^2 then score=score-(320-math.sqrt(d2))*1.6 end
+		end
+		if not rank or score>rank then best,rank=Vector(x,y,pos.z),score end
+	end
+	for i=1,RAY_N do check(RAY_COS[i],RAY_SIN[i]) end
+	if not best then return false end
+	local hold=start+flight+0.03
+	if not ctx.cm_escape(hero,ab,best,DODGER_TAG,hold,ctx.cm_enabled) then
+		escape_sent[Entity.GetIndex(ab)]=t+0.12
+		return false
+	end
+	mark_sent(ab,t)
+	D.cm_until=def.gt+hold
+	D.commit,D.active,D.issued_step,D.state=nil,true,true,"escape"
+	D.last_reason=tracking and "cm_clone_disjoint" or "cm_clone_dodge"
+	if Log and Log.Write then Log.Write(string.format("[DC-Dodger] %s why=%s eta=%.0fms",D.last_reason,tostring(h.label or h.sh),tti*1000)) end
+	last_move_x,last_move_y=nil,nil
+	D.last_preview={hx=pos.x,hy=pos.y,hz=pos.z,gx=best.x,gy=best.y,gz=best.z,tag=D.last_reason,col=COL_ESC,t=t}
+	return true
+end
+
 local forward_escapes = {
 	{"item_dc_force_boots","push_length"}, {"item_force_boots","push_length"},
 	{"mirana_leap","leap_distance"}, {"mirana_leap_dc","leap_distance"},
@@ -2179,6 +2259,14 @@ function D.tick(hero, ctx)
 	end
 
 	-- 1) Primary threat query at hero's current position
+	if D.cm_until then
+		if def.gt<D.cm_until and def.gt>D.cm_until-1 then
+			D.active,D.state=true,"escape"
+			return true
+		end
+		D.cm_until=nil
+	end
+	local cm=ctx and ctx.cm_enabled and ctx.cm_escape and can_walk and ctx_reason=="ok" and not rush_door
 	local q = HAZ.query(hx, hy, def.gt, filter_fn, 0)
 	-- Homing spells cannot be sidestepped. Keep their defensive deadline
 	-- separate from spatial danger, even during another dodge.
@@ -2188,6 +2276,8 @@ function D.tick(hero, ctx)
 		filter_fn = function(hz,tti) return hz.sh ~= "tracking" and original(hz,tti) end
 		q = HAZ.query(hx,hy,def.gt,filter_fn)
 		local h = track.hz
+		if cm and track.tti<=q.min_tti and cm_evade(hero,hpos,def,{primary=h,min_tti=track.tti,
+			outside_safe=q.outside_safe},ctx,live_lat) then return true end
 		if track.tti <= 0.11 and (h.cc or h.t >= TIER_HEAVY)
 			and (track.tti <= q.min_tti or (h.cc and not q.has_cc)) then
 			local threat = {primary=h,min_tti=track.tti,tracking_soon=track,max_tier=h.t,has_cc=h.cc}
@@ -2450,6 +2540,12 @@ function D.tick(hero, ctx)
 		local t_now = clock_tick
 		local remaining = math.sqrt((D.commit.x-hx)^2+(D.commit.y-hy)^2)
 		local stall_wait = (def.tethered or def.ms <= 220) and 0.30 or 0.22
+		-- The first movement sample may arrive late during the clown windup.
+		-- Keep validating the route below, but don't blacklist it on a single late tick.
+		if q.primary and (q.primary.label or ""):find("clown_melee_smash",1,true)
+			and q.min_tti>0.40 and not def.tethered then
+			stall_wait=0.36
+		end
 		if remaining < (D.commit.remaining or math.huge) - math.min(16,def.ms*0.08) then
 			D.commit.remaining, D.commit.stall_t = remaining, t_now
 		elseif can_walk and D.commit.sent and t_now - D.commit.stall_t > stall_wait then
@@ -2599,6 +2695,8 @@ function D.tick(hero, ctx)
 		D.state, D.commit, D.last_preview = "clear", nil, nil
 		return false
 	end
+	if cm and q.danger>0 and not finishing_commit and not predictive_intercept
+		and cm_evade(hero,hpos,def,q,ctx,live_lat,best_pt,t_reach) then return true end
 	local t_escape = t_reach + margin_s
 
 	-- 5) LAZY DODGE & ATTACK-SWING PRESERVATION:
@@ -2738,6 +2836,7 @@ function D.draw_preview()
 end
 
 function D.reset()
+	D.cm_until=nil
 	D.cookie_guard,D.cookie_until,D.cookie_poll,D.light_until=nil,nil,nil,nil
 	D.issued_step = false
 	D.running = false
