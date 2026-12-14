@@ -1982,6 +1982,7 @@ end
 -- A step before the attack point cancels the windup. A shot already
 -- released still has its normal cooldown. A deferred order cancels neither.
 function ext.dodge_step(t,issued)
+	run.largo_walk=nil
 	run.breakout=nil
 	shared.dodge_resume_at=nil
 	if issued and run.anim and t<run.anim.t+run.anim.point then
@@ -2047,6 +2048,7 @@ end
 
 local function selfplay_on_update_body()
 	fight.kunkka_results(false)
+	fight.largo_results(false)
 	local manual=not ui.enable:Get() and ui.native_dodge:Get() and ui.manual_dodge:Get()
 	if not manual then release_manual() end
 	if not manual and run._dodger and run._dodger.running and (not ui.enable:Get() or not run.on or not ui.native_dodge:Get() or combo_held()
@@ -2219,6 +2221,8 @@ local function selfplay_on_update_body()
 				end
 				run._was_dc_dodge = true
 				set_task("dc_dodge", dd.last_reason)
+				if run._is_largo and ui.fight:Get() and not dd.issued_step and not fight.busy(hero)
+					and fight.largo_beat_tick(hero,TAG,false,true) then return end
 				-- Cast-While-Stepping: fire instant no-turn items/spells only once moving (never race frame-0 move!)
 				if ui.fight:Get() and t >= (run.next_dodge_cast or 0) and NPC.IsRunning(hero) then
 					run.next_dodge_cast = t + 0.16
@@ -2230,8 +2234,10 @@ local function selfplay_on_update_body()
 				ext.resume_after_dodge(t)
 			end
 		end
-		if run._is_largo and ui.fight:Get() and fight.largo_beat_tick then
-			fight.largo_beat_tick(hero, TAG, false)
+		if run._is_largo and ui.fight:Get() and not run.in_airlock and not run.dialog
+			and (not run.minigame or run.encounter=="bonus_player_battle") then
+			if not fight.busy(hero) then fight.largo_beat_tick(hero,TAG,false) end
+			if fight.largo_hold(hero,t) then return end
 		elseif run._is_invoker and fight.invoker_fast_tick then
 			fight.invoker_fast_tick(hero, TAG, false)
 		elseif run._is_bex and fight.bex_check_shriek_stop and NPC.IsChannellingAbility(hero) then
@@ -2535,6 +2541,8 @@ end
 function selfplay.OnGameEnd()
 	release_manual()
 	fight.kunkka_results(true)
+	fight.largo_results(true)
+	run.largo_walk=nil
 	side.release_globe()
 	scope.routines.summonFocus = nil
 	run.interaction, run.interact_retry = nil, nil

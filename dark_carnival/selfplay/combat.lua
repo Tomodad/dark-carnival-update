@@ -2276,47 +2276,98 @@ function spot.largo_position(hero,units,pos,goal,anchor,t,hp)
 	local hx,hy,z=pos.x,pos.y,pos.z
 	local lead=fight.nearest(hx,hy,units)
 	if not lead then return false end
-	local peers={}
-	for _,ally in ipairs(fight.heroes()) do
-		if ally~=hero and Entity.IsAlive(ally) and not Entity.IsDormant(ally) and Entity.IsSameTeam(ally,hero) then
-			local p=Entity.GetAbsOrigin(ally)
-			if (p-pos):Length2D()<1400 then peers[#peers+1]={p=p,weight=hp_frac(ally)<0.65 and 2 or 1} end
+	local team=fight.largo_support(hero,t)
+	local watch=run.largo_walk
+	if not watch or watch.hero~=hero or t<watch.last or t-watch.last>0.85 or watch.stage~=run.encounter then
+		watch={hero=hero,last=t,stage=run.encounter,bad={}}
+		run.largo_walk=watch
+	end
+	watch.last=t
+	local function safe(x,y)
+		return (not spot.active or spot.point_inside(x,y,35)) and spot.point_hazard(x,y,t)<0.8
+	end
+	local danger=not safe(hx,hy)
+	if not danger and t<(watch.retry or 0) then return true end
+	local dest=watch.dest
+	if dest then
+		local left=fight.dist(hx,hy,dest.x,dest.y)
+		if left<56 or not safe(dest.x,dest.y) then
+			watch.dest=nil
+		elseif left<watch.left-30 then
+			watch.left,watch.progress=left,t
+		elseif t-watch.progress>=0.44 then
+			-- A blocked path is not a request for the same order every frame.
+			watch.bad[#watch.bad+1]={a=math.atan(dest.y-hy,dest.x-hx),stop=t+1.45}
+			watch.dest,run.last_move=nil,nil
 		end
 	end
+	if not danger and watch.dest and t-watch.sent<0.44 and not team.urgent then return true end
+	for i=#watch.bad,1,-1 do if t>=watch.bad[i].stop then table.remove(watch.bad,i) end end
 	local function score(x,y)
 		local risk=spot.point_hazard(x,y,t)
 		if risk>=0.8 then return math.huge end
 		local cost=risk*1400
 		local closest=1500
 		for _,u in ipairs(units) do
-			local d=fight.dist(x,y,u.x,u.y)
+			local d=fight.dist(x,y,u.x+(u.vx or 0)*0.22,u.y+(u.vy or 0)*0.22)
 			closest=math.min(closest,d)
 			local gap=(u.ranged and 235 or math.max(300,math.min(480,(u.reach or 150)+135)))+(hp<0.5 and 90 or 0)
 			cost=cost+math.max(0,gap-d)*1.6
 		end
-		cost=cost+math.max(0,closest-490)*0.9
-		for _,a in ipairs(peers) do
-			cost=cost+math.max(0,fight.dist(x,y,a.p.x,a.p.y)-490)*a.weight*0.55
+		cost=cost+math.max(0,closest-510)*0.75
+		for _,a in ipairs(team.allies) do
+			local critical=a.hp<0.55 or a.falling
+			local d=fight.dist(x,y,a.x,a.y)
+			local weight=critical and 3.2 or (a.hp<0.76 and 1.65 or 0.24)
+			cost=cost+math.max(0,d-team.radius+110)*weight
+			if critical and a.inside and d>team.radius then cost=cost+600 end
 		end
-		if goal then cost=cost+fight.dist(x,y,goal.x,goal.y)*1.3 end
+		if goal then cost=cost+fight.dist(x,y,goal.x,goal.y)*1.55 end
 		if anchor then cost=cost+math.max(0,fight.dist(x,y,anchor.x,anchor.y)-320)*1.4 end
 		return cost
 	end
-	local best,at=score(hx,hy)-35,nil
+	local here=score(hx,hy)
+	local best,at=here-(team.urgent and 25 or 54),nil
 	local step=hp<0.5 and 270 or 215
 	local angle=math.atan(lead.y-hy,lead.x-hx)
+	-- Prefer a safe open corridor over the far side of the nearest creep.
 	for i=0,11 do
 		local a=angle+i*math.pi/6
-		local x,y=hx+step*math.cos(a),hy+step*math.sin(a)
-		local cost=score(x,y)
-		if cost<best and (not spot.active or spot.point_inside(x,y,35))
-			and walkable(x,y,z,hx,hy,t) and clear_line(pos,Vector(x,y,z)) then
-			best,at=cost,Vector(x,y,z)
+		local dx,dy=math.cos(a),math.sin(a)
+		local blocked=false
+		for _,b in ipairs(watch.bad) do if math.cos(a-b.a)>0.70 then blocked=true; break end end
+		if not blocked then
+			local x,y=hx+step*dx,hy+step*dy
+			local cost=score(x,y)
+			for _,u in ipairs(units) do
+				local rx,ry=u.x-hx,u.y-hy
+				local along=dx*rx+dy*ry
+				if along>0 and along<step and math.abs(rx*dy-ry*dx)<(u.hull or 24)+30 then
+					cost=cost+540
+					break
+				end
+			end
+			if cost<best and (not spot.active or spot.point_inside(x,y,35))
+				and walkable(x,y,z,hx,hy,t) and clear_line(pos,Vector(x,y,z))
+				and (danger or safe((hx+x)*0.5,(hy+y)*0.5)) then
+				best,at=cost,Vector(x,y,z)
+			end
 		end
+	end
+	if watch.dest and not danger then
+		local old=score(watch.dest.x,watch.dest.y)
+		if old<=best+65 or (at and (watch.dest-at):Length2D()<100) then return true end
 	end
 	if at then
 		set_task(goal and "to_exit" or "kite")
 		move_to(at,false)
+		local sent=run.last_move
+		if sent and sent.pos and sent.sent_t and math.abs(sent.sent_t-t)<0.04 then
+			watch.dest,watch.sent,watch.progress=sent.pos,t,t
+			watch.left=(sent.pos-pos):Length2D()
+		else
+			watch.dest,watch.retry=nil,t+0.15
+		end
 	else
 		set_task("fight")
 	end
@@ -4065,7 +4116,7 @@ end
 function sustain(hero)
 	local hkl = hero_key(hero):lower()
 	if hkl:find("largo", 1, true) ~= nil and fight.largo_idle then
-		if fight.largo_idle(hero, TAG, false) then
+		if fight.largo_idle(hero,TAG,false,ui.fight:Get() and not run.in_airlock and not run.minigame and not run.dialog) then
 			run.next_order = now() + 0.08
 			return true
 		end

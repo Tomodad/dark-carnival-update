@@ -22,10 +22,10 @@ local largo_mem = {
 	toggled_on_at = 0, last_toggle = 0, song_since = nil,
 	ult_mode = nil, pending_toggle = nil,
 	beat_t0 = nil, last_beat_idx = 0, last_prev_tick = 0, last_strum_at = 0, last_hit_fx_t = 0, using_pt = false,
-	phase_off = -0.05, phase_locked = false, phase_seq_idx = 1,
-	phase_seq = {-0.05, 0.00, -0.10, 0.05, -0.15, 0.11, -0.20, 0.18, 0.30, 0.44, 0.58, 0.72},
-	last_groovin_stacks = 0, last_groovin_die = 0, check_hit_at = 0, miss_streak = 0,
-	last_song_kind = nil, heal_streak = 0,
+	phase_off = 0, phase_seq_idx = 1,
+	phase_seq = {0, 0.04, -0.04, 0.08, -0.08},
+	miss_streak = 0,
+
 }
 
 local function largo_kit(hero)
@@ -89,7 +89,7 @@ local function largo_rhapsody_mod(hero, since_t)
 	local best, best_ct = nil, -1
 	for _, m in ipairs(NPC.GetModifiers(hero) or {}) do
 		local mn = (Modifier.GetName(m) or ""):lower()
-		if (mn:find("amphibian_rhapsody", 1, true) or mn:find("largo_rhapsody", 1, true))
+		if (mn:match("largo_amphibian_rhapsody$") or mn:match("largo_rhapsody$") or mn:match("rhapsody_self_tracker$"))
 			and not mn:find("cooldown", 1, true) and not mn:find("groovin", 1, true)
 			and not mn:find("passive", 1, true)
 			and not mn:find("intrinsic", 1, true) and not mn:find("aura", 1, true) then
@@ -270,7 +270,7 @@ function fight.largo_on_particle(data)
 	if not (nm:find("largo", 1, true) or nm:find("rhapsody", 1, true)) then return end
 	local hero = Heroes.GetLocal()
 	if not hero or not Entity.IsAlive(hero) then return end
-	if data.entity and data.entity ~= hero and data.entityForModifiers and data.entityForModifiers ~= hero then return end
+	if data.entity~=hero and data.entityForModifiers~=hero then return end
 	if largo_mem.on then
 		local t = GameRules.GetGameTime()
 		-- Every successful on-beat note spawns song AoE/buff particles on Largo (authoritative HIT signal even at max stacks!)
@@ -279,12 +279,7 @@ function fight.largo_on_particle(data)
 			or nm:find("vibrat", 1, true) or nm:find("heal", 1, true) or nm:find("speed", 1, true) then
 			largo_mem.last_hit_fx_t = t
 		end
-		if nm:find("beat", 1, true) or nm:find("rhythm", 1, true) or nm:find("pulse", 1, true) or nm:find("tempo", 1, true) or nm:find("ring", 1, true) then
-			if largo_mem.last_beat_fx and (t - largo_mem.last_beat_fx) >= 0.45 and (t - largo_mem.last_beat_fx) <= 2.0 then
-				largo_mem.fx_beat_interval = t - largo_mem.last_beat_fx
-			end
-			largo_mem.last_beat_fx = t
-		end
+
 		largo_mem.fx_seen = largo_mem.fx_seen or {}
 		if not largo_mem.fx_seen[nm] and (largo_mem.fx_seen_n or 0) < 4 then
 			largo_mem.fx_seen[nm] = true
@@ -294,85 +289,130 @@ function fight.largo_on_particle(data)
 	end
 end
 
--- Scan ONLY real allied heroes actually inside Island Elixir's heal radius (excludes distant >780u teammates,
--- illusions, dormant units, and Tempest Doubles so Largo never gets permanently stuck spamming Heal!)
-function largo_mem.heal_need(hero, elixir)
-	local heal_r = 780
-	if elixir and optional.specialValue then
-		for _, k in ipairs({"radius", "aoe_radius", "song_radius", "aura_radius"}) do
-			local ok_v, v = pcall(optional.specialValue, elixir, k)
-			if ok_v and type(v) == "number" and v >= 450 and v <= 1050 then
-				heal_r = v
-				break
+-- Sample real allies on a short cadence. A wounded hero just outside the
+-- radius can steer the next step but must never trigger an empty heal.
+local function support(hero,elixir,t)
+	local m=largo_mem
+	if not m.health or m.health.hero~=hero or t<m.health.t then
+		m.health={hero=hero,t=t,history={},radius=780}
+	end
+	local state=m.health
+	if elixir and (state.ab~=elixir or state.level~=Ability.GetLevel(elixir)) then
+		state.ab,state.level=elixir,Ability.GetLevel(elixir)
+		state.sample=nil
+		local radius=special(elixir,{"radius","aoe_radius","song_radius","aura_radius"}) or 0
+		state.radius=radius>=350 and radius<=1600 and radius or 780
+	end
+	if state.sample and t-state.t<0.055 then return state.sample end
+	local hx,hy=origin(hero)
+	local out={radius=state.radius,near=1,hurt=0,allies={},min=1,urgent=false}
+	local function sample(unit,self)
+		local hp=Entity.GetHealth(unit)/math.max(1,Entity.GetMaxHealth(unit))
+		local x,y=origin(unit)
+		local d=dist(hx,hy,x,y)
+		local h=state.history[unit]
+		if not h or t-h.t>1 then h={t=t,hp=hp,until_t=0}; state.history[unit]=h end
+		if h.hp-hp>=0.075 then h.until_t=t+0.65 end
+		if t-h.t>0.4 or hp>h.hp then h.hp,h.t=hp,t end
+		local falling=t<h.until_t and hp<0.87
+		if d<=state.radius and (hp<0.76 or falling) then h.since=h.since or t else h.since=nil end
+		local a={npc=unit,x=x,y=y,d=d,hp=hp,falling=falling,inside=d<=state.radius,wait=h.since and t-h.since or 0}
+		if self then
+			if not state.pos or t-state.pos.t>=0.18 then
+				state.moving=state.pos and t-state.pos.t<=0.65 and dist(x,y,state.pos.x,state.pos.y)>20 or false
+				state.pos={x=x,y=y,t=t}
 			end
+			out.moving=state.moving
+		end
+		if not self and d<state.radius+640 then out.allies[#out.allies+1]=a end
+		if not a.inside then return end
+		if not self then out.near=math.min(out.near,hp) end
+		if hp<0.76 or falling then out.hurt=out.hurt+1 end
+		if hp<0.55 or falling then out.urgent=true end
+		out.min=math.min(out.min,hp)
+		local priority=hp-(falling and 0.18 or 0)
+		if not out.target or priority<out.priority then out.target,out.priority=a,priority end
+	end
+	sample(hero,true)
+	for _,u in ipairs(fight.heroes()) do
+		if u~=hero and Entity.IsAlive(u) and not Entity.IsDormant(u) and Entity.IsSameTeam(hero,u) and not NPC.IsIllusion(u) then
+			local ok,double=false,false
+			if optional.isDouble then ok,double=pcall(optional.isDouble,u) end
+			if not (ok and double) then sample(u,false) end
 		end
 	end
-	local hx, hy = origin(hero)
-	local team = Entity.GetTeamNum(hero)
-	local near = Heroes.InRadius and Heroes.InRadius(Vector(hx, hy, 0), heal_r, team, Enum.TeamType.TEAM_FRIEND, true, true) or {}
-	local min_hp, hurt_cnt = 1.0, 0
-	for _, u in ipairs(near) do
-		if u ~= hero and Entity.IsAlive(u) and not Entity.IsDormant(u) and not NPC.IsIllusion(u) then
-			local is_td = false
-			if optional.isDouble then
-				local ok_td, v_td = pcall(optional.isDouble, u)
-				if ok_td and v_td then is_td = true end
-			end
-			if not is_td then
-				local uhp = Entity.GetHealth(u) / math.max(1, Entity.GetMaxHealth(u))
-				if uhp < min_hp then min_hp = uhp end
-				if uhp < 0.76 then hurt_cnt = hurt_cnt + 1 end
-			end
-		end
-	end
-	return min_hp, hurt_cnt
+	state.t,state.sample=t,out
+	return out
 end
 
--- Phase-locked beat strummer (called at full OnUpdate frame rate AND inside fight.largo_step!)
+function fight.largo_support(hero,t)
+	return support(hero,nil,t)
+end
+
+function fight.largo_hold(hero,t)
+	local m=largo_mem
+	local pending=m.pending_toggle
+	if pending and pending.hero==hero and pending.want and not m.on and t>=pending.at and t-pending.at<0.45 then return true end
+	return m.order_hero==hero and t>=m.last_strum_at and t<(m.hold_until or 0)
+end
+
+local function resolve_note(hero,t,finish)
+	local m=largo_mem
+	local p=m.pending_note
+	if not p then return end
+	if t<p.at or hero~=p.hero then m.pending_note=nil; return end
+	if not finish and t<p.check then return end
+	local stacks,die,app=0,0,0
+	local alive=hero and Entity.IsEntity(hero) and Entity.IsAlive(hero)
+	if alive then stacks,die,app=largo_groovin_state(hero) end
+	local fx=m.last_hit_fx_t~=nil and m.last_hit_fx_t>=p.at and (m.last_hit_fx_t or 0)<=p.expire
+	local fresh=alive and t<=p.expire
+	local hit=fx or (fresh and (stacks>p.stacks or die>p.die+0.10 or app>p.app+0.10))
+	if not hit and t<p.expire-0.09 and not finish then return end
+	local missed=not hit and fresh and t>=p.check and stacks<p.stacks
+	local status=hit and "HIT" or missed and "MISS" or "UNKNOWN"
+	m.pending_note=nil
+	m.counts=m.counts or {HIT=0,MISS=0,UNKNOWN=0}
+	m.counts[status]=m.counts[status]+1
+	local after=-1
+	if p.target and Entity.IsEntity(p.target) and Entity.IsAlive(p.target) and not Entity.IsDormant(p.target) then
+		after=Entity.GetHealth(p.target)/math.max(1,Entity.GetMaxHealth(p.target))
+	end
+	largo_log("t=%.2f beat=%d note=%s %s late=%.0fms stacks=%d->%d fx=%s ally=%.0f%% hurt=%d target=%s d=%.0f wait=%.2fs hp=%.0f->%.0f%% totals=%d/%d/%d",
+		p.at,p.idx,p.name,status,p.late*1000,p.stacks,stacks,tostring(fx),p.ally*100,p.hurt,p.unit,p.distance,
+		p.wait,p.hp*100,after*100,m.counts.HIT,m.counts.MISS,m.counts.UNKNOWN)
+	if hit then
+		m.miss_streak=0
+	elseif missed and not m.using_pt then
+		m.miss_streak=(m.miss_streak or 0)+1
+		if m.miss_streak>=2 then
+			m.phase_seq_idx=m.phase_seq_idx%#m.phase_seq+1
+			m.phase_off=m.phase_seq[m.phase_seq_idx]
+			m.miss_streak=0
+		end
+	end
+end
+
+function fight.largo_results(finish)
+	local m=largo_mem
+	if m.pending_note then resolve_note(m.pending_note.hero,GameRules.GetGameTime(),finish) end
+	if finish then
+		m.pending_note,m.counts,m.health,m.order_hero=nil,nil,nil,nil
+		m.last_hit_fx_t,m.last_strum_at,m.speed_at=nil,0,nil
+		m.phase_off,m.phase_seq_idx,m.miss_streak=0,1,0
+		m.on,m.last_toggle,m.pending_toggle,m.in_fight_until=false,0,nil,nil
+		m.retry_until,m.failures=nil,0
+	end
+end
+
 local function largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 	if NPC.IsStunned(hero) or NPC.HasState(hero, SILENCED) or NPC.HasState(hero, HEXED) then return false end
 	local rmod = largo_rhapsody_mod(hero, largo_mem.song_since or t)
-	local beat = largo_mem.fx_beat_interval or largo_beat_interval(hero, ult, rmod)
+	local beat = largo_beat_interval(hero, ult, rmod)
 
-	-- Auto-calibrate phase offset after EVERY strum (recognizes Groovin' stack gain, buff refresh, AND LastAppliedTime!)
-	if largo_mem.check_hit_at and largo_mem.check_hit_at > 0 and t >= largo_mem.check_hit_at then
-		largo_mem.check_hit_at = 0
-		local st_now, die_now, app_now = largo_groovin_state(hero)
-		local prev_st = largo_mem.last_groovin_stacks or 0
-		local prev_die = largo_mem.last_groovin_die or 0
-		local prev_app = largo_mem.last_groovin_app or 0
-		local lost_stack = prev_st > 0 and st_now < prev_st
-		local fx_hit = (largo_mem.last_hit_fx_t or 0) >= (largo_mem.last_strum_at or 0) - 0.02
-		-- Max Groovin' stacks can cap at 3/4/5 depending on ult level/talents: holding >=3 stacks without dropping a stack IS a HIT!
-		local hit = (st_now > prev_st)
-			or fx_hit
-			or (die_now > prev_die + 0.10)
-			or (app_now > prev_app + 0.10)
-			or (not lost_stack and prev_st >= 3 and st_now >= prev_st)
-		if (largo_mem.strum_logs or 0) < 8 then
-			largo_mem.strum_logs = (largo_mem.strum_logs or 0) + 1
-			largo_log("нота %s #%d -> %s (st=%d->%d die=%.2f->%.2f fx=%s off=%.2f)",
-				tostring(largo_mem.last_note_name or "?"), largo_mem.last_beat_idx or 0,
-				hit and "HIT" or "MISS", prev_st, st_now, prev_die, die_now, tostring(fx_hit), largo_mem.phase_off or 0)
-		end
-		if hit then
-			largo_mem.phase_locked = true
-			largo_mem.miss_streak = 0
-		else
-			largo_mem.miss_streak = (largo_mem.miss_streak or 0) + 1
-			-- Once phase is locked, ONLY recalibrate when we truly lost Groovin' stacks or stayed at 0 stacks twice in a row!
-			local real_miss = lost_stack or (st_now == 0)
-			if (not largo_mem.phase_locked and largo_mem.miss_streak >= 1)
-				or (real_miss and largo_mem.miss_streak >= 2) then
-				largo_mem.miss_streak = 0
-				largo_mem.phase_locked = false
-				local seq = largo_mem.phase_seq
-				largo_mem.phase_seq_idx = ((largo_mem.phase_seq_idx or 1) % #seq) + 1
-				largo_mem.phase_off = seq[largo_mem.phase_seq_idx]
-				largo_mem.last_beat_idx = math.max(0, math.floor(((t - (largo_mem.beat_t0 or t) - largo_mem.phase_off) - 0.12) / beat))
-			end
-		end
-	end
+	resolve_note(hero,t,false)
+	if largo_mem.pending_note or (largo_mem.order_hero==hero and t>=largo_mem.last_strum_at
+		and t-largo_mem.last_strum_at<beat*0.68) then return false end
 
 	-- Prefer the server modifier's live interval-think clock (GetPreviousTick) ONLY when rmod actually ticks at beat cadence;
 	-- once aligned to server_pt (`using_pt`), keep beat_t0 stable between ticks (never oscillate back to CreationTime!).
@@ -386,11 +426,8 @@ local function largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 			end
 		end
 	end
-	local fallback_t0 = (rmod and Modifier.GetCreationTime(rmod))
-		or largo_mem.beat_t0
-		or ((largo_mem.song_since and largo_mem.song_since > 0) and largo_mem.song_since or nil)
-		or t
-	local t0 = largo_mem.using_pt and (largo_mem.beat_t0 or fallback_t0) or fallback_t0
+	local fallback_t0=largo_mem.beat_t0 or largo_mem.song_since or t
+	local t0=fallback_t0
 	if server_pt > 0 and math.abs(server_pt - (largo_mem.last_prev_tick or 0)) > 0.25 then
 		-- Align beat_t0 phase directly to the server's live beat tick (zero drift across pauses/lag!)
 		local cur_t0 = largo_mem.beat_t0 or fallback_t0
@@ -399,7 +436,7 @@ local function largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 		largo_mem.last_prev_tick = server_pt
 		largo_mem.using_pt = true
 	end
-	local off = largo_mem.phase_off or -0.05
+	local off = largo_mem.phase_off or 0
 	if not largo_mem.beat_t0 or math.abs(t0 - largo_mem.beat_t0) > 0.02 then
 		largo_mem.beat_t0 = t0
 		largo_mem.last_beat_idx = math.max(0, math.floor((t - t0 - off - 0.14) / beat))
@@ -411,123 +448,108 @@ local function largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 	local beat_t = largo_mem.beat_t0 + off + beat_idx * beat
 	-- Fire centered on the server beat (with ping lead in `phase_off`), never way late (+0.22s+) where it misses!
 	if t < beat_t - 0.015 then return false end
-	if t > beat_t + 0.22 then
+	if t > beat_t + math.min(0.20,beat*0.23) then
+		largo_log("t=%.2f beat=%d SKIP late=%.0fms",t,beat_idx,(t-beat_t)*1000)
 		-- Missed this window while stunned/silenced: skip cleanly to the next beat without strumming off-beat!
 		largo_mem.last_beat_idx = beat_idx
 		return false
 	end
 
-	local near_ahp = largo_mem.heal_need(hero, elixir)
-	local min_hp = math.min(ctx.hp or 1, near_ahp)
-	local hx, hy = origin(hero)
-	local close_press = largo_mem.last_close_press == true
-	if ctx.units and #ctx.units > 0 then
-		close_press = false
-		for _, u in ipairs(ctx.units) do
-			if dist(hx, hy, u.x, u.y) <= 360 then close_press = true; break end
-		end
-	end
-	local want_kite = ctx.kiting == true or largo_mem.last_kiting == true
-	local need_speed_buff = hustle ~= nil and not largo_has_buff(hero, {"hotfeet", "hustle", "speed_song", "double_time"})
-	local last_kind = largo_mem.last_song_kind
-	local hstreak = largo_mem.heal_streak or 0
+	local team=support(hero,elixir,t)
+	local min_hp=math.min(ctx.hp or 1,team.min)
+	local hx,hy=origin(hero)
+	local running=NPC.IsRunning(hero) and team.moving
+	local escaping=running and (ctx.dodge_only or ctx.kiting or largo_mem.last_kiting or largo_mem.last_close_press)
+	local speed=escaping and not largo_has_buff(hero,{"hotfeet","hustle","speed_song","double_time"})
+		and (not largo_mem.speed_at or t<largo_mem.speed_at or t-largo_mem.speed_at>=2.4*beat)
+	local heal=team.urgent or min_hp<0.76
 	local pref
-	if min_hp < 0.46 then
-		-- Critical HP in heal range: focus Island Elixir, weaving 1 buff beat after 3 consecutive heals when >= 30% HP
-		if hstreak >= 3 and min_hp >= 0.30 then
-			pref = (want_kite or close_press) and {hustle, blitz, elixir} or {blitz, hustle, elixir}
-		else
-			pref = {elixir, hustle, blitz}
-		end
-	elseif min_hp < 0.76 then
-		-- Moderate team damage: NEVER get stuck on Heal! Alternate Island Elixir with Bullbelly Blitz / Hotfeet Hustle
-		-- so the party keeps BOTH healing AND spell amp / movement speed rolling!
-		if last_kind == "elixir" then
-			if want_kite or close_press or need_speed_buff then
-				pref = {hustle, blitz, elixir}
-			else
-				pref = {blitz, hustle, elixir}
-			end
-		else
-			pref = {elixir, blitz, hustle}
-		end
-	elseif want_kite or (ctx.hp < 0.66 and close_press) then
-		if last_kind == "hustle" and not close_press then
-			pref = {blitz, hustle, elixir}
-		else
-			pref = {hustle, blitz, elixir}
-		end
-	elseif need_speed_buff and last_kind ~= "hustle" and (beat_idx % 3 == 2) then
-		pref = {hustle, blitz, elixir}
+	if heal then
+		pref=speed and {elixir,hustle,blitz} or {elixir,blitz}
+	elseif speed then
+		pref={hustle,blitz}
 	else
-		pref = {blitz, hustle, elixir}
+		pref={blitz}
 	end
-	local note = nil
-	for index=1,3 do
-		local s=pref[index]
-		if largo_note_ready(hero, s) then note = s; break end
+	local function usable(ab)
+		if not largo_note_ready(hero,ab) then return false end
+		if not ctx.dodge_only then return true end
+		return has(Ability.GetBehavior(ab,false) or 0,B_NO_TARGET) and (Ability.GetCastPoint(ab,false) or 0)<=0.03
 	end
-	if not note then
-		if (largo_mem.noready_logs or 0) < 3 then
-			largo_mem.noready_logs = (largo_mem.noready_logs or 0) + 1
-			largo_dump_song_diag(hero, ult, blitz, hustle, elixir, t, rmod)
-			largo_log("нет готовой ноты на бите #%d (mana=%.0f)", beat_idx, NPC.GetMana(hero) or 0)
-		end
-		return false
-	end
-
-	largo_mem.last_groovin_stacks, largo_mem.last_groovin_die, largo_mem.last_groovin_app = largo_groovin_state(hero)
-	largo_mem.last_note_name = Ability.GetName(note) or "?"
-	local note_kind = (note == elixir and "elixir") or (note == hustle and "hustle") or "blitz"
-	largo_mem.last_song_kind = note_kind
-	largo_mem.heal_streak = (note_kind == "elixir") and (hstreak + 1) or 0
-	local function cast_song_ab(ab)
-		local flags = Ability.GetBehavior(ab, false) or Ability.GetBehavior(ab, true) or 0
-		-- Pass push=false for instant no-target songs so OnPrepareUnitOrders hooks never drop beat inputs!
-		-- Check B_NO_TARGET FIRST so AoE no-target songs like largo_song_good_vibrations always fire via CastNoTarget!
-		if has(flags, B_NO_TARGET) then
-			Ability.CastNoTarget(ab, false, false, true, ctx.tag)
-		elseif has(flags, B_POINT) then
-			Ability.CastPosition(ab, Vector(hx, hy, Entity.GetAbsOrigin(hero).z), false, false, true, ctx.tag)
-		elseif has(flags, B_UNIT) then
-			Ability.CastTarget(ab, hero, false, false, true, ctx.tag)
+	local function play(ab)
+		local flags=Ability.GetBehavior(ab,false) or Ability.GetBehavior(ab,true) or 0
+		local ok
+		if has(flags,B_NO_TARGET) then
+			ok=Ability.CastNoTarget(ab,false,false,true,ctx.tag)
+		elseif has(flags,B_POINT) then
+			ok=Ability.CastPosition(ab,Vector(hx,hy,Entity.GetAbsOrigin(hero).z),false,false,true,ctx.tag)
+		elseif has(flags,B_UNIT) then
+			ok=Ability.CastTarget(ab,hero,false,false,true,ctx.tag)
 		else
-			Ability.CastNoTarget(ab, false, false, true, ctx.tag)
+			ok=Ability.CastNoTarget(ab,false,false,true,ctx.tag)
 		end
+		if ok==false then return false end
 		mark(ab)
+		if ab==hustle then largo_mem.speed_at=t end
+		return true
 	end
-	cast_song_ab(note)
-	-- Aghanim's Scepter lets Largo strum TWO different songs on the exact same beat!
-	local has_scepter = (NPC.HasScepter and NPC.HasScepter(hero))
-		or NPC.HasModifier(hero, "modifier_item_ultimate_scepter_consumed")
-	if has_scepter then
-		for index=1,3 do
-			local s2=pref[index]
-			if s2 and s2 ~= note and largo_note_ready(hero, s2) then
-				cast_song_ab(s2)
-				break
-			end
+	local stacks,die,app=largo_groovin_state(hero)
+	largo_mem.last_hit_fx_t=nil
+	local note,second
+	local scepter=(NPC.HasScepter and NPC.HasScepter(hero)) or NPC.HasModifier(hero,"modifier_item_ultimate_scepter_consumed")
+	local budget=NPC.GetMana(hero) or 0
+	local reserve=elixir and (Ability.GetManaCost(elixir) or 0) or 0
+	for i=1,3 do
+		local ab=pref[i]
+		local keep=ab~=elixir and (team.hurt>0 or #team.allies>0) and reserve or 0
+		if ab and ab~=note and (Ability.GetManaCost(ab) or 0)+keep<=budget and usable(ab) and play(ab) then
+			if note then second=ab; break end
+			note=ab
+			budget=budget-(Ability.GetManaCost(ab) or 0)
+			if not scepter then break end
 		end
 	end
-	largo_mem.last_beat_idx = beat_idx
-	largo_mem.last_strum_at = t
-	largo_mem.check_hit_at = t + math.min(0.38, beat * 0.45)
+	if not note then return false end
+	local a=team.target
+	local name=Ability.GetName(note) or "?"
+	if second then name=name.."+"..(Ability.GetName(second) or "?") end
+	largo_mem.pending_note={hero=hero,idx=beat_idx,at=t,late=t-beat_t,check=t+math.min(0.35,beat*0.42),
+		expire=t+math.min(0.65,beat*0.82),name=name,stacks=stacks,die=die,app=app,
+		target=a.npc,unit=NPC.GetUnitName(a.npc) or "?",hp=a.hp,distance=a.d,wait=a.wait,ally=team.near,hurt=team.hurt}
+	largo_mem.order_hero=hero
+	largo_mem.hold_until=t+math.max(0.10,math.min(0.3,(Ability.GetCastPoint(note,false) or 0)+0.04))
+	largo_mem.last_beat_idx=beat_idx
+	largo_mem.last_strum_at=t
 	return true
 end
 
----@return string|false|nil action, number? castPoint
+local function song_state(hero,ult,blitz,hustle,elixir,t,active)
+	local m=largo_mem
+	if active==m.on then return end
+	m.on,m.leave_at,m.last_beat_idx,m.last_prev_tick=active,nil,0,0
+	m.using_pt,m.miss_streak=false,0
+	m.song_since,m.beat_t0=nil,nil
+	if active then
+		local rmod=largo_rhapsody_mod(hero,t)
+		m.retry_until,m.failures=nil,0
+		m.song_since,m.beat_t0=t,(rmod and Modifier.GetCreationTime(rmod)) or t
+		m.speed_at,m.last_hit_fx_t=nil,nil
+		largo_dump_song_diag(hero,ult,blitz,hustle,elixir,t,rmod)
+	end
+end
+
 function fight.largo_step(hero, ctx)
 	local ult, blitz, hustle, elixir, frog, lick, croak = largo_kit(hero)
 	if not ult and not frog and not lick and not croak then return nil end
 	local t = GameRules.GetGameTime()
 	if (largo_mem.last_seen or 0) > t + 30 then
+		largo_mem.retry_until,largo_mem.failures=nil,0
 		largo_mem.next_beat, largo_mem.on, largo_mem.leave_at, largo_mem.diag = 0, false, nil, false
 		largo_mem.toggled_on_at, largo_mem.last_toggle, largo_mem.song_since = 0, 0, nil
 		largo_mem.ult_mode, largo_mem.pending_toggle = nil, nil
 		largo_mem.beat_t0, largo_mem.last_beat_idx, largo_mem.last_prev_tick, largo_mem.last_strum_at, largo_mem.using_pt = nil, 0, 0, 0, false
-		largo_mem.phase_off, largo_mem.phase_locked, largo_mem.phase_seq_idx = -0.05, false, 1
-		largo_mem.check_hit_at, largo_mem.miss_streak = 0, 0
-		largo_mem.last_song_kind, largo_mem.heal_streak = nil, 0
+		largo_mem.phase_off, largo_mem.phase_seq_idx, largo_mem.miss_streak = 0, 1, 0
+
 	end
 	largo_mem.last_seen = t
 
@@ -535,6 +557,10 @@ function fight.largo_step(hero, ctx)
 	-- Verify whether our last ult toggle/cast actually switched Rhapsody; if not, flip mode (toggle <-> cast)!
 	if largo_mem.pending_toggle and (t - largo_mem.pending_toggle.at) >= 0.45 then
 		if in_song ~= largo_mem.pending_toggle.want then
+			if largo_mem.pending_toggle.want then
+				largo_mem.failures=(largo_mem.failures or 0)+1
+				largo_mem.retry_until=largo_mem.failures==1 and t+0.9 or nil
+			end
 			largo_mem.ult_mode = (largo_mem.pending_toggle.mode == "toggle") and "cast" or "toggle"
 			local ok_ts, tv = pcall(Ability.GetToggleState, ult)
 			largo_log("переключили режим ульта -> %s (ab=%s fl=%s ts=%s want=%s in=%s)",
@@ -545,31 +571,7 @@ function fight.largo_step(hero, ctx)
 		largo_mem.pending_toggle = nil
 	end
 	local server_singing = performing(ult,blitz,hustle,elixir)
-	if server_singing and not largo_mem.on then
-		largo_mem.song_since = t
-		local rmod = largo_rhapsody_mod(hero, t)
-		largo_mem.beat_t0 = (rmod and Modifier.GetCreationTime(rmod)) or t
-		largo_mem.last_beat_idx = 0
-		largo_mem.last_prev_tick = 0
-		largo_mem.using_pt = false
-		largo_mem.check_hit_at = 0
-		largo_mem.miss_streak = 0
-		largo_mem.last_song_kind = nil
-		largo_mem.heal_streak = 0
-		largo_dump_song_diag(hero, ult, blitz, hustle, elixir, t, rmod)
-	elseif not in_song then
-		largo_mem.song_since = nil
-		largo_mem.leave_at = nil
-		largo_mem.beat_t0 = nil
-		largo_mem.last_beat_idx = 0
-		largo_mem.last_prev_tick = 0
-		largo_mem.using_pt = false
-		largo_mem.check_hit_at = 0
-		largo_mem.miss_streak = 0
-		largo_mem.last_song_kind = nil
-		largo_mem.heal_streak = 0
-	end
-	largo_mem.on = server_singing
+	song_state(hero,ult,blitz,hustle,elixir,t,server_singing)
 
 	local bossish, heavy = false, 0
 	local hx, hy = origin(hero)
@@ -585,9 +587,10 @@ function fight.largo_step(hero, ctx)
 	largo_mem.last_kiting = ctx.kiting == true
 	largo_mem.last_close_press = close_p
 	largo_mem.in_fight_until = (#ctx.units > 0) and (t + 2.0) or largo_mem.in_fight_until
-	local ahp = largo_mem.heal_need(hero, elixir)
-	local hurt_team = ctx.hp < 0.76 or ahp < 0.76
-	local urgent_heal = ctx.hp < 0.55 or ahp < 0.55
+	local team=support(hero,elixir,t)
+	local ahp=team.near
+	local hurt_team=team.hurt>0 or ctx.hp<0.76
+	local urgent_heal=team.urgent or ctx.hp<0.55 or team.hurt>=2 or ahp<0.68
 	local has_songs = (blitz or hustle or elixir) ~= nil
 	local silenced = NPC.HasState(hero, SILENCED)
 	local cr_bonus = NPC.GetCastRangeBonus(hero) or 0
@@ -626,9 +629,18 @@ function fight.largo_step(hero, ctx)
 	end
 
 	if not in_song then
-		-- 1) ALWAYS unload basic skills (Croak of Genius -> Frogstomp -> Catchy Lick) BEFORE entering Rhapsody!
+		-- An urgent heal takes priority over the basic spell rotation.
 		--    Return "basic" + cast_point so fight_step holds long enough for the cast animation to finish!
-		if not ctx.dodge_only and not silenced and #ctx.units > 0 and not (urgent_heal and has_songs and ult and ready(hero, ult) and fight.cast_window(ult, ctx)) then
+		local heal_cost=elixir and (Ability.GetManaCost(elixir) or 0) or 0
+		local attack_cost=blitz and (Ability.GetManaCost(blitz) or 0) or 0
+		local needed=hurt_team and heal_cost or attack_cost+(#team.allies>0 and heal_cost or 0)
+		local retry=urgent_heal and t<(largo_mem.retry_until or 0)
+		local can_sing=not silenced and not ctx.physical_only and has_songs and ult and Ability.GetLevel(ult)>0
+			and t-(largo_mem.last_toggle or 0)>=(retry and 0.55 or 1.8) and ready(hero,ult) and fight.cast_window(ult,ctx)
+			and (ctx.mana>=0.15 or (urgent_heal and elixir~=nil))
+			and NPC.GetMana(hero)>=needed+(Ability.GetManaCost(ult) or 0)
+
+		if not ctx.dodge_only and not silenced and #ctx.units>0 and not (can_sing and urgent_heal) then
 			-- 1a) Croak of Genius: friendly buff (mana cost reduction + bonus spell echo damage) or enemy cast if reworked
 			if croak and ready(hero, croak) and fight.cast_window(croak, ctx) then
 				local cflags = Ability.GetBehavior(croak, false) or Ability.GetBehavior(croak, true) or 0
@@ -719,7 +731,7 @@ function fight.largo_step(hero, ctx)
 				local lflags = Ability.GetBehavior(lick, false) or Ability.GetBehavior(lick, true) or 0
 				local cp = Ability.GetCastPoint(lick, false) or Ability.GetCastPoint(lick, true) or 0.25
 				local lrng = spell_range(lick, 750)
-				if has(lflags, B_UNIT) and Runes and Runes.GetAll then
+				if not bossish and not hurt_team and not close_p and has(lflags, B_UNIT) and Runes and Runes.GetAll then
 					local ok_r, rlist = pcall(Runes.GetAll)
 					if ok_r and type(rlist) == "table" then
 						for _, r in pairs(rlist) do
@@ -765,15 +777,14 @@ function fight.largo_step(hero, ctx)
 
 		-- 2) Enter Amphibian Rhapsody after basic skills are on cooldown (or immediately for urgent team healing!)
 		local want_song = ((not ctx.dodge_only and (bossish or hurt_team or (#ctx.units >= 3 and heavy >= 2)))
-			or (ctx.dodge_only and urgent_heal)) and ctx.mana >= 0.15
-		if want_song and not ctx.physical_only and has_songs and ult and Ability.GetLevel(ult) > 0 and ready(hero, ult) and fight.cast_window(ult, ctx)
-			and (t - (largo_mem.last_toggle or 0)) >= 1.8 then
+			or (ctx.dodge_only and urgent_heal))
+		if want_song and can_sing then
 			if not largo_switch_ult(hero, ult, ctx.push, ctx.tag, true, t) then return nil end
 			-- Do NOT prematurely lock largo_mem.on / beat_t0 before the server actually enters Rhapsody:
 			-- let frame-accurate largo_beat_tick capture the exact server activation tick & modifier CreationTime!
 			largo_mem.toggled_on_at = t
 			largo_mem.leave_at = nil
-			largo_log("врубили ноты [r5] (boss=%s hp=%.2f ahp=%.2f)", tostring(bossish), ctx.hp, ahp)
+			largo_log("запрос на вход в ноты (boss=%s hp=%.2f ahp=%.2f)", tostring(bossish), ctx.hp, ahp)
 			return "song"
 		end
 		return nil
@@ -782,13 +793,13 @@ function fight.largo_step(hero, ctx)
 	-- Inside Amphibian Rhapsody: check if we should exit song mode (turning a toggle OFF costs 0 mana!)
 	local can_toggle_off = ult and Ability.GetLevel(ult) > 0 and not silenced
 		and (Ability.IsHidden(ult) or (Ability.GetCooldown(ult) or 0) <= 0) and (t - (largo_mem.last_toggle or 0)) >= 1.8
-	if not ctx.physical_only and #ctx.units == 0 and ctx.hp > 0.76 and ahp > 0.76 then
+	if not ctx.physical_only and #ctx.units == 0 and not hurt_team then
 		largo_mem.leave_at = largo_mem.leave_at or t
 		if t - largo_mem.leave_at >= 1.2 and can_toggle_off then
 			if not largo_switch_ult(hero, ult, ctx.push, ctx.tag, false, t) then return "songmode" end
 			largo_mem.toggled_on_at = 0
 			largo_mem.leave_at = nil
-			largo_mem.check_hit_at = 0
+
 			largo_mem.miss_streak = 0
 			largo_log("ноты выключены (бой закончен)")
 			return "song"
@@ -809,11 +820,14 @@ function fight.largo_step(hero, ctx)
 
 	-- Exit Rhapsody if out of mana, or after >= 12.0s when team is healthy AND Frogstomp/Croak are back off cooldown
 	-- AND we just played a beat (clean window > 0.25s before next beat, never right before a note!)
+	local heal_cost=elixir and (Ability.GetManaCost(elixir) or 0) or 0
+	local attack_cost=blitz and (Ability.GetManaCost(blitz) or 0) or 0
+	local dry=NPC.GetMana(hero)<(hurt_team and heal_cost or attack_cost+(#team.allies>0 and heal_cost or 0))
 	local basic_back = ((frog and Ability.GetLevel(frog) > 0 and (Ability.GetCooldown(frog) or 99) <= 0.1)
 		or (croak and Ability.GetLevel(croak) > 0 and (Ability.GetCooldown(croak) or 99) <= 0.1 and frog and (Ability.GetCooldown(frog) or 99) <= 1.5))
 	local since_strum = t - (largo_mem.last_strum_at or 0)
 	local clean_exit_win = (since_strum >= 0.08 and since_strum <= 0.45) or since_strum > 2.5
-	local cycle_out = basic_back and #ctx.units > 0 and not urgent_heal and clean_exit_win
+	local cycle_out = basic_back and #ctx.units > 0 and not hurt_team and clean_exit_win
 		and (t - (largo_mem.song_since or t)) >= 12.0 and ctx.mana >= 0.22
 	local physical=ctx.physical_only==true
 	for _,u in ipairs(ctx.units) do
@@ -822,52 +836,35 @@ function fight.largo_step(hero, ctx)
 	local finish_creep=#ctx.units==1 and not bossish and not hurt_team and clean_exit_win
 		and t-(largo_mem.song_since or t)>=2.0
 	local need_attack=not ctx.dodge_only and not urgent_heal and not silenced and (physical or finish_creep)
-	if can_toggle_off and (ctx.mana < 0.08 or cycle_out or need_attack) then
+	if not ctx.dodge_only and can_toggle_off and (dry or (ctx.mana < 0.08 and not urgent_heal) or cycle_out or need_attack) then
 		if not largo_switch_ult(hero, ult, ctx.push, ctx.tag, false, t) then return "songmode" end
 		largo_mem.toggled_on_at = 0
-		largo_mem.check_hit_at = 0
+
 		largo_mem.miss_streak = 0
-		largo_log(ctx.mana < 0.08 and "ноты выключены (мало маны)" or (need_attack and "выход из нот для атаки" or "выход из нот под Frogstomp/Croak"))
+		largo_log((dry or ctx.mana < 0.08) and "ноты выключены (мало маны)" or (need_attack and "выход из нот для атаки" or "выход из нот под Frogstomp/Croak"))
 		return "song"
 	end
 	return "songmode"
 end
 
 -- Frame-accurate rhythm beat strummer (called directly from OnUpdate before the 0.1s think throttle!)
-function fight.largo_beat_tick(hero, tag, push)
+function fight.largo_beat_tick(hero, tag, push, dodging)
 	if not hero or not Entity.IsAlive(hero) then return false end
 	local ult, blitz, hustle, elixir, frog, lick, croak = largo_kit(hero)
 	if not ult or not (blitz or hustle or elixir) then return false end
 	local t = GameRules.GetGameTime()
 	if (largo_mem.last_seen or 0) > t + 30 then
+		largo_mem.retry_until,largo_mem.failures=nil,0
 		largo_mem.on, largo_mem.song_since, largo_mem.beat_t0, largo_mem.last_beat_idx = false, nil, nil, 0
-		largo_mem.last_prev_tick, largo_mem.last_strum_at, largo_mem.check_hit_at, largo_mem.miss_streak, largo_mem.using_pt = 0, 0, 0, 0, false
-		largo_mem.phase_off, largo_mem.phase_locked, largo_mem.phase_seq_idx, largo_mem.diag_song = -0.05, false, 1, false
+		largo_mem.last_prev_tick, largo_mem.last_strum_at, largo_mem.miss_streak, largo_mem.using_pt = 0, 0, 0, false
+		largo_mem.phase_off, largo_mem.phase_seq_idx, largo_mem.diag_song = 0, 1, false
+
 	end
 	-- Wait for REAL server Rhapsody activation (song slots unhidden or ult toggle ON) — never lock beat_t0 on optimistic toggled_on_at!
 	local in_song = performing(ult,blitz,hustle,elixir)
-	if in_song and not largo_mem.on then
-		-- Frame-accurate capture (±16ms) of the exact moment Amphibian Rhapsody activates (manual or auto!)
-		largo_mem.on = true
-		largo_mem.song_since = t
-		local rmod = largo_rhapsody_mod(hero, t)
-		largo_mem.beat_t0 = (rmod and Modifier.GetCreationTime(rmod)) or t
-		largo_mem.last_beat_idx = 0
-		largo_mem.last_prev_tick = 0
-		largo_mem.using_pt = false
-		largo_mem.check_hit_at = 0
-		largo_mem.miss_streak = 0
-		largo_mem.last_song_kind = nil
-		largo_mem.heal_streak = 0
-		largo_dump_song_diag(hero, ult, blitz, hustle, elixir, t, rmod)
-	elseif not in_song then
-		if largo_mem.on then
-			largo_mem.on, largo_mem.song_since, largo_mem.beat_t0, largo_mem.last_beat_idx = false, nil, nil, 0
-			largo_mem.last_prev_tick, largo_mem.check_hit_at, largo_mem.miss_streak, largo_mem.using_pt = 0, 0, 0, false
-			largo_mem.last_song_kind, largo_mem.heal_streak = nil, 0
-		end
-		return false
-	end
+	song_state(hero,ult,blitz,hustle,elixir,t,in_song)
+	if not in_song then return false end
+
 	local in_fight = largo_mem.in_fight_until and t <= largo_mem.in_fight_until
 	local units = {}
 	if not in_fight then
@@ -878,19 +875,22 @@ function fight.largo_beat_tick(hero, tag, push)
 		end
 	end
 	local ctx = fight.context(hero, units, nil, tag, push)
-	local ahp = largo_mem.heal_need(hero, elixir)
-	if not in_fight and ctx.hp >= 0.76 and ahp >= 0.76 then return false end
+	local team=support(hero,elixir,t)
+	if not in_fight and team.hurt==0 then return false end
+	ctx.dodge_only=dodging==true
 	return largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 end
 
 -- Out-of-combat maintenance for Largo: heal injured team if already singing, or cleanly exit Rhapsody between waves
-function fight.largo_idle(hero, tag, push)
+function fight.largo_idle(hero, tag, push, rescue)
 	local ult, blitz, hustle, elixir = largo_kit(hero)
 	if not ult then return false end
 	local t = GameRules.GetGameTime()
 	if not largo_is_singing(hero, ult, blitz, hustle, elixir, t) then
-		largo_mem.on = false
-		return false
+		largo_mem.on=false
+		song_state(hero,ult,blitz,hustle,elixir,t,false)
+		local team=support(hero,elixir,t)
+		if team.near>=0.55 and team.hurt<2 then return false end
 	end
 	-- NEVER treat Largo as idle/out-of-combat when called from sustain() inside combat_step or while enemies are nearby!
 	if largo_mem.in_fight_until and t <= largo_mem.in_fight_until then

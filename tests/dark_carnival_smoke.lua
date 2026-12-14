@@ -1280,6 +1280,122 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3816()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,100
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local hero,play,run=world.hero,api.play,api.match
+    local fight=play.fight
+    hero.name,hero.items,hero.attack_range="npc_dota_hero_largo",{ },150
+    play.ui.enable:Set(true)
+    play.ui.items:Set(false)
+    local ult=ability("largo_amphibian_rhapsody")
+    local heal=ability("largo_song_good_vibrations",{cast_point=0,specials={radius=630}})
+    local blitz=ability("largo_song_fight_song",{cast_point=0})
+    local haste=ability("largo_song_double_time",{cast_point=0})
+    local croak=ability("largo_croak_of_genius")
+    hero.abilities={[0]=blitz,[1]=haste,[2]=heal,[5]=ult,[6]=croak}
+    local ally=npc("npc_dota_hero_axe",2,550,0,{is_hero=true,hp=390,max_hp=1000})
+    local fake=npc("npc_dota_hero_axe",2,200,0,{is_hero=true,hp=1,max_hp=1000})
+    local enemy=npc("npc_dota_clown_melee_creep",3,122,0)
+    local units={{npc=enemy,x=122,y=0,hp=600,weight=1,hull=24,reach=150}}
+    local oldcast,oldwrite,oldil=Ability.CastNoTarget,Log.Write,NPC.IsIllusion
+    local stack,die,app=Modifier.GetStackCount,Modifier.GetDieTime,Modifier.GetLastAppliedTime
+    local mod={name="modifier_largo_groovin",made=99,stacks=0}
+    hero.mod_list={mod}
+    Modifier.GetStackCount=function(m) return m.stacks or 0 end
+    Modifier.GetDieTime=function() return 0 end
+    Modifier.GetLastAppliedTime=function() return 0 end
+    NPC.IsIllusion=function(n) return n==fake end
+    local calls,out={},{}
+    Log.Write=function(s) if s:find("totals=",1,true) then out[#out+1]=s end end
+    Ability.CastNoTarget=function(a) calls[#calls+1]=a; return true end
+    local function step(t,dodge)
+        world.t=t
+        local ctx=fight.engagement(hero,units,enemy,"dc_selfplay")
+        ctx.kiting,ctx.dodge_only=true,dodge
+        return fight.largo_step(hero,ctx)
+    end
+    assert(fight.largo_support(hero,100).near==0.39,"illusion affected triage")
+    step(100)
+    assert(not calls[1])
+    local function beat(n,ab,delta,dodge)
+        local before=#calls
+        step(100+n+0.02,dodge)
+        assert(#calls==before+1 and calls[#calls]==ab,"wrong note "..n.." "..tostring(calls[#calls] and calls[#calls].name))
+        step(100+n+0.06,dodge)
+        assert(#calls==before+1 and fight.largo_hold(hero,world.t),"duplicate or movement over note")
+        mod.stacks=mod.stacks+(delta or 0)
+        world.t=100+n+0.60
+        fight.largo_results(false)
+    end
+    world.t=100.50; fight.largo_support(hero,world.t)
+    for i=1,4 do beat(i,heal,1,i==3) end
+    assert(out[4]:find("wait=4.02s",1,true),"lost ally timing")
+    ally.hp=1000
+    hero.move_to=Vector(0,400,128)
+    beat(5,blitz,0)
+    assert(out[5]:find("UNKNOWN",1,true),"unmodified stack counted as hit")
+    world.t=105.80; fight.largo_support(hero,world.t)
+    hero.pos=Vector(0,65,128)
+    beat(6,haste,-1)
+    assert(out[6]:find("MISS",1,true))
+    hero.pos=Vector(0,125,128)
+    beat(7,blitz,1)
+    ally.hp,ally.pos=450,Vector(710,125,128)
+    beat(8,blitz,1)
+    ally.pos=Vector(530,125,128)
+    beat(9,heal,1)
+    assert(#out==9 and out[9]:find("HIT",1,true),"truncated after 8 beats")
+    step(110.34)
+    assert(#calls==9,"late command into wrong beat")
+    hero.pos=Vector(0,0,128)
+    hero.move_to,run.last_move=nil,nil
+    ally.hp,ally.pos=1000,Vector(1700,0,128)
+    world.t=111
+    local function move(t)
+        world.t=t
+        api.arena.largo_position(hero,units,hero.pos,nil,nil,t,1)
+    end
+    move(111)
+    local first=assert(hero.move_to)
+    local issued=run.last_move.sent_t
+    for i=1,6 do move(111+0.06*i) end
+    assert(run.last_move.sent_t==issued,"move spam without progress")
+    move(111.48)
+    assert((hero.move_to-first):Length2D()>120,"did not change blocked path")
+    ally.hp,ally.pos=280,Vector(0,710,128)
+    run.largo_walk,run.last_move=nil,nil
+    hero.move_to=nil
+    units[1].x=500
+    move(112)
+    assert(hero.move_to and hero.move_to.y>100,"ignored wounded ally outside heal range")
+    ally.hp,ally.pos=1000,Vector(0,400,128)
+    world.t=112.2; fight.largo_support(hero,world.t)
+    ally.hp=830
+    world.t=112.4
+    assert(fight.largo_support(hero,world.t).urgent,"ignored falling ally HP")
+    ally.hp=280
+    heal.hidden,haste.hidden,blitz.hidden=true,true,true
+    ally.pos=Vector(0,400,128)
+    assert(step(113)=="song" and calls[#calls]==ult,"delayed emergency R for Croak")
+    assert(fight.largo_hold(hero,113.32) and not fight.largo_hold(hero,113.51),"R not protected")
+    local toggle=Ability.Toggle
+    Ability.Toggle=Ability.CastNoTarget
+    assert(step(113.64)=="song" and calls[#calls]==ult,"no emergency retry")
+    local n=#calls
+    step(114.29)
+    assert(#calls==n or calls[#calls]~=ult,"repeated fast retry")
+    Ability.Toggle=toggle
+    fight.largo_results(true)
+    Ability.CastNoTarget,Log.Write,NPC.IsIllusion=oldcast,oldwrite,oldil
+    Modifier.GetStackCount,Modifier.GetDieTime,Modifier.GetLastAppliedTime=stack,die,app
+    io.stdout:write("3.8.16: Largo rhythm, heal range, urgent heal, no speed spam, path recovery OK\n")
+end
+
 local function regressions3815()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -3516,7 +3632,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end
