@@ -1280,6 +1280,141 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3831()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,875
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,H=api.play,world.hero,api.haz
+    local D=play.use("assets.dc_dodger")
+    hero.name,hero.items,hero.pos="npc_dota_hero_snapfire",{},Vector(0,0,128)
+    hero.speed,hero.attack_range=260,550
+    local w=ability("snapfire_firesnap_cookie",{behavior=B_UNIT,range=650,cast_point=0.2,
+        specials={self_cast_delay=0.3,jump_horizontal_distance=425,jump_duration=0.484,projectile_speed=1200}})
+    hero.abilities={[1]=w,[w.name]=w}
+    local ally=npc("npc_dota_hero_mars",2,430,0,{is_hero=true,speed=220})
+    local all,illusion,channel,cast=Heroes.GetAll,NPC.IsIllusion,NPC.IsChannellingAbility,Ability.CastTarget
+    Heroes.GetAll=function() return {hero,ally} end
+    NPC.IsIllusion=function(n) return n.illusion==true end
+    NPC.IsChannellingAbility=function(n) return n.channel==true end
+    local saved,count
+    Ability.CastTarget=function(ab,target)
+        assert(ab==w)
+        saved,count=target,count+1
+        return true
+    end
+    local ctx={diff=5,encounter="combat_03",cookie_enabled=play.spell_user_enabled}
+    local list=H.active_list()
+    local function danger(x,tti,radius)
+        list[#list+1]={sh="circle",label="meteor",x=x,y=0,r=radius or 320,t=3,dt="pure",
+            t_hit=world.t+tti,t_exp=world.t+tti+0.1,exact_tti=true,dmax=1500}
+    end
+    local function setup(x,tti)
+        D.reset()
+        world.t=world.t+3
+        hero.move_to,ally.move_to,saved,count=nil,nil,nil,0
+        for i=#list,1,-1 do list[i]=nil end
+        danger(x,tti)
+    end
+    local function skip(why)
+        D.tick(hero,ctx)
+        assert(not saved,"Cookie should be held: "..why)
+    end
+    setup(0,1.14)
+    assert(D.tick(hero,ctx) and saved==hero and D.last_reason=="cookie_self","Cookie self")
+    world.t=world.t+0.1
+    assert(D.tick(hero,ctx) and count==1 and not hero.move_to,"Cookie windup interrupted")
+    setup(430,1.25)
+    assert(D.tick(hero,ctx) and saved==ally and D.last_reason=="cookie_ally","Cookie ally")
+    setup(430,1.25); ally.speed=500; skip("can walk"); ally.speed=220
+    setup(430,0.62); skip("late projectile")
+    setup(0,0.52); skip("self delay")
+    setup(430,1.25); danger(850,1.36,95); skip("unsafe landing")
+    setup(430,1.25); danger(650,0.95,45); skip("unsafe path")
+    setup(580,1.25); ally.speed=100; skip("facing into impact"); ally.speed=220
+    setup(430,1.25); ally.channel=true; skip("ally channel"); ally.channel=nil
+    setup(430,1.25); ally.illusion=true; skip("illusion"); ally.illusion=nil
+    setup(430,1.25); ctx.cookie_enabled=nil; skip("manual mode")
+    setup(430,1.25); ctx.cookie_enabled=function() return false end; skip("disabled W")
+    ctx.cookie_enabled=play.spell_user_enabled
+    setup(430,1.25); w.cd=world.t+1; skip("cooldown"); w.cd=0
+    setup(430,1.25); w.range=300; skip("range"); w.range=650
+    setup(430,1.25); hero.channel=true; skip("caster channel"); hero.channel=nil
+    setup(430,1.25); ctx.rush_door=true; skip("door"); ctx.rush_door=false
+    setup(430,1.25); danger(0,0.6); skip("caster must dodge")
+    D.reset()
+    setup(430,1.25)
+    ally.move_to=Vector(900,0,128)
+    assert(D.tick(hero,ctx) and saved==ally,"Cookie: moving ally rescue")
+    setup(430,1.25)
+    Ability.CastTarget=function() return false end
+    D.tick(hero,ctx)
+    assert(not D.cookie_until and not D.active,"Cookie: rejected order held movement")
+    D.reset()
+    for i=#list,1,-1 do list[i]=nil end
+    local zones=H.safe_zones()
+    local light={x=620,y=0,r=305,sh="safe_zone",vx=0,vy=0}
+    zones[1]=light
+    local run=api.match
+    run._is_snapfire,run.kisses_at=true,world.t-2.9
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    ctx.lifesteal,ctx.stop_kisses=play.satanic_step,play.stop_kisses
+    local stop=Enum.UnitOrder.DOTA_UNIT_ORDER_STOP
+    local oldstop=orders[stop] or 0
+    assert(D.tick(hero,ctx) and D.last_reason=="spotlight_stop_kisses" and orders[stop]==oldstop+1,"Snapfire: stop Kisses")
+    world.t=world.t+0.06
+    assert(D.tick(hero,ctx) and hero.move_to and hero.move_to.x>0 and orders[stop]==oldstop+1,"Snapfire: run to light after STOP")
+    local sat=ability("item_satanic",{behavior=B_NO_TARGET})
+    hero.items={[0]=sat,[sat.name]=sat}
+    play.ui.items:Set(true)
+    assert(not play.allowed_item("item_satanic"),"Satanic: generic use while dodging")
+    local foe=npc("npc_dota_dark_carnival_frog_melee_creep",3,400,0)
+    local u={npc=foe,name=foe.name,x=400,y=0,hp=600,hull=24,visible=true,weight=1}
+    local enemies=play.fight.enemies
+    play.fight.enemies=function() return {u} end
+    hero.hp=hero.max_hp*0.49
+    hero.mods.modifier_snapfire_lil_shredder_buff=true
+    hero.move_to=nil
+    world.t=world.t+0.45
+    assert(not play.satanic_step(hero,hero.pos,world.t,light),"Satanic: outside light")
+    light.x,light.vx=155,320
+    assert(not play.satanic_step(hero,hero.pos,world.t,light),"Satanic: moving edge")
+    light.vx=0
+    u.x=870
+    assert(not play.satanic_step(hero,hero.pos,world.t,light),"Satanic: no one in range")
+    u.x=400
+    hero.states[Enum.ModifierState.MODIFIER_STATE_DISARMED]=true
+    assert(not play.satanic_step(hero,hero.pos,world.t,light),"Satanic: disarmed")
+    hero.states[Enum.ModifierState.MODIFIER_STATE_DISARMED]=nil
+    local prepare=Player.PrepareUnitOrders
+    Player.PrepareUnitOrders=function() return false end
+    assert(not play.satanic_step(hero,hero.pos,world.t,light) and sat.cd==0,"Satanic: rejected attack")
+    Player.PrepareUnitOrders=prepare
+    assert(D.tick(hero,ctx) and D.state=="lifesteal" and hero.attack==foe and sat.cd>world.t,"Satanic: take safe shot inside light")
+    hero.mods.modifier_item_satanic_unholy=true
+    sat.cd=0
+    world.t=world.t+1.1
+    hero.attack=nil
+    assert(D.tick(hero,ctx) and D.state=="lifesteal" and hero.attack==foe and sat.cd==0,"Satanic: keep firing without second charge")
+    danger(0,0.2,110)
+    world.t=world.t+0.02
+    D.tick(hero,ctx)
+    assert(D.state~="lifesteal","Satanic: dodge priority")
+    hero.mods.modifier_item_satanic_unholy=nil
+    hero.mods.modifier_snapfire_lil_shredder_buff=nil
+    play.fight.enemies=enemies
+    zones[1]=nil
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    D.reset()
+    io.stdout:write("3.8.31: spotlight STOP, return to light, safe Satanic shots, moving boundary OK\n")
+    Heroes.GetAll,NPC.IsIllusion,NPC.IsChannellingAbility,Ability.CastTarget=all,illusion,channel,cast
+    io.stdout:write("3.8.31: Snapfire Cookie rescue, timing, danger, allies and spell settings OK\n")
+end
+
 local function regressions3830()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -5241,7 +5376,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

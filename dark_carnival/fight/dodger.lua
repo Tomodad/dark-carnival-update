@@ -1642,6 +1642,113 @@ local function mark_sent(ab, t)
 	last_escape_t = t
 end
 
+-- Cookie летит к союзнику, а при применении на себя действует с отдельной задержкой.
+local function cookie_value(ab,key,fallback)
+	local ok,v=pcall(Ability.GetLevelSpecialValueFor,ab,key)
+	if ok and type(v)=="number" and v>0 then return v end
+	return fallback
+end
+
+local function cookie_candidate(hero,origin,ab,target,p,def,q,lat)
+	local h=q.primary
+	if not h or q.outside_safe or q.tracking_soon or h.sh=="tracking" or h.self_host or h.break_tether
+		or h.infest or def.tethered or (h.t<TIER_HEAVY and not h.cc) then return end
+	local tti=q.min_tti
+	if h.landing and h.eta then tti=math.max(tti,h.eta-def.gt) end
+	if tti<=lat or tti>2.1 then return end
+	local own=target==hero
+	local fx,fy=hero_forward(target)
+	if not fx then return end
+	local distance=(p-origin):Length2D()
+	local turn=own and 0 or face_time(hero,p.x,p.y,origin.z)
+	local cast=turn+math.max(0,Ability.GetCastPoint(ab,false) or 0.2)+lat
+	local speed=cookie_value(ab,"projectile_speed",1200)
+	local running=not own and NPC.IsRunning(target)
+	local vx,vy=running and fx*def.ms or 0,running and fy*def.ms or 0
+	if not own and math.sqrt((p.x+vx*cast-origin.x)^2+(p.y+vy*cast-origin.y)^2)>(Ability.GetCastRange(ab) or 650) then return end
+	local flight=own and cookie_value(ab,"self_cast_delay",0.30) or distance/speed
+	if running then
+		for i=1,2 do
+			local dt=cast+flight
+			flight=math.sqrt((p.x+vx*dt-origin.x)^2+(p.y+vy*dt-origin.y)^2)/speed
+		end
+	end
+	local start=cast+flight+cookie_value(ab,"pre_hop_duration",0)
+	if start+0.06>=tti then return end
+	-- Для пересекающихся зон сравниваем пеший выход именно с ближайшим ударом.
+	local out=q.max_dout
+	if q.count>1 then
+		out=HAZ.query(p.x,p.y,def.gt,function(other) return other==h end).max_dout
+	end
+	if out<=0 or (out+10)/def.ms+(running and 0 or lat)<tti then return end
+	local x,y=p.x+vx*start,p.y+vy*start
+	local jump=cookie_value(ab,"jump_horizontal_distance",425)
+	local duration=cookie_value(ab,"jump_duration",0.484)
+	local lx,ly=x+fx*jump,y+fy*jump
+	local walkable,clear=check_walkable(x,y,lx,ly,p.z)
+	if not walkable or not clear then return end
+	local function avoid(hz) return hz.sh~="tracking" end
+	local pad=math.max(12,def.hull-12)
+	if running then
+		local before=HAZ.eval_segment(p.x,p.y,x,y,def.gt,def.ms,avoid)
+		if before.imminent_mid or before.outside_safe then return end
+	end
+	local path=HAZ.eval_segment(x,y,lx,ly,def.gt+start,jump/duration,avoid)
+	if path.imminent_mid or path.end_danger>0 or path.outside_safe or path.exposure>0 then return end
+	-- Проверяем, что к моменту попадания цель уже успеет покинуть зону, даже в середине прыжка.
+	local part=math.min(1,(tti-start-0.06)/duration)
+	local hit=HAZ.query(x+fx*jump*part,y+fy*jump*part,def.gt+tti,avoid,pad)
+	local land=HAZ.query(lx,ly,def.gt+start+duration,avoid,pad)
+	if hit.danger>0 or land.danger>0 then return end
+	return {target=target,x=lx,y=ly,hold=own and start or cast,score=h.t*4+(h.cc and 2 or 0)-def.hp_frac-tti}
+end
+
+local function cookie_save(hero,pos,def,q,ctx,lat)
+	local t=os.clock()
+	if last_escape_t>0 and t-last_escape_t<0.20 then return false end
+	if NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_SILENCED)
+		or NPC.HasModifier(hero,"modifier_snapfire_mortimer_kisses")
+		or NPC.HasModifier(hero,"modifier_snapfire_mortimer_kisses_dc") then return false end
+	local ab=NPC.GetAbility(hero,"snapfire_firesnap_cookie_dc") or NPC.GetAbility(hero,"snapfire_firesnap_cookie")
+	if not can_cast_ab(ab,NPC.GetMana(hero),t) or Ability.GetLevel(ab)<1 then return false end
+	local best
+	if q.danger>0 then
+		D.cookie_guard=def.gt+0.12
+		best=cookie_candidate(hero,pos,ab,hero,pos,def,q,lat)
+	elseif not D.commit and def.gt>=(D.cookie_poll or 0) then
+		D.cookie_poll=def.gt+0.055
+		local range=Ability.GetCastRange(ab) or 650
+		for _,ally in ipairs(Heroes.GetAll() or {}) do
+			if ally~=hero and Entity.IsEntity(ally) and Entity.IsAlive(ally) and not Entity.IsDormant(ally)
+				and Entity.IsSameTeam(hero,ally) and not NPC.IsIllusion(ally) and not NPC.IsChannellingAbility(ally) then
+				local p=Entity.GetAbsOrigin(ally)
+				if p and (p-pos):Length2D()<=range and check_context(ally,ctx) then
+					local function threat(h) return h.sh~="tracking" and (h.t>=TIER_HEAVY or h.cc) end
+					local aq=HAZ.query(p.x,p.y,def.gt,threat)
+					if aq.primary and not aq.outside_safe then
+						D.cookie_guard=def.gt+0.12
+						local ad=hero_defenses(ally)
+						if should_dodge(aq.primary,aq.min_tti,ad,ctx.diff,false,1) then
+							local c=cookie_candidate(hero,pos,ab,ally,p,ad,aq,lat)
+							if c and (not best or c.score>best.score) then best=c end
+						end
+					end
+				end
+			end
+		end
+	end
+	if not best or not ctx.cookie_enabled(ab) then return false end
+	local ok,sent=pcall(Ability.CastTarget,ab,best.target,false,false,true,DODGER_TAG)
+	if not ok or sent==false then escape_sent[Entity.GetIndex(ab)]=t+0.12; return false end
+	mark_sent(ab,t)
+	D.cookie_until=def.gt+best.hold+0.04
+	D.commit,D.active,D.issued_step,D.state=nil,true,true,"escape"
+	D.last_reason=best.target==hero and "cookie_self" or "cookie_ally"
+	D.last_preview={hx=pos.x,hy=pos.y,hz=pos.z,gx=best.x,gy=best.y,gz=pos.z,
+		tag=D.last_reason,col=COL_ESC,t=t}
+	return true
+end
+
 local forward_escapes = {
 	{"item_dc_force_boots","push_length"}, {"item_force_boots","push_length"},
 	{"mirana_leap","leap_distance"}, {"mirana_leap_dc","leap_distance"},
@@ -2062,6 +2169,14 @@ function D.tick(hero, ctx)
 	end
 	local spot_sz, spot_d = nearest_spotlight(hx, hy)
 
+	if ctx and ctx.cookie_enabled and not rush_door then
+		if D.cookie_until and def.gt<D.cookie_until then
+			D.active,D.state=true,"escape"
+			return true
+		end
+		if not (track or spot_sz or q.outside_safe or ctx_reason=="pchan" or NPC.IsChannellingAbility(hero))
+			and #HAZ.active_list()>0 and cookie_save(hero,hpos,def,q,ctx,live_lat) then return true end
+	end
 	-- 2) Exit Hysteresis: brief +18u clearance cushion only on HEAVY/LETHAL/CC so hero releases & resumes attacking fast!
 	local finishing_commit = false
 	if D.commit and q.danger <= 0 and not q.outside_safe then
@@ -2151,6 +2266,14 @@ function D.tick(hero, ctx)
 		end
 	end
 	D.recentering = spotlight_drift or q.outside_safe
+	if spot_sz and ctx then
+		D.light_until=def.gt+0.40
+		if D.recentering and ctx.stop_kisses and ctx.stop_kisses(hero,def.gt) then
+			D.commit,last_move_x,last_move_y=nil,nil,nil
+			D.state,D.last_reason,D.active,D.issued_step="escape","spotlight_stop_kisses",true,true
+			return true
+		end
+	end
 
 	-- 4b) Proactive Wheel of Wonder Survival & Pocket Positioning:
 	-- During Cogliacci's Wheel phase, trade a bit of DPS for proactive movement into spacious open pockets!
@@ -2225,6 +2348,13 @@ function D.tick(hero, ctx)
 			q.spread = math.min(gap,def.ms*track.tti)
 			q.anti_clump, q.track_tti, q.allies = track.hz.anti_clump, track.tti, allies
 		end
+	end
+	if spot_sz and ctx and ctx.lifesteal and not (track or q.outside_safe or q.spread)
+		and q.danger<=0 and not (ctx_reason=="pchan" or NPC.IsChannellingAbility(hero))
+		and ctx.lifesteal(hero,hpos,def.gt,spot_sz) then
+		D.commit,last_move_x,last_move_y=nil,nil,nil
+		D.state,D.last_reason,D.active="lifesteal","spotlight_satanic",true
+		return true
 	end
 	if q.danger <= 0 and not q.outside_safe and not q.spread and not spotlight_drift then
 		D.commit = nil
@@ -2565,6 +2695,7 @@ function D.draw_preview()
 end
 
 function D.reset()
+	D.cookie_guard,D.cookie_until,D.cookie_poll,D.light_until=nil,nil,nil,nil
 	D.issued_step = false
 	D.running = false
 	shared.dc_dodger_native_active = false

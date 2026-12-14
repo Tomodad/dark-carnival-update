@@ -1620,6 +1620,76 @@ local function attack_clock(hero,t,hx,hy,range,spa)
 end
 
 -- what to shoot in reach: heroes (FFA), then ranged, then same-lane enemies that die soonest
+local function kisses_active(hero,t)
+	return NPC.HasModifier(hero,"modifier_snapfire_mortimer_kisses")
+		or NPC.HasModifier(hero,"modifier_snapfire_mortimer_kisses_dc")
+		or (run.kisses_at and t>=run.kisses_at and t-run.kisses_at<6.0)
+end
+
+-- Во время Mortimer Kisses движение задаёт прицел. Сначала явный STOP.
+function scope.stop_kisses(hero,t)
+	if not kisses_active(hero,t) or t<(run.kisses_stop_until or 0) then return false end
+	if not order(ORDER.DOTA_UNIT_ORDER_STOP) then return false end
+	run.kisses_at,run.kisses_stop_until=nil,t+0.35
+	run.swing,run.anim,run.last_move,run.mv=nil,nil,nil,nil
+	run.next_order,run.next_think=t,t
+	log("stop Mortimer Kisses for spotlight")
+	return true
+end
+
+-- Только фактически доступный удар. Проверяем край движущегося света на момент выстрела.
+function scope.satanic_step(hero,pos,t,light,units)
+	local hp=hp_frac(hero)
+	local active=NPC.HasModifier(hero,"modifier_item_satanic_unholy")
+		or NPC.HasModifier(hero,"modifier_item_satanic_active")
+		or (run.satanic_t and t>=run.satanic_t and t-run.satanic_t<0.45)
+	if not active and (hp>=0.62 or not ui.items:Get()) then return false end
+	local item=not active and NPC.GetItem(hero,"item_satanic",false)
+	local ms=Enum.ModifierState
+	if not active and (not item or not Ability.IsCastable(item,NPC.GetMana(hero))
+		or NPC.HasState(hero,ms.MODIFIER_STATE_MUTED) or fight.item_buff_active(hero,item)) then return false end
+	if NPC.IsStunned(hero) or NPC.HasState(hero,ms.MODIFIER_STATE_DISARMED)
+		or NPC.IsChannellingAbility(hero) or fight.largo_active(hero) or fight.ship_pending(hero,TAG)
+		or shared.dc_dodger_pending or spot.point_hazard(pos.x,pos.y,t)>0.2
+		or (run._is_snapfire and kisses_active(hero,t)) or (run.kisses_stop_until and t<run.kisses_stop_until) then return false end
+	local range=(NPC.GetAttackRange(hero) or 150)+(NPC.GetAttackRangeBonus(hero) or 0)-8
+	local melee=not NPC.IsRanged(hero)
+	if melee then range=range+(NPC.GetHullRadius(hero) or 24) end
+	units=units or fight.enemies(hero,pos,range+90)
+	local best,score
+	for _,u in ipairs(units) do
+		local d=fight.dist(pos.x,pos.y,u.x,u.y)
+		if u.npc and u.visible~=false and not (u.decoy or u.attack_only or u.prio_destroy)
+			and (u.hp or 0)>0 and d<=range+(melee and (u.hull or 24) or 0)
+			and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc)
+			and not NPC.HasState(u.npc,ms.MODIFIER_STATE_INVULNERABLE)
+			and not (ms.MODIFIER_STATE_ATTACK_IMMUNE and NPC.HasState(u.npc,ms.MODIFIER_STATE_ATTACK_IMMUNE))
+			and clear_line(pos,Vector(u.x,u.y,u.z or pos.z)) then
+			local cost=d-(u.npc==run.focus and 160 or 0)-(u.big and 220 or 0)
+			if not score or cost<score then score,best=cost,u end
+		end
+	end
+	if not best then return false end
+	local point=attack_point(hero)
+	local swinging,ready=attack_clock(hero,t,pos.x,pos.y,range,attack_interval(hero))
+	if light then
+		local dt=face_time(hero,best.npc)+point+0.16
+		local limit=math.max(0,(light.r or 305)-(NPC.GetHullRadius(hero) or 24)-55)
+		local x,y=pos.x-light.x,pos.y-light.y
+		if x*x+y*y>limit^2 or (x-(light.vx or 0)*dt)^2+(y-(light.vy or 0)*dt)^2>limit^2 then return false end
+	end
+	if swinging then return active or false end
+	if not ready then return false end
+	if not start_swing(hero,best.npc,t,point,nil,false,true) or not run.swing then return false end
+	run.focus,run.spot,run.mv=best.npc,nil,nil
+	set_task("fight","satanic")
+	if item and Ability.CastNoTarget(item,false,false,true,TAG)~=false then
+		run.satanic_t=t
+		log("item item_satanic on attack",NPC.GetUnitName(best.npc),light and "spotlight" or "combat")
+	end
+	return true
+end
+
 local function target_in_range(hero, units, hx, hy, range, z)
 	local dmg = math.max(1, (NPC.GetMinDamage(hero) or 0) + (NPC.GetBonusDamage(hero) or 0))
 	local ranged = NPC.IsRanged(hero)
@@ -2539,6 +2609,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	if not exit_rush and not (shared.dc_dodger_native_active and shared.dc_spotlight_active)
 		and spot.active and spot.best and ui.spotlight and ui.spotlight:Get()
 		and not spot.point_inside(hx, hy, 40) then
+		if run._is_snapfire and scope.stop_kisses(hero,t) then return true end
 		local dest = spot.safe_point_in(spot.best, hx, hy, pos.z, t)
 		if dest and (dest - pos):Length2D() > 55 then
 			set_task("spotlight_in")
@@ -2770,6 +2841,10 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		or spot.active or run.survive_boss or shared.dc_spotlight_active or (run.flee_lock and t<run.flee_lock.t))
 		and hp>=0.40 and spot.point_hazard(hx,hy,t)<0.8 and target.npc
 	-- Между выстрелами оставляем время на разворот. В серии E сохраняем все выстрелы.
+	if not (shield or exit_rush or door_left or run.guard_zone or run.survive_boss or fight.brawl or trapped
+		or shared.dc_spotlight_active or spot.active or shared.dc_dodger_pending or run.minigame
+		or (target and target.prio_destroy)) and t>=(shared.dodge_until or 0)
+		and scope.satanic_step(hero,pos,t,nil,units) then return true end
 	local snap = run.snap_physical and target and hp>=0.58 and not (exit_rush or kiting_now or shield
 		or shared.dc_dodger_pending or shared.dc_spotlight_active or spot.active or run.survive_boss)
 		and t>=(shared.dodge_until or 0) and spot.point_hazard(hx,hy,t)<0.7
@@ -4048,6 +4123,22 @@ local function spell_user_enabled(ab)
 end
 scope.spell_user_enabled = spell_user_enabled
 
+local function combat_spell_enabled(ab)
+	local dd=run._dodger
+	local name=Ability.GetName(ab) or ""
+	if run._is_snapfire and (name:find("snapfire_mortimer_kisses",1,true)
+		or name:find("snapfire_firesnap_cookie",1,true) or name:find("snapfire_scatterblast",1,true)) then
+		local hero=Heroes.GetLocal()
+		if hero and (NPC.HasModifier(hero,"modifier_item_satanic_unholy")
+			or (run.satanic_t and now()-run.satanic_t<0.45)) then return false end
+	end
+	if (spot.active or shared.dc_spotlight_active or (dd and dd.light_until and now()<dd.light_until))
+		and name:find("snapfire_mortimer_kisses",1,true) then return false end
+	if dd and dd.running and dd.cookie_guard and now()<dd.cookie_guard
+		and name:find("snapfire_firesnap_cookie",1,true) then return false end
+	return spell_user_enabled(ab)
+end
+
 function fight_step(hero, units, on_the_move, no_attack, opts)
 	local plan_entry = HERO_PLAN[hero_key(hero)]
 	local is_caster = not (plan_entry and plan_entry.attacker)
@@ -4185,8 +4276,9 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	if opts.tide and not fight.ship_pending(hero,TAG) and start_swing(hero,opts.tide,now(),attack_point(hero),units,true) then return true end
 	if not largo_in_song and not is_invoker and not is_bex then
 	if fight.hero_brain_step then
-		local hb_fired, hb_cp, hb_inst = fight.hero_brain_step(hero, ctx, spell_user_enabled)
+		local hb_fired, hb_cp, hb_inst = fight.hero_brain_step(hero, ctx, combat_spell_enabled)
 		if hb_fired then
+			if ctx.cast_name and ctx.cast_name:find("snapfire_mortimer_kisses",1,true) then run.kisses_at=now() end
 			if ctx.cast_name and ctx.cast_name:find("snapfire_lil_shredder",1,true) then run.snap_shred_t=now() end
 			scope.ext.pt_on_cast(hero, hb_cp or 0)
 			log("brain", hkl, "units", #units, opts.kiting and "(kite)" or "")
@@ -4213,7 +4305,8 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 			end
 		end
 			if ab and ctx.formation and fight.tactical_spells[(Ability.GetName(ab) or ""):gsub("_dc$", "")] then ab = nil end
-		if ab and spell_user_enabled(ab) and fight.cast_spell(ab, ctx) then
+		if ab and combat_spell_enabled(ab) and fight.cast_spell(ab, ctx) then
+			if (Ability.GetName(ab) or ""):find("snapfire_mortimer_kisses",1,true) then run.kisses_at=now() end
 			local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
 		scope.ext.pt_on_cast(hero, cp)
 			local flags = Ability.GetBehavior(ab, false) or Ability.GetBehavior(ab, true) or 0

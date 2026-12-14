@@ -6,7 +6,7 @@ local HERO_PLAN = scope.HERO_PLAN
 --#region Fight
 local function allowed_item(name, spec, panic)
 	spec = spec or fight.ITEMS[name]
-	if not spec or spec.dodge then return false end
+	if not spec or spec.dodge or name=="item_satanic" then return false end
 	if panic then return spec.panic_save == true end
 	return not spec.dodge_only and not spec.panic_save
 end

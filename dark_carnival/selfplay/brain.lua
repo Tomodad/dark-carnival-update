@@ -2119,6 +2119,7 @@ local function selfplay_on_update_body()
 	if run._is_largo_idx ~= hidx then
 		run._is_largo_idx = hidx
 		local hkl = hero_key(hero):lower()
+		run._is_snapfire = hkl:gsub("_dc$","")=="snapfire"
 		run._is_legion = hkl:find("legion_commander", 1, true) ~= nil
 		run._is_largo = hkl:find("largo", 1, true) ~= nil
 		run._is_invoker = hkl:find("invoker", 1, true) ~= nil
@@ -2181,6 +2182,10 @@ local function selfplay_on_update_body()
 			-- Only stage bosses use the boss scoring profile.
 			dctx.is_boss = (spot.boss ~= nil and Entity.IsEntity(spot.boss) and Entity.IsAlive(spot.boss) and spot.is_stage_boss(spot.boss))
 			dctx.items = ui.items:Get()
+			dctx.stop_kisses = run._is_snapfire and scope.stop_kisses or nil
+			local combat_saves=run._ui_fight and not backstage_open()
+			dctx.lifesteal = combat_saves and scope.satanic_step or nil
+			dctx.cookie_enabled = run._is_snapfire and combat_saves and scope.spell_user_enabled or nil
 			dctx.encounter = run.encounter
 			dctx.in_airlock = run.in_airlock
 			dctx.in_vestibule = (run.in_vestibule == true)
@@ -2227,6 +2232,7 @@ local function selfplay_on_update_body()
 				dctx.target_x, dctx.target_y = nil, nil
 			end
 			local took = dd.tick(hero, dctx)
+			if took and dd.state=="lifesteal" then return end
 			if took then
 				ext.dodge_step(t,dd.issued_step)
 				if not run._was_dc_dodge then
@@ -2238,6 +2244,7 @@ local function selfplay_on_update_body()
 				if run._is_largo and ui.fight:Get() and not largo_paused and not dd.issued_step and not fight.busy(hero)
 					and fight.largo_beat_tick(hero,TAG,false,true,run.task=="backstage",scope.spell_user_enabled) then return end
 				-- Cast-While-Stepping: fire instant no-turn items/spells only once moving (never race frame-0 move!)
+				if dd.last_reason=="spotlight_stop_kisses" or (dd.cookie_until and t<dd.cookie_until) then return end
 				if ui.fight:Get() and t >= (run.next_dodge_cast or 0) and NPC.IsRunning(hero) then
 					run.next_dodge_cast = t + 0.16
 					dodge_cast(hero)
@@ -2573,6 +2580,7 @@ function selfplay.OnGameEnd()
 	run.breakout,run.phase_retry_at,run.boss_stop_at,run.body_trapped_until,run.body_trapped_pos=nil,nil,nil,nil,nil
 	shared.stage_boss, shared.is_stage_boss, shared.dodge_resume_at, shared.boss_active_name = nil,nil,nil,nil
 	run._dctx, run._dodger, run.exit_route, run.light_stop_at = nil, nil, nil, nil
+	run.kisses_at,run.kisses_stop_until,run.satanic_t,run._is_snapfire=nil,nil,nil,nil
 	side.uni_watch = nil
 	run._in_mode_t, run._is_largo_idx, run._is_largo, run._is_invoker, run._is_bex, run._draw_c = nil, nil, nil, nil, nil, nil
 	run._hero_idx, run._ui_en, run._ui_fight, run._ui_items, run._rd_opts, run._ui_debug, run._ui_side_or_obj, run._ui_spot = nil, nil, nil, nil, nil, nil, nil, nil

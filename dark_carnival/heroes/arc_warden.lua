@@ -1019,7 +1019,7 @@ function fight.arc_warden_burst_items(hero, ctx, allowed_item)
 				local it = inv[nm]
 				if it and hb.aw_item_ready(hero, it, mana, t) then
 					local ok_use = true
-					if nm == "item_satanic" then ok_use = hp < 0.68 and near_d <= frng + 120
+					if nm == "item_satanic" then ok_use = ctx.tag~="dc_selfplay" and hp < 0.68 and near_d <= frng + 120
 					elseif nm == "item_black_king_bar" then ok_use = hp < 0.62 or (ctx.big and near_d <= 850) or hb.enemies_in(units, hx, hy, 520) >= 3
 					elseif nm == "item_shivas_guard" then ok_use = hb.enemies_in(units, hx, hy, 850) >= 1 or ctx.big
 					elseif nm == "item_blade_mail" or nm == "item_dc_havoc_hammer" or nm == "item_havoc_hammer" then
