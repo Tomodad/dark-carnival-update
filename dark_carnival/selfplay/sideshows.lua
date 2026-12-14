@@ -3100,6 +3100,67 @@ function sready.globe_mount(hero, only_reachable)
 	return true
 end
 
+-- A passing teammate must not dislodge a confirmed rider. Only one of two
+-- confirmed riders on the very same start should look for a different lane.
+function sready.rope_hold(hero, pos)
+	for _, pe in ipairs(plates.ally_info(hero)) do
+		if NPC.HasModifier(pe.unit, ROPE_READY) and Entity.GetIndex(pe.unit) < Entity.GetIndex(hero)
+			and (pe.pos - pos):Length2D() < 90 and math.abs(pe.pos.z - pos.z) <= 65 then return false end
+	end
+	return true
+end
+
+function sready.rope_bypass(hero, pos, allies, t)
+	if sready.has_ready_mod(hero, {rope = true}) then
+		rope.block, rope.detour = nil, nil
+		return false
+	end
+	if rope.detour then
+		if t < rope.detour.expires and (pos - rope.detour.pt):Length2D() > 36 then return true end
+		rope.detour, run.path, run.last_move = nil, nil, nil
+	end
+	local last = run.last_move
+	if t < (rope.detour_after or 0) or not last or last.attack or not last.pos
+		or t - (last.sent_t or 0) > 1.6 or (last.pos - pos):Length2D() < 48 then
+		rope.block = nil
+		return false
+	end
+	local len = (last.pos - pos):Length2D()
+	local dx, dy = (last.pos.x - pos.x) / len, (last.pos.y - pos.y) / len
+	local blocker
+	for _, a in ipairs(allies) do
+		local x, y = a.pos.x - pos.x, a.pos.y - pos.y
+		local along = x * dx + y * dy
+		if math.abs(a.pos.z - pos.z) <= 65 and along >= -12 and along <= math.min(125, len + 24)
+			and math.abs(x * dy - y * dx) < 70 then
+			blocker = a
+			break
+		end
+	end
+	if not blocker then rope.block = nil return false end
+	local b = rope.block
+	if not b or b.idx ~= blocker.idx or (pos - b.pos):Length2D() > 28 or (b.goal - last.pos):Length2D() > 100 then
+		rope.block = {pos = pos, idx = blocker.idx, since = t, goal = last.pos}
+		return false
+	end
+	if t - b.since < 0.45 then return false end
+	rope.block = nil
+	local sign = Entity.GetIndex(hero) < blocker.idx and 1 or -1
+	for _, offset in ipairs({112 * sign, -112 * sign, 80 * sign, -80 * sign}) do
+		local pt = Vector(pos.x - dy * offset - dx * 24, pos.y + dx * offset - dy * 24, pos.z)
+		if GridNav.IsTraversable(pt) and plates.clear_line_wide(pos, pt, 16)
+			and not sready.spot_status(hero, pos, pt, allies, 78, 100) then
+			run.path, run.nav_stick, run.last_move, run.progress = nil, nil, nil, nil
+			set_task("sideshow", "balance act: sidestep")
+			move_to(pt, false)
+			if not run.last_move then return false end
+			rope.detour, rope.detour_after = {pt = pt, expires = t + 0.55}, t + 1.1
+			log("rope: sidestep around ally", blocker.idx)
+			return true
+		end
+	end
+	return false
+end
 -- Tightrope entry: walk onto the nearest FREE reachable tightrope launch pad (entry only; Umbrella owns the walk).
 -- Checks verified MAP_OFFSETS, visible button props / glowing pads, rope NPCs, ally lane extrapolation, and near rope props.
 function sready.rope_mount(hero)
@@ -3107,6 +3168,7 @@ function sready.rope_mount(hero)
 	local t = now()
 	rope.bad_ents = rope.bad_ents or {}
 	local allies = sready.mount_allies(hero, {rope = true})
+	if sready.rope_bypass(hero, pos, allies, t) then return true end
 	local room_o_pre = sready.find_room_origin(hero, "rope")
 	local dir = sready.rope_dir(hero, pos, rope.entry_airlock)
 	local al = rope.entry_airlock
@@ -3181,8 +3243,10 @@ function sready.rope_mount(hero)
 	local pre_curt_is_vestibule = rope.pre_curtain_pos ~= nil and run.stage_start_pos ~= nil
 		and (rope.pre_curtain_pos - run.stage_start_pos):Length2D() <= 650
 
+	local claimed
 	local function build_list(ignore_bad, strict_reach)
 		local list = {}
+		claimed = {}
 		local function add_cand(id, npc, o, prio, check_dz, is_verified)
 			if (not ignore_bad and is_bad_id(id)) or not o then return end
 			local d = (o - pos):Length2D()
@@ -3199,7 +3263,15 @@ function sready.rope_mount(hero)
 				if (c.pos - o):Length2D() < 95 then return end
 			end
 			if lane_occupied(o) then return end
-			local tk, ct = sready.spot_status(hero, pos, o, allies, 85, 105, 150)
+			for _, a in ipairs(allies) do
+				local ad = (a.pos - o):Length2D()
+				if ad < 85 and math.abs(a.pos.z - o.z) <= 90 and (a.mounted or d >= 85
+					or ad + 12 < d or (math.abs(ad - d) <= 12 and a.idx < Entity.GetIndex(hero))) then
+					claimed[a.unit] = true
+					return
+				end
+			end
+			local tk, ct = sready.spot_status(hero, pos, o, allies, 0, 105, 240)
 			if tk then return end
 			local wp = snap_ledge(o)
 			if not wp then return end
@@ -3389,7 +3461,7 @@ function sready.rope_mount(hero)
 	end
 	table.sort(list, function(a, b)
 		if a.contested ~= b.contested then return not a.contested end
-		if math.abs(a.prio - b.prio) > 0.05 then return a.prio < b.prio end
+		if a.prio ~= b.prio then return a.prio < b.prio end
 		return a.d < b.d
 	end)
 	local best = nil
@@ -3406,6 +3478,14 @@ function sready.rope_mount(hero)
 	end
 	if not best then
 		best = list[1]
+		-- Split equally reliable lanes before two clients reach the same lip.
+		local points, by_point = {}, {}
+		for _, c in ipairs(list) do
+			if c.contested == best.contested and c.prio == best.prio and c.reach == best.reach then
+				points[#points + 1], by_point[c.pos] = c.pos, c
+			end
+		end
+		best = by_point[plates.assign_spot(hero, allies, points, claimed)] or best
 		rope.tgt = best and {npc = best.npc, pos = best.pos, id = best.id} or nil
 		rope.mount_id, rope.mount_since = nil, nil
 	end
@@ -3835,7 +3915,8 @@ function sready.step(hero, label, anchor, opts)
 		local r_peers, r_ready = sready.update_peers(hero, t, opts)
 		local sharer, individual = nil, false
 		for _, pe in ipairs(r_peers) do
-			if (pe.pos - pos):Length2D() < 116 and math.abs(pe.pos.z - pos.z) <= 65 then
+			if (pe.pos - pos):Length2D() < 116 and math.abs(pe.pos.z - pos.z) <= 65 and
+				(not (opts and opts.rope) or (sready.has_ready_mod(pe.unit, opts) and Entity.GetIndex(pe.unit) < Entity.GetIndex(hero))) then
 				sharer = pe
 				break
 			end
@@ -3862,7 +3943,7 @@ function sready.step(hero, label, anchor, opts)
 			local my_id = Entity.GetIndex(hero)
 			local s_id = Entity.GetIndex(sharer.unit)
 			local ov = t - sready.overlap_since
-			if (my_id > s_id and ov >= 0.7) or ov >= 2.0 then
+			if (my_id > s_id and ov >= 0.7) or (not (opts and opts.rope) and ov >= 2.0) then
 				sready.tried[#sready.tried + 1] = Vector(pos.x, pos.y, pos.z)
 				sready.cur, sready.arrived, sready.clicked = nil, nil, false
 				sready.overlap_since, sready.ready_since = nil, nil
@@ -4243,16 +4324,7 @@ end
 -- then ready teammates / row extrapolation / nearby props so we never stall on the first run.
 local function rope_setup(hero, pos, is_ready)
 	if is_ready or NPC.HasModifier(hero, ROPE_READY) then
-		-- If two bots landed on the exact same launch pad, let the higher Entity.GetIndex yield to another lane
-		local my_idx = Entity.GetIndex(hero)
-		local yield_shared = false
-		for _, pe in ipairs(plates.ally_info(hero)) do
-			if (pe.pos - pos):Length2D() < 80 and Entity.GetIndex(pe.unit) < my_idx then
-				yield_shared = true
-				break
-			end
-		end
-		if not yield_shared then
+		if sready.rope_hold(hero, pos) then
 			if rope.logic and not rope_pad_offset then
 				rope_pad_offset = pos - rope.logic
 			end
@@ -4737,6 +4809,7 @@ local function sideshow_step(hero, forced_kind)
 			rope.prev_scan_pos, rope.finished, rope.bad_ents, rope.tgt = nil, false, {}, nil
 			rope.mount_id, rope.mount_since, rope.mount_flip, rope.stall_cleared = nil, nil, 0, nil
 			rope.last_nav_clear, rope.ally_ready_cleared = 0, false
+			rope.block, rope.detour, rope.detour_after = nil, nil, nil
 			plates.clear_nav_cache()
 			run.wall_cells = nil
 		end
@@ -4754,6 +4827,7 @@ local function sideshow_step(hero, forced_kind)
 		end
 		-- 2) Currently walking on the rope: yield 100% to Umbrella's Tightrope Helper (NEVER call sready.step!)
 		if on_rope then
+			rope.block, rope.detour = nil, nil
 			if not rope.curtain_open then
 				rope.curtain_open = true
 				plates.clear_nav_cache()
@@ -4818,16 +4892,9 @@ local function sideshow_step(hero, forced_kind)
 			end
 		end
 		if rope.curtain_open then
-			-- If already standing alone on a ROPE_READY launch pad, hold calmly instead of stepping off!
-			if is_ready then
-				local shared_pad = false
-				for _, pe in ipairs(plates.ally_info(hero)) do
-					if (pe.pos - pos):Length2D() < 90 then shared_pad = true break end
-				end
-				if not shared_pad then
-					set_task("sideshow", "balance act: ready")
-					return true
-				end
+			if is_ready and sready.rope_hold(hero, pos) then
+				set_task("sideshow", "balance act: ready")
+				return true
 			end
 			if sready.rope_mount(hero) then return true end
 			if sready.step(hero, "balance act", nil, {rope = true, strict = true}) then return true end

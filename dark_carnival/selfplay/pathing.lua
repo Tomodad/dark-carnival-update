@@ -1597,6 +1597,42 @@ local function plate_spots(hero, airlock)
 	return both
 end
 
+-- Reserve each free point once. Every client sees the same entity IDs and
+-- coordinates regardless of the order in which the game enumerates players.
+function plates.assign_spot(hero, peers, points, claimed)
+	if #points <= 1 then return points[1] end
+	local options, assigned, used = {}, {}, {}
+	local function add(u, origin)
+		local id = Entity.GetIndex(u)
+		for _, pt in ipairs(points) do
+			local d = (pt - origin):Length2D()
+			if u == hero or (d <= 1150 and math.abs(pt.z - origin.z) <= 90) then
+				options[#options + 1] = {id = id, pt = pt, distance = math.floor(d / 24)}
+			end
+		end
+	end
+	add(hero, Entity.GetAbsOrigin(hero))
+	for _, peer in ipairs(peers) do
+		if not peer.ready and not peer.mounted and not peer.old_start and not claimed[peer.unit] then
+			add(peer.unit, peer.pos)
+		end
+	end
+	table.sort(options, function(a, b)
+		if a.distance ~= b.distance then return a.distance < b.distance end
+		if a.id ~= b.id then return a.id < b.id end
+		if a.pt.x ~= b.pt.x then return a.pt.x < b.pt.x end
+		return a.pt.y < b.pt.y
+	end)
+	local me, closest = Entity.GetIndex(hero), nil
+	for _, pick in ipairs(options) do
+		if pick.id == me and not closest then closest = pick.pt end
+		if not assigned[pick.id] and not used[pick.pt] then
+			if pick.id == me then return pick.pt end
+			assigned[pick.id], used[pick.pt] = true, true
+		end
+	end
+	return closest
+end
 local function stand_on_plate(hero, max_anchor, max_radius)
 	local t = now()
 	local pos = Entity.GetAbsOrigin(hero)
@@ -1621,21 +1657,6 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 	-- Discard cached plate_spot if it falls outside caller's max_radius (prevents exit <-> distant plate oscillation!)
 	if run.plate_spot and not in_bounds(run.plate_spot) then
 		run.plate_spot, run.plate_arrived = nil, nil
-	end
-
-	-- Track when teammates stop near a spot so we know who stepped onto a plate first
-	run.plate_peer_t = run.plate_peer_t or {}
-	local active_peer_ids = {}
-	for _, pe in ipairs(peers) do
-		local pid = Entity.GetIndex(pe.unit)
-		active_peer_ids[pid] = true
-		local rec = run.plate_peer_t[pid]
-		if not rec or (pe.pos - rec.pos):Length2D() > 38 then
-			run.plate_peer_t[pid] = {pos = pe.pos, since = t}
-		end
-	end
-	for pid in pairs(run.plate_peer_t) do
-		if not active_peer_ids[pid] then run.plate_peer_t[pid] = nil end
 	end
 
 	-- Prune expired temporary avoid list (plates we intentionally stepped off because a teammate shares them)
@@ -1679,7 +1700,9 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 		for _, pe in ipairs(peers) do
 			if math.abs(pe.pos.z - pt.z) <= 65 then
 				local pd = (pe.pos - pt):Length2D()
-				if pd < r then
+				local mine = (pos - pt):Length2D()
+				if pd < r and (NPC.HasModifier(pe.unit, PLATE) or mine >= r or pd + 12 < mine
+					or (math.abs(pd - mine) <= 12 and Entity.GetIndex(pe.unit) < my_idx)) then
 					return true, pe
 				end
 				if pt_btn and NPC.HasModifier(pe.unit, PLATE) then
@@ -1697,7 +1720,8 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 		for _, pe in ipairs(peers) do
 			if NPC.IsRunning(pe.unit) then
 				local pd = (pt - pe.pos):Length2D()
-				if pd < my_d - 110 and pd < 280 then
+				local ahead = pd + 45 < my_d or (math.abs(pd - my_d) <= 45 and Entity.GetIndex(pe.unit) < my_idx)
+				if ahead and pd < 320 and math.abs(pe.pos.z - pt.z) <= 65 then
 					local fwd = Entity.GetRotation(pe.unit):GetForward()
 					local dx, dy = (pt.x - pe.pos.x) / math.max(pd, 1), (pt.y - pe.pos.y) / math.max(pd, 1)
 					if dx * fwd.x + dy * fwd.y > 0.86 then return true end
@@ -1772,7 +1796,7 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 				else
 					same_pad = (pd < 105) and (not NPC.IsRunning(pe.unit) or pd < 88)
 				end
-				if same_pad and pd < sharer_d then
+				if same_pad and pd < 108 and (not sharer or Entity.GetIndex(pe.unit) < Entity.GetIndex(sharer.unit)) then
 					sharer, sharer_d = pe, pd
 				end
 			end
@@ -1781,13 +1805,8 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 			run.plate_overlap_since = run.plate_overlap_since or t
 			local overlap_age = t - run.plate_overlap_since
 			local sid = Entity.GetIndex(sharer.unit)
-			local s_since = (run.plate_peer_t[sid] and run.plate_peer_t[sid].since) or t
-			local i_arrived_later = run.plate_entered_at > s_since + 0.45
-			local tie_lose = math.abs(run.plate_entered_at - s_since) <= 0.45 and my_idx > sid
-			-- Yield only after we actually overlap the same button; leave enough margin so bots never dance off solo pads
-			local should_yield = (i_arrived_later and overlap_age >= 0.65)
-				or (tie_lose and overlap_age >= 1.15)
-				or (overlap_age >= 2.20)
+			-- Both clients must agree who stays, even after a long overlap.
+			local should_yield = my_idx > sid and overlap_age >= 0.35
 			if should_yield then
 				run.plate_avoid = run.plate_avoid or {}
 				run.plate_avoid[#run.plate_avoid + 1] = {pos = Vector(pos.x, pos.y, pos.z), until_t = t + 10.0}
@@ -1814,17 +1833,14 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 		run.plate_overlap_since = nil
 	end
 
-	-- Immediately retarget if a stationary/ready teammate actually occupies the exact button we are walking to
-	-- (use short lock hysteresis so two moving bots never oscillate back and forth mid-walk!)
-	if run.plate_spot then
-		local occ, pe = plate_occupied(run.plate_spot, 74)
-		local hard_taken = occ and pe and (NPC.HasModifier(pe.unit, PLATE) or not NPC.IsRunning(pe.unit))
-		local soft_bad = is_avoided(run.plate_spot) and t >= (run.plate_lock_until or 0)
-		if hard_taken or soft_bad then
-			local cur_d = (run.plate_spot - pos):Length2D()
-			if cur_d > 50 or not NPC.HasModifier(hero, PLATE) then
-				run.plate_spot, run.plate_arrived, run.plate_lock_until = nil, nil, nil
-			end
+	-- Reconsider a locked target when another hero arrives first, including during
+	-- the short interval before the server applies the standing modifier.
+	if run.plate_spot and not run.plate_spot_advance then
+		local pt = run.plate_spot
+		local occ = plate_occupied(pt, 86)
+		if occ or ally_heading_to(pt) or (is_avoided(pt) and t >= (run.plate_lock_until or 0)) then
+			run.plate_spot, run.plate_arrived, run.plate_lock_until = nil, nil, nil
+			run.path, run.last_move = nil, nil
 		end
 	end
 	-- Immediately retarget if a teammate already activated a plate far from our current target spot
@@ -1865,7 +1881,7 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 	end
 	-- Calm idle while waiting in backstage after checking candidate plates (wake up immediately if any ally gets ready!)
 	if run.plate_settled and run.in_airlock and not max_anchor then
-		if #ready > 0 or t >= (run.plate_recheck or 0) then
+		if wants("StandOnPressurePlate") or #ready > 0 or t >= (run.plate_recheck or 0) then
 			run.plate_settled, run.plate_recheck = nil, nil
 		else
 			set_task("wait", "backstage")
@@ -1877,7 +1893,8 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 	if run.plate_spot and (run.plate_spot - pos):Length2D() < 48 then
 		run.plate_arrived = run.plate_arrived or t
 	end
-	local done_here = run.plate_arrived and t - run.plate_arrived > 1.75
+	local confirm_limit = wants("StandOnPressurePlate") and 0.55 or 1.75
+	local done_here = run.plate_arrived and t - run.plate_arrived > confirm_limit
 	if not run.plate_spot or done_here or t - run.plate_since > 11.5 then
 		if done_here and run.plate_spot then
 			run.plate_avoid = run.plate_avoid or {}
@@ -1907,6 +1924,22 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 		end
 		-- Enforce max_anchor/max_radius, same Z-plane, skip retired previous-room pads behind fences, and verify walkable path
 		local bounded, fallback_bounded = {}, {}
+		-- A partial front row can omit the last free outer button at the entrance.
+		if run.in_airlock and wants("StandOnPressurePlate") and #near_btns >= 2 then
+			local anchor = (ready[1] and ready[1].pos) or spots[1] or pos
+			local buttons = {}
+			for _, pt in ipairs(near_btns) do
+				if (pt - anchor):Length2D() <= 760 and (not entry or (pt - entry):Length2D() >= 260)
+					and GridNav.IsTraversable(pt) and plates.point_visible(pt) ~= false then
+					local duplicate = false
+					for _, b in ipairs(buttons) do
+						if (b - pt):Length2D() < 60 then duplicate = true break end
+					end
+					if not duplicate then buttons[#buttons + 1] = pt end
+				end
+			end
+			if #buttons >= 2 then spots = buttons end
+		end
 		local skip_entry_r = (not run.in_airlock and not backstage_open()) and 560 or 220
 		local plate_max_dz = (not run.in_airlock and wants("StandOnPressurePlate")) and 520 or 180
 		for _, sp in ipairs(spots) do
@@ -1932,7 +1965,7 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 		end
 		spots = #bounded > 0 and bounded or fallback_bounded
 		-- After scanning every local plate (>= max(6, #spots + 2) tries) with no ready ally, take a brief 4.5s breather instead of spinning!
-		if run.in_airlock and not max_anchor and #ready == 0 and #spots > 0 and (run.plate_try or 0) >= math.max(6, #spots + 2) then
+		if not wants('StandOnPressurePlate') and run.in_airlock and not max_anchor and #ready == 0 and #spots > 0 and (run.plate_try or 0) >= math.max(6, #spots + 2) then
 			run.plate_settled = true
 			run.plate_recheck = t + 4.5
 			run.plate_try = 0
@@ -1941,9 +1974,12 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 			return true
 		end
 		-- Filter out plates actually occupied by a teammate (tight 82u radius so adjacent pads stay selectable!)
-		local free_spots, backup_free = {}, {}
+		local free_spots, backup_free, claimed = {}, {}, {}
 		for _, sp in ipairs(spots) do
-			if not plate_occupied(sp, 82) then
+			local occupied, owner = plate_occupied(sp, 82)
+			if occupied then
+				claimed[owner.unit] = true
+			else
 				if not is_avoided(sp) and not ally_heading_to(sp) then
 					free_spots[#free_spots + 1] = sp
 				elseif not is_avoided(sp) then
@@ -2009,21 +2045,7 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 		end
 
 		if #free_spots > 0 then
-			-- Pick the closest truly un-avoided, unoccupied pad deterministically (never flip-flop via modulo over
-			-- a live-changing distance sort, which previously caused A <-> B back-and-forth oscillation!).
-			-- When multiple bots exist and no tries failed yet, break close ties by stable spatial order + hero index.
-			table.sort(free_spots, function(a, b)
-				local da, db = (a - pos):Length2D(), (b - pos):Length2D()
-				if math.abs(da - db) > 90 then return da < db end
-				if math.abs(a.x - b.x) > 25 then return a.x < b.x end
-				return a.y < b.y
-			end)
-			if (run.plate_try or 0) == 0 and #free_spots >= 2 then
-				local near_tie = ((free_spots[2] - pos):Length2D() - (free_spots[1] - pos):Length2D()) < 140
-				run.plate_spot = near_tie and free_spots[(my_idx % math.min(#free_spots, 2)) + 1] or free_spots[1]
-			else
-				run.plate_spot = free_spots[1]
-			end
+			run.plate_spot = plates.assign_spot(hero, peers, free_spots, claimed)
 			run.plate_lock_until = t + 2.2
 		elseif ready[1] and in_bounds(ready[1].pos)
 			and not plates.is_old_point(ready[1].pos, skip_entry_r)
@@ -2130,8 +2152,8 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 		return false
 	end
 	if pd_spot <= 26 then
-		-- Standing squarely on the exact center of the pad: do NOT spam move orders / jitter in place!
-		set_task("plate", "wait")
+		-- The target coordinate can be off the trigger. Only PLATE confirms arrival.
+		set_task("plate_go", "checking")
 		return true
 	end
 	set_task("plate_go")

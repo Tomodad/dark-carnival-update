@@ -1280,6 +1280,92 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3833()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,930
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run=api.play,world.hero,api.match
+    local p,s=play.plates,play.sready
+    local pads,group={}, {hero}
+    hero.name="npc_dota_hero_crystal_maiden"
+    for _,name in ipairs({"shredder","largo","invoker"}) do
+        group[#group+1]=npc("npc_dota_hero_"..name,2,0,0,{is_hero=true})
+    end
+    for _,x in ipairs({-300,-100,100,300}) do pads[#pads+1]=Vector(x,500,128) end
+    local taken={}
+    for i,u in ipairs(group) do
+        local others={}
+        for _,ally in ipairs(group) do
+            if ally~=u then others[#others+1]={unit=ally,pos=ally.pos} end
+        end
+        local pick=p.assign_spot(u,others,i%2==0 and {pads[4],pads[3],pads[2],pads[1]} or pads,{})
+        assert(pick and not taken[pick.x],"plate: two clients chose one button")
+        taken[pick.x]=true
+    end
+    run.in_airlock,run.objectives=true,{StandOnPressurePlate=false}
+    local ally=group[2]
+    local props={}
+    for i,pt in ipairs(pads) do props[i]=npc("button",2,pt.x,pt.y) end
+    p.point_visible=function() return true end
+    p.get_scene_lists=function() return props,{} end
+    p.prop_model=function() return "button" end
+    p.is_button_model=function(m) return m=="button" end
+    p.find_cluster=function() return {pads[1],pads[2],pads[3]} end
+    p.ally_info=function()
+        local peers,ready={},{}
+        for i=2,4 do
+            local u=group[i]
+            local pe={unit=u,pos=u.pos,ready=u.mods[play.PLATE]}
+            peers[#peers+1]=pe
+            if pe.ready then ready[#ready+1]=pe end
+        end
+        return peers,ready,nil
+    end
+    group[3].pos,group[4].pos=pads[1],pads[2]
+    for i=2,4 do group[i].mods[play.PLATE]=true end
+    ally.pos,hero.pos=pads[3],Vector(97,491,128)
+    run.plate_spot,run.plate_since,run.plate_lock_until=pads[3],930,935
+    assert(play.stand_on_plate(hero) and run.plate_spot.x==300 and run.task=="plate_go","plate: occupied lock")
+    hero.pos=pads[4]
+    world.t=930.3
+    assert(play.stand_on_plate(hero) and run.task=="plate_go","plate: no early ready")
+    ally.mods[play.PLATE],ally.pos=nil,Vector(0,0,128)
+    world.t=930.95
+    assert(play.stand_on_plate(hero) and run.plate_spot.x==100,"plate: missed trigger retry")
+    hero.pos,hero.mods[play.PLATE]=pads[3],true
+    world.t=931.2
+    assert(play.stand_on_plate(hero) and run.task=="plate","plate: confirmed owner must stay")
+    hero.mods,hero.pos,hero.move_to={},Vector(0,0,128),nil
+    run.in_airlock=false
+    local ready,walking="modifier_dark_carnival_tight_rope_ready","modifier_dark_carnival_walking_tight_rope"
+    ally.pos=Vector(65,0,128)
+    local peers={{unit=ally,idx=ally.idx,pos=ally.pos}}
+    run.last_move={pos=Vector(420,0,128),sent_t=932}
+    world.t=932
+    assert(not s.rope_bypass(hero,hero.pos,peers,world.t),"rope: passing ally")
+    world.t=932.5
+    assert(s.rope_bypass(hero,hero.pos,peers,world.t) and hero.move_to and math.abs(hero.move_to.y)>=80,"rope: sidestep")
+    local step=hero.move_to
+    assert(s.rope_bypass(hero,hero.pos,peers,932.6) and step==hero.move_to,"rope: repeated sidestep")
+    hero.pos=step
+    assert(not s.rope_bypass(hero,hero.pos,peers,932.8),"rope: resume lane")
+    hero.pos=Vector(0,0,128)
+    hero.mods[ready]=true
+    assert(s.rope_hold(hero,hero.pos) and not s.rope_bypass(hero,hero.pos,peers,934),"rope: hold rider")
+    hero.mods[ready],hero.mods[walking]=nil,true
+    assert(not s.rope_bypass(hero,hero.pos,peers,934.6),"rope: walking")
+    hero.mods={}
+    local grid=GridNav.IsTraversable
+    GridNav.IsTraversable=function() return false end
+    run.last_move={pos=Vector(420,0,128),sent_t=935}
+    assert(not s.rope_bypass(hero,hero.pos,peers,935) and not s.rope_bypass(hero,hero.pos,peers,935.6),"rope: no safe step")
+    GridNav.IsTraversable=grid
+    io.stdout:write("3.8.33: team assignment, occupied plate, confirmation, tightrope sidestep and hold OK\n")
+end
+
 local function regressions3832()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -5468,7 +5554,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end
