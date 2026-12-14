@@ -1,0 +1,1194 @@
+return function(scope)
+local now, run, order, ORDER = scope.now, scope.run, scope.order, scope.ORDER
+local hp_frac, ui, fight, combat_step = scope.hp_frac, scope.ui, scope.fight, scope.combat_step
+local waypoint, fight_step, stalled, move_to = scope.waypoint, scope.fight_step, scope.stalled, scope.move_to
+local walk_to, spot, crowd_weight, engage_limit = scope.walk_to, scope.spot, scope.crowd_weight, scope.engage_limit
+local backstage_open, phase_left, exit_spot, set_task = scope.backstage_open, scope.phase_left, scope.exit_spot, scope.set_task
+local shared, log, TAG, ext = scope.shared, scope.log, scope.TAG, scope.ext
+local talk_to = scope.talk_to
+
+--#region Optional objectives
+-- They spawn 15 s into a Survive stage. Each kind is read from its own units; all give up when
+-- the stage clock is nearly out.
+local OPT = "npc_dota_dark_carnival_"
+
+-- One optional step asks for seven or eight unit names, and used to walk every NPC on the map for each.
+-- Now the living, visible units are sorted by name once per think. Callers only read the lists.
+local named = {t = -1, by = {}}
+local function alive_named(name)
+	local t = now()
+	if named.t ~= t then
+		local by = {}
+		for _, npc in ipairs(NPCs.GetAll()) do
+			if Entity.IsAlive(npc) and not Entity.IsDormant(npc) then
+				local unit = NPC.GetUnitName(npc)
+				local list = by[unit]
+				if list then list[#list + 1] = npc else by[unit] = {npc} end
+			end
+		end
+		named.t, named.by = t, by
+	end
+	return named.by[name] or {}
+end
+
+local function closest(hero, list, skip)
+	local pos = Entity.GetAbsOrigin(hero)
+	local best, pick = math.huge, nil
+	for _, npc in ipairs(list) do
+		if not (skip and skip(npc)) then
+			local d = (Entity.GetAbsOrigin(npc) - pos):Length2D()
+			if d < best then best, pick = d, npc end
+		end
+	end
+	return pick, best
+end
+
+-- another friendly hero (EXCLUDING our own hero!) is already standing on this objective
+local function held(npc, radius, me)
+	me = me or Heroes.GetLocal()
+	if not me then return false end
+	local allies = Heroes.InRadius(Entity.GetAbsOrigin(npc), radius, Entity.GetTeamNum(me), Enum.TeamType.TEAM_FRIEND, true, true) or {}
+	for _, a in ipairs(allies) do
+		if a ~= me and Entity.IsAlive(a) and not NPC.IsIllusion(a) then
+			return true
+		end
+	end
+	return false
+end
+
+local function attack(npc)
+	local last = run.last_move
+	if last and last.attack_target == npc and now() < (last.until_t or 0) then return end
+	order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET, npc)
+	run.last_move = {attack_target = npc, pos = Entity.GetAbsOrigin(npc), until_t = now() + 3}
+end
+
+-- Walk to an objective spot. With mobs about, fight the way there without kiting AFK outside capture rings.
+-- `opts.circle_hold`: capture point / defend ring / button pad mode — stays strictly inside `hold_r`
+-- while actively casting spells AND stepping/attacking mobs inside/near the ring!
+local function objective_walk(hero, obj_pt, close_enough, opts)
+	local pos = Entity.GetAbsOrigin(hero)
+	local d = (obj_pt - pos):Length2D()
+	local hp = hp_frac(hero)
+	if opts and opts.circle_hold then
+		local hold_r = opts.hold_r or close_enough or 165
+		local center_r = opts.center_r or math.min(85, hold_r * 0.55)
+		local units = ui.fight:Get() and fight.enemies(hero, pos, 1100) or {}
+		-- Outside ring: push straight IN while firing fast spells on the move (don't stall outside the circle!)
+		if d > hold_r then
+			if #units > 0 then
+				if hp < 0.34 then
+					combat_step(hero, units, waypoint(pos, obj_pt), 2.2, nil, obj_pt)
+					return
+				end
+				if fight_step(hero, units, true, true, {kiting = true, max_cp = 0.22}) then return end
+				if stalled(pos, obj_pt, 1.8) and not NPC.IsStunned(hero) then
+					local blk = fight.nearest(pos.x, pos.y, units)
+					if blk and fight.dist(pos.x, pos.y, blk.x, blk.y) < 240 then
+						order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET, blk.npc)
+						return
+					end
+				end
+			end
+			if d <= 165 then move_to(obj_pt, false) else walk_to(obj_pt, false) end
+			return
+		end
+		-- Inside ring! If critically low HP, kite around the ring edge to survive
+		if #units > 0 and hp < 0.25 then
+			combat_step(hero, units, obj_pt, 1.6)
+			return
+		end
+		-- If dangerously close to the outer rim of the capture ring, take one clean step back inward first
+		if d > hold_r - 22 and not opts.exact_pad then
+			if #units > 0 and fight_step(hero, units, true, true, {kiting = true, max_cp = 0.20}) then return end
+			move_to(obj_pt, false)
+			return
+		end
+		-- Actively fight inside the ring: cast spells + attack enemies without EVER leaving `hold_r`!
+		if #units > 0 then
+			if fight_step(hero, units, false, true, {kiting = false}) then return end
+			local ar = math.max(150, NPC.GetAttackRange(hero) or 150)
+			-- Pick nearest visible enemy we can reach from inside the ring (prefer enemies inside the ring)
+			local best_u, best_sc = nil, math.huge
+			for _, u in ipairs(units) do
+				if u.visible ~= false then
+					local ud = fight.dist(pos.x, pos.y, u.x, u.y)
+					local cd = fight.dist(obj_pt.x, obj_pt.y, u.x, u.y)
+					local reach = ar + (u.hull or 24)
+					if ud <= reach + 35 then
+						local sc = ud - (cd <= hold_r and 200 or 0)
+						if sc < best_sc then best_u, best_sc = u, sc end
+					elseif not opts.exact_pad and cd <= hold_r + reach - 20 then
+						local sc = ud + 180
+						if sc < best_sc then best_u, best_sc = u, sc end
+					end
+				end
+			end
+			if best_u then
+				local ud = fight.dist(pos.x, pos.y, best_u.x, best_u.y)
+				local reach = ar + (best_u.hull or 24)
+				if ud <= reach + 35 then
+					attack(best_u.npc)
+					return
+				end
+				-- Step toward the enemy clamped strictly inside `hold_r - 28` around `obj_pt`!
+				local rx, ry = best_u.x - obj_pt.x, best_u.y - obj_pt.y
+				local rlen = math.max(1, math.sqrt(rx * rx + ry * ry))
+				local max_off = math.max(24, hold_r - 28)
+				local clamp_d = math.min(max_off, math.max(0, rlen - math.max(90, ar - 35)))
+				local dest = Vector(obj_pt.x + rx / rlen * clamp_d, obj_pt.y + ry / rlen * clamp_d, pos.z)
+				if GridNav.IsTraversable(dest) and (dest - pos):Length2D() > 35 then
+					move_to(dest, false)
+					return
+				end
+			end
+		end
+		-- No reachable enemy right now: settle cleanly near the exact center of the pad/circle
+		if d > center_r then
+			move_to(obj_pt, false)
+		end
+		return
+	end
+
+	-- Standard smooth transit / anchor walk (used for VIP escort, crystal carry, outpost approach)
+	if ui.fight:Get() then
+		local scan_r = (opts and opts.fight_r) or 900
+		local units = fight.enemies(hero, pos, scan_r)
+		if #units > 0 then
+			-- (opts.min_smooth_hp / opts.max_cp: a crystal carrier keeps walking lower and casts only near-instant
+			-- spells; from the v2.4.2 script by another author)
+			if opts and opts.smooth_walk and d > close_enough and hp >= (opts.min_smooth_hp or 0.42) then
+				-- Keep walking smoothly while tossing instant/fast spells instead of stopping every 50u!
+				if fight_step(hero, units, true, true, {kiting = true, max_cp = opts.max_cp or 0.18}) then return end
+				local blk = fight.nearest(pos.x, pos.y, units)
+				if blk and fight.dist(pos.x, pos.y, blk.x, blk.y) < 175 and stalled(pos, obj_pt, 1.5) then
+					order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET, blk.npc)
+					return
+				end
+				walk_to(obj_pt, false)
+				return
+			end
+			if d > close_enough then
+				combat_step(hero, units, waypoint(pos, obj_pt), (opts and opts.pull) or 1.6, nil, obj_pt)
+			else
+				combat_step(hero, units, nil, 1.8, obj_pt)
+			end
+			return
+		end
+	end
+	if d > close_enough then
+		if d <= 145 then move_to(obj_pt, false) else walk_to(obj_pt, false) end
+	end
+end
+
+-- An objective is worth the detour while we're not about to die and the clock leaves time to
+-- reach the exit afterwards.
+-- By the list, not by index: NPC.GetModifierByIndex counts from 1 (docs/raw/game-components/core/npc.md:99),
+-- so the index 0 asked for here before always answered nil, and everything told apart by its first
+-- modifier (the unicycle's coins, thinker plates and buttons) was never recognised.
+local function first_modifier(npc)
+	local mods = NPC.GetModifiers(npc)
+	local m = mods and mods[1]
+	return m and Modifier.GetName(m) or ""
+end
+
+-- An outpost that is done for this run (ours or a teammate's). Widened on purpose: the exact
+-- completion modifier differs between acts, so any complete/captured/finished-flavoured modifier
+-- counts, and we also remember the entity (table-keyed, immune to index reuse) once seen complete
+-- so a one-frame sighting disables the outpost for good.
+local function outpost_done(npc)
+	if NPC.HasModifier(npc, "modifier_dark_carnival_channel_outpost_complete")
+		or NPC.HasModifier(npc, "modifier_dark_carnival_teleport_then_delete") then
+		run.obj_done = run.obj_done or {}
+		run.obj_done[npc] = true
+		return true
+	end
+	if run.obj_done and run.obj_done[npc] then return true end
+	-- An outpost that can no longer be clicked (unselectable) or has left the game is done too, and so is one
+	-- with a "claimed"/"disabled" modifier (from the v2.4.2 script by another author; its "activated" is left
+	-- out: that word may as well mean a capture in progress). A live outpost has to take a right-click.
+	local st_e = Enum.ModifierState
+	if NPC.HasState(npc, st_e.MODIFIER_STATE_UNSELECTABLE) or NPC.HasState(npc, st_e.MODIFIER_STATE_OUT_OF_GAME) then
+		run.obj_done = run.obj_done or {}
+		run.obj_done[npc] = true
+		return true
+	end
+	for _, m in ipairs(NPC.GetModifiers(npc) or {}) do
+		local mn = (Modifier.GetName(m) or ""):lower()
+		if mn:find("complete", 1, true) or mn:find("captured", 1, true) or mn:find("finished", 1, true)
+			or mn:find("claimed", 1, true) or mn:find("disabled", 1, true) then
+			run.obj_done = run.obj_done or {}
+			run.obj_done[npc] = true
+			return true
+		end
+	end
+	return false
+end
+
+-- Retrieval (the crystal) helpers, from the v2.4.2 script by another author: whether a hero carries the
+-- crystal, the VIP it goes to (by name when the usual lists miss it), and which teammates carry one.
+function spot.carries_crystal(h)
+	return h ~= nil and NPC.HasModifier(h, "modifier_dark_carnival_retrieval_carrier")
+end
+
+function spot.crystal_vip(hero)
+	local vip = closest(hero, alive_named(OPT .. "escort_vip"))
+		or closest(hero, alive_named(OPT .. "retrieval_vip"))
+		or closest(hero, alive_named(OPT .. "defend_vip"))
+	if vip then return vip end
+	local hpos = Entity.GetAbsOrigin(hero)
+	local best, best_d = nil, math.huge
+	for _, npc in ipairs(NPCs.GetAll()) do
+		if Entity.IsAlive(npc) and not Entity.IsDormant(npc) and not NPC.IsHero(npc) then
+			local nm = (NPC.GetUnitName(npc) or ""):lower()
+			if nm:find("dark_carnival", 1, true) and (nm:find("retrieval_vip", 1, true) or nm:find("escort_vip", 1, true)
+				or nm:find("defend_vip", 1, true)) then
+				local d = (Entity.GetAbsOrigin(npc) - hpos):Length2D()
+				if d < best_d then best, best_d = npc, d end
+			end
+		end
+	end
+	return best
+end
+
+function spot.crystal_carriers(hero)
+	local out = {}
+	for _, h in ipairs(Heroes.GetAll()) do
+		if h ~= hero and Entity.IsAlive(h) and not Entity.IsDormant(h) and Entity.GetTeamNum(h) == Entity.GetTeamNum(hero)
+			and not NPC.IsIllusion(h) then
+			local has_c = spot.carries_crystal(h)
+			if not has_c then
+				for _, m in ipairs(NPC.GetModifiers(h) or {}) do
+					local mn = (Modifier.GetName(m) or ""):lower()
+					if mn:find("retrieval_carrier", 1, true) or mn:find("crystal_carrier", 1, true) then has_c = true break end
+				end
+			end
+			if has_c then out[#out + 1] = h end
+		end
+	end
+	return out
+end
+
+local function optional_safe(hero)
+	local hp = hp_frac(hero)
+	local pos = Entity.GetAbsOrigin(hero)
+	-- Carrying the crystal: handing it in comes first, late in the round too, as long as there is the time
+	-- to reach the VIP (never off to a closed exit with it; from the v2.4.2 script by another author)
+	if spot.carries_crystal(hero) then
+		if hp < 0.24 then return false end
+		local near_c = fight.enemies(hero, pos, 520)
+		if #near_c > 0 and crowd_weight(hero, near_c, 460) > engage_limit(hero, hp) * 2.45 then return false end
+		local vip = spot.crystal_vip(hero)
+		if not vip then return false end
+		local to_vip = 1.25 * (Entity.GetAbsOrigin(vip) - pos):Length2D() / math.max(200, NPC.GetMoveSpeed(hero) or 300)
+		if backstage_open() then return to_vip <= 2.4 and hp >= 0.36 end
+		local left_c = phase_left()
+		if not left_c then return true end
+		return left_c > to_vip + 1.5
+	end
+	-- Check if we're near/inside an active capture circle or defend-VIP objective so we HOLD & FIGHT
+	-- there instead of repeatedly running out every time a wave approaches!
+	local near_hold = false
+	for _, nm in ipairs({OPT .. "capture_point", OPT .. "defend_vip", OPT .. "channel_outpost"}) do
+		local is_outpost = (nm == OPT .. "channel_outpost")
+		local c = closest(hero, alive_named(nm), function(u)
+			if is_outpost then return outpost_done(u) end
+			return NPC.HasModifier(u, "modifier_dark_carnival_teleport_then_delete")
+				or NPC.HasModifier(u, "modifier_dark_carnival_capture_point_complete")
+			end)
+		if c and (Entity.GetAbsOrigin(c) - pos):Length2D() <= 580 then near_hold = true; break end
+	end
+	if not near_hold then
+		for _, npc in ipairs(NPCs.GetAll()) do
+			if Entity.IsAlive(npc) and not Entity.IsDormant(npc) and not NPC.IsHero(npc) then
+				local o = Entity.GetAbsOrigin(npc)
+				if (o - pos):Length2D() <= 580 then
+					local nm = (NPC.GetUnitName(npc) or ""):lower()
+					if nm:find("dark_carnival", 1, true) and (nm:find("capture", 1, true) or nm:find("control_point", 1, true) or nm:find("defend", 1, true)) then
+						near_hold = true; break
+					elseif nm == "npc_dota_thinker" then
+						local fm = first_modifier(npc):lower()
+						if (fm:find("capture_point", 1, true) or fm:find("defend_vip", 1, true)) and not fm:find("complete", 1, true) then
+							near_hold = true; break
+						end
+					end
+				end
+			end
+		end
+	end
+	if hp < (near_hold and 0.28 or 0.42) then return false end
+	-- Only step away from an objective if truly swarmed; on capture/defend-VIP stay and cleave inside the ring!
+	local near = fight.enemies(hero, pos, 520)
+	local cw_mul = near_hold and 2.25 or 1.15
+	if #near > 0 and crowd_weight(hero, near, 460) > engage_limit(hero, hp) * cw_mul then
+		return false
+	end
+	local left = phase_left()
+	if not left then return true end
+	local exit = exit_spot(hero)
+	local travel = exit and 1.3 * (exit - pos):Length2D() / math.max(200, NPC.GetMoveSpeed(hero)) or 0
+	-- If already right inside an active capture circle / defend VIP / button, finish it up to 16s buffer
+	local near_active = near_hold
+	if not near_active then
+		local cb = closest(hero, alive_named(OPT .. "press_button"))
+		if cb and (Entity.GetAbsOrigin(cb) - pos):Length2D() <= 320 then near_active = true end
+	end
+	return left > travel + (near_active and 16 or 26)
+end
+
+-- Snap any target point to the nearest traversable tile within a short radius (nil when there is none).
+function spot.snap_walkable(pt, max_r)
+	if not pt then return nil end
+	if GridNav.IsTraversable(pt) then return pt end
+	for r = 64, (max_r or 384), 64 do
+		for k = 0, 11 do
+			local a = k * (math.pi / 6)
+			local c = Vector(pt.x + math.cos(a) * r, pt.y + math.sin(a) * r, pt.z)
+			if GridNav.IsTraversable(c) then return c end
+		end
+	end
+	return nil
+end
+
+-- Deterministic party role helpers for 4-bot stacks & mixed parties (zero networking/chat needed):
+-- every bot evaluates the same alive allied heroes sorted by Entity.GetIndex / PlayerID so all 4 agree!
+function spot.party_allies(hero, center, radius)
+	local out = {}
+	local team = Entity.GetTeamNum(hero)
+	for _, h in ipairs(Heroes.GetAll()) do
+		if h and Entity.IsEntity(h) and Entity.IsAlive(h) and not Entity.IsDormant(h)
+			and Entity.GetTeamNum(h) == team and not NPC.IsIllusion(h) then
+			local hp_pos = Entity.GetAbsOrigin(h)
+			if not center or not radius or (hp_pos - center):Length2D() <= radius then
+				local mx = math.max(1, Entity.GetMaxHealth(h) or 1)
+				local cur = Entity.GetHealth(h) or 0
+				out[#out + 1] = {
+					hero = h,
+					id = Entity.GetIndex(h),
+					pos = hp_pos,
+					hp = cur / mx,
+					max_hp = mx,
+					melee = (NPC.GetAttackRange(h) or 150) <= 260,
+					is_me = (h == hero),
+				}
+			end
+		end
+	end
+	table.sort(out, function(a, b) return a.id < b.id end)
+	return out
+end
+
+-- Greedy deterministic 1-to-1 pairing of alive heroes to multi-point objectives (buttons / outposts).
+-- Preserves any ally already standing right on a pad (<= lock_r and healthy) so players never swap needlessly.
+-- Returns (my_target_npc_or_nil, assigned_map[npc]=hero_entry).
+function spot.assign_pads(hero, pads, lock_r, max_team_r)
+	if #pads == 0 then return nil, {} end
+	local plist = {}
+	local cx, cy = 0, 0
+	for _, p in ipairs(pads) do
+		local po = Entity.GetAbsOrigin(p)
+		cx, cy = cx + po.x, cy + po.y
+		plist[#plist + 1] = {npc = p, id = Entity.GetIndex(p), pos = po}
+	end
+	cx, cy = cx / #plist, cy / #plist
+	table.sort(plist, function(a, b)
+		if math.abs(a.pos.x - b.pos.x) > 8 then return a.pos.x < b.pos.x end
+		if math.abs(a.pos.y - b.pos.y) > 8 then return a.pos.y < b.pos.y end
+		return a.id < b.id
+	end)
+	local allies = spot.party_allies(hero, Vector(cx, cy, Entity.GetAbsOrigin(hero).z), max_team_r or 2800)
+	local taken_pad, taken_hero = {}, {}
+	local assigned = {}
+	local lr = lock_r or 120
+	-- Pass 1: lock allies already standing right on a pad (closest wins, deterministic tie-break by id).
+	-- Hard team-play rule: NEVER walk onto a pad a teammate is standing on — even a nearly dead one —
+	-- while another pad is open. Low HP is only a tie-break nudge (Pass 2), not a license to double-stack.
+	for _, pe in ipairs(plist) do
+		local best_a, best_d = nil, math.huge
+		for _, ae in ipairs(allies) do
+			if not taken_hero[ae.id] then
+				local d = (ae.pos - pe.pos):Length2D()
+				if d <= lr and (d < best_d - 4 or (math.abs(d - best_d) <= 4 and (not best_a or ae.id < best_a.id))) then
+					best_a, best_d = ae, d
+				end
+			end
+		end
+		if best_a then
+			taken_pad[pe.id] = true
+			taken_hero[best_a.id] = true
+			assigned[pe.npc] = best_a
+		end
+	end
+	-- Pass 2: greedy minimum-distance pairing for remaining uncovered pads & free allies
+	local pairs_cand = {}
+	for _, pe in ipairs(plist) do
+		if not taken_pad[pe.id] then
+			for _, ae in ipairs(allies) do
+				if not taken_hero[ae.id] then
+					local d = (ae.pos - pe.pos):Length2D()
+					-- Slight penalty for critically low-HP ally so healthy bot takes the pad first
+					local sc = d + (ae.hp < 0.35 and 950 or 0)
+					pairs_cand[#pairs_cand + 1] = {pe = pe, ae = ae, sc = sc}
+				end
+			end
+		end
+	end
+	table.sort(pairs_cand, function(a, b)
+		if math.abs(a.sc - b.sc) > 8 then return a.sc < b.sc end
+		if a.pe.id ~= b.pe.id then return a.pe.id < b.pe.id end
+		return a.ae.id < b.ae.id
+	end)
+	for _, pr in ipairs(pairs_cand) do
+		if not taken_pad[pr.pe.id] and not taken_hero[pr.ae.id] then
+			taken_pad[pr.pe.id] = true
+			taken_hero[pr.ae.id] = true
+			assigned[pr.pe.npc] = pr.ae
+		end
+	end
+	local my_id = Entity.GetIndex(hero)
+	for npc, ae in pairs(assigned) do
+		if ae.id == my_id then return npc, assigned end
+	end
+	return nil, assigned
+end
+
+-- Determine whether hero is a "capture" (top 2 inside the ring) or "guard" (outer defender intercepting waves).
+-- Dynamic peel: if a capturer is overwhelmed/low HP, returns "peel" and healthy guards rotate inside automatically!
+function spot.ring_role(hero, center, hold_r)
+	local pos = Entity.GetAbsOrigin(hero)
+	local hp = hp_frac(hero)
+	local t = now()
+	local close_e = ui.fight:Get() and #fight.enemies(hero, pos, 275) or 0
+	local ring_e = ui.fight:Get() and #fight.enemies(hero, pos, 430) or 0
+	local overwhelmed = hp < 0.44
+		or (close_e >= 4 and hp < 0.72)
+		or (ring_e >= 7 and hp < 0.62)
+		or (close_e >= 3 and hp < 0.56)
+	if overwhelmed then
+		run.cap_peel_until = t + 2.2
+	end
+	local party_on = not ui.party_roles or ui.party_roles:Get()
+	if not party_on then
+		if t < (run.cap_peel_until or 0) and (hp < 0.58 or close_e >= 4) then
+			return "peel"
+		end
+		return "capture"
+	end
+	local allies = spot.party_allies(hero, center, 1900)
+	if #allies <= 2 then
+		if t < (run.cap_peel_until or 0) and (hp < 0.56 or close_e >= 4) then
+			return "peel"
+		end
+		return "capture"
+	end
+	-- Count healthy allies already inside the ring; score all nearby allies deterministically
+	local my_id = Entity.GetIndex(hero)
+	local scored = {}
+	local healthy_in_ring = 0
+	for _, ae in ipairs(allies) do
+		local da = (ae.pos - center):Length2D()
+		local ae_close = #fight.enemies(hero, ae.pos, 275)
+		local ae_bad = ae.hp < 0.44 or (ae_close >= 4 and ae.hp < 0.70)
+		local in_ring = da <= hold_r + 45
+		if in_ring and not ae_bad then healthy_in_ring = healthy_in_ring + 1 end
+		-- Prefer already-inside healthy allies (stability!), then tankier/melee & closer heroes
+		local sc = (in_ring and 1400 or 0)
+			- (ae_bad and 2200 or 0)
+			+ (ae.melee and 180 or 0)
+			+ math.min(400, ae.max_hp * 0.08)
+			+ ae.hp * 320
+			- da * 0.55
+		scored[#scored + 1] = {ae = ae, sc = sc, bad = ae_bad, in_ring = in_ring}
+	end
+	table.sort(scored, function(a, b)
+		if math.abs(a.sc - b.sc) > 18 then return a.sc > b.sc end
+		return a.ae.id < b.ae.id
+	end)
+	local want_cap = math.min(2, #scored)
+	local my_is_cap = false
+	for i = 1, want_cap do
+		if scored[i].ae.id == my_id then my_is_cap = true; break end
+	end
+	-- Self-preservation peel: if I'm assigned to capture (or inside) and getting killed/swarmed, step out & defend!
+	if t < (run.cap_peel_until or 0) and (hp < 0.58 or close_e >= 3) then
+		return "peel"
+	end
+	if my_is_cap then return "capture" end
+	-- Guard rotation: if fewer than 2 healthy teammates are inside right now and I'm healthy, cover if I'm the next best
+	if healthy_in_ring < 2 and hp >= 0.52 and scored[want_cap + 1] and scored[want_cap + 1].ae.id == my_id
+		and (scored[1].bad or (scored[2] and scored[2].bad)) then
+		return "capture"
+	end
+	return "guard"
+end
+
+-- Guard outer perimeter of an objective point: intercept creep packs threatening the capturers/channelers/button-holders
+function spot.guard_perimeter(hero, center, inner_r, outer_r, detail_tag)
+	local pos = Entity.GetAbsOrigin(hero)
+	local d_c = (center - pos):Length2D()
+	local enemies = ui.fight:Get() and fight.enemies(hero, center, outer_r + 280) or {}
+	if #enemies > 0 then
+		-- Focus threats closest to the guarded objective ring!
+		local best_u, best_d = nil, math.huge
+		for _, u in ipairs(enemies) do
+			if u.visible ~= false then
+				local du = fight.dist(center.x, center.y, u.x, u.y)
+				if du < best_d then best_u, best_d = u, du end
+			end
+		end
+		if best_u then
+			local local_e = fight.enemies(hero, pos, 950)
+			if #local_e > 0 then
+				local tgt_v = Vector(best_u.x, best_u.y, pos.z)
+				local pull_pt = d_c > outer_r + 180 and center or tgt_v
+				combat_step(hero, local_e, pull_pt, d_c > outer_r + 180 and 3.0 or 1.4)
+				set_task("optional", detail_tag or "guard")
+				return true
+			end
+			walk_to(Vector(best_u.x, best_u.y, pos.z), false)
+			set_task("optional", detail_tag or "guard")
+			return true
+		end
+	end
+	-- No mobs near ring yet: spread guards smoothly on opposite sides of the outer perimeter
+	local ring_d = (inner_r + outer_r) * 0.5
+	local ang = ((Entity.GetIndex(hero) * 1.91) % (math.pi * 2))
+	local guard_pt = spot.snap_walkable and spot.snap_walkable(
+		Vector(center.x + math.cos(ang) * ring_d, center.y + math.sin(ang) * ring_d, pos.z), 180)
+		or Vector(center.x + math.cos(ang) * ring_d, center.y + math.sin(ang) * ring_d, pos.z)
+	if (guard_pt - pos):Length2D() > 110 then
+		walk_to(guard_pt, false)
+	end
+	set_task("optional", detail_tag or "guard")
+	return true
+end
+
+local function optional_step(hero)
+	local pos = Entity.GetAbsOrigin(hero)
+	local inv_state = Enum.ModifierState and Enum.ModifierState.MODIFIER_STATE_INVULNERABLE or 8
+	-- Rescue: break the cage (skip invulnerable/completed cages; navigate via objective_walk & clear blockers when far!)
+	local cage = closest(hero, alive_named(OPT .. "rescue_prison"), function(npc)
+		return NPC.HasState(npc, inv_state) or NPC.HasModifier(npc, "modifier_dark_carnival_teleport_then_delete")
+	end)
+	if cage then
+		set_task("optional", "rescue")
+		local cpos = Entity.GetAbsOrigin(cage)
+		local cd = (cpos - pos):Length2D()
+		local ar = math.max(150, NPC.GetAttackRange(hero) or 150)
+		if cd > ar + 140 then
+			objective_walk(hero, cpos, math.max(120, ar - 40))
+		else
+			if ui.fight:Get() and fight_step then
+				local near_m = fight.enemies(hero, pos, 520)
+				if #near_m > 0 then
+					-- a spell or an item just went out: the attack order right behind it would cancel the cast
+					-- (no_attack = true: the attack goes on the cage below, not on a mob; from the v2.4 script)
+					local stepped, acted = pcall(fight_step, hero, near_m, true, true, {kiting = false, max_cp = 0.25})
+					if stepped and acted then return true end
+				end
+			end
+			attack(cage)
+		end
+		return true
+	end
+	-- Channel: "right-click both outposts to channel them". Solo, that's one after the other.
+	local outposts = alive_named(OPT .. "channel_outpost")
+	if #outposts > 0 then
+		-- the capture is the hero's hidden channelled ability_dark_carnival_channel_outpost (unit target, both
+		-- teams, range 300: npc_abilities_custom.txt)
+		-- (looked for slot by slot too: by name it wasn't found on a Largo, shared.hero_spell)
+		local spell = shared.hero_spell(hero, "ability_dark_carnival_channel_outpost", true) or NPC.GetAbility(hero, "ability_capture")
+		if not spell and not run.capture_spell_dumped then
+			run.capture_spell_dumped = true
+			log("channel: no capture spell on the hero;", shared.hero_spell_dump(hero, "ability_dark_carnival_channel_outpost"))
+		end
+		-- mid-channel: any order would break it (and the capture did start: not a failed try). Asked of the
+		-- spell too: whether NPC.IsChannellingAbility sees a hidden ability's channel is [unclear]
+		if NPC.IsChannellingAbility(hero) or (spell and Ability.IsChannelling(spell)) then
+			if not (run.channel_wait and run.channel_wait.chan_start) then log("channel: capturing") end
+			run.outpost_try = nil
+			local cw_ch = run.channel_wait
+			if cw_ch then cw_ch.chan_start = cw_ch.chan_start or now() end
+			set_task("optional", "channel")
+			return true
+		end
+		-- The channel just ended: a capture held 2.2 s or more without a stun took the outpost (capture time
+		-- is 6 s alone and shorter with allies, ally_exponent in npc_abilities.json 2026-12-08), so it is done
+		-- at once instead of after three failed clicks on it (from the v2.4.2 script by another author)
+		local cw_end = run.channel_wait
+		if cw_end and cw_end.chan_start then
+			run.channel_wait = nil
+			if now() - cw_end.chan_start >= 2.2 and not NPC.IsStunned(hero) then
+				run.obj_done = run.obj_done or {}
+				run.obj_done[cw_end.npc] = true
+			end
+		end
+		-- Done is also what the mode says: a capture that doesn't start five times running (the outpost
+		-- is taken), or the "optional objective done" notice while we were at the outposts. The
+		-- "complete" modifier below is a guess no outpost was seen to carry: in the first test the hero
+		-- went on casting at outposts the teammates had taken for 35 s.
+		local t_now = now()
+		local try = run.outpost_try
+		if try and t_now - try.at > 0.8 then
+			run.outpost_fails = run.outpost_fails or {}
+			run.outpost_fails[try.idx] = (run.outpost_fails[try.idx] or 0) + 1
+			run.outpost_try = nil
+		end
+		local function op_done(npc)
+			return run.outposts_done or (run.outpost_fails and (run.outpost_fails[Entity.GetIndex(npc)] or 0) >= 5)
+				or (run.obj_done ~= nil and run.obj_done[npc] == true)
+				or NPC.HasModifier(npc, "modifier_dark_carnival_channel_outpost_complete")
+				or NPC.HasModifier(npc, "modifier_dark_carnival_teleport_then_delete")
+		end
+		-- Prefer an incomplete outpost not already being held/channeled by another ally
+		local free = closest(hero, outposts, function(npc) return op_done(npc) or held(npc, 175, hero) end)
+			or closest(hero, outposts, op_done)
+		if free then
+			set_task("optional", "channel")
+			run.outpost_seen_at = t_now
+			local fpos = Entity.GetAbsOrigin(free)
+			local d = (fpos - pos):Length2D()
+			local hp_ch = hp_frac(hero)
+			-- An order in flight is left alone: re-sent every think, it kept restarting the walk, and the
+			-- capture never began (first test: move-to-target orders and casts over and over, no channel).
+			-- Approach, the attack order and the every-third-try cast are from the v2.4 script by another
+			-- author (2026-12-08), who found that only an attack order starts the capture.
+			local cw = run.channel_wait
+			if cw and cw.npc == free and t_now < cw.until_t and d <= 480 and hp_ch >= 0.28 then return true end
+			if d > 380 then
+				objective_walk(hero, fpos, 260)
+				return true
+			end
+			-- mobbed right at the outpost on low health: thin them out first
+			local near_mobs = ui.fight:Get() and fight.enemies(hero, pos, 240) or {}
+			if #near_mobs >= 6 and hp_ch < 0.58 and fight_step(hero, near_mobs, true, true, {kiting = false, max_cp = 0.25}) then
+				return true
+			end
+			-- The hidden spell first, twice for each right-click (attack order) as the old way: the outpost is
+			-- on our own team (TeamName DOTA_TEAM_GOODGUYS, npc_units_custom.txt), an attack on it starts
+			-- nothing, and with the spell only every third try three failures marked an outpost done the bot
+			-- never took (thirteenth test, 2026-12-09: the player captured them by hand). The Mystery Box opens
+			-- the same way, by its hidden spell, and that worked in the same test. A hidden spell can read as
+			-- not castable: activated and off cooldown is enough (as for the box).
+			-- The spell and the player's right-click take turns. A right-click on a unit of one's own team is a
+			-- move to it (MOVE_TO_TARGET), not an attack: the attack order the bot gave instead started nothing
+			-- in the eighteenth test (2026-12-09), and the player had to right-click each outpost; the spell was
+			-- tried only once it read as activated, which it did after the objective's notice, and then it
+			-- worked. It goes out whatever it reads now (a refused cast costs nothing), with its state logged.
+			local tries = (cw and cw.npc == free and cw.tries or 0) + 1
+			local state = "none"
+			if spell then
+				local ok_cd, cd = pcall(Ability.GetCooldown, spell)
+				state = string.format("activated=%s hidden=%s cd=%.1f", tostring(Ability.IsActivated(spell)),
+					tostring(Ability.IsHidden(spell)), ok_cd and (cd or 0) or -1)
+			end
+			if spell and tries % 2 == 1 then
+				fight.mark(spell)
+				Ability.CastTarget(spell, free, false, false, false, TAG)
+				log("cast", Ability.GetName(spell), string.format("d=%.0f try=%d %s", d, tries, state))
+				run.channel_wait = {npc = free, until_t = t_now + 2.0, tries = tries}
+				run.outpost_try = {idx = Entity.GetIndex(free), at = t_now + 1.2}
+			elseif d > 210 then
+				-- into the capture's 300 range first
+				move_to(fpos, false)
+				run.channel_wait = {npc = free, until_t = t_now + 0.65, tries = tries}
+			else
+				run.last_move = nil
+				order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_TARGET, free)
+				log("channel: right-click outpost", string.format("d=%.0f try=%d spell %s", d, tries, state))
+				run.channel_wait = {npc = free, until_t = t_now + 1.9, tries = tries}
+				run.outpost_try = {idx = Entity.GetIndex(free), at = t_now + 1.1}
+			end
+			return true
+		end
+	end
+	-- Retrieval: carry a crystal to the VIP (check escort_vip / retrieval_vip / defend_vip; never fetch a 2nd
+	-- crystal while carrying!). On the way the carrier keeps walking through mobs, casting only near-instant
+	-- spells, and the last steps are a plain move (from the v2.4.2 script by another author).
+	if spot.carries_crystal(hero) then
+		run.had_crystal_at = now()
+		local vip = spot.crystal_vip(hero)
+		if vip then
+			local vpos = Entity.GetAbsOrigin(vip)
+			-- speed items on the way (from the v2.4.2/2.4.3 script by another author; the same list as the run
+			-- to an open exit)
+			if ui.items:Get() and (vpos - pos):Length2D() > 260 then
+				local mana_now = NPC.GetMana(hero)
+				for _, spd_name in ipairs({"item_phase_boots", "item_dc_boots_of_bearing", "item_boots_of_bearing", "item_ancient_janggo", "item_dc_mistwoods_striders"}) do
+					local sb = NPC.GetItem(hero, spd_name, true)
+					if sb and not (Ability.IsPassive and Ability.IsPassive(sb)) and Ability.IsCastable(sb, mana_now) then
+						Ability.CastNoTarget(sb, false, ext.enabled(), true, TAG)
+						break
+					end
+				end
+			end
+			if (vpos - pos):Length2D() > 190 then
+				objective_walk(hero, vpos, 110, {smooth_walk = true, min_smooth_hp = 0.24, max_cp = 0.06, pull = 3.2})
+			else
+				move_to(vpos, false)
+			end
+			set_task("optional", "crystal")
+			return true
+		end
+		return false
+	end
+	-- A crystal is not taken from a teammate: none that one stands on or carries, and for 6.5 s none at all
+	-- after one of them took the crystal off us (v2.4.2)
+	local all_crystals = {}
+	for _, npc in ipairs(alive_named(OPT .. "retrieval_object")) do
+		if not NPC.HasModifier(npc, "modifier_dark_carnival_teleport_then_delete") then all_crystals[#all_crystals + 1] = npc end
+	end
+	if #all_crystals > 0 then
+		local t_cr = now()
+		local carriers = spot.crystal_carriers(hero)
+		if run.had_crystal_at and t_cr - run.had_crystal_at < 6.0 and #carriers > 0 then
+			run.crystal_yield_until = t_cr + 6.5
+		end
+		local free_crystals = {}
+		if #carriers < #all_crystals then
+			for _, npc in ipairs(all_crystals) do
+				local cp, taken = Entity.GetAbsOrigin(npc), false
+				for _, a in ipairs(carriers) do
+					if (Entity.GetAbsOrigin(a) - cp):Length2D() <= 280 then taken = true break end
+				end
+				if not taken then
+					for _, m in ipairs(NPC.GetModifiers(npc) or {}) do
+						local mn = (Modifier.GetName(m) or ""):lower()
+						if mn:find("carrier", 1, true) or mn:find("carried", 1, true) or mn:find("attached", 1, true)
+							or mn:find("picked_up", 1, true) then
+							taken = true
+							break
+						end
+					end
+				end
+				if not taken then free_crystals[#free_crystals + 1] = npc end
+			end
+		end
+		if #free_crystals > 0 and (#carriers == 0 or t_cr >= (run.crystal_yield_until or 0)) then
+			-- with two or more free, one a teammate is standing on (and we are not near) is left to it
+			local crystal = closest(hero, free_crystals, function(npc)
+				return #free_crystals > 1 and held(npc, 145, hero) and (Entity.GetAbsOrigin(npc) - pos):Length2D() > 240
+			end) or closest(hero, free_crystals)
+			if crystal then
+				set_task("optional", "crystal")
+				local crp = Entity.GetAbsOrigin(crystal)
+				if (crp - pos):Length2D() > 210 then
+					objective_walk(hero, crp, 155, {smooth_walk = true, min_smooth_hp = 0.30, max_cp = 0.08, pull = 2.4})
+				elseif t_cr >= (run.crystal_click_t or 0) then
+					run.crystal_click_t = t_cr + 0.75
+					talk_to(crystal)
+				end
+				return true
+			end
+		end
+	end
+	-- Press: deterministic 1-hero-per-button party pairing (never double-stacks while another button is empty;
+	-- extra bots guard the perimeter and instantly take over if a holder steps off or drops low HP!)
+	local buttons = alive_named(OPT .. "press_button")
+	if #buttons > 0 then
+		local active_btns = {}
+		for _, b in ipairs(buttons) do
+			if not NPC.HasModifier(b, "modifier_dark_carnival_teleport_then_delete") then
+				active_btns[#active_btns + 1] = b
+			end
+		end
+		if #active_btns > 0 then
+			local party_on = not ui.party_roles or ui.party_roles:Get()
+			if party_on then
+				local my_btn = spot.assign_pads(hero, active_btns, 118, 2800)
+				-- Team-play hard rule: never walk onto a button a teammate is standing on, even if
+				-- our (deterministic) pairing said it was ours. Re-check unoccupied right here and
+				-- fall back to the guard role when every pad is taken.
+				if my_btn and held(my_btn, 92, hero) then
+					my_btn = closest(hero, active_btns, function(b) return held(b, 92, hero) end)
+				end
+				if my_btn then
+					objective_walk(hero, Entity.GetAbsOrigin(my_btn), 48, {circle_hold = true, hold_r = 52, center_r = 24, exact_pad = true})
+					set_task("optional", "button")
+					return true
+				end
+				-- All buttons are covered by healthy assigned teammates: guard the nearest button & intercept mobs
+				local g_btn = closest(hero, active_btns)
+				if g_btn then
+					return spot.guard_perimeter(hero, Entity.GetAbsOrigin(g_btn), 210, 430, "guard")
+				end
+			else
+				local staying_btn = closest(hero, active_btns, function(npc)
+					return (Entity.GetAbsOrigin(npc) - pos):Length2D() > 110 or held(npc, 120, hero)
+				end)
+				local free_btn = staying_btn or closest(hero, active_btns, function(npc)
+					return held(npc, 120, hero)
+				end)
+				if free_btn then
+					objective_walk(hero, Entity.GetAbsOrigin(free_btn), 48, {circle_hold = true, hold_r = 52, center_r = 24, exact_pad = true})
+					set_task("optional", "button")
+					return true
+				end
+			end
+		end
+	end
+	-- Capture point & Defend VIP: stay STRICTLY inside the circle while actively casting & melee/ranged fighting mobs!
+	local function pt_done(npc)
+		if NPC.HasModifier(npc, "modifier_dark_carnival_teleport_then_delete") then return true end
+		if NPC.HasModifier(npc, "modifier_dark_carnival_capture_point_complete") then return true end
+		-- (by the list: NPC.GetModifierByIndex counts from 1, the loop from 0 in the v2.4 script saw nothing)
+		for _, m in ipairs(NPC.GetModifiers(npc) or {}) do
+			local mn = (Modifier.GetName(m) or ""):lower()
+			if mn:find("complete", 1, true) or mn:find("captured", 1, true) then return true end
+		end
+		return false
+	end
+	local cap_list = alive_named(OPT .. "capture_point")
+	if #cap_list == 0 then
+		-- Act 2 fallback: match variant capture / control point unit or thinker names
+		for _, npc in ipairs(NPCs.GetAll()) do
+			if Entity.IsAlive(npc) and not Entity.IsDormant(npc) and not NPC.IsHero(npc) then
+				local nm = (NPC.GetUnitName(npc) or ""):lower()
+				if nm:find("dark_carnival", 1, true) and (nm:find("capture", 1, true) or nm:find("control_point", 1, true) or nm:find("defend_point", 1, true)) then
+					cap_list[#cap_list + 1] = npc
+				elseif nm == "npc_dota_thinker" then
+					local fm = (first_modifier(npc) or ""):lower()
+					if fm:find("capture_point", 1, true) and not fm:find("complete", 1, true) then
+						cap_list[#cap_list + 1] = npc
+					end
+				end
+			end
+		end
+	end
+	local cap_pt = closest(hero, cap_list, pt_done)
+	if cap_pt then
+		local cp = Entity.GetAbsOrigin(cap_pt)
+		local role = spot.ring_role(hero, cp, 155)
+		if role == "peel" then
+			local pe = ui.fight:Get() and fight.enemies(hero, pos, 950) or {}
+			if #pe > 0 then
+				combat_step(hero, pe, cp, 1.35)
+			else
+				objective_walk(hero, cp, 145, {circle_hold = true, hold_r = 155, center_r = 65})
+			end
+			set_task("optional", "peel")
+			return true
+		elseif role == "guard" then
+			return spot.guard_perimeter(hero, cp, 240, 520, "guard")
+		end
+		objective_walk(hero, cp, 145, {circle_hold = true, hold_r = 155, center_r = 65})
+		set_task("optional", "capture")
+		return true
+	end
+	local def_pt = closest(hero, alive_named(OPT .. "defend_vip"), pt_done)
+	if def_pt then
+		local dp = Entity.GetAbsOrigin(def_pt)
+		local role = spot.ring_role(hero, dp, 225)
+		if role == "peel" then
+			local pe = ui.fight:Get() and fight.enemies(hero, pos, 950) or {}
+			if #pe > 0 then
+				combat_step(hero, pe, dp, 1.4)
+			else
+				objective_walk(hero, dp, 210, {circle_hold = true, hold_r = 225, center_r = 95})
+			end
+			set_task("optional", "peel")
+			return true
+		elseif role == "guard" then
+			return spot.guard_perimeter(hero, dp, 280, 560, "guard")
+		end
+		objective_walk(hero, dp, 210, {circle_hold = true, hold_r = 225, center_r = 95})
+		set_task("optional", "defend")
+		return true
+	end
+	-- Escort: walk right up and interact with the VIP to actually link them, then lead them along
+	-- the walkable A* path to each crystal/gem (checking explicit unit names, Act 2 wildcard names,
+	-- remembered positions of dormant crystals, direction hints, and arena exploration so we never go AFK!).
+	local vip = closest(hero, alive_named(OPT .. "escort_vip"), function(npc) return NPC.HasModifier(npc, "modifier_dark_carnival_teleport_then_delete") end)
+	if vip and not NPC.HasModifier(vip, "modifier_dark_carnival_retrieval_vip") then
+		set_task("optional", "escort")
+		local t_esc = now()
+		local vpos = Entity.GetAbsOrigin(vip)
+		local d = (vpos - pos):Length2D()
+		run.escort_rocks = run.escort_rocks or {}
+
+		-- 1) Record any visible/known escort crystal/gem units (including Act 2 variants)
+		local rock_npc, rock_pos, rock_d = nil, nil, math.huge
+		for _, npc in ipairs(NPCs.GetAll()) do
+			if npc ~= vip and Entity.IsAlive(npc) then
+				local nm = (NPC.GetUnitName(npc) or ""):lower()
+				if not NPC.HasModifier(npc, "modifier_dark_carnival_teleport_then_delete") then
+					local is_rock = nm == (OPT .. "escort_crystal")
+						or nm == (OPT .. "retrieval_object")
+						or (nm:find("dark_carnival", 1, true) and (
+							(nm:find("escort", 1, true) and not nm:find("vip", 1, true))
+							or nm:find("crystal", 1, true)
+							or nm:find("escort_gem", 1, true)
+							or nm:find("gem_node", 1, true)
+							or nm:find("shard", 1, true)
+							or nm:find("mineral", 1, true)
+							or nm:find("ore_node", 1, true)
+						))
+					if is_rock then
+						local idx = Entity.GetIndex(npc)
+						local ro = Entity.GetAbsOrigin(npc)
+						-- made once: rewriting it on every think kept `seen` fresh for rocks out of sight too, so
+						-- the "walked over a stale spot" check below could never fire
+						if ro and (math.abs(ro.x) > 1 or math.abs(ro.y) > 1) then
+							local rec = run.escort_rocks[idx]
+							if not rec or rec.npc ~= npc then
+								run.escort_rocks[idx] = {npc = npc, pos = ro, seen = t_esc}
+							end
+						end
+					end
+				end
+			end
+		end
+		-- Prune destroyed/completed crystal entries and pick nearest active crystal to the VIP
+		for idx, rec in pairs(run.escort_rocks) do
+			local ent = rec.npc
+			local valid = ent and Entity.IsEntity(ent) and Entity.IsAlive(ent)
+				and not NPC.HasModifier(ent, "modifier_dark_carnival_teleport_then_delete")
+			if not valid then
+				run.escort_rocks[idx] = nil
+			else
+				if not Entity.IsDormant(ent) then
+					rec.pos = Entity.GetAbsOrigin(ent)
+					rec.seen = t_esc
+				elseif (rec.pos - pos):Length2D() < 420 and t_esc - (rec.seen or 0) > 2.5 then
+					-- We walked right over a stale dormant spot and nothing is there anymore
+					run.escort_rocks[idx] = nil
+					valid = false
+				end
+				if valid then
+					local rd = (rec.pos - vpos):Length2D()
+					-- The crystals are the three npc_dota_dark_carnival_escort_waypoints ("Escort Pogo to each
+					-- crystal": the mode's localization). Which one comes next isn't known to us; the game's hint
+					-- arrow, when there is one, points at it. Nearest to the VIP only without a hint. In the
+					-- eleventh test the hero led him about the field instead (the log said nothing of where).
+					local hinted = false
+					for _, h in pairs(run.hints or {}) do
+						if h.pos and (h.pos - rec.pos):Length2D() < 400 then hinted = true break end
+					end
+					if hinted then rd = rd - 100000 end
+					if rd < rock_d then rock_npc, rock_pos, rock_d = ent, rec.pos, rd end
+					if ui.debug:Get() and not rec.logged then
+						rec.logged = true
+						local names = {}
+						for _, m in ipairs(NPC.GetModifiers(ent) or {}) do names[#names + 1] = Modifier.GetName(m) or "?" end
+						log("escort crystal", NPC.GetUnitName(ent), string.format("%.0f,%.0f", rec.pos.x, rec.pos.y),
+							"marks", table.concat(names, ","), hinted and "(hinted)" or "")
+					end
+				end
+			end
+		end
+		-- Fallback: active server direction hint that points away from the VIP and exit door
+		if not rock_pos and run.hints then
+			local ex = exit_spot(hero)
+			local hd_best = math.huge
+			for _, h in pairs(run.hints) do
+				local hp_pos = h.pos
+				if h.entindex and h.entindex > 0 then
+					local he = Entity.Get(h.entindex)
+					if he and Entity.IsEntity(he) and Entity.IsAlive(he) then hp_pos = Entity.GetAbsOrigin(he) end
+				end
+				if hp_pos and (math.abs(hp_pos.x) > 1 or math.abs(hp_pos.y) > 1) then
+					local dv = (hp_pos - vpos):Length2D()
+					local de = ex and (hp_pos - ex):Length2D() or 9999
+					if dv > 240 and de > 280 and dv < hd_best then
+						rock_pos, rock_d, hd_best = hp_pos, dv, dv
+					end
+				end
+			end
+		end
+
+		-- Check if VIP currently has a follow/linked/escort modifier or is actively moving
+		local vip_has_follow = false
+		local vip_moving = NPC.IsRunning(vip)
+		local vip_attacking = NPC.IsAttacking(vip)
+		-- the list instead of indexes 0..12: the index counts from 1, so that loop stopped at its first step
+		for _, m in ipairs(NPC.GetModifiers(vip) or {}) do
+			local mn = (Modifier.GetName(m) or ""):lower()
+			if mn:find("follow", 1, true) or mn:find("lead", 1, true) or mn:find("tether", 1, true) or mn:find("escort_active", 1, true) then
+				vip_has_follow = true
+				break
+			end
+		end
+		-- Check if a teammate is already tightly leading the VIP away from us
+		local ally_leading = false
+		for _, u in ipairs(Heroes.InRadius(vpos, 240, Entity.GetTeamNum(hero), Enum.TeamType.TEAM_FRIEND, true, true) or {}) do
+			if u ~= hero and Entity.IsAlive(u) and not NPC.IsIllusion(u) and (Entity.GetAbsOrigin(u) - vpos):Length2D() + 60 < d then
+				ally_leading = true
+				break
+			end
+		end
+
+		-- Only mark VIP as linked after we actually reached interact range (<= 175u) or VIP started following
+		local leading = run.escort_vip == vip and (t_esc - (run.escort_since or 0) < 90)
+		if not leading and (vip_has_follow and d <= 360) then
+			run.escort_vip, run.escort_since = vip, t_esc
+			leading = true
+		end
+		-- Verify the VIP is actually moving with us; if stuck idle > 3.2s while we stand 180..360u ahead, re-click VIP
+		local ew = run.escort_watch
+		if not ew or ew.vip ~= vip then
+			ew = {vip = vip, vx = vpos.x, vy = vpos.y, t = t_esc, reclicks = 0}
+			run.escort_watch = ew
+		elseif math.sqrt((vpos.x - ew.vx) ^ 2 + (vpos.y - ew.vy) ^ 2) > 45 or vip_moving or vip_attacking then
+			ew.vx, ew.vy, ew.t, ew.reclicks = vpos.x, vpos.y, t_esc, 0
+			if d <= 420 and not ally_leading then
+				run.escort_vip, run.escort_since = vip, t_esc
+				leading = true
+			end
+		elseif leading and not ally_leading and d > 195 and (not rock_pos or rock_d > 275) and t_esc - ew.t > 4.2 then
+			ew.t = t_esc
+			ew.reclicks = (ew.reclicks or 0) + 1
+			if ew.reclicks <= 3 then
+				run.escort_vip = nil
+				run.escort_waiting = nil
+				leading = false
+				log("escort: VIP stayed idle, re-clicking to lead")
+			elseif ew.reclicks >= 6 then
+				-- After a ~12s breather, retry linking once again instead of giving up permanently
+				ew.reclicks = 0
+				run.escort_vip = nil
+				run.escort_waiting = nil
+				leading = false
+				log("escort: cooldown elapsed, retrying VIP interact")
+			end
+		end
+
+		-- Party role split on VIP escort: closest 2 healthy heroes lead/tether the VIP while the other 1-2 sweep mobs ahead/around!
+		if (not ui.party_roles or ui.party_roles:Get()) and d > 220 then
+			local esc_allies = spot.party_allies(hero, vpos, 1150)
+			if #esc_allies >= 3 then
+				table.sort(esc_allies, function(a, b)
+					local da = (a.pos - vpos):Length2D() + (a.hp < 0.40 and 800 or 0)
+					local db = (b.pos - vpos):Length2D() + (b.hp < 0.40 and 800 or 0)
+					if math.abs(da - db) > 25 then return da < db end
+					return a.id < b.id
+				end)
+				local my_id = Entity.GetIndex(hero)
+				if esc_allies[1].id ~= my_id and esc_allies[2].id ~= my_id then
+					local anchor = vpos
+					if rock_pos and rock_d > 300 then
+						local rx, ry = rock_pos.x - vpos.x, rock_pos.y - vpos.y
+						local rl = math.max(1, math.sqrt(rx * rx + ry * ry))
+						anchor = Vector(vpos.x + rx / rl * math.min(340, rl * 0.5), vpos.y + ry / rl * math.min(340, rl * 0.5), pos.z)
+					end
+					return spot.guard_perimeter(hero, anchor, 230, 520, "escort guard")
+				end
+			end
+		end
+
+		-- Link with VIP if unlinked
+		if not leading then
+			if d <= 185 then
+				run.escort_vip, run.escort_since, run.escort_waiting = vip, t_esc, nil
+				ew.vx, ew.vy, ew.t = vpos.x, vpos.y, t_esc
+				talk_to(vip)
+				return true
+			end
+			if d > 280 and ui.fight:Get() and #fight.enemies(hero, pos, 700) > 0 then
+				objective_walk(hero, vpos, 165, {smooth_walk = true, pull = 2.0})
+			else
+				talk_to(vip)
+			end
+			return true
+		end
+		-- Smooth hysteresis tether (eliminates 100cm -> stop -> 30cm -> stop micro-jitter!):
+		-- only pause to let VIP catch up once >500u ahead, and resume walking smoothly at <=340u!
+		if d > 500 then
+			run.escort_waiting = true
+		elseif d <= 340 then
+			run.escort_waiting = nil
+		end
+		if run.escort_waiting then
+			if d > 580 or not vip_moving then
+				-- Truly too far or VIP stopped: step back toward VIP smoothly
+				objective_walk(hero, vpos, 260, {smooth_walk = true, pull = 2.0})
+			else
+				-- VIP is actively running toward us: hold position cleanly & fight nearby mobs instead of oscillating!
+				local units = ui.fight:Get() and fight.enemies(hero, pos, 850) or {}
+				if #units > 0 then
+					objective_walk(hero, pos, 180, {circle_hold = true, hold_r = 180, center_r = 80})
+				end
+			end
+			return true
+		end
+
+		-- 2) Lead the VIP to the nearest crystal with a LONG smooth lookahead (click far down the A* path,
+		-- NEVER `vpos + 280u` right in front of the hero's feet, so the hero walks continuously without stops!)
+		if rock_pos and run.escort_target_note ~= rock_npc then
+			run.escort_target_note = rock_npc
+			log("escort: to the crystal at", string.format("%.0f,%.0f", rock_pos.x, rock_pos.y), "VIP",
+				string.format("%.0f away", d), rock_d < -50000 and "(hinted)" or "")
+		end
+		if rock_d < -50000 and rock_pos then rock_d = (rock_pos - vpos):Length2D() end
+		if rock_pos then
+			run.escort_roam = nil
+			if rock_d > 225 then
+				local wp = waypoint(pos, rock_pos)
+				local dx, dy = wp.x - pos.x, wp.y - pos.y
+				local len = math.sqrt(dx * dx + dy * dy)
+				local lead_pt = rock_pos
+				if len > 120 and (wp - rock_pos):Length2D() > 140 then
+					lead_pt = wp
+				elseif len > 720 then
+					local cand = Vector(pos.x + dx / len * 680, pos.y + dy / len * 680, pos.z)
+					if GridNav.IsTraversable(cand) then lead_pt = cand end
+				end
+				objective_walk(hero, lead_pt, 120, {smooth_walk = true, pull = 2.1, fight_r = 750})
+				return true
+			end
+			-- VIP is at the crystal mining/hitting it: help attack if hostile, otherwise defend VIP inside a ring!
+			if rock_npc and not Entity.IsSameTeam(hero, rock_npc)
+				and not NPC.HasState(rock_npc, Enum.ModifierState.MODIFIER_STATE_INVULNERABLE or 8)
+				and ui.fight:Get() and #fight.enemies(hero, pos, 420) == 0 then
+				attack(rock_npc)
+			else
+				objective_walk(hero, vpos, 220, {circle_hold = true, hold_r = 240, center_r = 110})
+			end
+			return true
+		end
+
+		-- 3) No crystal visible yet (hidden in fog of war): roam smoothly in big arcs while keeping VIP tethered
+		local roam = run.escort_roam
+		if roam and (t_esc >= roam.until_t or (roam.pos - pos):Length2D() < 180) then
+			roam = nil
+			run.escort_roam = nil
+		end
+		if not roam then
+			local ang_idx = ((run.escort_roam_i or 0) % 8)
+			run.escort_roam_i = ang_idx + 1
+			local best_p = nil
+			for step_i = 0, 7 do
+				local a = ((ang_idx + step_i) % 8) * 0.78539816
+				for _, rr in ipairs({720, 520, 360}) do
+					local cand = Vector(vpos.x + math.cos(a) * rr, vpos.y + math.sin(a) * rr, vpos.z)
+					if GridNav.IsTraversable(cand) then
+						best_p = cand
+						break
+					end
+				end
+				if best_p then break end
+			end
+			if best_p then
+				roam = {pos = best_p, until_t = t_esc + 5.5}
+				run.escort_roam = roam
+			end
+		end
+		if roam then
+			local wp = waypoint(vpos, roam.pos)
+			local dx, dy = wp.x - vpos.x, wp.y - vpos.y
+			local len = math.sqrt(dx * dx + dy * dy)
+			local lead_pt = (len > 290) and Vector(vpos.x + dx / len * 290, vpos.y + dy / len * 290, vpos.z) or wp
+			if not GridNav.IsTraversable(lead_pt) then lead_pt = wp end
+			objective_walk(hero, lead_pt, 100)
+			return true
+		end
+		objective_walk(hero, vpos, 200)
+		return true
+	end
+	return false
+end
+--#endregion
+
+scope.first_modifier = first_modifier
+scope.optional_safe = optional_safe
+scope.optional_step = optional_step
+end

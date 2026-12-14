@@ -12,7 +12,38 @@
 -- в Log.Write строкой "[DarkCarnival] Error in ..." — тест собирает такие строки и считает их провалом.
 
 local ROOT = os.getenv("DC_UMBRELLA_ROOT")
-local SCRIPT = os.getenv("DC_SCRIPT") or "dark_carnival/dark_carnival.lua"
+local SCRIPT = os.getenv("DC_SCRIPT") or "dark_carnival.lua"
+local DIR = os.getenv("DC_MODULE_ROOT") or SCRIPT:match("^(.*[/\\])") or "./"
+package.path = DIR .. "?.lua;" .. package.path
+local function read_text(path)
+    local f = assert(io.open(path, "rb"))
+    local body = assert(f:read("a"))
+    f:close()
+    return body
+end
+
+-- Keep probes outside the game. Intercept factory arguments on a fresh instance.
+local function inspected_session()
+    local api = {}
+    local function import(path)
+        local factory = require("dark_carnival." .. path:gsub("/", "."))
+        if path == "core/catalog" then return factory end
+        return function(scope)
+            local result, state = factory(scope)
+            if path == "core/settings" then api = result.routines
+            elseif path == "selfplay/history" then api.history = result
+            elseif path == "heroes/axe" then api.axe = scope.hb
+            elseif path == "selfplay/tactics" then api.arena, api.match = scope.spot, scope.run
+            elseif path == "lobby/event" then api.inspect = scope
+            elseif path == "classic/lobby" then api.balance = state
+            elseif path == "modern/updater" then api.stage = result.stage end
+            return result
+        end
+    end
+    local suite = require("dark_carnival.main")(import)
+    return suite, api
+end
+
 local VERBOSE = os.getenv("DC_VERBOSE") == "1"
 -- Lua из Nmap ставит на _G «строгий» метатейбл (чтение необъявленного глобала — ошибка). В чите обычный Lua:
 -- скрипт проверяет необязательные глобалы внутренних скриптов чита (ZHelpers и т.п.) простым чтением.
@@ -932,7 +963,7 @@ local function run(ru, integrated)
         for name, count in pairs(classic_menu[ru] or {}) do
             assert((current[name] or 0) >= count, "В 3.6 отсутствует настройка 2.1 " .. name)
         end
-        tag = tag .. " 3.6+"
+        tag = tag .. " 3.7+"
         page = ru and "Бот" or "Autoplay"
         debug_path = "/Compatibility/Brain Trace Logs/Log Settings/Debug Log"
         local root = "Miscellaneous/Other/Dark Carnival/"
@@ -4634,15 +4665,6 @@ local function features_36(ru)
     world.in_game, world.level, world.hud, world.t = true, "camp", nil, 12
     world.state = Enum.GameState.DOTA_GAMERULES_STATE_HERO_SELECTION
     build_match()
-    local handle = assert(io.open(SCRIPT, "rb"))
-    local source = handle:read("a")
-    handle:close()
-    source = source:gsub("return suite%s*$", "return suite, routines")
-        :gsub("routines.ask_points = event.request", "routines.ask_points = event.request; routines.inspect = {event=event,gc=gc}")
-        :gsub("local function read_points%(response%)", "routines.balance = gc; local function read_points(response)")
-        :gsub("function hb.cull_target", "routines.axe = hb; function hb.cull_target")
-        :gsub("function spot.formation_focus", "routines.arena = spot; routines.match = run; function spot.formation_focus")
-        :gsub("local function valid_body", "routines.stage = stage; local function valid_body")
     local pb, json = package.loaded.protobuf, package.loaded["assets.JSON"]
     local old_send, old_team = GC.SendMessage, Player.GetTeamData
     local sent, message, decoded = {}, {}, 0
@@ -4657,7 +4679,7 @@ local function features_36(ru)
     }
     GC.SendMessage = function(_, id) sent[id] = (sent[id] or 0) + 1; return true end
     Player.GetTeamData = function() return {selected_hero_id=0} end
-    local suite, api = assert(load(source, "@dc36_validation.lua"))()
+    local suite, api = inspected_session()
     local open_file = io.open
     local fs = {stage="working"}
     rawset(io,"open",function(path,mode)
@@ -4731,7 +4753,7 @@ local function features_36(ru)
     assert(not gc.tokens)
     local classic = get("Dark Carnival/Version/Classic 2.1")
     classic:Set(true)
-    local classic_suite, classic_api = assert(load(source, "@dc21_validation.lua"))()
+    local classic_suite, classic_api = inspected_session()
     script = classic_suite
     data.account_id = account + 1
     reply(7388,"points",data)
@@ -4792,18 +4814,49 @@ local function features_36(ru)
     assert(api.match.guard_zone and api.match.priority == units[1], "танк потерял арену или капитана")
     api.arena.formation_focus(hero,units,hero.pos,1,world.t,true)
     assert(not api.match.guard_zone and not api.match.priority, "арена блокирует выход")
+    local near = {npc=world.enemies[1],x=10,y=0}
+    local cap = {npc=world.enemies[2],x=500,y=0,hero=true}
+    local goal = {npc=world.enemies[3],x=200,y=0}
+    local targets = {near, cap, goal}
+    local focus = api.axe.pick_summon_focus
+    assert(focus(0,0,targets,goal,1) == cap)
+    assert(focus(0,0,targets,goal,2) == goal)
+    assert(focus(0,0,targets,goal,3) == near)
+    get(page .. "/Summons/Units & Illusions"):Set(false)
+    local history = api.history
+    assert(not get(page .. "/Run History/Record Runs"):Get())
+    assert(not config["dc_int3re_runs/run1"])
+    get(page .. "/Run History/Record Runs"):Set(true)
+    api.match.on, api.match.encounter, hero.alive = true, "test_stage", true
+    history.OnUpdate()
+    history.OnEntityHurt({source=near.npc,target=hero,damage=321})
+    world.t, hero.alive = world.t + 0.5, false
+    history.OnUpdate()
+    history.OnPreReload()
+    history.OnGameEnd()
+    hero.alive = true
+    local record = assert(config["dc_int3re_runs/run1"])
+    assert(record:find("test_stage",1,true) and record:find("321",1,true) and not config["dc_int3re_runs/run2"]:find("321",1,true))
+    get(page .. "/Run History/Clear history"):Set(true)
+    assert(config["dc_int3re_runs/run1"] == "")
+    local persistent = Config
+    Config = nil
+    local temp, available = require("dark_carnival.core.config")()
+    Config = persistent
+    temp.WriteInt("dc", "key", 8)
+    assert(not available and temp.ReadInt("dc","key",0) == 8)
     call("OnGameEnd")
     world.state = Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
     world.in_game, world.level = false, ""
-    collect_errors("3.6")
-    io.stdout:write((ru and "RU" or "EN") .. " 3.6: билеты, GC, блокировки, Axe и арена — OK\n")
+    collect_errors("3.7")
+    io.stdout:write((ru and "RU" or "EN") .. " 3.7: билеты, GC, блокировки, арена, фокус призывов и история — OK\n")
 end
 
 local function run_update(ru)
     features_36(ru)
     language_ru = ru
     widgets, orders, commands, config, requests = {}, {}, {}, {}, {}
-    local tag = ru and "RU 3.6" or "EN 3.6"
+    local tag = ru and "RU 3.7" or "EN 3.7"
     local root = "Miscellaneous/Other/Dark Carnival/"
     local page = ru and "Бот" or "Autoplay"
     local lobby = ru and "Лобби" or "Lobby"
@@ -4838,12 +4891,12 @@ local function run_update(ru)
     assert(not sp:Get(), "Автоигра включилась при загрузке")
     frames(160)
     collect_errors(tag .. " меню")
-    assert(#requests == 0, "3.6: сетевой запрос в меню")
+    assert(#requests == 0, "3.7: сетевой запрос в меню")
     build:Set(false)
     world.in_game, world.level, world.t = true, "camp", 60
     frames(40)
     collect_errors(tag .. " выключено")
-    assert(order_count == 0 and #requests == 0, "3.6: действия при выключенных модулях")
+    assert(order_count == 0 and #requests == 0, "3.7: действия при выключенных модулях")
     build:Set(true)
     get(page .. "/Compatibility/Brain Trace Logs/Log Settings/Debug Log"):Set(true)
     sp:Set(true)
@@ -4852,8 +4905,8 @@ local function run_update(ru)
     frames(300)
     collect_errors(tag .. " первый матч")
     local first = order_count
-    assert(first > 5, "3.6: нет приказов в матче")
-    assert(#requests > 0, "3.6: статистика не запрошена")
+    assert(first > 5, "3.7: нет приказов в матче")
+    assert(#requests > 0, "3.7: статистика не запрошена")
     for _, req in ipairs(requests) do
         assert(req.method == "GET" and req.url:match("^https://") and req.url:find("dc%-build%-brain"), req.url)
     end
@@ -4903,7 +4956,7 @@ local function run_update(ru)
     kill(world.hud)
     world.hud = nil
     collect_errors(tag .. " открытая лавка")
-    assert(second_orders > 5, "3.6: нет приказов во втором матче")
+    assert(second_orders > 5, "3.7: нет приказов во втором матче")
     call("OnPreReload")
     call("OnGameEnd")
     collect_errors(tag .. " завершение")
@@ -4939,17 +4992,49 @@ local function run_update(ru)
     local real_time, request, open, reload = os.time, HTTP.Request, io.open, Engine.ReloadScriptSystem
     local now, checks, downloads, reloads = real_time() + 7200, 0, 0, 0
     local disk, written, path = {}, nil, nil
-    local handle = assert(open(SCRIPT, "rb"))
-    local source = handle:read("a")
-    handle:close()
-    local current = assert(source:match('local DC_VERSION = "([%d%.]+)"'))
+    local settings = read_text(DIR .. "dark_carnival/core/settings.lua")
+    local current = assert(settings:match('local DC_VERSION = "([%d%.]+)"'))
+    local function transport()
+        local path = os.getenv("DC_BUNDLE")
+        if path then return read_text(path) end
+        local keys = {"main", "core/catalog", "core/settings", "core/release", "modern/updater", "fight/hazards"}
+        local lines = {"-- @dc-part core/bootstrap", 'local DC_VERSION = "' .. current .. '"',
+            'local UPDATE_REPO = "int3re/dark-carnival-update"', "local factories = {}", "-- @dc-count " .. #keys}
+        for _, name in ipairs(keys) do
+            local code = read_text(DIR .. "dark_carnival/" .. name .. ".lua"):gsub("\r\n", "\n")
+            lines[#lines + 1] = 'factories["' .. name .. '"] = function()\n' .. code .. 'end\n-- @dc-end'
+        end
+        lines[#lines + 1] = 'local function import(name)\n\treturn assert(factories[name], name)()\nend\nlocal suite = import("main")(import)\nreturn suite\n'
+        return table.concat(lines, "\n")
+    end
+    local source = transport()
+    local repo = "int3re/dark-carnival-update"
+    local codec = require("dark_carnival.core.release")()
+    local files = assert(codec.unpack(source, current, repo))
+    for _, part in ipairs(files) do
+        assert(part.code == read_text(DIR .. "dark_carnival/" .. part.key .. ".lua"):gsub("\r\n", "\n"), part.key)
+        assert(not part.code:find("_ENV", 1, true), part.key)
+        assert(load(part.code, "@" .. part.key .. ".lua", "t"))
+    end
+    assert(not codec.unpack(source:gsub('factories%["main"%]', 'factories["../main"]'), current, repo))
+    assert(not codec.unpack(source:gsub('factories%["main"%]', 'factories["core/catalog"]'), current, repo))
+    assert(not codec.unpack(source:sub(1, -35), current, repo))
+    local staged = 0
+    assert(not codec.install(files, "", "test", function(filename)
+        assert(filename ~= "test.lua")
+        staged = staged + 1
+        return staged < 3
+    end))
+    assert(staged == 3)
     local major, minor, patch = current:match("^(%d+)%.(%d+)%.(%d+)$")
     local function future(n) return major .. "." .. minor .. "." .. (tonumber(patch) + n) end
     local want = future(1)
-    local body = source:gsub('local DC_VERSION = "[%d%.]+"', 'local DC_VERSION = "' .. want .. '"', 1)
+    local body = source:gsub('local DC_VERSION = "[%d%.]+"', 'local DC_VERSION = "' .. want .. '"')
     local release = "assets.data.dc_int3re_" .. want:gsub("%.", "_")
     local bad = "assets.data.dc_int3re_" .. future(2):gsub("%.", "_")
-    local answer, content, late = current, body, nil
+    local answer, late = current, nil
+    ---@type string?
+    local content = body
     releases:Set(ru)
     config["dc_merged/installed"] = "9.0.0"
     config["dc_updater/upd_latest"] = "9.0.0"
@@ -5018,7 +5103,7 @@ local function run_update(ru)
         if ru then
             auto:Set(true)
             tick(3600)
-            assert(downloads == 4 and written == body and reloads == 0)
+            assert(downloads == 4 and written and written:find("local function import", 1, true) and reloads == 0)
             world.in_game = true
             tick(2)
             assert(reloads == 0)
@@ -5036,7 +5121,7 @@ local function run_update(ru)
         end
         local expected = ru and ("dc_int3re_" .. want:gsub("%.", "_") .. ".lua") or "dark_carnival.lua.pending"
         assert(path == Engine.GetCheatDirectory() .. "\\assets\\data\\" .. expected)
-        assert(disk[path] == body)
+        assert(disk[path] == written)
     end)
     HTTP.Request, Engine.ReloadScriptSystem = request, reload
     rawset(os, "time", real_time)
@@ -5045,10 +5130,21 @@ local function run_update(ru)
     if ru then
         assert(config["dc_int3re/installed"] == want)
         local loads = 0
+        local prefix = Engine.GetCheatDirectory() .. "\\assets\\data\\"
+        local key = "dc_int3re_" .. want:gsub("%.", "_")
+        for _, part in ipairs(files) do
+            local name = key .. "__" .. part.key:gsub("/", "__")
+            local code = assert(disk[prefix .. name .. ".lua"], name)
+            package.preload["assets.data." .. name] = assert(load(code, "@" .. name))
+        end
         package.preload[release] = function()
             loads = loads + 1
             assert(loads == 1, "Рекурсивный запуск обновления")
-            return assert(load(body, "@updated.lua"))()
+            if not os.getenv("DC_BUNDLE") then
+                -- Short fixture: the full module tree is verified with DC_BUNDLE.
+                return {OnUpdate = function() end}
+            end
+            return assert(load(disk[path], "@updated.lua"))()
         end
         local updated = dofile(SCRIPT)
         assert(loads == 1 and type(updated.OnUpdate) == "function" and config["dc_int3re/installed"] == want)
@@ -5061,6 +5157,10 @@ local function run_update(ru)
         releases:Set(false)
         assert(dofile(SCRIPT) ~= updated, "Не сработал возврат к встроенной версии")
         package.preload[release], package.loaded[release] = nil, nil
+        for _, part in ipairs(files) do
+            local name = release .. "__" .. part.key:gsub("/", "__")
+            package.preload[name], package.loaded[name] = nil, nil
+        end
     else
         assert(not config["dc_int3re/installed"], "Автозапуск без разрешения")
     end

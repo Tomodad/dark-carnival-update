@@ -1,0 +1,150 @@
+return function(scope)
+local fight, hb, dist, origin = scope.fight, scope.hb, scope.dist, scope.origin
+local pages = scope.use("assets.dc_menu")
+local ru = pages.is_ru
+local group = pages.group(pages.autoplay, "Summons")
+group:ForceLocalization(ru and "Призывы и иллюзии" or "Summons and illusions")
+local enabled = group:Find("Units & Illusions") or group:Switch("Units & Illusions", true)
+enabled:ForceLocalization(ru and "Управлять юнитами" or "Control units")
+enabled:ToolTip(ru and "Призывы и иллюзии во время боя. Двойник Arc Warden управляется отдельно."
+	or "Combat summons and illusions. Arc Warden's double has a separate controller.")
+local modes = ru and {"Автоматически", "Сначала капитаны", "Цель героя", "Ближайший"}
+	or {"Automatic", "Captains first", "Hero target", "Nearest"}
+local focus_mode = group:Find("Focus") or group:Combo("Focus", modes, 0)
+focus_mode:ForceLocalization(ru and "Приоритет цели" or "Target priority")
+
+-- Pick highest-value attack target for clones & controllable summons:
+-- prio_destroy (Ice Spire / Nether Ward / Tombstone / Vessel) > boss > focus > nearest enemy.
+function hb.pick_summon_focus(sx, sy, units, pref_focus, mode)
+	local best, best_sc = nil, -1e9
+	for i = 1, #units do
+		local u = units[i]
+		if u and u.npc and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) then
+			local d = dist(sx, sy, u.x, u.y)
+			local sc = (u.prio_destroy and 6000 or 0)
+				+ (u.big and 2500 or 0)
+				+ (u.hero and 1800 or 0)
+				+ ((pref_focus and pref_focus.npc == u.npc) and 900 or 0)
+				+ (u.weight or 1) * 80
+				- d * 0.9
+			if mode == 1 and (u.hero or u.captain) then sc = sc + 20000
+			elseif mode == 2 and pref_focus and pref_focus.npc == u.npc then sc = sc + 20000
+			elseif mode == 3 then sc = -d end
+			if sc > best_sc then
+				best_sc, best = sc, u
+			end
+		end
+	end
+	return best
+end
+
+-- Check whether an NPC is our controllable combat summon/illusion (Chaotic Sacrifice Golem,
+-- Dark Seer Pocket Mirror / Wall illusions, Manta illusions, Warlock Golems, Forged Spirits, etc.)
+function hb.is_my_summon(hero, npc, pid)
+	if not npc or npc == hero or not Entity.IsAlive(npc) or Entity.IsDormant(npc) then return false end
+	if Entity.GetTeamNum(npc) ~= Entity.GetTeamNum(hero) then return false end
+	local un = (NPC.GetUnitName(npc) or ""):lower()
+	if un == "" or un:find("arc_warden", 1, true) or un:find("ward", 1, true)
+		or un:find("courier", 1, true) or un:find("mine", 1, true) or un:find("trap", 1, true)
+		or un:find("dummy", 1, true) or un:find("thinker", 1, true) then
+		return false
+	end
+	local is_mine = (Entity.GetOwner(npc) == hero)
+	if not is_mine and Entity.OwnedBy then
+		local ok_o, ob = pcall(Entity.OwnedBy, npc, hero)
+		if ok_o and ob then is_mine = true end
+	end
+	if not is_mine and pid and Entity.IsControllableByPlayer then
+		local ok_c, ctrl = pcall(Entity.IsControllableByPlayer, npc, pid)
+		if ok_c and ctrl then is_mine = true end
+	end
+	if not is_mine then return false end
+	if NPC.IsIllusion(npc) then return true end
+	if un:find("golem", 1, true) or un:find("bear", 1, true) or un:find("wolf", 1, true)
+		or un:find("eidolon", 1, true) or un:find("forged_spirit", 1, true) or un:find("necronomicon", 1, true)
+		or un:find("wingman", 1, true) or un:find("boar", 1, true) or un:find("hawk", 1, true)
+		or un:find("familiar", 1, true) or un:find("spider", 1, true) then
+		return true
+	end
+	return false
+end
+
+-- Parallel controllable summon & clone micro (runs every combat tick without blocking main hero!):
+-- handles Arc Warden Tempest Double (full spells + items + runes + attack + kiting) AND generic controllable
+-- summons (Chaotic Sacrifice Golem, Riftshadow Crystal clone, Dark Seer Pocket Mirror illusions, Manta, Warlock Golems).
+function fight.micro_summons(hero, ctx)
+	if not hero or not ctx then return false end
+	local hname = (NPC.GetUnitName(hero) or ""):lower()
+	if hname:find("arc_warden", 1, true) and hb.arc_warden_micro_clone then
+		hb.arc_warden_micro_clone(hero, ctx)
+	end
+	if not enabled:Get() then return false end
+	local t = GameRules.GetGameTime()
+	if t < hb.summon_micro_t then hb.summon_micro_t = -99 end
+	if t - hb.summon_micro_t < 0.35 then return false end
+	hb.summon_micro_t = t
+	local player = ctx.player or Players.GetLocal()
+	if not player then return false end
+	local pid = Player.GetPlayerID and Player.GetPlayerID(player) or nil
+	local base_units = ctx.units or {}
+	local base_focus = ctx.focus
+	local mode = focus_mode:Get()
+	local focus = scope.routines.summonFocus
+	if mode == 2 and focus and t >= focus.time and t - focus.time <= 4 then base_focus = focus end
+	for _, npc in ipairs(fight.world()) do
+		if hb.is_my_summon(hero, npc, pid) then
+			local sx, sy = origin(npc)
+			local s_units = base_units
+			if #s_units == 0 then
+				s_units = fight.enemies(hero, Entity.GetAbsOrigin(npc), 1600)
+			end
+			local tgt = hb.pick_summon_focus(sx, sy, s_units, base_focus, mode)
+			if tgt and tgt.npc then
+				local nidx = Entity.GetIndex(npc)
+				local tidx = Entity.GetIndex(tgt.npc)
+				local prev = hb.summon_target[nidx]
+				-- Retarget immediately if idle OR if a higher-priority target (Ice Spire / Boss) appeared!
+				if (not NPC.IsAttacking(npc)) or (prev ~= tidx and (mode ~= 0 or tgt.prio_destroy or tgt.big)) then
+					hb.summon_target[nidx] = tidx
+					pcall(Player.AttackTarget, player, npc, tgt.npc, false, false, true, ctx.tag)
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- Independent high-frequency summon/clone tick called from selfplay_on_update_body():
+-- ensures Arc Warden's Tempest Double & controllable summons are ALWAYS commanded even while
+-- the main hero is dodging, swinging, moving between packs, channeling, or DEAD!
+function fight.micro_summons_tick(hero, tag, push, danger_fn)
+	if not hero then return false end
+	local t = GameRules.GetGameTime()
+	local hname = (NPC.GetUnitName(hero) or ""):lower()
+	local is_aw = hname:find("arc_warden", 1, true) ~= nil
+	if not is_aw and not enabled:Get() then return false end
+	local min_dt = is_aw and 0.06 or 0.35
+	if t < (hb._tick_micro_t or -99) then hb._tick_micro_t = -99 end
+	if t - (hb._tick_micro_t or -99) < min_dt then return false end
+	hb._tick_micro_t = t
+	local pos = Entity.GetAbsOrigin(hero)
+	local units = pos and fight.enemies(hero, pos, 1800) or {}
+	local focus = nil
+	if #units > 0 and pos then
+		focus = hb.pick_summon_focus(pos.x, pos.y, units, nil)
+	end
+	local ctx = {
+		hero = hero,
+		player = Players.GetLocal(),
+		units = units,
+		focus = focus,
+		big = (focus and (focus.big or focus.hero)) or #units >= 4,
+		hp = Entity.IsAlive(hero) and (Entity.GetHealth(hero) / math.max(1, Entity.GetMaxHealth(hero))) or 0,
+		mana = Entity.IsAlive(hero) and (NPC.GetMana(hero) / math.max(1, NPC.GetMaxMana(hero))) or 0,
+		tag = tag or "dc_micro",
+		push = push == true,
+		danger_fn = danger_fn,
+	}
+	return fight.micro_summons(hero, ctx)
+end
+end

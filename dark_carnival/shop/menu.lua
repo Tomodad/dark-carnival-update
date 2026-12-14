@@ -1,0 +1,437 @@
+return function(scope)
+local Config = scope.Config
+local use, find_widget, routines = scope.use, scope.find_widget, scope.routines
+
+local build = {}
+
+local protobuf = use("protobuf")
+local JSON = use("assets.JSON")
+local PAGES = use("assets.dc_menu")
+local STATS = use("assets.dc_stats")
+local ACH = use("assets.dc_ach")
+
+--#region Text
+local TEXT = {
+	en = {
+		group = "Build Helper", enable = "Enable",
+		enable_tip = "Shows winrates, item picks, build guide and skill hints.\nRequired for bot auto-buy.",
+		profile = "Perf Log", profile_tip = "Logs shop parsing and render timings every 5s.",
+		survivability = "Prefer Tank Items",
+		survivability_tip = "Favors HP, armor, magic resist and lifesteal when auto-buying.",
+		max_lives = "Keep Target Lives",
+	max_lives_tip = "Buys lives on regular stages up to 'Hearts on Regular Rounds' (gear).\nBefore boss stages it buys up to 'Hearts Before Boss' (gear). Max is 4 hearts.\nTurn OFF to save gold for core items (optionally buying lives only before bosses).",
+	target_lives = "Hearts on Regular Rounds",
+	target_lives_tip = "How many hearts to keep between regular rounds (0-4; 0 = never buy on regular rounds).",
+	target_lives_boss = "Hearts Before Boss",
+	target_lives_boss_tip = "How many hearts to have before every boss and in the final shop (0-4, max is 4).",
+		boss_lives = "Lives Only Before Boss",
+	boss_lives_tip = "When Keep Target Lives is OFF: skips buying hearts on regular stages so gold goes into items, and buys up to 'Hearts Before Boss' right before every boss.",
+		auto_reroll = "Auto-Reroll",
+		auto_reroll_tip = "Rerolls the shop when spare gold allows and offers are weak.",
+		auto_pin = "Auto-Pin",
+		auto_pin_tip = "Pins wanted or half-crafted items so rerolls keep them.",
+		pinned_badge = "PINNED",
+		save_for = "Save for", life = "Life", advice = "Build Helper", nothing = "Nothing here beats what you have",
+		why_copy = "copy: unique effect won't stack", why_cant = "can't afford", why_have_shard = "shard already owned",
+		why_life = "lives %d/%d", why_tier = "%s tier", recommended = "pick this", plan_title = "Build",
+		worth_price = "worth %s · price %s", socket_short = "into", reroll_chip = "Re-roll the shop · %d",
+		buy_n = "BUY %d", best_buy = "Best buy", also_buy = "Worth buying too", worse_than = "worse than your %s",
+		not_now = "not worth it now", sock_place = "best socket", sock_swap = "replace this one",
+		sock_park = "park it here (inactive)", sock_keep = "keep it in the stash for now",
+		sock_inactive = "backpack: augments off", core = "core item", core_share = "CORE · %d%% OF WINNERS", core_part = "PART OF", win_word = "win", of_winners = "% of winners", wr_caption = "win rate", usually_on = "winners put it here", runs = "%d runs", best_pick = "BEST PICK", guide = "BUILD GUIDE", guide_custom = "Custom RU Guide Panel", guide_custom_tip = "Draws our extra localized build panel to the right of the shop frame.\nTurn this off to avoid a second panel overlapping the game's own guide.", core_items = "CORE ITEMS", situational = "SITUATIONAL", augments_title = "AUGMENTS", souvenirs_title = "SOUVENIRS", skills_title = "SKILL BUILD", games_n = "%d games", all_diff = "all difficulties", no_data = "no replay data yet", win_runs = "win · %d runs", picked_word = "picked", aug_great = "top aug", aug_good = "good aug", aug_weak = "weak aug", aug_curse = "curse",
+		npc_hint = {
+			scroll_dealer = "Random Augment", tubby_melee = "Grow (+25% HP)", tubby_ranged = "Take the gold",
+			ogre_magi = "Reach for the Chest (100-1000 gold)", tonko_caster = "Area of Effect augment",
+			tonko_other = "Cooldown Reduction augment", bashy = "Take the gold", splashy = "Take the gold",
+			zappy_caster = "Spell Amplification augment", zappy_other = "Magic Resistance augment",
+			life_broker = "Don't trade lives", augment_smith = "Fill sockets on an item you won't sell",
+			augment_tuner = "Tune augments onto your main spell", scrappy = "Only scrap an item you've outgrown",
+			ditto = "Duplicate on the item with main-spell augments", doozy = "Augment Amplifier on your best item",
+			egg_keeper = "Take the egg, turn it in after the boss", rubick = "Buy the Tome of Aghanim",
+			souvenir = "Best souvenir: %s (%s tier)",
+		},
+	},
+	ru = {
+		group = "Помощник сборки", enable = "Включить",
+		enable_tip = "Показывает винрейты, гайд, сувениры и подсказки в лавке.\nНужен для авто-закупа бота.",
+		profile = "Лог таймингов", profile_tip = "Пишет в консоль время разбора лавки и отрисовки каждые 5с.",
+		survivability = "Упор в выживаемость",
+		survivability_tip = "Приоритет на HP, броню, резист и вампиризм при авто-закупе.",
+		max_lives = "Держать жизни (слайдер)",
+	max_lives_tip = "На обычных раундах держит жизни до значения «Жизней на раундах» (шестерёнка).\nПеред боссами докупает до «Жизней перед боссом» (максимум 4).\nВыключи, чтобы экономить золото на билд (или покупать жизни только перед боссом).",
+	target_lives = "Жизней на обычных раундах",
+	target_lives_tip = "Сколько сердец держать между обычными раундами (0–4; 0 = на раундах не покупать).",
+	target_lives_boss = "Жизней перед боссом",
+	target_lives_boss_tip = "Сколько сердец иметь перед каждым боссом и в финальной лавке (0–4, максимум 4).",
+		boss_lives = "Жизни только перед боссом",
+	boss_lives_tip = "Если «Держать жизни» выключено: на обычных этапах жизни не покупаются (экономия на билд), а перед каждым боссом докупаются до «Жизней перед боссом».",
+		auto_reroll = "Авто-реролл",
+		auto_reroll_tip = "Обновляет лавку при хорошем запасе золота и слабых слотах.",
+		auto_pin = "Авто-закреп",
+		auto_pin_tip = "Закрепляет нужные и начатые предметы перед рероллом.",
+		pinned_badge = "ЗАКРЕП",
+		save_for = "Копить на", life = "Жизнь", advice = "Помощник сборки", nothing = "Ничего лучше ваших предметов",
+		why_copy = "копия: эффект не складывается", why_cant = "не хватает", why_have_shard = "шард уже есть",
+		why_life = "жизни %d/%d", why_tier = "ранг %s", recommended = "берите это", plan_title = "Сборка",
+		worth_price = "ценность %s · цена %s", socket_short = "в", reroll_chip = "Обновить лавку · %d",
+		buy_n = "КУПИТЬ %d", best_buy = "Лучшая покупка", also_buy = "Тоже стоит взять", worse_than = "хуже вашего %s",
+		not_now = "сейчас не стоит", sock_place = "лучше сюда", sock_swap = "заменить эту",
+		sock_park = "в запас (не работает)", sock_keep = "пока оставьте в запасе",
+		sock_inactive = "в рюкзаке: примочки выкл.", core = "основной", core_share = "ОСНОВНОЙ · У %d%% ПОБЕДИТЕЛЕЙ", core_part = "ЧАСТЬ", win_word = "побед", of_winners = "% победителей", wr_caption = "% побед", usually_on = "победители ставят сюда", runs = "игр: %d", best_pick = "ЛУЧШИЙ ВЫБОР", guide = "ГАЙД ПО СБОРКЕ", guide_custom = "Свой RU-гайд", guide_custom_tip = "Рисует дополнительную локализованную панель сборки справа от окна магазина.\nВыключи, чтобы не было второй панели поверх гайда игры.", core_items = "ОСНОВНЫЕ ПРЕДМЕТЫ", situational = "ПО СИТУАЦИИ", augments_title = "ПРИМОЧКИ", souvenirs_title = "СУВЕНИРЫ", skills_title = "ПРОКАЧКА", games_n = "игр: %d", all_diff = "все сложности", no_data = "пока нет данных", win_runs = "побед · игр: %d", picked_word = "берут", aug_great = "топ прим.", aug_good = "примочка", aug_weak = "слаб. прим.", aug_curse = "проклятие",
+		npc_hint = {
+			scroll_dealer = "Случайная примочка", tubby_melee = "Рост (+25% здоровья)", tubby_ranged = "Взять золото",
+			ogre_magi = "Открыть шкатулку (100-1000 золота)", tonko_caster = "Примочка на радиус",
+			tonko_other = "Примочка на перезарядку", bashy = "Взять золото", splashy = "Взять золото",
+			zappy_caster = "Примочка на усиление заклинаний", zappy_other = "Примочка на сопротивление магии",
+			life_broker = "Не менять жизни", augment_smith = "Заполнить ячейки предмета, который не продадите",
+			augment_tuner = "Перенастроить примочки на главный навык", scrappy = "Разбирать только ненужный предмет",
+			ditto = "Копировать на предмете с примочками главного навыка", doozy = "Усилитель на лучший предмет",
+			egg_keeper = "Взять яйцо и сдать после босса", rubick = "Купить Tome of Aghanim",
+			souvenir = "Лучший сувенир: %s (ранг %s)",
+		},
+	},
+}
+
+local language_setting = find_widget("SettingsHidden", "", "", "", "Main", "Language")
+local language_name = language_setting and language_setting:List()[language_setting:Get() + 1]
+local language_code = language_name and language_name:match("%a+")
+local S = TEXT[language_code] or TEXT.en
+--#endregion
+
+--#region Menu
+local menu = PAGES.group(PAGES.shop, "Build Helper")
+menu:ForceLocalization(language_code == "ru" and "Подсказки" or "Overlay")
+local ui = {}
+do
+	ui.enable = menu:Find("Enable") or menu:Switch("Enable", true, "\u{f0ad}")
+	routines.build_switch = ui.enable
+	ui.enable:ForceLocalization(language_code == "ru" and "Включить" or "Enable")
+	ui.enable:ToolTip(S.enable_tip)
+	local ov_gear = ui.enable:Gear("Overlay Settings")
+	ui.custom_guide = ov_gear:Find("Custom RU Guide Panel") or ov_gear:Switch("Custom RU Guide Panel", false, "\u{f2be}")
+	ui.custom_guide:ForceLocalization(S.guide_custom)
+	ui.custom_guide:ToolTip(S.guide_custom_tip)
+	ui.profile = ov_gear:Find("Profile Shop Performance") or ov_gear:Switch("Profile Shop Performance", false, "\u{f201}")
+	ui.profile:ForceLocalization(S.profile)
+	ui.profile:ToolTip(S.profile_tip)
+
+	ui.refresh_stats = menu:Find("Refresh Stats") or menu:Button("Refresh Stats", function() end)
+	ui.refresh_stats:SetCallback(function()
+		if STATS and STATS.force_refresh then STATS.force_refresh() end
+	end)
+	ui.refresh_stats:ForceLocalization(language_code == "ru" and "Обновить статистику" or "Refresh Stats")
+	ui.refresh_stats:ToolTip(language_code == "ru"
+		and "Загрузить свежую статистику сборок и винрейтов."
+		or "Re-download latest replay stats and item builds.")
+
+	local ab_menu = PAGES.group(PAGES.shop, "Auto-Buy")
+	ab_menu:ForceLocalization(language_code == "ru" and "Авто-закуп" or "Auto-Buy")
+	-- Hide legacy widgets moved into Overlay Settings gear on hot-reload
+	do
+		local old_g = ab_menu:Find("Custom RU Guide Panel")
+		if old_g and old_g.Visible then pcall(old_g.Visible, old_g, false) end
+		local old_p = PAGES.find(PAGES.shop, "Shop Debug", "Profile Shop Performance")
+		if old_p and old_p.Visible then pcall(old_p.Visible, old_p, false) end
+	end
+	ui.max_lives = ab_menu:Find("Max Lives First") or ab_menu:Switch("Max Lives First", true, "\u{f21e}")
+	ui.max_lives:ForceLocalization(S.max_lives)
+	ui.max_lives:ToolTip(S.max_lives_tip)
+	local life_gear = ui.max_lives:Gear("Lives Settings")
+	local old_tl = life_gear:Find("Target Lives")
+	if old_tl and old_tl.Visible then pcall(old_tl.Visible, old_tl, false) end
+	local old_th = life_gear:Find("Target Hearts")
+	if old_th and old_th.Visible then pcall(old_th.Visible, old_th, false) end
+	ui.target_lives = life_gear:Find("Hearts Regular") or life_gear:Slider("Hearts Regular", 0, 4, 2, "%d")
+	ui.target_lives:Icon("\u{f004}")
+	ui.target_lives:ForceLocalization(S.target_lives)
+	ui.target_lives:ToolTip(S.target_lives_tip)
+	ui.target_lives_boss = life_gear:Find("Hearts Boss") or life_gear:Slider("Hearts Boss", 0, 4, 4, "%d")
+	ui.target_lives_boss:Icon("\u{f004}")
+	ui.target_lives_boss:ForceLocalization(S.target_lives_boss)
+	ui.target_lives_boss:ToolTip(S.target_lives_boss_tip)
+	ui.boss_lives = ab_menu:Find("Lives Only Before Boss") or ab_menu:Switch("Lives Only Before Boss", true, "\u{f6e2}")
+	ui.boss_lives:ForceLocalization(S.boss_lives)
+	ui.boss_lives:ToolTip(S.boss_lives_tip)
+	local function sync_lives_vis()
+		local show_boss = not (ui.max_lives and ui.max_lives:Get() == true)
+		if ui.boss_lives and ui.boss_lives.Visible then pcall(ui.boss_lives.Visible, ui.boss_lives, show_boss) end
+	end
+	ui.max_lives:SetCallback(sync_lives_vis)
+	sync_lives_vis()
+	ui.survivability = ab_menu:Find("Favor Survivability") or ab_menu:Switch("Favor Survivability", false, "\u{f004}")
+	ui.survivability:ForceLocalization(S.survivability)
+	ui.survivability:ToolTip(S.survivability_tip)
+	ui.auto_pin = ab_menu:Find("Auto-Pin Build Items") or ab_menu:Switch("Auto-Pin Build Items", true, "\u{f08d}")
+	ui.auto_pin:ForceLocalization(S.auto_pin)
+	ui.auto_pin:ToolTip(S.auto_pin_tip)
+	ui.auto_reroll = ab_menu:Find("Auto-Reroll Shop") or ab_menu:Switch("Auto-Reroll Shop", true, "\u{f021}")
+	ui.auto_reroll:ForceLocalization(S.auto_reroll)
+	ui.auto_reroll:ToolTip(S.auto_reroll_tip)
+	ui.protect = ab_menu:Find("Protect Components") or ab_menu:Switch("Protect Components", true, "\u{f023}")
+	ui.protect:ForceLocalization(language_code == "ru" and "Защитить компоненты от автосборки" or "Protect Components from Auto-Combine")
+	ui.protect:ToolTip(language_code == "ru" and "Временно блокировать конфликтующую сборку Kaya, Yasha и Sange. Ручные блокировки сохраняются."
+		or "Prevent unintended Kaya, Yasha and Sange combinations. Manual locks are preserved.")
+	ui.protect:SetCallback(function() if not ui.protect:Get() then routines.unlock_parts(true) end end)
+	ui.planner = ab_menu:Find("Purchase Planner 2.1") or ab_menu:Switch("Purchase Planner 2.1", false, "\u{f290}")
+	ui.planner:ForceLocalization(language_code == "ru" and "План закупки 2.1" or "Purchase Planner 2.1")
+	ui.planner:ToolTip(language_code == "ru" and "Использовать правила выбора предметов, крафта и сокетов из 2.1."
+		or "Use the 2.1 item, crafting and socket rules.")
+	routines.build, routines.auto_buy_menu = ui, ab_menu
+end
+
+local font = Render.LoadFont("Inter", Enum.FontCreate.FONTFLAG_ANTIALIAS, 600)
+
+-- cached text widths
+scope.sizes, scope.sizes_n = {}, 0
+---@param size number
+---@param text string
+---@return Vec2
+local function measure(size, text)
+	local key = size .. "\0" .. text
+	local v = scope.sizes[key]
+	if v then return v end
+	if scope.sizes_n > 4000 then scope.sizes, scope.sizes_n = {}, 0 end
+	v = Render.TextSize(font, size, text)
+	scope.sizes[key] = v
+	scope.sizes_n = scope.sizes_n + 1
+	return v
+end
+--#endregion
+
+--#region Data
+local HERO_PLAN = use("assets.dc_hero_plan")
+local BDATA = use("assets.dc_build_data")
+local SOUVENIR_TIER = BDATA.SOUVENIR_TIER
+local OPTION_TITLES = BDATA.OPTION_TITLES
+local ITEM_BY_TITLE = BDATA.ITEM_BY_TITLE
+local GOLD_PER = BDATA.GOLD_PER
+local ITEM_DATA = BDATA.ITEM_DATA
+local SHARD_OF = BDATA.SHARD_OF
+local RARITY = BDATA.RARITY
+local TIER_POINTS = BDATA.TIER_POINTS
+local SHOPKEEPER = BDATA.SHOPKEEPER
+--#endregion
+--#region Events
+-- shop and dialog open/close arrive as CUserMsg_CustomGameEvent (148): event name + base64 KV blob
+local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local b64_index = {}
+for i = 1, #B64 do b64_index[B64:sub(i, i)] = i - 1 end
+
+local function from_base64(text)
+	local out, bits, count = {}, 0, 0
+	for ch in text:gmatch("[%w%+/]") do
+		bits = bits * 64 + b64_index[ch]
+		count = count + 6
+		if count >= 8 then
+			count = count - 8
+			local byte = math.floor(bits / 2 ^ count) % 256
+			out[#out + 1] = string.char(byte)
+			-- keep only the bits not used yet, or the number grows past float precision
+			bits = bits % 2 ^ count
+		end
+	end
+	return table.concat(out)
+end
+
+-- "VBKV" | crc32 | body; body = 0x00 name 0x00 | (type, key, value)... | 0x0B
+local function read_kv(blob)
+	if blob:sub(1, 4) ~= "VBKV" then return nil end
+	local pos = 9
+	local function cstring()
+		local stop = blob:find("\0", pos, true)
+		if not stop then return nil end
+		local s = blob:sub(pos, stop - 1)
+		pos = stop + 1
+		return s
+	end
+	if blob:byte(pos) ~= 0 then return nil end
+	pos = pos + 1
+	cstring()
+	local out = {}
+	while pos <= #blob do
+		local kind = blob:byte(pos)
+		pos = pos + 1
+		if kind == 8 or kind == 11 then break end
+		local key = cstring()
+		if not key then break end
+		if kind == 1 then
+			out[key] = cstring()
+		elseif kind == 2 or kind == 3 then
+			local fmt = kind == 2 and "<i4" or "<f"
+			out[key] = string.unpack(fmt, blob, pos)
+			pos = pos + 4
+		else
+			break
+		end
+	end
+	return out
+end
+
+local B = {} -- forward declaration so net handlers, read_craftable_specials & refresh_shop can access B at runtime
+---@type {npc:string, entindex:integer?, opened:number, options_logged?:boolean}?
+scope.dialog = nil -- {npc = unit name, entindex, opened}
+
+local function on_custom_event(name, data)
+	local hero = Heroes.GetLocal()
+	local lp = Players and Players.GetLocal and Players.GetLocal() or nil
+	local my_pid = lp and Player and Player.GetPlayerID and Player.GetPlayerID(lp) or nil
+	if my_pid ~= nil and data.player_id ~= nil and data.player_id ~= my_pid then return end
+	if hero and data.entindex_hero ~= nil and data.entindex_hero ~= Entity.GetIndex(hero) then return end
+	if name == "interact_event_npc" then
+		local npc_nm = data.event_npc_name or ""
+		if npc_nm == SHOPKEEPER and scope.dialog and scope.dialog.npc == SHOPKEEPER and B and B.shop_panel_visible and B.shop_panel_visible() then
+			-- Teammate opened shop while OUR shop is already open: keep our visit timestamp so buyer state doesn't reset!
+			return
+		end
+		scope.dialog = {npc = npc_nm, entindex = data.entindex_event_npc, opened = os.clock()}
+	elseif name == "interact_event_npc_response" then
+		local dismissed = (data.dismiss or 0) == 1 or (data.event_npc_response or 0) == 0
+		local non_shop_pick = scope.dialog and scope.dialog.npc ~= SHOPKEEPER and (data.event_npc_response or 0) > 0
+		if dismissed or non_shop_pick then
+			-- Ignore teammate shop close broadcast while OUR ShopIsOpen panel is still actively visible!
+			if scope.dialog and scope.dialog.npc == SHOPKEEPER and B and B.shop_panel_visible and B.shop_panel_visible() then
+				return
+			end
+			-- Clear immediately so souvenir/NPC hints vanish right after clicking an option;
+			-- multi-step NPCs re-attach automatically via recover_dialog() if EventDialogActive stays set.
+			scope.dialog = nil
+			Config.WriteString("dc_shared", "npc_pick", "")
+		end
+	end
+end
+
+function build.OnPostReceivedNetMessage(msg)
+	if ui.planner:Get() then return end
+	if msg.message_id ~= 148 then return end
+	local js = protobuf.decodeToJSONfromObject(msg.msg_object)
+	local name = js:match('"event_name":%s*"([^"]*)"')
+	if name == "on_affix_socket_changed" then
+		if B then
+			local now = os.clock()
+			B.socket_changed_at = now
+			B.sockets_full_sig = nil
+			if B.pending_loose_move then
+				B.pending_loose_move.acked = true
+				B.loose_next = math.min(B.loose_next or (now + 0.18), now + 0.18)
+			end
+		end
+		return
+	end
+	if name ~= "interact_event_npc" and name ~= "interact_event_npc_response" then return end
+	local data64 = js:match('"data":%s*"([^"]*)"')
+	local kv = data64 and read_kv(from_base64(data64)) or {}
+	on_custom_event(name, kv)
+end
+--#endregion
+
+--#region Hero
+local function title_case(text)
+	return (text:lower():gsub("(%a)([%w']*)", function(a, b) return a:upper() .. b end))
+end
+
+local function hero_key()
+	local hero = Heroes.GetLocal()
+	return hero and NPC.GetUnitName(hero):gsub("^npc_dota_hero_", "") or ""
+end
+
+local function plan()
+	return HERO_PLAN[hero_key()] or {items = {}, abilities = {}}
+end
+
+local function is_caster()
+	return not plan().attacker
+end
+
+local ATTRIBUTE = {[0] = "str", [1] = "agi", [2] = "int"}
+
+-- per-stat multiplier on gold value for this hero; primary attribute counts extra since it adds damage
+local function hero_profile(v)
+	local hero = Heroes.GetLocal()
+	local is_att = plan().attacker
+	-- if replay data clearly builds right-click core (e.g. Act 2 Lina), adapt weights automatically
+	if v and v.path then
+		local att_c, spl_c = 0, 0
+		for name in pairs(v.path) do
+			local d = ITEM_DATA[name]
+			if d and d.e == "a" then att_c = att_c + 1
+			elseif d and d.e == "s" then spl_c = spl_c + 1 end
+		end
+		if att_c >= 3 and att_c > spl_c then is_att = true
+		elseif spl_c >= 3 and spl_c > att_c then is_att = false end
+	end
+	local attack = is_att and 0.78 or 0.25
+	local spell = 1 - attack
+	local ranged = hero and NPC.IsRanged(hero)
+	local surv = ui.survivability ~= nil and ui.survivability:Get() == true
+	local w = {
+		damage = 0.35 + 1.15 * attack, attack_speed = 0.35 + 1.15 * attack,
+		lifesteal = (surv and 0.45 or 0.30) + attack * 0.95,
+		attack_range = ranged and 0.35 + 1.1 * attack or 0,
+		spell_amp = 0.35 + 1.18 * spell, cdr = 0.45 + 1.05 * spell, cast_range = 0.28 + 0.78 * spell,
+		spell_lifesteal = (surv and 0.45 or 0.30) + spell * 0.95,
+		mana = 0.40 + 0.50 * spell, mana_regen = 0.40 + 0.50 * spell,
+		hp = surv and 1.08 or 0.80, armor = surv and 0.98 or 0.80, magic_res = surv and 0.98 or 0.78,
+		hp_regen = surv and 0.85 or 0.60, evasion = 0.85, status_res = 0.82, ms = 0.65,
+		str = surv and 0.88 or 0.72, agi = 0.78, int = 0.76,
+	}
+	local primary = hero and ATTRIBUTE[Hero.GetPrimaryAttribute(hero)]
+	if primary then w[primary] = math.max(w[primary], 1.2) else w.str, w.agi, w.int = 1, 1, 1 end
+	w.all = (w.str + w.agi + w.int) / 3
+	return {w = w, effect = {a = 0.4 + attack, s = 0.4 + spell, n = 1}, surv = surv, attacker = is_att}
+end
+
+local function strip_dc(name)
+	return (name:gsub("_dc$", ""))
+end
+
+-- weight of an augment on this ability; nil when it isn't one of ours
+local function ability_factor(ability)
+	local hero = Heroes.GetLocal()
+	if not hero then return nil end
+	local key = hero_key()
+	local short = strip_dc(ability)
+	if short:sub(1, #key + 1) ~= key .. "_" then return nil end
+	for i, stem in ipairs(plan().abilities) do
+		if short:find(stem, 1, true) then return i == 1 and 1.6 or 1.2, i == 1 end
+	end
+	for i = 0, 23 do
+		local a = NPC.GetAbilityByIndex(hero, i)
+		if a and strip_dc(Ability.GetName(a)) == short then
+			if Ability.IsUltimate(a) then return 1.1, false end
+			-- the game rolls innate augments at half weight
+			if Ability.IsInnate(a) then return 0.5, false end
+			return Ability.GetLevel(a) > 0 and 0.9 or 0.6, false
+		end
+	end
+	return 0.6, false
+end
+--#endregion
+
+scope.B = B
+scope.ITEM_BY_TITLE = ITEM_BY_TITLE
+scope.RARITY = RARITY
+scope.hero_key = hero_key
+scope.plan = plan
+scope.strip_dc = strip_dc
+scope.ITEM_DATA = ITEM_DATA
+scope.GOLD_PER = GOLD_PER
+scope.STATS = STATS
+scope.ui = ui
+scope.HERO_PLAN = HERO_PLAN
+scope.ability_factor = ability_factor
+scope.S = S
+scope.SHARD_OF = SHARD_OF
+scope.title_case = title_case
+scope.ACH = ACH
+scope.SHOPKEEPER = SHOPKEEPER
+scope.SOUVENIR_TIER = SOUVENIR_TIER
+scope.hero_profile = hero_profile
+scope.PAGES = PAGES
+scope.measure = measure
+scope.font = font
+scope.TEXT = TEXT
+scope.is_caster = is_caster
+scope.TIER_POINTS = TIER_POINTS
+scope.OPTION_TITLES = OPTION_TITLES
+scope.build = build
+end

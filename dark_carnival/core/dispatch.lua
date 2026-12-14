@@ -1,0 +1,69 @@
+return function(scope)
+local modules = scope.modules
+
+-- One handler per callback name, calling each module's in turn.
+-- The answer goes back to Umbrella as the modules gave it: `false` from any module wins (it cancels the
+-- order / mutes the message), otherwise `true` if a module said so (OnPrepareUnitOrders and OnGCMessage
+-- are documented to return a boolean), otherwise nothing.
+local suite = {}
+local __names = {}
+for _, m in ipairs(modules) do
+	for key, value in pairs(m[2]) do
+		if type(value) == "function" and key:sub(1, 2) == "On" then __names[key] = true end
+	end
+end
+local __err_at = {}
+-- Time per handler: one call over 50 ms is written to the log (once in 5 s each), and so is a handler that
+-- took more than a tenth of the time over 5 s in all (many cheap calls). Which module slows the game had
+-- to be guessed until the eighteenth test (the shop at 1 FPS).
+local __perf = {slow_at = {}, busy = {}, calls = {}, from = os.clock()}
+for name in pairs(__names) do
+	local handlers, count = {}, 0
+	for _, m in ipairs(modules) do
+		if type(m[2][name]) == "function" then
+			count = count + 1
+			handlers[count] = {m[1] .. "." .. name, m[2][name]}
+		end
+	end
+	suite[name] = function(...)
+		local result
+		for i = 1, count do
+			local pair = handlers[i]
+			local t0 = os.clock()
+			local ok, r = pcall(pair[2], ...)
+			local key, dt = pair[1], os.clock() - t0
+			__perf.busy[key] = (__perf.busy[key] or 0) + dt
+			__perf.calls[key] = (__perf.calls[key] or 0) + 1
+			if dt > 0.05 and t0 >= (__perf.slow_at[key] or 0) then
+				__perf.slow_at[key] = t0 + 5
+				Log.Write(string.format("[DarkCarnival] slow: %s took %.0f ms", key, dt * 1000))
+			end
+			if t0 - __perf.from >= 5 then
+				local span = t0 - __perf.from
+				for k, total in pairs(__perf.busy) do
+					if total > span * 0.1 then
+						Log.Write(string.format("[DarkCarnival] busy: %s %.0f ms over %.0f s (%d calls)", k, total * 1000, span,
+							__perf.calls[k] or 0))
+					end
+				end
+				__perf.busy, __perf.calls, __perf.from = {}, {}, t0
+			end
+			if not ok then
+				-- the same error every frame would flood the log: one line per handler every 5 seconds
+				local t = os.clock()
+				if t >= (__err_at[pair[1]] or 0) then
+					__err_at[pair[1]] = t + 5
+					Log.Write("[DarkCarnival] Error in " .. pair[1] .. ": " .. tostring(r))
+				end
+			elseif r == false then
+				result = false
+			elseif r == true and result == nil then
+				result = true
+			end
+		end
+		return result
+	end
+end
+
+return suite
+end

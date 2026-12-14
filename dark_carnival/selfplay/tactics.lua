@@ -1,0 +1,147 @@
+return function(scope)
+local fight, spot, STATS, hero_key = scope.fight, scope.spot, scope.STATS, scope.hero_key
+local run, ui, backstage_open, phase_left = scope.run, scope.ui, scope.backstage_open, scope.phase_left
+local HERO_PLAN = scope.HERO_PLAN
+
+--#region Fight
+local function allowed_item(name, spec, panic)
+	spec = spec or fight.ITEMS[name]
+	if not spec or spec.dodge then return false end
+	if panic then return spec.panic_save == true end
+	return not spec.dodge_only and not spec.panic_save
+end
+
+
+
+-- Mini-dodger for Puppet King (Cogliacci) moving safe circle (spotlight) + spotlight hooks,
+-- plus difficulty scaling, real EHP tank checks, hazard fields & enemy reachability filtering.
+for key, value in pairs({
+	boss = nil, boss_next = 0, radius = 230,
+	lights = {}, tracks = {}, particles = {}, hooks = {},
+	active = false, aim = nil, best = nil, logged_far = 0, last_phase = 0,
+	DIFF_TABLE = {
+		[1] = {diff = 1, engage = 1.00, buffer = 1.00, danger = 1.00, tank_ehp = 1800},
+		[2] = {diff = 2, engage = 1.00, buffer = 1.00, danger = 1.00, tank_ehp = 1800},
+		[3] = {diff = 3, engage = 0.78, buffer = 1.25, danger = 1.35, tank_ehp = 2800},
+		[4] = {diff = 4, engage = 0.62, buffer = 1.45, danger = 1.65, tank_ehp = 4200},
+		[5] = {diff = 5, engage = 0.52, buffer = 1.60, danger = 1.90, tank_ehp = 6200},
+	},
+	TRUE_TANKS = {
+		axe = true, shredder = true, largo = true, mars = true,
+		legion_commander = true, bristleback = true, dawnbreaker = true,
+		kunkka = true, sven = true, spirit_breaker = true, dark_seer = true,
+	},
+}) do spot[key] = value end
+
+function spot.diff_cfg()
+	local d = tonumber(STATS and STATS.read_difficulty and STATS.read_difficulty()) or 1
+	if d < 1 then d = 1 elseif d > 5 then d = 5 end
+	return spot.DIFF_TABLE[d] or spot.DIFF_TABLE[1]
+end
+
+function spot.hero_ehp(hero)
+	local max_hp = Entity.GetMaxHealth(hero) or 0
+	local armor = (NPC.GetPhysicalArmorValue and NPC.GetPhysicalArmorValue(hero, false)) or 0
+	local mult = armor >= 0 and (1 + 0.06 * armor) or (1 / (1 - 0.06 * armor))
+	return max_hp * mult
+end
+
+function spot.is_melee_brawler(hero)
+	if not hero or NPC.IsRanged(hero) then return false end
+	local hk = hero_key(hero):lower()
+	for k in pairs(spot.TRUE_TANKS) do
+		if hk == k or hk:find(k, 1, true) then return true end
+	end
+	return false
+end
+
+function spot.is_true_tank(hero, dcfg)
+	if not spot.is_melee_brawler(hero) then return false end
+	dcfg = dcfg or spot.diff_cfg()
+	local lvl = (NPC.GetCurrentLevel and NPC.GetCurrentLevel(hero)) or 1
+	-- Scale EHP threshold smoothly with level so melee tanks can actually frontline in Act 1 on D4-D5
+	local lvl_scale = math.min(1.0, 0.24 + lvl * 0.045)
+	return spot.hero_ehp(hero) >= dcfg.tank_ehp * lvl_scale
+end
+
+-- How much the hero can stand in at once (in enemy weight: creep 1, boss 3, hero 4). Grows with
+-- level, shrinks as health drops and scales dynamically with current Dark Carnival difficulty.
+-- Team movement is separate from the per-hero spell registry (hb.DISPATCH).
+spot.frontline = {axe=true, legion_commander=true, mars=true, shredder=true}
+function spot.arena(hero, t)
+	if run.arena_check and t < run.arena_check then return run.arena end
+	run.arena_check = t + 0.12
+	local team = Entity.GetTeamNum(hero)
+	for _, mate in ipairs(fight.heroes()) do
+		if Entity.IsAlive(mate) and Entity.GetTeamNum(mate) == team and not NPC.IsIllusion(mate)
+			and (NPC.GetUnitName(mate) or ""):find("legion_commander", 1, true)
+			and (NPC.HasModifier(mate, "modifier_legion_commander_gladiators_unite")
+				or NPC.HasModifier(mate, "modifier_dark_carnival_gladiators_unite")) then
+			if not run.arena or run.arena.owner ~= mate then
+				local ab = NPC.GetAbility(mate, "legion_commander_gladiators_unite")
+				local r = ab and Ability.GetLevelSpecialValueFor(ab, "radius") or 0
+				run.arena = {owner=mate, center=Entity.GetAbsOrigin(mate), radius=r > 150 and r or 700}
+			end
+			return run.arena
+		end
+	end
+	run.arena = nil
+end
+
+function spot.formation_focus(hero, units, pos, hp, t, rush)
+	run.guard_zone, run.frontline, run.priority, run.ranged_focus = nil, false, nil, nil
+	if rush or hp < 0.40 or fight.brawl or spot.active or not ui.formation:Get()
+		or run.in_airlock or backstage_open() or (run.encounter or ""):find("^bonus_") then return end
+	local left = phase_left()
+	if left and left < 8 then return end
+	local key = hero_key(hero):gsub("_dc$", "")
+	run.frontline = spot.frontline[key] == true
+	run.ranged_focus = not run.frontline and NPC.IsRanged(hero)
+	if not run.frontline then return end
+	local arena = spot.arena(hero, t)
+	if arena and (pos - arena.center):Length2D() <= arena.radius + 320 then run.guard_zone = arena end
+	local best, distance
+	for _, u in ipairs(units) do
+		local d = fight.dist(pos.x, pos.y, u.x, u.y)
+		if d < 1450 and fight.elite(u) and (not distance or d < distance)
+			and (not run.guard_zone or fight.dist(arena.center.x, arena.center.y, u.x, u.y) <= arena.radius + 60) then
+			best, distance = u, d
+		end
+	end
+	run.priority = best
+end
+
+local function engage_limit(hero, hp)
+	local level = NPC.GetCurrentLevel(hero)
+	local limit = 2.5 + level * 0.5 + Entity.GetMaxHealth(hero) / 800
+	if fight.brawl then
+		limit = limit * 1.95
+	else
+		limit = limit * spot.diff_cfg().engage
+	end
+	-- Ranged heroes (especially squishy casters) must kite earlier instead of face-tanking melee packs!
+	-- Melee tanks/brawlers get a higher frontline budget so they tank & cleave instead of running at 80% HP.
+	if NPC.IsRanged(hero) then
+		local pe = HERO_PLAN[hero_key(hero)]
+		local is_caster = not (pe and pe.attacker)
+		limit = limit * (is_caster and 0.64 or 0.76)
+	elseif spot.is_melee_brawler(hero) then
+		limit = limit * (run.frontline and 1.65 or 1.25)
+	end
+	limit = limit * 0.84
+	return limit * (0.4 + 0.6 * hp)
+end
+
+local function crowd_weight(hero, units, radius)
+	local pos = Entity.GetAbsOrigin(hero)
+	local total = 0
+	for _, u in ipairs(units) do
+		if fight.dist(pos.x, pos.y, u.x, u.y) < radius then total = total + u.weight end
+	end
+	return total
+end
+
+scope.engage_limit = engage_limit
+scope.allowed_item = allowed_item
+scope.crowd_weight = crowd_weight
+end

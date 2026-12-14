@@ -1,0 +1,213 @@
+return function(scope)
+local now, run, TAG, log = scope.now, scope.run, scope.TAG, scope.log
+local think_log, ORDER, shared, ISSUER = scope.think_log, scope.ORDER, scope.shared, scope.ISSUER
+
+--#region Orders
+local function hero_and_player()
+	return Heroes.GetLocal(), Players.GetLocal()
+end
+
+-- Dark Carnival interact order (user-provided capture snippet).
+-- Player.PrepareUnitOrders(player, 43, outpostEntity, Vector(0,0,0), nil,
+--     Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_HERO_ONLY, hero, false, true, true, t)
+-- The target must be the INTERACTABLE entity itself (outpost / chest), never a watch tower.
+-- Returns true when the order was issued; callers fall back to ATTACK_TARGET on failure.
+local function order_interact(target)
+	local hero, player = hero_and_player()
+	if not hero or not player or not target then return false end
+	local t = now()
+	local cb = false
+	run.last_move = nil
+	-- Order 43 is specific to the event. Older hosts can reject it, so let callers use their fallback.
+	local ok, accepted = pcall(Player.PrepareUnitOrders, player, 43, target, Vector(0, 0, 0), nil,
+		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_HERO_ONLY, hero, false, false, cb, true, TAG)
+	if not ok or accepted == false then return false end
+
+
+	run.interact_last = {t = t}
+	local ok_nm, nm = pcall(NPC.GetUnitName, target)
+	log("order", 43, (ok_nm and nm) or "")
+	local tpos = Entity.GetAbsOrigin(target)
+	think_log("MOVE", "interact:" .. tostring(Entity.GetIndex(target)),
+		string.format("Взаимодействие (order 43) с %s в (%.0f,%.0f) | задача=%s",
+			tostring((ok_nm and nm) or "?"), tpos and tpos.x or 0, tpos and tpos.y or 0, tostring(run.task)), 2.0)
+	return true
+end
+
+
+local function order(kind, target, pos, ability, skip_clip)
+	local hero, player = hero_and_player()
+	if not hero or not player then return false end
+	local t = now()
+	local cb = true
+	local walk = kind == ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION or kind == ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE
+	local chase = kind == ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET and target
+	local from = Entity.GetAbsOrigin(hero)
+	-- skip_clip: "interact right-click" (outpost capture / unicycle & globe mount / chest channel) MUST stay
+	-- an ATTACK_TARGET order — the route filter would otherwise rewrite it into a harmless MOVE_TO_POSITION!
+	-- Native v4 Destination Safety Gate: prevents SelfPlay from walking straight back into an active hazard
+	-- or flying projectile. A blocked landing is retried once the path clears.
+	local redirected = false
+	if shared.dc_dodger_native_active and not skip_clip and run.encounter ~= "bonus_tight_rope"
+		and (walk or chase) then
+		local dd = run._dodger
+		if dd and dd.filter_order then
+			local diff_v = (run._dctx and run._dctx.diff) or 3
+			local act, new_pos = dd.filter_order(hero, kind, target, pos, diff_v, run._dctx)
+			if act == "block" then
+				if NPC.IsRunning(hero) and t >= (run.hazard_hold or 0) then
+					run.hazard_hold = t + 0.15
+					Player.PrepareUnitOrders(player, ORDER.DOTA_UNIT_ORDER_HOLD_POSITION, nil, Vector(0,0,0), nil, ISSUER, hero, false, false, cb, true, TAG)
+				end
+				run.last_move, shared.goal = nil, nil
+				run.next_order = t + 0.06
+				return false,nil,false,"blocked"
+			elseif act == "redirect" and new_pos then
+				kind, target, pos = ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, new_pos
+				redirected = true
+			end
+		end
+	end
+	if kind == ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION or kind == ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE then
+		if pos then
+			local d_go = (pos - from):Length2D()
+			local cell_sig = string.format("mv:%s:%d:%d", tostring(run.task), math.floor(pos.x / 240), math.floor(pos.y / 240))
+			think_log("MOVE", cell_sig,
+				string.format("Иду в (%.0f,%.0f) d=%.0f | причина=%s%s",
+					pos.x, pos.y, d_go, tostring(run.task),
+					(run.detail and run.detail ~= "") and ("/" .. tostring(run.detail)) or ""), 3.2)
+		end
+	elseif kind == ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET and target then
+		local ok_tn, tnm = pcall(NPC.GetUnitName, target)
+		local tpos = Entity.GetAbsOrigin(target)
+		local td = tpos and (tpos - from):Length2D() or 0
+		think_log("FIGHT", "atk:" .. tostring(Entity.GetIndex(target)),
+			string.format("Атакую %s (hp=%d, d=%.0f) | задача=%s",
+				tostring((ok_tn and tnm and tnm:gsub("^npc_dota_", "")) or "?"),
+				math.floor(Entity.GetHealth(target) or 0), td, tostring(run.task)), 3.0)
+	end
+	local accepted=Player.PrepareUnitOrders(player, kind, target, pos or Vector(0, 0, 0), ability, ISSUER, hero, false, false, cb, true, TAG)
+	if accepted==false then
+		run.last_move=nil
+		run.next_order=t+0.05
+		return false
+	end
+	if kind == ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET and target then
+		scope.routines.summonFocus = {npc=target, time=t}
+	end
+	if not walk or redirected then run.last_move=nil end
+	-- `target` can be a non-NPC entity (Ringmaster mystery box, thinker, physical drop):
+	-- NPC.GetUnitName validates the class and throws — never let the debug log kill the order!
+	local ok_nm, nm = pcall(function()
+		if not target then return "" end
+		if Entity.GetClassName and NPC.GetUnitName == nil then return Entity.GetClassName(target) or "" end
+		local ok1, n1 = pcall(NPC.GetUnitName, target)
+		if ok1 and type(n1) == "string" and n1 ~= "" then return n1 end
+		local ok2, n2 = pcall(function() return Entity.GetClassName and Entity.GetClassName(target) or "entity" end)
+		return (ok2 and n2) or "entity"
+	end)
+	local ok_ab, ab_n = pcall(function() return ability and Ability.GetName(ability) or "" end)
+	log("order", kind, (ok_nm and nm) or "", pos and string.format("%.0f,%.0f", pos.x, pos.y) or "", (ok_ab and ab_n) or "")
+	local is_mv = kind == ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION or kind == ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE
+	run.next_order = now() + (is_mv and 0.06 or 0.03)
+	run.last_order_t = now()
+	return true, pos, redirected
+end
+
+-- A redirected attack is a move. Never cache it as an attack, or wait
+-- several seconds for a swing that the game will never begin.
+local function attack_once(hero,target)
+	local last,t=run.last_move,now()
+	if last and last.issued_attack and last.attack_target==target and t<last.until_t
+		and (NPC.IsRunning(hero) or NPC.IsAttacking(hero) or t<last.sent_t+0.18) then return true end
+	local sent,_,redirected=order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET,target)
+	if sent and not redirected then
+		run.last_move={issued_attack=true,attack_target=target,pos=Entity.GetAbsOrigin(target),sent_t=t,until_t=t+1.0}
+	end
+	return sent
+end
+
+-- only resent when the goal changes or the hero stopped, or it stutters
+local function move_to(pos, attack_move, skip_clip)
+	local hero = Heroes.GetLocal()
+	if not hero or not pos then return end
+	-- During an open backstage rush we may WANT to be ordered into the trigger zone even at <40u;
+	-- don't silently eat the order (the exit sometimes lives under the arch lip).
+	if (Entity.GetAbsOrigin(hero) - pos):Length2D() < 40 and not run.backstage_since then return end
+	local last = run.last_move
+	local t = now()
+	attack_move = attack_move == true
+	if last and last.pos and last.attack == attack_move and (last.pos - pos):Length2D() < 60 and t < last.until_t then
+		if NPC.IsRunning(hero) then return end
+		-- Never flood 15 move orders/sec while stunned or blocked against a counter/wall
+		if NPC.IsStunned(hero) and t < (last.sent_t or 0) + 0.45 then return end
+		if (run.in_airlock or not shared.dc_dodger_native_active) and t < (last.sent_t or 0) + 0.35 then return end
+	end
+	local sent, actual = order(attack_move and ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE or ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, pos, nil, skip_clip)
+	if sent == false then return end
+	pos = actual or pos
+	run.last_move = {pos = pos, attack = attack_move, sent_t = t, until_t = t + 1.5}
+	shared.goal = {x = pos.x, y = pos.y, until_t = t + 2}
+end
+
+---@type fun(pos: Vector, goal: Vector): number
+
+
+-- A goal that hasn't got closer in `patience` seconds (a shut gate, the far side of a fence)
+-- counts as stalled; measures along the A* path when available so winding corridors don't false-fire.
+---@param pos Vector
+---@return boolean, Vector, number
+local function stalled(pos, goal, patience)
+	local p = run.progress
+	local d = scope.path_length and scope.path_length(pos, goal) or (pos - goal):Length2D()
+	local t = now()
+	if not p or (p.goal - goal):Length2D() > 200 then
+		p = {goal = goal, best = d, best_pos = pos, since = t, move_x = pos.x, move_y = pos.y, moved_at = t}
+		run.progress = p
+	end
+	if math.sqrt((pos.x - p.move_x) ^ 2 + (pos.y - p.move_y) ^ 2) > 100 then
+		p.move_x, p.move_y, p.moved_at = pos.x, pos.y, t
+	end
+	if d < p.best - 100 then p.best, p.best_pos, p.since = d, pos, t end
+	local still_walking = (t - p.moved_at) < 3.5 and (t - p.since) < (patience or 6) * 2.5
+	return (not still_walking) and (t - p.since > (patience or 6)), p.best_pos, t - p.since
+end
+
+-- Right-clicking an event NPC is a move-to-target order; the server opens the dialog on arrival.
+---@type fun(goal: Vector, attack_move: boolean?)
+
+
+local function talk_to(npc)
+	local last = run.last_move
+	local t = now()
+	-- far off: walk our own path, the game's route runs into fences. If that stalls (the
+	-- shopkeeper is behind a counter, 400 can't be reached) let the game's right-click take over.
+	local hero = Heroes.GetLocal()
+	if not hero or not npc then return end
+	local pos, npos = Entity.GetAbsOrigin(hero), Entity.GetAbsOrigin(npc)
+	if (npos - pos):Length2D() > 400 and t >= (run.talk_direct_until or 0) then
+		local walk_goal = run.snap_goal and run.snap_goal(pos, npos, 320) or npos
+		if stalled(pos, walk_goal, run.in_airlock and 1.8 or 3.0) then
+			run.talk_direct_until, run.progress = t + 4.0, nil
+			log("talk: own path stalled, letting the game walk there")
+		else
+			scope.walk_to(walk_goal)
+			return
+		end
+	end
+	if last and last.npc == npc and (t < last.until_t and (NPC.IsRunning(hero) or t < (last.sent_t or 0) + 0.9)) then return end
+	order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_TARGET, npc)
+	run.last_move = {npc = npc, pos = Entity.GetAbsOrigin(npc), sent_t = t, until_t = t + 2}
+end
+--#endregion
+
+local plates = {}
+
+scope.plates = plates
+scope.order = order
+scope.move_to = move_to
+scope.stalled = stalled
+scope.attack_once = attack_once
+scope.order_interact = order_interact
+scope.talk_to = talk_to
+end

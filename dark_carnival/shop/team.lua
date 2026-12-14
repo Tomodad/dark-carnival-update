@@ -1,0 +1,503 @@
+return function(scope)
+local B, use, STATS, hero_key = scope.B, scope.use, scope.STATS, scope.hero_key
+local affix_set, augment_worth, grid_open, buyer = scope.affix_set, scope.augment_worth, scope.grid_open, scope.buyer
+local net, read_grid, hero_profile, inventory_state = scope.net, scope.read_grid, scope.hero_profile, scope.inventory_state
+
+--#region Team Synergy & Socket Tools
+-- Zero new top-level locals: all helpers & tables live on `B` to preserve Lua 5.4's 200-local headroom.
+B.TEAM = use("assets.dc_team")
+
+-- Non-stacking team auras / debuffs:
+--   dup        = multiplier penalty when an ally already owns it
+--   core_diff3 = high-impact team aura boosted on Diff 3+ for the designated role when missing from team
+B.TEAM_AURAS = {
+	item_pipe = {dup = 0.55, need_role = "SUPPORT_HEAL", also_role = "TANK_AURA", core_diff3 = true, non_attacker = true},
+	item_crimson_guard = {dup = 0.55, need_role = "TANK_AURA", also_role = "SUPPORT_HEAL", core_diff3 = true, non_attacker = true},
+	item_vladmir = {dup = 0.56, need_role = "SUPPORT_HEAL", also_role = "TANK_AURA", core_diff3 = true, non_attacker = true},
+	item_guardian_greaves = {dup = 0.58, need_role = "SUPPORT_HEAL", core_diff3 = true, boots = true},
+	item_assault = {dup = 0.62, need_role = "TANK_AURA", also_role = "CARRY_BOSS", core_diff3 = true, boss_debuff_rnd = 8},
+	item_shivas_guard = {dup = 0.66, need_role = "TANK_AURA", also_role = "SUPPORT_HEAL", boss_debuff_rnd = 8},
+	item_veil_of_discord = {dup = 0.60, part_exempt = "item_bloodstone"},
+	item_desolator = {dup = 0.64, need_role = "CARRY_BOSS", also_role = "TANK_AURA", boss_debuff_rnd = 8, phys_only = true},
+	item_bloodthorn = {dup = 0.72, need_role = "CARRY_BOSS", also_role = "CARRY_AOE", boss_debuff_rnd = 8},
+	item_ristuls_devotion = {dup = 0.64},
+	item_boots_of_bearing = {dup = 0.62, family = "bearing"},
+	item_dc_boots_of_bearing = {dup = 0.62, family = "bearing"},
+	item_wraith_pact = {dup = 0.56, need_role = "SUPPORT_HEAL"},
+}
+
+B.DIFF4_MOBILITY_ITEMS = {
+	item_blink = "item_blink",
+	item_arcane_blink = "item_arcane_blink",
+	item_swift_blink = "item_swift_blink",
+	item_overwhelming_blink = "item_overwhelming_blink",
+	item_recipe_arcane_blink = "item_arcane_blink",
+	item_recipe_swift_blink = "item_swift_blink",
+	item_recipe_overwhelming_blink = "item_overwhelming_blink",
+	item_wind_waker = "item_wind_waker",
+	item_recipe_wind_waker = "item_wind_waker",
+}
+
+B.IMMOBILE_HEROES = {
+	sniper = true, crystal_maiden = true, venomancer = true, dazzle = true,
+	oracle = true, witch_doctor = true, lina = true, muerta = true,
+	keeper_of_the_light = true, gyrocopter = true, invoker = true, bex = true,
+	axe = true, legion_commander = true, largo = true, dark_seer = true,
+	kunkka = true, sven = true, bristleback = true, snapfire = true,
+}
+
+B.SYNERGY_ITEMS = {
+	spell = {
+		item_octarine_core = true, item_kaya_and_sange = true, item_yasha_and_kaya = true,
+		item_dc_trident = true, item_bloodstone = true, item_shivas_guard = true,
+		item_ethereal_blade = true, item_refresher = true, item_ultimate_scepter = true,
+		item_crellas_crozier = true, item_parasma = true, item_dagon_5 = true,
+		item_dagon_4 = true, item_dagon_3 = true, item_veil_of_discord = true,
+	},
+	phys = {
+		item_greater_crit = true, item_satanic = true, item_butterfly = true,
+		item_mjollnir = true, item_bloodthorn = true, item_monkey_king_bar = true,
+		item_skadi = true, item_assault = true, item_desolator = true,
+		item_nullifier = true, item_silver_edge = true, item_berserkers_sabatons = true,
+		item_treads_of_ermacor = true, item_slippers_of_the_abyss = true, item_swift_blink = true,
+	},
+	tank = {
+		item_heart = true, item_shivas_guard = true, item_crimson_guard = true,
+		item_pipe = true, item_eternal_shroud = true, item_blade_mail = true,
+		item_assault = true, item_satanic = true, item_bloodstone = true,
+		item_dc_giants_ring = true, item_ristuls_devotion = true, item_black_king_bar = true,
+	},
+	summon = {
+		item_vladmir = true, item_assault = true, item_boots_of_bearing = true,
+		item_dc_boots_of_bearing = true, item_octarine_core = true, item_refresher = true,
+		item_conjurers_catalyst = true, item_dc_conjurers_catalyst = true,
+		item_necronomicon_4 = true, item_necronomicon_3 = true, item_dc_ofrenda = true,
+	},
+}
+
+function B.match_difficulty()
+	return tonumber(STATS and STATS.read_difficulty and STATS.read_difficulty()) or 1
+end
+
+-- Allow defensive Blink / Wind Waker on Diff 4-5 for immobile heroes ONLY when confirmed top-WR by dc-build-brain.
+function B.is_banned_item(name, v)
+	if not name then return true end
+	if not B.NEVER_BUY[name] then return false end
+	local mob_target = B.DIFF4_MOBILITY_ITEMS[name]
+	if not mob_target then return true end
+	if B.match_difficulty() < 4 then return true end
+	if not B.IMMOBILE_HEROES[hero_key()] then return true end
+	v = v or B.stats_view()
+	if not (v and v.data and (v.data.games or 0) >= 20) then return true end
+	if v.path and B.path_step(v, mob_target) then return false end
+	local ss = B.smart_step(v, mob_target)
+	if ss and (ss.rank or 99) <= 8 and (ss.delta or 0) >= 0.02 then return false end
+	local it = B.item_stat(v, mob_target)
+	local bwr = v.data.wr or 0.5
+	if it and (it.n or 0) >= 20 and (it.rate or 0) >= 0.12 and it.wr and it.wr >= bwr + 0.025 then
+		return false
+	end
+	return true
+end
+
+-- Scan all teammates' inventories (0..8) for non-stacking team auras/debuffs (cached 1.0s).
+function B.scan_ally_auras()
+	local t = os.clock()
+	local c = B._ally_aura_c
+	if c and t < c.until_t then return c.has, c.team_size end
+	local hero = Heroes.GetLocal()
+	local has_map, team_sz = {}, 1
+	if hero and Entity.IsEntity(hero) then
+		local my_team = Entity.GetTeamNum(hero)
+		local ok_h, all_h = pcall(Heroes.GetAll)
+		if ok_h and type(all_h) == "table" then
+			for _, h in ipairs(all_h) do
+				if h and h ~= hero and Entity.IsEntity(h) and not NPC.IsIllusion(h) and Entity.GetTeamNum(h) == my_team then
+					team_sz = team_sz + 1
+					for slot = 0, 8 do
+						local it = NPC.GetItemByIndex(h, slot)
+						if it and (not Entity.IsAbility or (pcall(Entity.IsAbility, it) and Entity.IsAbility(it))) then
+							local ok_n, inm = pcall(Ability.GetName, it)
+							if ok_n and type(inm) == "string" and inm ~= "" then
+								has_map[inm] = (has_map[inm] or 0) + 1
+								local spec = B.TEAM_AURAS[inm]
+								if spec and spec.family == "bearing" then
+									has_map["item_boots_of_bearing"] = (has_map["item_boots_of_bearing"] or 0) + 1
+									has_map["item_dc_boots_of_bearing"] = (has_map["item_dc_boots_of_bearing"] or 0) + 1
+								elseif inm == "item_mekansm" then
+									has_map["item_guardian_greaves"] = (has_map["item_guardian_greaves"] or 0) + 1
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	B._ally_aura_c = {until_t = t + 1.0, has = has_map, team_size = team_sz}
+	return has_map, team_sz
+end
+
+-- True when THIS hero is the designated carrier for a missing team aura (Diff 3+) OR boss-debuff (Round 8+!).
+function B.team_aura_wanted(name, prof, counts)
+	local spec = B.TEAM_AURAS[name]
+	if not spec then return false end
+	local diff = B.match_difficulty()
+	local rnd = B.current_round and B.current_round() or 0
+	local want_core = spec.core_diff3 and diff >= 3
+	local want_debuff = spec.boss_debuff_rnd and rnd >= spec.boss_debuff_rnd
+	if not want_core and not want_debuff then return false end
+	if spec.phys_only and prof and not prof.attacker then return false end
+	local hero = Heroes.GetLocal()
+	if not hero then return false end
+	local ally_has, team_sz = B.scan_ally_auras()
+	if team_sz < 2 or ally_has[name] or B.same_count(counts, name) > 0 then return false end
+	if spec.boots then
+		-- Don't force Greaves onto an attacker or onto someone who already committed to T2/T3 non-arcane boots
+		if prof and prof.attacker then return false end
+		local branch = B.owned_boot_branch(counts)
+		if branch and branch ~= "greaves" then return false end
+	end
+	if spec.non_attacker then
+		-- Never force Pipe / Crimson Guard / Vladmir onto attacker tanks (LC / Mars / Sven / Kunkka / Dawnbreaker):
+		-- they carry Assault / Satanic / Crit, not passive support auras; also wait until round 3+ so boots + first core come first.
+		if prof and prof.attacker then return false end
+		local rnd = B.current_round and B.current_round() or 0
+		if rnd > 0 and rnd < 3 then return false end
+	end
+	if name == "item_assault" and prof and not prof.attacker and NPC.IsRanged(hero) then return false end
+	local my_role, _, by_role = B.TEAM.roles(hero)
+	if my_role == spec.need_role then return true end
+	if spec.also_role and my_role == spec.also_role and (not by_role or not by_role[spec.need_role]) then return true end
+	return false
+end
+
+-- Apply team aura deduplication (0.55..0.66x on ally dupes) and Diff 3+ missing aura boost (+0.40).
+function B.team_aura_adjust(name, mult, tag, is_core, parent, prof, counts)
+	local spec = B.TEAM_AURAS[name]
+	if not spec then return mult, tag, is_core, false end
+	local ally_has, team_sz = B.scan_ally_auras()
+	if team_sz < 2 then return mult, tag, is_core, false end
+	if ally_has[name] then
+		-- Still allow buying Veil strictly as a direct component for Bloodstone
+		if spec.part_exempt and parent == spec.part_exempt then
+			return mult, tag, is_core, false
+		end
+		return mult * spec.dup, tag .. "+ally_dup", false, false
+	end
+	if B.team_aura_wanted(name, prof, counts) then
+		local boosted = math.min(1.75, math.max(mult, 1.04) + 0.40)
+		return boosted, tag .. "+team_aura", true, true
+	end
+	return mult, tag, is_core, false
+end
+
+-- Dynamic run vector from collected souvenirs (hero modifiers) + inserted augments (cached 1.5s).
+function B.run_vector()
+	local t = os.clock()
+	local c = B._run_vec_c
+	if c and t < c.until_t then return c.vec end
+	local vec = {spell = 0, phys = 0, tank = 0, summon = 0}
+	local hero = Heroes.GetLocal()
+	if hero and Entity.IsEntity(hero) then
+		local function classify_text(s)
+			if not s or s == "" then return end
+			local ls = s:lower()
+			if ls:find("spell", 1, true) or ls:find("magic", 1, true) or ls:find("cooldown", 1, true)
+				or ls:find("cdr", 1, true) or ls:find("cast_range", 1, true) or ls:find("aoe", 1, true)
+				or ls:find("mana", 1, true) or ls:find("arcane", 1, true) or ls:find("octarine", 1, true)
+				or ls:find("kaya", 1, true) or ls:find("int", 1, true) then
+				vec.spell = vec.spell + 1
+			end
+			if ls:find("attack", 1, true) or ls:find("crit", 1, true) or ls:find("cleave", 1, true)
+				or ls:find("damage", 1, true) or ls:find("lifesteal", 1, true) or ls:find("agi", 1, true)
+				or ls:find("physical", 1, true) or ls:find("flak", 1, true) or ls:find("marksman", 1, true) then
+				vec.phys = vec.phys + 1
+			end
+			if ls:find("armor", 1, true) or ls:find("health", 1, true) or ls:find("hp_", 1, true)
+				or ls:find("reflect", 1, true) or ls:find("shield", 1, true) or ls:find("resist", 1, true)
+				or ls:find("regen", 1, true) or ls:find("tank", 1, true) or ls:find("block", 1, true)
+				or ls:find("counter_helix", 1, true) or ls:find("berserkers_call", 1, true) then
+				vec.tank = vec.tank + 1
+			end
+			if ls:find("ward", 1, true) or ls:find("summon", 1, true) or ls:find("totem", 1, true)
+				or ls:find("illusion", 1, true) or ls:find("clone", 1, true) or ls:find("golem", 1, true)
+				or ls:find("forge_spirit", 1, true) or ls:find("plague_ward", 1, true) or ls:find("eidolon", 1, true) then
+				vec.summon = vec.summon + 1
+			end
+		end
+		-- 1) Active souvenir / relic modifiers on hero
+		for _, m in ipairs(NPC.GetModifiers(hero) or {}) do
+			local mn = (Modifier.GetName(m) or ""):lower()
+			if mn:find("relic", 1, true) or mn:find("souvenir", 1, true) or mn:find("dark_carnival_buff", 1, true) then
+				classify_text(mn)
+			end
+		end
+		-- 2) Owned hero/generic affixes
+		local hk = hero_key():lower()
+		local hp_pref = hk ~= "" and ("item_dark_carnival_affix_" .. hk .. "_") or nil
+		for _, nm in pairs(affix_set()) do
+			if (hp_pref and nm:sub(1, #hp_pref) == hp_pref) or nm:find("^item_dark_carnival_affix_item_") then
+				classify_text(nm)
+			end
+		end
+	end
+	B._run_vec_c = {until_t = t + 1.5, vec = vec}
+	return vec
+end
+
+-- Gentle run-synergy multiplier (1.00..1.14x) reinforcing dc-build-brain items that match this run's souvenirs & augments.
+function B.run_synergy_mult(name, mult)
+	if not name or mult < 0.90 then return mult end
+	local vec = B.run_vector()
+	local best_k, best_v = nil, 1
+	for k, v in pairs(vec) do
+		if v > best_v then best_k, best_v = k, v end
+	end
+	if not best_k or best_v < 2 then return mult end
+	local tbl = B.SYNERGY_ITEMS[best_k]
+	if tbl and tbl[name] then
+		local bonus = math.min(0.14, 0.04 + (best_v - 2) * 0.025)
+		return mult * (1 + bonus)
+	end
+	return mult
+end
+
+-- EHP survival checkpoint:
+--   * Diff 3+, round >= 4 with 0 survival slots -> strong +0.30 boost to SURVIVAL items
+--   * Diff 1-2, round >= 5 (pre-Cogliacci / late game) with 0 survival slots -> gentle +0.18 boost
+function B.ehp_survival_boost(name, mult, tag, surv_owned)
+	if not name or not B.SURVIVAL[name] or mult < 0.85 then return mult, tag end
+	if (surv_owned or 0) > 0 then return mult, tag end
+	local diff = B.match_difficulty()
+	local rnd = B.current_round and B.current_round() or 0
+	if diff >= 3 and rnd >= 4 then
+		return mult + 0.30, tag .. "+ehp_chk"
+	elseif rnd >= 5 then
+		return mult + 0.18, tag .. "+ehp_chk"
+	end
+	return mult, tag
+end
+
+-- Scan equipped sockets (0..5) via read_grid(true) + m_hAffixManager to pick the best augment target for Upgrade / Duplicate / Extract.
+function B.best_tool_target(tool_name, prof, v, state, extract_slot)
+	local hero = Heroes.GetLocal()
+	if not hero then return nil, 0 end
+	local is_dup = (tool_name == "item_dark_carnival_socket_tool_duplicate")
+	local is_upg = (tool_name == "item_dark_carnival_socket_tool_upgrade")
+	local is_ext = (tool_name == "item_dark_carnival_socket_tool_extract")
+	if not is_dup and not is_upg and not is_ext then return nil, 0 end
+
+	local view = B.read_grid and B.read_grid(true) or nil
+	if view and view.cells then
+		B._last_grid_snap = view
+	elseif not is_ext then
+		view = B._last_grid_snap
+	end
+	if not (view and view.cells) then return nil, 0 end
+
+	local aug_lib = B.AUG or use("assets.dc_augments")
+	B.AUG = aug_lib
+	if not (B._gm and Entities.Contains(B._gm)) and B.current_round then B.current_round() end
+	local by_item = aug_lib.read_affix_manager((B._gm and Entities.Contains(B._gm)) and B._gm or nil)
+
+	local empty_eq = 0
+	local best, best_sc = nil, -1
+	for _, cell in ipairs(view.cells) do
+		local slot_ok = (is_ext and (extract_slot == nil or cell.slot == extract_slot)) or (not is_ext and cell.slot <= 5)
+		if slot_ok then
+			local item = NPC.GetItemByIndex(hero, cell.slot)
+			local iname = item and Ability.GetName(item) or nil
+			local iidx = item and Entity.GetIndex(item) or nil
+			local cell_affs = iidx and by_item[iidx] or nil
+			if iname then
+				local keep = B.keep_score(iname, prof, v, nil)
+				for _, sock in ipairs(cell.sockets or {}) do
+					if sock.empty then
+						if cell.slot <= 5 then empty_eq = empty_eq + 1 end
+					else
+						local rar = sock.rarity or 1
+						local raw_a = cell_affs and cell_affs[sock.index] or nil
+						local ab = (sock.ability and sock.ability ~= "") and sock.ability or (raw_a or "")
+						local kind = aug_lib.classify({rarity = rar, ability = ab}, raw_a)
+						local is_special_s = (kind == "extra_charge" or kind == "support_all" or kind == "support_adjacent" or kind == "active_bonus" or kind == "stat_bonus")
+						local valid = rar > 0 and kind ~= "curse" and (not is_upg or rar < 8) and not B.is_other_hero_ability(ab)
+						if valid then
+							local fake_aug = {ability = ab, rarity = rar, lines = {}}
+							local aw, is_main, is_top = augment_worth(fake_aug, iname, prof, v, state)
+							aw = aw or 0
+							if is_special_s then aw = math.max(aw, 1300 + rar * 240) end
+							local great = is_ext or is_top or is_special_s or fake_aug.fit == "great" or is_main or (rar >= 4 and aw >= 900)
+							if great and aw > 0 then
+								local s_tier = (rar >= 5) or is_top or kind == "extra_charge" or kind == "support_all"
+								local sc = aw * (is_top and 1.38 or (s_tier and 1.35 or (is_main and 1.20 or 1.0))) + keep * 0.08
+								if is_dup then sc = sc * (1 + math.min(rar, 6) * 0.07) end
+								if sc > best_sc then
+									best_sc = sc
+									best = {
+										cell = cell, sock = sock, item = item, iname = iname,
+										ability = ab, rarity = rar, worth = aw, score = sc,
+										is_top = is_top, is_main = is_main, is_s_tier = s_tier,
+									}
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	if is_dup and empty_eq < 1 then return nil, empty_eq end
+	return best, empty_eq
+end
+
+-- Gold value of a Socket Tool (Upgrade / Duplicate) in LTO for bot & overlay alike.
+function B.eval_socket_tool(tool_name, price, prof, v, state)
+	if tool_name ~= "item_dark_carnival_socket_tool_upgrade"
+		and tool_name ~= "item_dark_carnival_socket_tool_duplicate" then
+		return 0
+	end
+	local best, empty_eq = B.best_tool_target(tool_name, prof, v, state)
+	if not best then return 0 end
+	local cap_n = B.owned_cap_count(state)
+	-- Early game (<3 items): fill real item slots before investing in tools
+	local early_scale = cap_n < 3 and 0.50 or (cap_n < 5 and 0.85 or 1.15)
+	-- Phase 5: +35% priority boost when stacking S-tier / rarity >= 5 / top_scroll / Extra Charge / Universal Amp!
+	local s_boost = best.is_s_tier and 1.35 or 1.0
+	local val
+	if tool_name == "item_dark_carnival_socket_tool_duplicate" then
+		if empty_eq < 1 then return 0 end
+		val = math.max(1500, (best.worth or 1000) * 1.25) * early_scale * s_boost
+	else
+		val = math.max(1150, (best.worth or 900) * 0.90 + 380) * early_scale * s_boost
+	end
+	return val
+end
+
+-- Require both the live socket manager and a matching visible empty socket.
+-- Never put the extracted affix straight back on the item being replaced.
+function B.extract_destination(hero,source,view,counts,ids)
+	for _,cell in ipairs(view and view.cells or {}) do
+		local item=cell.slot<=5 and NPC.GetItemByIndex(hero,cell.slot)
+		local idx=item and Entity.GetIndex(item)
+		if idx and idx~=source and counts[idx] and not (B.extract_locks and B.extract_locks[idx]) then
+			for _,sock in ipairs(cell.sockets or {}) do
+				if sock.empty and sock.index<counts[idx] and not (ids[idx] and ids[idx][sock.index]) then
+					return idx,sock.index
+				end
+			end
+		end
+	end
+end
+
+function B.extract_step(job,t)
+	local hero=Heroes.GetLocal()
+	local item=hero and NPC.GetItemByIndex(hero,job.extract_slot)
+	if not item or Entity.GetIndex(item)~=job.item_idx then return false end
+	local lib=B.AUG or use("assets.dc_augments")
+	local _,slotted,counts,ids=lib.read_affix_manager(B._gm)
+	local src=ids[job.item_idx] or {}
+	if not job.clicked then return src[job.socket_idx]==job.aff_idx end
+	if not counts[job.item_idx] or src[job.socket_idx] then return true end
+	if slotted[job.aff_idx] then
+		-- The seller checks the destination again before unlocking this item.
+		if grid_open() then B.schedule_close_grid(t,0.10) end
+		buyer.tool_job=nil
+	elseif not job.sent and affix_set()[job.aff_idx] then
+		local dest,slot=B.extract_destination(hero,job.item_idx,B.read_grid(true),counts,ids)
+		if dest then
+			net.send("dark_carnival_move_affix",{{"affix",job.aff_idx},{"dest_item",dest},{"dest_slot",-1},{"dest_socket",slot}})
+			job.sent=true
+		end
+	end
+	return true
+end
+
+-- Auto-apply a just-purchased Socket Tool (Upgrade or Duplicate) onto the best inserted augment in InventoryAugmentGrid.
+function B.tool_step()
+	local job = buyer.tool_job
+	if not job then return end
+	local t = os.clock()
+	if t > job.until_t then
+		Log.Write("[Build] Таймаут применения инструмента " .. tostring(job.tool or "?") .. " — закрываем сетку")
+		if grid_open() then B.schedule_close_grid(t, 0.10) end
+		buyer.tool_job = nil
+		return
+	end
+	if t < (job.next or 0) then return end
+	job.next = t + 0.25
+
+	if job.extract_slot~=nil then
+		if not B.extract_step(job,t) then
+			if grid_open() then B.schedule_close_grid(t,0.10) end
+			buyer.tool_job=nil
+			return
+		end
+		if job.clicked then return end
+	end
+
+	-- Phase 2 of Duplicate: if a duplicate augment just spawned or grid now shows placing, hand off to socket_step!
+	if job.clicked then
+		if job.tool == "item_dark_carnival_socket_tool_duplicate" then
+			local cur_aff = affix_set()
+			local spawned = false
+			for idx in pairs(cur_aff) do
+				if not job.before_aff[idx] then spawned = true; break end
+			end
+			local view2 = grid_open() and read_grid(true) or nil
+			if spawned or (view2 and view2.placing) then
+				buyer.socket = {
+					before = job.before_aff,
+					started = t,
+					until_t = t + 3.0,
+					aug = (view2 and view2.placing) or {ability = job.target_ab or "", rarity = job.target_rar or 3, lines = {}},
+				}
+				buyer.tool_job = nil
+				return
+			end
+			if not grid_open() and (t - (job.clicked_at or t)) >= 0.70 then
+				buyer.tool_job = nil
+				return
+			end
+		else
+			if not grid_open() or (t - (job.clicked_at or t)) >= 0.65 then
+				if grid_open() then B.schedule_close_grid(t, 0.15) end
+				buyer.tool_job = nil
+			end
+		end
+		return
+	end
+
+	-- Wait for InventoryAugmentGrid to open after purchasing the Socket Tool
+	if not grid_open() then return end
+	if (t - job.started) < 0.35 then return end
+	local v = B.stats_view()
+	local prof = hero_profile(v)
+	local state = inventory_state(prof, v)
+	local target = B.best_tool_target(job.tool, prof, v, state, job.extract_slot)
+	if job.extract_slot~=nil and target and (not target.item or Entity.GetIndex(target.item)~=job.item_idx
+		or target.sock.index~=job.socket_idx or target.rarity~=job.expected_rarity) then target=nil end
+	if not (target and target.sock and target.sock.panel) then
+		Log.Write("[Build] Не найден подходящий слот для " .. tostring(job.tool or "?") .. " — закрываем сетку")
+		B.schedule_close_grid(t, 0.10)
+		buyer.tool_job = nil
+		return
+	end
+	local ok_v, val = pcall(target.sock.panel.IsValid, target.sock.panel)
+	if ok_v and val then
+		if not pcall(Engine.RunScript, B.CLICK_SOCKET_JS, target.sock.panel) then return end
+		job.clicked = true
+		job.clicked_at = t
+		job.target_ab = target.ability
+		job.target_rar = target.rarity
+		B.socket_changed_at = t
+		B.sockets_full_sig = nil
+		Log.Write(string.format("[Build] Выбрал %s для %s (слот %d, сокет %d, %s, r=%d)",
+			tostring(job.tool):gsub("^item_dark_carnival_socket_tool_", ""),
+			tostring(target.iname or "?"):gsub("^item_", ""),
+			math.floor(target.cell.slot or 0), math.floor(target.sock.index or 0),
+			tostring(target.ability or "?"), math.floor(target.rarity or 1)))
+	end
+end
+--#endregion
+end

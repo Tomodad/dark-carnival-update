@@ -1,0 +1,71 @@
+return function(scope)
+local hb, origin, precious_ok, fight = scope.hb, scope.origin, scope.precious_ok, scope.fight
+local dist, has, B_TOGGLE, mark = scope.dist, scope.has, scope.B_TOGGLE, scope.mark
+
+function hb.troll_warlord(hero, ctx, allow_fn)
+	local hx, hy = origin(hero)
+	local units = ctx.units
+	local t = GameRules.GetGameTime()
+
+	-- 1) Battle Trance (undying lifesteal save at low HP OR boss DPS melt; Hypnotic Salts extends on kill!)
+	local bt = hb.find_ab(hero, {"troll_warlord_battle_trance"}, allow_fn)
+	if bt and hb.ready_ok(hero, bt, ctx) then
+		local n_close = hb.enemies_in(units, hx, hy, 550)
+		if (ctx.hp < (ctx.formation and 0.40 or 0.38) and n_close >= 1) or (not ctx.formation and precious_ok(ctx) and ctx.big and n_close >= 1 and ctx.hp < 0.72) then
+			return hb.cast_nt(bt, ctx)
+		end
+	end
+
+	-- 2) Whirling Axes Melee (blind + AoE damage + Ensnare with Berserker's Kit)
+	local wam = hb.find_ab(hero, {"troll_warlord_whirling_axes_melee"}, allow_fn)
+	if wam and hb.ready_ok(hero, wam, ctx) then
+		if fight.contact_targets(wam, units, hx, hy, 450) >= 1 then
+			return hb.cast_nt(wam, ctx)
+		end
+	end
+
+	-- 3) Whirling Axes Ranged (cone slow + nuke + Maim with Berserker's Kit)
+	local war = hb.find_ab(hero, {"troll_warlord_whirling_axes_ranged"}, allow_fn)
+	if war and hb.ready_ok(hero, war, ctx) then
+		local rng = hb.ab_range(hero, war, 950)
+		local x, y, sc, hits = fight.best_line(hx, hy, units, 240, rng, 1500, 0.2, ctx.focus)
+		if x and (hits >= 2 or sc >= 2.0 or ctx.mana >= 0.25) then
+			return hb.cast_pos(war, x, y, ctx)
+		end
+	end
+
+	-- 4) Smart Berserker's Rage stance toggle (melee <= 270u for bash/armor, ranged when kiting or > 380u!)
+	--    Trick Hatchets souvenir: switching stances every 3s fires FREE Whirling Axes on next attack -> weave every 3.3s!
+	local rage = hb.find_ab(hero, {"troll_warlord_berserkers_rage", "troll_warlord_switch_stance"}, allow_fn)
+	if rage and hb.ready_ok(hero, rage, ctx) and (t - (hb.stance_t or -99)) >= 1.2 then
+		local is_melee = Ability.GetToggleState(rage) or (NPC.GetAttackRange(hero) or 150) < 260
+		local near = fight.nearest(hx, hy, units)
+		local nd = near and dist(hx, hy, near.x, near.y) or 9999
+		local want_melee = (not ctx.kiting) and nd <= 270 and ctx.hp >= 0.40
+		local want_ranged = ctx.kiting or nd > 380 or ctx.hp < 0.34
+		local trick = hb.has_mod(hero, "modifier_item_dark_carnival_relic_trick_hatchets")
+		local weave_trick = trick and (not ctx.kiting) and ctx.hp >= 0.44 and nd <= 520
+			and (t - (hb.troll_hatchet_t or -99)) >= 3.3
+		if (want_melee and not is_melee) or (want_ranged and is_melee) or weave_trick then
+			hb.stance_t = t
+			if weave_trick then hb.troll_hatchet_t = t end
+			if has(hb.ab_beh(rage), B_TOGGLE) then
+				Ability.Toggle(rage, false, ctx.push == true, true, ctx.tag)
+				mark(rage)
+				return true, 0, true
+			else
+				return hb.cast_nt(rage, ctx)
+			end
+		end
+	end
+	return false
+end
+
+hb.DISPATCH.kez           = hb.kez
+hb.DISPATCH.marci         = hb.marci
+hb.DISPATCH.void_spirit   = hb.void_spirit
+hb.DISPATCH.slark         = hb.slark
+hb.DISPATCH.ursa          = hb.ursa
+hb.DISPATCH.troll_warlord = hb.troll_warlord
+--#endregion
+end

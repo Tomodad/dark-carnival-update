@@ -1,0 +1,255 @@
+return function(scope)
+local use, routines, find_widget = scope.use, scope.routines, scope.find_widget
+
+-- Act 2 self-play: plays the run on its own. Fights with the shared fight module (dc_fight), levels
+-- spells, works the airlock list (event NPCs, door prize, shop, chest, plates) and heads backstage
+-- when told to. NPC choices come from the Build Helper (dc_build publishes its pick).
+local selfplay = {}
+
+local fight = use("assets.dc_fight")
+local net = use("assets.dc_net")
+local HERO_PLAN = use("assets.dc_hero_plan")
+local STATS = use("assets.dc_stats")
+routines.stats = STATS
+local PAGES = use("assets.dc_menu")
+local shared = use("assets.dc_shared")
+local ACH = use("assets.dc_ach")
+local TEAM = use("assets.dc_team")
+
+-- Session and pickup handlers close over these before the later parts
+-- initialize combat targeting and sideshow state.
+local spot, sready = {}, {}
+local function hp_frac(npc)
+	return Entity.GetHealth(npc) / math.max(1, Entity.GetMaxHealth(npc))
+end
+
+--#region Text
+local TEXT = {
+	en = {
+		group = "General", tasks = "Behavior",
+		leave_grp = "Disconnect & Leavers", compat_grp = "Control & Misc",
+		enable = "Enable", enable_tip = "Runs the full match automatically.\nPause anytime with the key below or while holding Combo.",
+		key = "Pause Key", key_tip = "Toggle pause during a match.",
+		lock_camera = "Lock Camera", lock_camera_tip = "Follows your hero. Hold middle mouse to look around.",
+		auto_dc_end = "Fast Leave After Match", auto_dc_end_tip = "Disconnects on the post-game screen so Auto-Search queues faster.",
+		auto_dc_delay = "Leave Delay", auto_dc_delay_tip = "Seconds to wait after victory or defeat before disconnecting.",
+		fight = "Combat & Hero Brains", fight_tip = "Runs dedicated 32-hero combat brains, souvenir logic, 60 Hz saves, and debuff-first combos.",
+		level = "Auto-Level Spells", level_tip = "Levels ultimate first, then priority spells for your hero.",
+		objectives = "Quests & Shop", objectives_tip = "Talks to NPCs, opens chests, buys items, steps on ready plates.",
+		optional = "Bonus Tasks", optional_tip = "Cages, outposts, buttons, capture rings, crystals and VIP escort.",
+		party_roles = "Party Roles", party_roles_tip = "Splits objectives across teammates: 1 per button, 2 capture / 2 guard on rings.\nCapturers fall back to fight or kite if swarmed or low HP.",
+		sideshows = "Minigames", sideshows_tip = "Walks into bonus stages and steps on start buttons.\nSelf-Play does not play: Globe, Tightrope, Cannonball, Unicycle and Mystery Boxes are all played by Umbrella's built-in auto-play; the bot only walks in and waits out the round. Brawl is fought automatically.",
+	spotlight = "Boss Spotlight", spotlight_tip = "Moves into Puppet King's safe ring when it spawns far away.",
+		boss_coins = "Boss Coins", boss_coins_tip = "Collects coins dropped during boss phases and after the kill.",
+		items = "Items & 60 Hz Saves", items_tip = "Activates offensive, heal, and 60 Hz reactive save items (BKB, Manta, Satanic, Ghost, Force Boots, Shukuchi).",
+		status = "Status Pill", status_tip = "Shows current bot action at the top of the screen.",
+		yield_manual = "Manual Override",
+		yield_manual_tip = "Briefly pauses bot movement when you right-click.",
+		safe_leave = "Auto Safe Leave",
+		safe_leave_tip = "Leaves cleanly when the match becomes safe to leave.\nNever clicks Abandon; reconnects automatically if the button doesn't show.",
+		auto_reconnect = "Auto Reconnect",
+		auto_reconnect_tip = "Reconnects automatically after an unexpected disconnect.",
+		session_lbl = "Status: ",
+		sess = {
+			idle = "Idle", in_match = "In match", in_safe = "Safe to leave",
+			leaving = "Leaving...", waiting_play = "Loading menu",
+			waiting_safe = "Waiting safe leave (%ds)", reconnecting = "Reconnecting...",
+			reconnect_try = "Reconnect #%d", dc_off = "Disconnected",
+		},
+		auto_leave = "On Ally Leave",
+		auto_leave_tip = "Disconnects if teammates abandon so the bot doesn't sit idle.\nPress Pause Key during countdown to cancel.",
+		auto_leave_modes = {"Off", "When alone (3 left)", "2+ allies left", "Any ally left"},
+		leave_dc_wait = "DC Timeout",
+		leave_dc_wait_tip = "Wait time before treating a disconnected ally as a leaver.",
+	surrender = "Surrender Hopeless Solo",
+	surrender_tip = "If you are the last one alive (teammates dead for 20s+ = no lives left) and the boss would take longer than the limit to kill at your current DPS, leave the match instead of dragging it out.",
+	surrender_time = "Max Kill Time",
+	surrender_time_tip = "Projected seconds to kill the boss at your current DPS. Above this - surrender.",
+		leave_abandon = "Confirm in Menu",
+		leave_abandon_tip = "Clicks Safe Leave in the main menu after disconnecting (never Abandon).",
+		debug = "Console Log", debug_tip = "Prints verbose low-level debug lines to the Umbrella console.",
+		trace = "Brain Trace (Console)", trace_tip = "Explains every bot decision in console (where it goes, why it kites/orbits/casts/saves/buys) without spam — ideal for bugfixing.",
+		state = {
+			off = "paused", idle = "waiting", barrier = "waiting at barrier", fight = "fighting", approach = "closing in", hunt = "roaming", talk = "NPC: %s",
+			shop = "shopping", plate = "ready", plate_go = "to plate", backstage = "to backstage", explore = "advancing",
+			leaving = "leaving in %ds",
+			chest = "opening chest", dead = "dead", pickup = "looting", paused = "paused (combo)", optional = "task: %s", sideshow = "minigame: %s", retreat = "retreating", hold = "holding", reposition = "positioning", spotlight = "to spotlight", spotlight_in = "in spotlight", dodge = "dodging", dc_dodge = "v4 dodge: %s", dodge_manual = "manual", to_exit = "to exit", pull = "pulling", cornered = "fighting out", kite = "kiting", breakout = "breaking out", evade = "evading",
+		},
+	},
+	ru = {
+		group = "Основное", tasks = "Поведение",
+		leave_grp = "Выход и ливеры", compat_grp = "Управление",
+		enable = "Включить", enable_tip = "Полностью играет матч за вас.\nПауза по кнопке ниже или пока зажато комбо.",
+		key = "Пауза", key_tip = "Временно поставить бота на паузу или продолжить.",
+		lock_camera = "Камера на герое", lock_camera_tip = "Держит героя в центре экрана. Зажмите СКМ, чтобы осмотреться.",
+		auto_dc_end = "Быстрый выход в конце", auto_dc_end_tip = "Сразу делает disconnect после матча, чтобы быстрее искать новый.",
+		auto_dc_delay = "Задержка выхода", auto_dc_delay_tip = "Пауза на экране итогов перед выходом.",
+		fight = "Бой и скиллы (32 героя)", fight_tip = "Запускает выделенные боевые мозги для всех 32 героев, сувениры, 60 Гц сейвы и комбо Дебафф -> Нюк.",
+		level = "Прокачка скиллов", level_tip = "Автоматически качает ульту и приоритетные навыки героя.",
+		objectives = "Квесты и лавка", objectives_tip = "NPC, сундуки, автозакуп в лавке, плиты готовности и выход за кулисы.",
+		optional = "Доп. задания", optional_tip = "Клетка, аванпосты, кнопки, захват точек, кристаллы и VIP.",
+		party_roles = "Роли в пати", party_roles_tip = "Распределяет команду по целям: по 1 на кнопку, 2 захват / 2 охрана на точках.\nПри низком HP или толпе захватывающий отходит и отбивается.",
+		sideshows = "Мини-игры", sideshows_tip = "Заходит на мини-игры и встаёт на стартовые кнопки.\nСам не играет: шары, канат, пушка, велик и шкатулки — встроенная автоигра Umbrella, бот только подходит и ждёт конца. Арену держит сам.",
+	spotlight = "Прожектор босса", spotlight_tip = "Заводит героя в безопасный круг Короля кукол, если он далеко.",
+		boss_coins = "Монеты с босса", boss_coins_tip = "Собирает монеты на фазах босса и сразу после его убийства.",
+		items = "Предметы и 60 Гц сейвы", items_tip = "Нажимает боевые, хил и экстренные 60 Гц сейв-предметы (BKB, Manta, Satanic, Ghost, Force Boots, Shukuchi).",
+		status = "Статус на экране", status_tip = "Компактная строка с текущим действием бота сверху экрана.",
+		yield_manual = "Ручной перехват",
+		yield_manual_tip = "Короткая пауза бота при ваших кликах мышью.",
+		safe_leave = "Авто Safe Leave",
+		safe_leave_tip = "Сам выходит, когда игру можно покинуть без штрафа.\nНикогда не жмёт Abandon — если кнопки нет, вернётся в матч.",
+		auto_reconnect = "Авто-реконнект",
+		auto_reconnect_tip = "Возвращает в игру после случайного разрыва связи.",
+		session_lbl = "Статус: ",
+		sess = {
+			idle = "Ожидание", in_match = "В матче", in_safe = "Можно выйти",
+			leaving = "Выход...", waiting_play = "Загрузка меню",
+			waiting_safe = "Ждём выход (%dс)", reconnecting = "Переподключение...",
+			reconnect_try = "Реконнект #%d", dc_off = "Отключён",
+		},
+		auto_leave = "Если тима ливнула",
+		auto_leave_tip = "Выходит из матча при ливе союзников.\nОтмена — клавиша паузы во время отсчёта.",
+		auto_leave_modes = {"Выкл", "Остался один (3)", "Вышли 2+", "Вышел любой"},
+		leave_dc_wait = "Ждать дисконнект",
+		leave_dc_wait_tip = "Через сколько секунд считать вылетевшего игрока ливером.",
+	surrender = "Сливаться, если безнадёжно соло",
+	surrender_tip = "Если ты остался последним живым (тиммейты мертвы 20с+ = жизней нет) и босса при текущем ДПС убивать дольше лимита — выходит из матча, чтобы не тянуть время.",
+	surrender_time = "Макс. время убийства босса",
+	surrender_time_tip = "Расчётное время убийства босса при текущем ДПС (сек). Дольше — слив.",
+		leave_abandon = "Подтверждать в меню",
+		leave_abandon_tip = "После disconnect жмёт безопасный выход в меню (без Abandon).",
+		debug = "Лог в консоль", debug_tip = "Подробный технический лог бота в консоль Umbrella.",
+		trace = "Логи мышления (консоль)", trace_tip = "Понятно пишет в консоль всё, что думает бот: куда и зачем пошёл, почему кайтит/кружит босса, что и почему нажал/купил (без спама, для багфиксов).",
+		state = {
+			off = "пауза", idle = "ждёт", barrier = "ждёт у барьера", fight = "бой", approach = "сближается", hunt = "ищет мобов", talk = "NPC: %s",
+			shop = "в лавке", plate = "готов", plate_go = "к плите", backstage = "за кулисы", explore = "проходит вперёд",
+			leaving = "выход через %dс",
+			chest = "сундук", dead = "мёртв", pickup = "лутает", paused = "пауза (комбо)", optional = "задание: %s", sideshow = "мини-игра: %s", retreat = "отходит", hold = "держит точку", reposition = "позиция", spotlight = "в прожектор", spotlight_in = "в прожекторе", dodge = "уклонение", dc_dodge = "v4 додж: %s", dodge_manual = "вручную", to_exit = "к выходу", pull = "кайт пачки", cornered = "отбивается", kite = "кайтит", breakout = "выходит из толпы", evade = "отбегает",
+		},
+	},
+}
+
+local language_setting = find_widget("SettingsHidden", "", "", "", "Main", "Language")
+local language_name = language_setting and language_setting:List()[language_setting:Get() + 1]
+local language_code = language_name and language_name:match("%a+")
+local S = TEXT[language_code] or TEXT.en
+--#endregion
+
+--#region Menu
+local main = PAGES.group(PAGES.autoplay, "Self-Play")
+main:ForceLocalization(S.group)
+local tasks = PAGES.group(PAGES.autoplay, "What It Does")
+tasks:ForceLocalization(S.tasks)
+
+local ui = {}
+local function switch(group, id, default, icon, title, tip)
+	local w = group:Find(id) or group:Switch(id, default, icon)
+	w:ForceLocalization(title)
+	w:ToolTip(tip)
+	return w
+end
+do
+	ui.enable = switch(main, "Enable", false, "\u{f544}", S.enable, S.enable_tip)
+	routines.play_switch = ui.enable
+	ui.key = main:Find("Pause Key") or main:Bind("Pause Key", Enum.ButtonCode.KEY_F7, "\u{f04c}")
+	ui.key:ForceLocalization(S.key)
+	ui.key:ToolTip(S.key_tip)
+	ui.lock_camera = switch(main, "Lock Camera on Hero", true, "\u{f030}", S.lock_camera, S.lock_camera_tip)
+	ui.status = switch(main, "Show Status", true, "\u{f108}", S.status, S.status_tip)
+
+	local function hide_old(grp, names)
+		for _, wn in ipairs(names) do
+			local ow = grp:Find(wn)
+			if ow and ow.Visible then pcall(ow.Visible, ow, false) end
+		end
+	end
+
+	ui.fight = switch(tasks, "Fight", true, "\u{f71d}", S.fight, S.fight_tip)
+	hide_old(tasks, {"Combat Style", "Level Spells", "Optional Objectives", "Party Roles", "Boss Spotlight", "Loot Boss Coins"})
+	local fight_gear = ui.fight:Gear("Combat Settings")
+	ui.formation = switch(fight_gear, "Arena Tactics", true, "\u{f132}",
+		PAGES.is_ru and "Командная тактика" or "Arena Tactics",
+		PAGES.is_ru and "Танки держат арену Legion Commander и приоритет капитанов. Дальники держат дистанцию. Выход и уклонение важнее."
+			or "Tanks hold the allied arena and focus captains. Ranged heroes keep their distance. Exits and dodges take priority.")
+	ui.level = switch(fight_gear, "Level Spells", true, "\u{f062}", S.level, S.level_tip)
+	ui.spotlight = switch(fight_gear, "Boss Spotlight", true, "\u{f185}", S.spotlight, S.spotlight_tip)
+
+	ui.items = switch(tasks, "Use Items", true, "\u{f290}", S.items, S.items_tip)
+
+	ui.objectives = switch(tasks, "Objectives", true, "\u{f0ae}", S.objectives, S.objectives_tip)
+	local obj_gear = ui.objectives:Gear("Objective Settings")
+	ui.optional = switch(obj_gear, "Optional Objectives", true, "\u{f005}", S.optional, S.optional_tip)
+	ui.party_roles = switch(obj_gear, "Party Roles", true, "\u{f0c0}", S.party_roles, S.party_roles_tip)
+	ui.boss_coins = switch(obj_gear, "Loot Boss Coins", true, "\u{f51e}", S.boss_coins, S.boss_coins_tip)
+
+	ui.sideshows = switch(tasks, "Sideshows", true, "\u{f630}", S.sideshows, S.sideshows_tip)
+
+	local leave_g = PAGES.group(PAGES.autoplay, "Auto-Leave")
+	leave_g:ForceLocalization(S.leave_grp)
+	hide_old(leave_g, {"End Disconnect Delay", "Auto Reconnect", "Disconnect Wait", "Leave Lobby"})
+
+	ui.auto_dc_end = switch(leave_g, "Auto Disconnect End", true, "\u{f011}", S.auto_dc_end, S.auto_dc_end_tip)
+	local dc_gear = ui.auto_dc_end:Gear("End Delay Settings")
+	ui.auto_dc_delay = dc_gear:Find("End Disconnect Delay") or dc_gear:Slider("End Disconnect Delay", 1, 20, 3, "%ds")
+	ui.auto_dc_delay:Icon("\u{f252}")
+	ui.auto_dc_delay:ForceLocalization(S.auto_dc_delay)
+	ui.auto_dc_delay:ToolTip(S.auto_dc_delay_tip)
+	shared.auto_dc_delay_w = ui.auto_dc_delay
+
+	ui.safe_leave = switch(leave_g, "Safe Leave", true, "\u{f2f5}", S.safe_leave, S.safe_leave_tip)
+	local safe_gear = ui.safe_leave:Gear("Reconnect Settings")
+	ui.auto_reconnect = switch(safe_gear, "Auto Reconnect", true, "\u{f021}", S.auto_reconnect, S.auto_reconnect_tip)
+
+	ui.auto_leave = leave_g:Find("Auto Leave") or leave_g:Combo("Auto Leave", S.auto_leave_modes, 1)
+	ui.auto_leave:Icon("\u{f2f5}")
+	ui.auto_leave:ForceLocalization(S.auto_leave)
+	ui.auto_leave:ToolTip(S.auto_leave_tip)
+	local leave_gear = ui.auto_leave:Gear("Leaver Settings")
+	ui.leave_dc_wait = leave_gear:Find("Disconnect Wait") or leave_gear:Slider("Disconnect Wait", 60, 600, 240, "%ds")
+	ui.leave_dc_wait:Icon("\u{f017}")
+	ui.leave_dc_wait:ForceLocalization(S.leave_dc_wait)
+	ui.leave_dc_wait:ToolTip(S.leave_dc_wait_tip)
+	ui.leave_abandon = switch(leave_gear, "Leave Lobby", true, "\u{f08b}", S.leave_abandon, S.leave_abandon_tip)
+
+	ui.surrender = switch(leave_g, "Surrender Hopeless Solo", false, "\u{f024}", S.surrender, S.surrender_tip)
+	local sur_gear = ui.surrender:Gear("Surrender Settings")
+	ui.surrender_time = sur_gear:Find("Max Kill Time") or sur_gear:Slider("Max Kill Time", 60, 900, 300, "%ds")
+	ui.surrender_time:Icon("\u{f252}")
+	ui.surrender_time:ForceLocalization(S.surrender_time)
+	ui.surrender_time:ToolTip(S.surrender_time_tip)
+
+	ui.leave_status = leave_g:Find("Session Status") or leave_g:Label(S.session_lbl .. S.sess.idle)
+	pcall(function() ui.leave_status:ForceLocalization(S.session_lbl .. S.sess.idle) end)
+
+	local compat_g = PAGES.group(PAGES.autoplay, "Compatibility")
+	compat_g:ForceLocalization(S.compat_grp)
+	hide_old(compat_g, {"Debug Log"})
+
+	ui.yield_manual = switch(compat_g, "Yield to Manual Clicks", true, "\u{f245}", S.yield_manual, S.yield_manual_tip)
+	local old = ui.yield_manual:Gear("Control Settings"):Find("Dodge Yield")
+	if old and old.Visible then old:Visible(false) end
+
+	ui.trace = switch(compat_g, "Brain Trace Logs", true, "\u{f5dc}", S.trace, S.trace_tip)
+	local log_gear = ui.trace:Gear("Log Settings")
+	ui.debug = switch(log_gear, "Debug Log", false, "\u{f188}", S.debug, S.debug_tip)
+routines.play = ui
+end
+
+local font = Render.LoadFont("Inter", Enum.FontCreate.FONTFLAG_ANTIALIAS, 600)
+--#endregion
+
+scope.shared = shared
+scope.ui = ui
+scope.S = S
+scope.ACH = ACH
+scope.sready = sready
+scope.fight = fight
+scope.selfplay = selfplay
+scope.net = net
+scope.STATS = STATS
+scope.HERO_PLAN = HERO_PLAN
+scope.TEAM = TEAM
+scope.spot = spot
+scope.hp_frac = hp_frac
+scope.font = font
+end
