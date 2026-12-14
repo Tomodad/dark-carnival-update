@@ -432,7 +432,9 @@ function fight.enemies(hero, center, radius)
 				end
 				if is_foe and hittable(npc) then
 					local name = NPC.GetUnitName(npc)
-					if name and not IGNORE_UNITS[name] then
+					if name and not IGNORE_UNITS[name]
+						and not (name=="npc_dota_lich_ice_spire" and NPC.HasModifier(npc,"modifier_lich_frost_shield")
+							and (NPC.GetAttackRange(hero) or 0)+(NPC.GetAttackRangeBonus(hero) or 0)<500) then
 						local lname = name:lower()
 						local x, y, vx, vy, oz, track = motion(npc, nil, now_t)
 						if not is_hero then is_hero = NPC.IsHero(npc) end

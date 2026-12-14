@@ -24,7 +24,7 @@ local function norm_hero_name(hero_or_name)
 		s = ""
 	end
 	s = s:lower():gsub("^npc_dota_hero_", "")
-	return s
+	return s=="largo_dc" and "largo" or s
 end
 team.hero_key = norm_hero_name
 
@@ -163,8 +163,15 @@ function team.roles(hero)
 		map[e.idx] = r
 		by_role[r] = e.npc
 	else
+		-- Keep Largo on healing duty when another hero can lead the group.
+		for _,e in ipairs(roster) do
+			if e.key=="largo" then
+				assigned[e.idx],map[e.idx],by_role.SUPPORT_HEAL=true,"SUPPORT_HEAL",e.npc
+				break
+			end
+		end
 		pick_best_for("TANK_AURA")
-		pick_best_for("SUPPORT_HEAL", team.SUPPORT_MIN)
+		if not by_role.SUPPORT_HEAL then pick_best_for("SUPPORT_HEAL", team.SUPPORT_MIN) end
 		pick_best_for("CARRY_AOE")
 		pick_best_for("CARRY_BOSS")
 		for i = 1, #roster do

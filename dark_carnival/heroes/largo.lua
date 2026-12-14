@@ -328,7 +328,11 @@ local function support(hero,elixir,t,refresh)
 		end
 		if t-h.t>0.4 or hp>h.hp then h.hp,h.t=hp,t end
 		local falling=t<h.until_t and hp<0.87
-		if d<=state.radius and (hp<0.76 or falling) then h.since=h.since or t else h.since=nil end
+		if d<=state.radius and (hp<0.76 or falling) then
+			h.since=h.since or t
+		else
+			h.since,h.served=nil,nil
+		end
 		local a={npc=unit,x=x,y=y,d=d,hp=hp,falling=falling,inside=d<=state.radius,wait=h.since and t-h.since or 0}
 		if self then
 			if not state.pos or t-state.pos.t>=0.18 then
@@ -339,7 +343,12 @@ local function support(hero,elixir,t,refresh)
 		end
 		if not self and d<state.radius+640 then out.allies[#out.allies+1]=a end
 		if not a.inside then return end
-		if not self then out.near=math.min(out.near,hp) end
+		if not self then
+			out.near=math.min(out.near,hp)
+			if h.since and not h.served and (not out.first or h.since<out.first.since) then
+				out.first={since=h.since,hp=hp,unit=unit}
+			end
+		end
 		if hp<0.76 or falling then out.hurt=out.hurt+1 end
 		if hp<0.55 or falling then out.urgent=true end
 		out.min=math.min(out.min,hp)
@@ -391,9 +400,14 @@ local function resolve_note(hero,t,finish)
 	if p.target and Entity.IsEntity(p.target) and Entity.IsAlive(p.target) and not Entity.IsDormant(p.target) then
 		after=Entity.GetHealth(p.target)/math.max(1,Entity.GetMaxHealth(p.target))
 	end
-	largo_log("t=%.2f beat=%d note=%s %s late=%.0fms stacks=%d->%d fx=%s ally=%.0f%% hurt=%d target=%s d=%.0f wait=%.2fs hp=%.0f->%.0f%% totals=%d/%d/%d",
+	largo_log("t=%.2f beat=%d note=%s %s late=%.0fms stacks=%d->%d fx=%s ally=%.0f%% hurt=%d target=%s d=%.0f wait=%.2fs hp=%.0f->%s totals=%d/%d/%d first_ally=%s delay_ms=%d",
 		p.at,p.idx,p.name,status,p.late*1000,p.stacks,stacks,tostring(fx),p.ally*100,p.hurt,p.unit,p.distance,
-		p.wait,p.hp*100,after*100,m.counts.HIT,m.counts.MISS,m.counts.UNKNOWN)
+		p.wait,p.hp*100,after>=0 and string.format("%.0f%%",after*100) or "?",m.counts.HIT,m.counts.MISS,m.counts.UNKNOWN,p.first_name or "-",p.first_delay or -1)
+	if hit and p.heal and m.health and m.health.hero==hero then
+		for _,h in pairs(m.health.history) do
+			if h.since and h.since<=p.at and h.seen>=p.at then h.served=true end
+		end
+	end
 	if hit then
 		m.miss_streak=0
 	elseif missed and not m.using_pt then
@@ -519,6 +533,7 @@ local function largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 	for i=1,3 do
 		local ab=pref[i]
 		local keep=ab~=elixir and (team.hurt>0 or #team.allies>0) and reserve or 0
+		if ab and ab~=elixir and note and #team.allies>0 then keep=2*reserve end
 		if ab and ab~=note and (Ability.GetManaCost(ab) or 0)+keep<=budget and usable(ab) and play(ab) then
 			if note then second=ab; break end
 			note=ab
@@ -527,6 +542,7 @@ local function largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 		end
 	end
 	if not note then return false end
+	local first=team.first
 	local a=team.target
 	local name=Ability.GetName(note) or "?"
 	if second then name=name.."+"..(Ability.GetName(second) or "?") end
@@ -534,6 +550,7 @@ local function largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 		expire=t+math.min(0.65,beat*0.82),name=name,stacks=stacks,die=die,app=app,
 		heal=elixir~=nil and (note==elixir or second==elixir),speed=hustle~=nil and (note==hustle or second==hustle),
 		damage=blitz~=nil and (note==blitz or second==blitz),
+		first_name=first and NPC.GetUnitName(first.unit),first_delay=first and math.floor(1000*(t-first.since)+0.5),
 		target=a.npc,unit=NPC.GetUnitName(a.npc) or "?",hp=a.hp,distance=a.d,wait=a.wait,ally=team.near,hurt=team.hurt}
 	largo_mem.order_hero=hero
 	largo_mem.hold_until=t+math.max(0.10,math.min(0.3,(Ability.GetCastPoint(note,false) or 0)+0.04))
@@ -547,6 +564,7 @@ local function song_state(hero,ult,blitz,hustle,elixir,t,active)
 	if active==m.on then return end
 	m.on,m.leave_at,m.last_beat_idx,m.last_prev_tick=active,nil,0,0
 	m.using_pt,m.miss_streak=false,0
+	if m.pending_toggle and m.pending_toggle.hero==hero and m.pending_toggle.want==active then m.pending_toggle=nil end
 	m.song_since,m.beat_t0=nil,nil
 	if active then
 		local rmod=largo_rhapsody_mod(hero,t)
@@ -574,6 +592,10 @@ function fight.largo_step(hero, ctx)
 
 	local in_song = largo_is_singing(hero, ult, blitz, hustle, elixir, t)
 	-- Verify whether our last ult toggle/cast actually switched Rhapsody; if not, flip mode (toggle <-> cast)!
+	-- A death or stage transition can invalidate a pending request. Never switch APIs on a stale reply.
+	if largo_mem.pending_toggle and (largo_mem.pending_toggle.hero~=hero or t-largo_mem.pending_toggle.at>1.5) then
+		largo_mem.pending_toggle=nil
+	end
 	if largo_mem.pending_toggle and (t - largo_mem.pending_toggle.at) >= 0.45 then
 		if in_song ~= largo_mem.pending_toggle.want then
 			if largo_mem.pending_toggle.want then
@@ -609,7 +631,7 @@ function fight.largo_step(hero, ctx)
 	local team=support(hero,elixir,t)
 	local ahp=team.near
 	local hurt_team=team.hurt>0 or ctx.hp<0.76
-	local urgent_heal=team.urgent or ctx.hp<0.55 or team.hurt>=2 or ahp<0.68
+	local urgent_heal=team.urgent or ctx.hp<0.55 or team.hurt>=2 or ahp<0.76
 	local has_songs = (blitz or hustle or elixir) ~= nil
 	local silenced = NPC.HasState(hero, SILENCED)
 	local cr_bonus = NPC.GetCastRangeBonus(hero) or 0
@@ -719,7 +741,7 @@ function fight.largo_step(hero, ctx)
 					if held then return "basic",held end
 				end
 			end
-			if not (pressure or ctx.breakout or ctx.kiting or (want_song and can_sing)) then
+			if not (pressure or ctx.breakout or ctx.kiting or ctx.hp<0.48 or (want_song and can_sing)) then
 				if available(croak) and (bossish or heavy>0) then
 					local flags=Ability.GetBehavior(croak,false) or 0
 					local targets=Ability.GetTargetTeam(croak,false) or 0
@@ -826,13 +848,13 @@ function fight.largo_step(hero, ctx)
 		or (croak and Ability.GetLevel(croak) > 0 and (Ability.GetCooldown(croak) or 99) <= 0.1 and frog and (Ability.GetCooldown(frog) or 99) <= 1.5))
 	local since_strum = t - (largo_mem.last_strum_at or 0)
 	local clean_exit_win = (since_strum >= 0.08 and since_strum <= 0.45) or since_strum > 2.5
-	local cycle_out = basic_back and #ctx.units > 0 and not hurt_team and clean_exit_win
+	local cycle_out = basic_back and #ctx.units > 0 and not (bossish or hurt_team or ctx.kiting or ctx.dodge_pending) and clean_exit_win
 		and (t - (largo_mem.song_since or t)) >= 12.0 and ctx.mana >= 0.22
 	local physical=ctx.physical_only==true
 	for _,u in ipairs(ctx.units) do
 		if (u.prio_destroy or u.attack_only) and (not ctx.focus or ctx.focus.npc==u.npc) then physical=true; break end
 	end
-	local finish_creep=#ctx.units==1 and not bossish and not hurt_team and clean_exit_win
+	local finish_creep=#ctx.units==1 and not (ctx.units[1].big or ctx.units[1].hero or hurt_team or ctx.kiting) and clean_exit_win
 		and t-(largo_mem.song_since or t)>=2.0
 	local need_attack=not ctx.dodge_only and not urgent_heal and not silenced and (physical or finish_creep)
 	if not ctx.dodge_only and can_toggle_off and (dry or (ctx.mana < 0.08 and not urgent_heal) or cycle_out or need_attack) then
@@ -890,7 +912,7 @@ function fight.largo_idle(hero, tag, push, rescue)
 		song_state(hero,ult,blitz,hustle,elixir,t,false)
 		if not rescue or not elixir then return false end
 		local team=support(hero,elixir,t)
-		if not team.urgent and team.hurt<2 then return false end
+		if not team.urgent and team.near>=0.76 and team.hurt<2 then return false end
 	end
 	-- NEVER treat Largo as idle/out-of-combat when called from sustain() inside combat_step or while enemies are nearby!
 	if largo_mem.in_fight_until and t <= largo_mem.in_fight_until then

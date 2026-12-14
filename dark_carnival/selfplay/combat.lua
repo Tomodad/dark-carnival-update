@@ -2389,19 +2389,20 @@ function spot.largo_position(hero,units,pos,goal,anchor,t,hp,defending)
 			local d=fight.dist(x,y,u.x+(u.vx or 0)*0.22,u.y+(u.vy or 0)*0.22)
 			closest=math.min(closest,d)
 			local gap=(u.ranged and 235 or math.max(300,math.min(480,(u.reach or 150)+135)))+(hp<0.5 and 90 or 0)
+			if u.name=="npc_dota_lich_automaton" then gap=hp<0.5 and 570 or 485 end
 			cost=cost+math.max(0,gap-d)*1.6
 		end
 		if hp>=0.5 then cost=cost+math.max(0,closest-510)*0.75 end
 		local cover=math.huge
 		for _,a in ipairs(team.allies) do
-			local critical=a.hp<0.55 or a.falling
+			local critical=a.hp<0.65 or a.falling
 			local d=fight.dist(x,y,a.x,a.y)
 			if a.hp>=0.6 then cover=math.min(cover,d) end
 			local weight=defending and 0.25 or (critical and 3.2 or (a.hp<0.76 and 1.65 or 0.24))
 			cost=cost+math.max(0,d-team.radius+110)*weight
 			if not defending and critical and a.inside and d>team.radius then cost=cost+600 end
 		end
-		if cover<math.huge and hp<0.6 then cost=cost+math.max(0,cover-325)*0.65 end
+		if cover<math.huge then cost=cost+math.max(0,cover-325)*(hp<0.6 and 0.65 or 0.28) end
 		if goal then cost=cost+fight.dist(x,y,goal.x,goal.y)*(hp<0.5 and 0.35 or 1.55) end
 		if anchor then cost=cost+math.max(0,fight.dist(x,y,anchor.x,anchor.y)-320)*1.4 end
 		return cost
@@ -2695,8 +2696,8 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	-- Step away between swings, keeping ready attacks in reach unless contact is lethal.
 	if largo and not (shield or exit_rush or door_left or trapped or is_tethered or run.guard_zone
 		or fight.brawl or shared.dc_dodger_pending or NPC.IsStunned(hero) or (target and target.prio_destroy))
-		and close_melee>0 and (hp<0.38 or (close_melee>=2.5 and hp<0.75) or (not ready and close_melee>=2))
-		and (hp<0.38 or not ready or not target or fight.dist(hx,hy,target.x,target.y)>range+(target.hull or 24))
+		and close_melee>0 and (hp<0.50 or (close_melee>=2.5 and hp<0.80) or (not ready and close_melee>=2))
+		and (hp<0.50 or not ready or not target or fight.dist(hx,hy,target.x,target.y)>range+(target.hull or 24))
 		and spot.largo_position(hero,units,pos,nil,anchor,t,hp,true) then return true end
 	if is_rooted then
 		if ready and target then start_swing(hero,target.npc,t,point,units) end

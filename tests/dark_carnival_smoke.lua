@@ -1280,6 +1280,121 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3820()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,200
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,H=api.play,world.hero,api.haz
+    local D,team,fight=play.use("assets.dc_dodger"),play.use("assets.dc_team"),play.fight
+    hero.name,hero.items,hero.abilities,hero.attack_range="npc_dota_hero_largo",{},{},150
+    hero.pos,hero.hp,hero.max_hp=Vector(0,0,128),1600,1600
+    play.ui.enable:Set(true)
+    play.ui.formation:Set(false)
+    play.ui.items:Set(false)
+    local ally=npc("npc_dota_hero_spirit_breaker",2,380,0,{is_hero=true,hp=720,max_hp=1000})
+    local lich=npc("npc_dota_lich_automaton",3,1000,0)
+    local spire=npc("npc_dota_lich_ice_spire",3,54,0)
+    local mod="modifier_lich_frost_shield"
+    local old=NPC.IsIllusion
+    NPC.IsIllusion=function() return false end
+    assert(team.roles(hero)=="SUPPORT_HEAL","3.8.20: Largo frontlining")
+    local frame=GlobalVars.GetFrameCount
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*30) end
+    local function can_target()
+        fight.invalidate_world()
+        for _,u in ipairs(fight.enemies(hero,hero.pos,1500)) do if u.npc==spire then return true end end
+        return false
+    end
+    spire.mods[mod]=true
+    H.reset()
+    H.tick(hero)
+    local pulse=assert(H.query(0,0,world.t).primary,"3.8.20: missing first frame shield")
+    assert(pulse.spire and pulse.sh=="moving_unit" and not can_target(),"3.8.20: dangerous melee spire focus")
+    local ctx={diff=5,encounter="combat_9_lich_automaton"}
+    assert(D.tick(hero,ctx) and D.commit and D.commit.x<0 and (D.commit.x-54)^2+D.commit.y^2>454^2,"3.8.20: no escape from spire")
+    D.reset()
+    world.t=world.t+1
+    hero.attack_range=650
+    spire.pos=Vector(670,0,128)
+    H.tick(hero)
+    assert(can_target(),"3.8.20: safe ranged attack")
+    assert(not H.query(0,0,world.t).primary,"3.8.20: distant pulse")
+    world.t=world.t+0.1
+    spire.pos=Vector(595,0,128)
+    H.tick(hero)
+    assert(H.query(0,0,world.t).primary,"3.8.20: moving spire prediction")
+    hero.attack_range=150
+    spire.mods[mod]=nil
+    world.t=world.t+0.1
+    H.tick(hero)
+    assert(not H.query(595,0,world.t).primary and can_target(),"3.8.20: shield linger")
+    local function particle(id,name,cp)
+        H.on_particle_create({index=id,fullName="particles/"..name..".vpcf",entity=lich,position=lich.pos})
+        H.on_particle_update({index=id,controlPoint=cp,position=Vector(-500,0,128)})
+    end
+    for i=1,2 do
+        H.reset()
+        world.t=world.t+1
+        H.tick(hero)
+        if i==1 then particle(873,"calldown_marker",0) end
+        particle(874,"icicle_bomb_projectile",5)
+        if i==2 then particle(873,"calldown_marker",0) end
+        H.tick(hero)
+        local bomb=assert(H.query(0,0,world.t).primary,"3.8.20: lost landing")
+        assert(bomb.icicle_warning and bomb.r>=540 and bomb.ability_name:find("icicle_bomb"),"3.8.20: merge lost identity")
+    end
+    for i=1,8 do
+        local angle=i*math.pi/4
+        H.on_linear_create({handle=915+i,name="lich_icicle",source=lich,origin=Vector(-500,0,128),
+            velocity=Vector(1200*math.cos(angle),1200*math.sin(angle),0),distance=1500})
+    end
+    H.tick(hero)
+    local rays=0
+    for _,h in ipairs(H.active_list()) do
+        if h.radial_ray and h.ability_name:find("icicle_bomb") then rays=rays+1 end
+    end
+    assert(rays==8 and D.tick(hero,ctx) and D.commit,"3.8.20: icicle spread")
+    D.reset()
+    local ult=ability("largo_amphibian_rhapsody",{cast_point=0,mana_cost=0})
+    local heal=ability("largo_song_good_vibrations",{cast_point=0,hidden=true})
+    local frog=ability("largo_frogstomp",{range=750,behavior=B_POINT})
+    hero.abilities={[1]=frog,[5]=ult,[6]=heal}
+    local calls,cast={},Ability.CastNoTarget
+    Ability.CastNoTarget=function(ab) calls[#calls+1]=ab;return true end
+    local boss={npc=lich,x=680,y=0,vx=0,vy=0,hp=6000,hull=60,visible=true,big=true,weight=4}
+    local function step()
+        return fight.largo_step(hero,fight.engagement(hero,{boss},lich,"dc_selfplay"))
+    end
+    world.t=world.t+1
+    assert(step()=="song" and calls[1]==ult,"3.8.20: delayed rescue at 72%")
+    world.t=world.t+3
+    assert(step()=="song" and calls[2]==ult,"3.8.20: stale toggle request changed API")
+    heal.hidden=false
+    world.t=world.t+0.1
+    step()
+    world.t=world.t+1
+    assert(step()=="song" and calls[3]==heal,"3.8.20: missed first healing beat")
+    fight.largo_on_particle({entity=hero,name="largo_amphibian_rhapsody_heal"})
+    world.t=world.t+0.38
+    fight.largo_results(false)
+    assert(not fight.largo_support(hero,world.t).first,"3.8.20: healed ally still counted as waiting")
+    ally.hp=1000
+    world.t=world.t+0.1
+    fight.largo_support(hero,world.t)
+    world.t=world.t+0.1
+    ally.hp=600
+    assert(fight.largo_support(hero,world.t).first.since==world.t,"3.8.20: first heal timer did not restart")
+    ally.hp=1000
+    world.t=world.t+13.3
+    assert(step()=="songmode","3.8.20: stopped singing during boss fight")
+    GlobalVars.GetFrameCount=frame
+    Ability.CastNoTarget,NPC.IsIllusion=cast,old
+    io.stdout:write("3.8.20: spire, shield, ranged focus, icicle burst, role, toggle, healing OK\n")
+end
+
 local function regressions3819()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -4145,7 +4260,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

@@ -485,7 +485,7 @@ local PARTICLE_RULES = {
 	-- Note: pugna_dc_decrepify fires 7/10 linear projectiles with real gaps caught by Layer A (do NOT mask gaps with a solid donut!)
 	-- Lich Icicle Bomb: cp0=Lich, cp1=(1200 speed), cp5=EXACT LANDING POS! Explodes (r=275) AND fires 8 radial 1200-u/s icicles (w=100):
 	-- under ~540u the 8-icicle star has tiny gaps & <0.45s travel time -> hold r=540 + 0.25s linger so hero retreats into wide 225u lanes!
-	{pat = "icicle_bomb_projectile",                       sh = "circle",    t = TIER_LETHAL, dt = "magic", r = 540, dly = 0.0, ttl = 2.1, linger = 0.25, dmax = 1350, cp_pos = 5, merge_calldown = true, ability = "dark_carnival_lich_automaton_icicle_bomb"},
+	{pat = "icicle_bomb_projectile", icicle_warning=true, sh = "circle",    t = TIER_LETHAL, dt = "magic", r = 540, dly = 0.0, ttl = 2.1, linger = 0.25, dmax = 1350, cp_pos = 5, merge_calldown = true, ability = "dark_carnival_lich_automaton_icicle_bomb"},
 	{pat = "hoodwink_sharpshooter_range_finder",           sh = "capsule",   t = TIER_LETHAL, dt = "magic", w = 135, d = 3000, dly = 1.20, ttl = 4.0, dmax = 2520, cp_end = 1, static_beam = true, enemy_only = true, ally_hero = "hoodwink"},
 	-- Note: lich_boss_channel.vpcf is generic boss channel glow (also used by Tidehunter Ravage channel) — NOT a standalone circle!
 	{pat = "life_stealer_automaton/melee_swipe",           sh = "cone",      t = TIER_HEAVY,  dt = "phys",  bkb = true, cc = true, r = 500, ang = 0.70, dly = 0.35, ttl = 0.8, dmax = 460, ability = "dark_carnival_life_stealer_automaton_swipe"},
@@ -585,8 +585,8 @@ local LINEAR_RULES = {
 	{pat = "magnataur_shockanvil",      t = TIER_LETHAL, dt = "magic", w = 150,    dmax = 1715, d = 5000, ability = "dark_carnival_sven_automaton_cleave_wave"},
 	{pat = "pugna_dc_decrepify", radial_ray = true, t = TIER_HEAVY,  dt = "magic", cc = true,  w = 205,    dmax = 550, d = 3000, ability = "dark_carnival_pugna_automaton_decrepify"},
 	{pat = "dungeon_pugna_blast",       t = TIER_HEAVY,  dt = "magic", w = 150,    dmax = 475},
-	{pat = "icicle_bomb",               t = TIER_LETHAL, dt = "magic", w = 100,   dmax = 1350, d = 1500, ability = "dark_carnival_lich_automaton_icicle_bomb"},
-	{pat = "lich_icicle",               t = TIER_LETHAL, dt = "magic", w = 100,   dmax = 1350, d = 2500, ability = "dark_carnival_lich_automaton_icicle"},
+	{pat = "icicle_bomb", radial_ray=true, t = TIER_LETHAL, dt = "magic", w = 100,   dmax = 1350, d = 1500, ability = "dark_carnival_lich_automaton_icicle_bomb"},
+	{pat = "lich_icicle", radial_ray=true, t = TIER_LETHAL, dt = "magic", w = 100,   dmax = 1350, d = 2500, ability = "dark_carnival_lich_automaton_icicle"},
 	{pat = "chain_frost",               t = TIER_LETHAL, dt = "magic", w = 75,    dmax = 1550, d = 3000, ability = "dark_carnival_lich_automaton_chain_frost_linear"},
 	{pat = "sharpshooter", t = TIER_LETHAL, dt = "magic", w = 125, d = 3000, dmax = 2520, ability = "dark_carnival_morphling_automaton_hoodwink_sharpshooter"},
 	{pat = "mars_soldier_spear", t = TIER_LETHAL, dt = "magic", cc = true, w = 125, dmax = 800, d = 2700, ability = "dark_carnival_morphling_automaton_mars_soldier_spear"},
@@ -639,6 +639,9 @@ local TRACK_RULES = {
 --   ground_only : require sustained level movement near the floor. CP0 covers airborne landings.
 --   move_min    : require horizontal speed >= move_min to count as active threat (ignores stationary wall boxes!)
 local MOVING_UNITS = {
+	-- Frost Shield pulses around each moving spire, even when Lich himself has no shield.
+	npc_dota_lich_ice_spire = {t=TIER_LETHAL,dt="magic",r=430,lead=0.68,dmax=825,spire=true,
+		ability="dark_carnival_lich_automaton_lich_frost_shield"},
 	npc_dota_warlock_golem_dc = {t = TIER_CHIP, dt = "magic", r = 300, lead = 0.25, dmax = 60, ability = "warlock_golem_permanent_immolation"},
 	-- KV roll_radius=175..200, bounce_height=425: airborne bounces deal ZERO damage (landings are shown by calldown_marker!),
 	-- so ground_only=true activates moving_unit ONLY when rolling on the ground (z <= hero_z + 70)!
@@ -1033,6 +1036,15 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	local dist = math.max(0,range-traveled)
 	local launch = t-traveled/spd
 	if previous then launch = math.min(previous.launch, launch) end
+	-- A bomb may report ordinary lich_icicle projectile names. Only associate rays from its landing point.
+	if rule and rule.pat=="lich_icicle" then
+		for _,h in pairs(active) do
+			if h.icicle_warning and h.x and h.y and t<=h.t_exp and (h.x-start.x)^2+(h.y-start.y)^2<=100^2 then
+				rule=match_rule(LINEAR_RULES,"icicle_bomb")
+				break
+			end
+		end
+	end
 	if rule and rule.ability==RAVAGE then
 		-- Once the actual arms arrive the estimated ring would hide their gaps.
 		H.last_ravage={t=t,x=start.x,y=start.y,source=data.source}
@@ -1498,7 +1510,7 @@ function H.on_particle_create(data)
 		id = id, pt_idx = tostring(data.index), layer = "pt", sh = rule.sh,
 		ability_name = rule.ability,
 		guarded = rule.whip or rule.guarded, whip = rule.whip, series_end = series_end,
-		nether_pre = rule.nether_pre, pugna_warning = rule.pugna_warning, landing = rule.landing, wheel = (rule.sh == "wheel_proj") or (rule.wheel == true),
+		icicle_warning=rule.icicle_warning, nether_pre = rule.nether_pre, pugna_warning = rule.pugna_warning, landing = rule.landing, wheel = (rule.sh == "wheel_proj") or (rule.wheel == true),
 		t = is_cog_marker and TIER_LETHAL or rule.t, dt = rule.dt or "magic",
 		bkb = rule.bkb == true, cc = is_cog_marker or (rule.cc == true),
 		dmax = is_cog_marker and 2500 or (rule.dmax or 800),
@@ -1678,6 +1690,9 @@ local function on_pt_cp(data)
 						if hz.cc then ohz.cc = true end
 						if hz.linger and (hz.linger > (ohz.linger or 0)) then ohz.linger = hz.linger end
 						if (hz.dmax or 0) > (ohz.dmax or 0) then ohz.dmax = hz.dmax end
+						if hz.icicle_warning then
+							ohz.icicle_warning,ohz.ability_name,ohz.source_idx=true,hz.ability_name,hz.source_idx
+						end
 						ohz.label = hz.label
 						active[hz.id] = nil
 						return
@@ -1694,6 +1709,9 @@ local function on_pt_cp(data)
 						if ohz.cc then hz.cc = true end
 						if ohz.linger and (ohz.linger > (hz.linger or 0)) then hz.linger = ohz.linger end
 						if (ohz.dmax or 0) > (hz.dmax or 0) then hz.dmax = ohz.dmax end
+						if ohz.icicle_warning then
+							hz.icicle_warning,hz.ability_name,hz.source_idx=true,ohz.ability_name,ohz.source_idx
+						end
 						hz.label = ohz.label
 						active[oid] = nil
 						break
@@ -2490,7 +2508,7 @@ local function scan_casts_and_units(hero, t)
 	local ok_hp, hpos = pcall(Entity.GetAbsOrigin, hero)
 	if not (ok_hp and hpos) then return end
 	local boss=tostring(shared.boss_active_name or "")
-	local scan_range = (boss:find("morphling",1,true) or boss:find("tidehunter",1,true)) and 3300 or 1850
+	local scan_range = (boss:find("lich_automaton",1,true) or boss:find("morphling",1,true) or boss:find("tidehunter",1,true)) and 3300 or 1850
 	local ok_n, npcs = pcall(NPCs.InRadius, hpos, scan_range, hero_team or 2, Enum.TeamType.TEAM_ENEMY)
 	if not (ok_n and type(npcs)=="table") then npcs={} end
 	if #npcs > 0 then scanned_live = true end
@@ -2747,7 +2765,7 @@ local function update_moving_units(t)
 				end
 				local sp = m.spec
 				local spd2 = m.vx * m.vx + m.vy * m.vy
-				local suppress = false
+				local suppress = sp.spire and not NPC.HasModifier(ent,"modifier_lich_frost_shield")
 				if sp.ground_only then
 					-- Airborne balls only damage at the particle's ground target.
 					-- Require sustained level travel before treating a ball as rolling.
@@ -2783,7 +2801,8 @@ local function update_moving_units(t)
 						r = sp.r or 180,
 						src_ent = ent,
 						t0 = t, t_hit = 0, t_exp = t + 0.5,
-						label = short_label(m.name), bounce = sp.ground_only,
+						label = sp.spire and "lich_frost_shield" or short_label(m.name), bounce = sp.ground_only,
+						spire=sp.spire, guarded=sp.spire,
 						ability_name = sp.ability,
 					}
 				end
@@ -2926,9 +2945,6 @@ function H.tick(hero)
 		scan_spotlight_thinkers(hero, t)
 	end
 
-	-- 60 Hz moving unit tracking (rolling bounce balls, chasing boxes, daggers, shields, missiles, Roshan)
-	update_moving_units(t)
-
 	-- Only genuinely entity-attached effects follow their owner (never drag static ground zones like Whoopee Cloud onto the boss!).
 	for id, hz in pairs(active) do
 		if hz.slide then H.track_slide(hz,t)
@@ -2963,6 +2979,8 @@ function H.tick(hero)
 		scan_casts_and_units(hero, t)
 	end
 
+	-- Include newly discovered moving units in this frame.
+	update_moving_units(t)
 	H.infest.scan(active,hero,t,shared)
 	rebuild_dense(t)
 end

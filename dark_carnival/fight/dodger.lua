@@ -822,7 +822,7 @@ local function radial_gaps(add,hx,hy,hull,t,pri)
 				elseif not g.pair and half>0.08 then
 					local clear=g.w+hull+18
 					local r=math.max(d,(clear+36)/math.sin(half))
-					if pri.pugna_warning then r=math.max(r,pri.r+hull+54) end
+					if pri.pugna_warning or pri.icicle_warning then r=math.max(r,pri.r+hull+54) end
 					local mid=(a+b)/2
 					local bearing=math.atan(dy,dx)
 					local delta=math.atan(math.sin(bearing-mid),math.cos(bearing-mid))
@@ -859,7 +859,7 @@ local function radial_margin(x,y,t,hull)
 end
 
 local WHEEL_HORIZON = 3.30
-local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor, lanes)
+local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor, lanes, ms)
 	local cands = {}
 	local n = 0
 	local function add(x, y, tag_bonus, is_commit)
@@ -885,7 +885,7 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 
 	local pri = q.primary
 	if pri and pri.infest then HAZ.infest.exits(add,hx,hy,hull,RAY_COS,RAY_SIN) end
-	if pri and (pri.radial_ray or pri.pugna_warning) then radial_gaps(add,hx,hy,hull,t,pri) end
+	if pri and (pri.radial_ray or pri.pugna_warning or pri.icicle_warning) then radial_gaps(add,hx,hy,hull,t,pri) end
 	local d_out = math.max(64, (q.max_dout or 120) + 40)
 	-- Short exits also fit between the edge of a blast and a nearby wall.
 	if q.spread then
@@ -1040,7 +1040,19 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 
 	-- 3) Circle / Zone / Wheel: ALWAYS sample the exact circle perimeter at R_exit = r + hull + 38 (at least +48u past hero so we NEVER emit d=1..5 rim micro-steps!)
 	-- A rolling ball continues past the hero. Cut across the lane, not along it.
-	if pri and pri.bounce and pri.sh == "moving_unit" then
+	if pri and pri.spire then
+		-- Aim beyond the moving pulse, including an escape when almost on top of a spire.
+		local dx,dy=hx-pri.x,hy-pri.y
+		local d=math.sqrt(dx*dx+dy*dy)
+		local bearing=math.atan(dy,dx)
+		local lead=math.min(pri.lead,math.max(0.12,(pri.r+hull+56-d)/math.max(100,ms)))
+		for i=-3,3 do
+			local a=bearing+i*math.pi/6
+			local r=pri.r+hull+56
+			add(pri.x+pri.vx*lead+r*math.cos(a),pri.y+pri.vy*lead+r*math.sin(a),420-45*math.abs(i))
+		end
+	end
+	if pri and (pri.bounce or pri.spire) and pri.sh == "moving_unit" then
 		local speed = math.sqrt(pri.vx^2+pri.vy^2)
 		if speed > 50 then
 			local nx,ny = -pri.vy/speed,pri.vx/speed
@@ -1056,6 +1068,13 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 		local r_exit = (pri.sh == "wheel_proj") and 250 or ((pri.r or 240) + hull + 38)
 		local dx, dy = hx - pri.x, hy - pri.y
 		local dl = math.sqrt(dx * dx + dy * dy)
+		if pri.icicle_warning and dl>8 then
+			local a=math.atan(dy,dx)
+			for i=-2,2 do
+				local off=i*math.pi/8
+				add(pri.x+(r_exit+60)*math.cos(a+off),pri.y+(r_exit+60)*math.sin(a+off),620-95*math.abs(i))
+			end
+		end
 		if pri.pugna_warning and dl>8 then
 			-- At 36 degrees the padded disks overlap at the warning edge.
 			local rr=math.max(r_exit,(205+hull+18+36)/math.sin(math.pi/10))
@@ -1316,7 +1335,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	local flying_w, spawn_w, w_ax, w_ay = collect_wheels(t)
 	local has_wheels = (#flying_w > 0) or (#spawn_w > 0)
 	local enemies, blockers, close_m, tether_anchor, pack_info, enraged_boss = collect_enemies(hero, hpos, def.tethered, t,true)
-	local cands = build_candidates(hx, hy, def.hull, q, ctx, spot_sz, t, tether_anchor, flying_w)
+	local cands = build_candidates(hx, hy, def.hull, q, ctx, spot_sz, t, tether_anchor, flying_w, ms)
 	local tx, ty = ctx and ctx.target_x, ctx and ctx.target_y
 	local is_boss = (ctx and ctx.is_boss) == true
 	local kiting = (ctx and ctx.kiting) == true
@@ -1324,7 +1343,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	local atk_r = (ctx and ctx.attack_range) or (NPC.GetAttackRange and NPC.GetAttackRange(hero)) or 180
 	local is_ranged = (NPC.IsRanged and NPC.IsRanged(hero)) == true or atk_r >= 320
 	local is_wheel = (q.primary and q.primary.wheel) == true
-	local radial = q.primary and (q.primary.radial_ray or q.primary.pugna_warning)
+	local radial = q.primary and (q.primary.radial_ray or q.primary.pugna_warning or q.primary.icicle_warning)
 	local is_tether_break = (q.primary and q.primary.break_tether) == true
 	local tb_x, tb_y, tb_d0 = nil, nil, 0
 	if is_tether_break and q.primary.x and q.primary.y then
@@ -2455,7 +2474,7 @@ function D.tick(hero, ctx)
 				start_x = stationary and prev.start_x or hx, start_y = stationary and prev.start_y or hy,
 				x = best_pt.x, y = best_pt.y, z = best_pt.z,
 				corner = best_pt.corner, hazard = best_pt.corner and q.primary or nil,
-				radial = q.primary and (q.primary.radial_ray or q.primary.pugna_warning) and q.primary or nil,
+				radial = q.primary and (q.primary.radial_ray or q.primary.pugna_warning or q.primary.icicle_warning) and q.primary or nil,
 				finish_by = def.gt + t_reach + 0.30,
 				set_t = t_now, stall_t = stationary and prev.stall_t or t_now + face_time(hero,best_pt.x,best_pt.y,hz_z) + math.min(0.10, math.max(0, live_lat - 0.06)),
 				remaining = math.sqrt((best_pt.x-hx)^2+(best_pt.y-hy)^2),
