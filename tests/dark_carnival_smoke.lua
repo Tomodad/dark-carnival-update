@@ -1280,6 +1280,98 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3832()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=false,"",nil,910
+    build_match()
+    local _,api=inspected_session()
+    local party=api.party
+    local gc,auth=party.gc_party,party.auth
+    local me,leader,other=GC.GetSteamID(),"76561198000000002","76561198000000003"
+    local pb=party.protobuf
+    local send,decode,decodeInner=GC.SendMessage,pb.decodeToJSON,pb.decodeToJSONfromString
+    local panel,run,request=Panorama.GetPanelByName,Engine.RunScript,HTTP.Request
+    local sent={}
+    HTTP.Request=function() return true end
+    GC.SendMessage=function(_,id) sent[id]=(sent[id] or 0)+1; return true end
+    pb.decodeToJSON,pb.decodeToJSONfromString=function(_,s) return s end,function(_,s) return s end
+    Panorama.GetPanelByName=function() return nil end
+    party.ui.network:Set(true)
+    party.ui.party_on:Set(true)
+    party.ui.party_size:Set(0)
+    gc.state,gc.party_id,gc.leader_id,gc.members="UI","12",me,{{steam_id=me}}
+    gc.client_version=7031
+    local function expect(sid,pid)
+        gc.invite_action("accept_invite",{from_steam_id=sid,from_party_id=pid},os.clock())
+    end
+    local function invite(sid,pid)
+        party.decode_so_object(2006,party.j_encode({sender_id=sid,group_id=pid}),false)
+    end
+    local premature=gc.live_status("Ready","ready_to_queue",4,4,false)
+    assert(premature:find("1/4",1,true) and not premature:find("Ready",1,true),"premature 4/4")
+    gc.state="FINDING_MATCH"
+    assert(gc.live_status("Ready","ready_to_queue",4,4,false):find("Dota",1,true),"missing GC confirmation")
+    gc.state="UI"
+    expect(leader,"77")
+    local deadline=auth.want_accept_until
+    gc.invite_action("wait_in_pool",{},deadline-1)
+    assert(auth.want_accept_from==leader and auth.want_accept_until==deadline,"pool discarded/renewed pending invite")
+    invite(other,"77")
+    invite(leader,"88")
+    party.accept_party_invite()
+    assert(not sent[4503],"accepted unrelated sender or wrong party")
+    invite(leader,"77")
+    assert(gc.pending_accept_pid=="77","lost late GC invitation")
+    party.accept_party_invite()
+    party.accept_party_invite()
+    assert(sent[4503]==1,"accept missing or duplicate")
+    gc.invite_action("wait_in_pool",{},deadline+1)
+    assert(not auth.want_accept_from and not gc.pending_accept_pid,"stale expectation")
+    gc.invites={}
+    expect(leader,"80")
+    expect(other,"90")
+    invite(leader,"80")
+    assert(not gc.pending_accept_pid,"previous leader")
+    gc.invite_action("idle",{},os.clock())
+    invite(other,"90")
+    assert(not gc.pending_accept_pid,"stopped search")
+    gc.invites={}
+    expect(leader,"92")
+    party.reset_party_search()
+    invite(leader,"92")
+    assert(not gc.pending_accept_pid,"reset search")
+    Panorama.GetPanelByName=function(id) if id=="DotaDashboard" then return {} end end
+    Engine.RunScript=function() return true end
+    assert(party.send_party_invite(leader) and not party.send_party_invite(leader),"duplicate invite request")
+    local retry=assert(gc.unconfirmed[leader])
+    local expiry=gc.outgoing[leader]
+    party.tick_outgoing_invites(retry-0.01,false)
+    assert(not sent[4501],"early retry")
+    party.tick_outgoing_invites(retry,false)
+    party.tick_outgoing_invites(retry+1,false)
+    assert(sent[4501]==1 and gc.outgoing[leader]==expiry,"missing or repeated GC fallback")
+    assert(party.send_party_invite(other))
+    local function ack(sid,offline)
+        local data=party.j_encode({steam_id=sid,group_id="12",user_offline=offline})
+        party.tg.OnGCMessage({msg_type=4502,binary_buffer_recv=data,size=#data})
+    end
+    ack(other,false)
+    party.tick_outgoing_invites(retry+1,false)
+    assert(not gc.unconfirmed[other] and gc.outgoing[other] and sent[4501]==1,"duplicate after 4502")
+    ack(leader,true)
+    assert(not gc.outgoing[leader] and gc.is_peer_avoided(leader),"offline invite")
+    party.reset_party_search()
+    assert(party.send_party_invite(other))
+    gc.members={{steam_id=me},{steam_id=other}}
+    gc.leader_id=other
+    party.tick_outgoing_invites(retry+1,false)
+    assert(not gc.outgoing[other] and sent[4501]==1,"retry after leadership change")
+    GC.SendMessage,pb.decodeToJSON,pb.decodeToJSONfromString=send,decode,decodeInner
+    Panorama.GetPanelByName,Engine.RunScript,HTTP.Request=panel,run,request
+    io.stdout:write("3.8.32: party invite delay, sender, expiry, retry, confirmation and cancellation OK\n")
+end
+
 local function regressions3831()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -5376,7 +5468,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

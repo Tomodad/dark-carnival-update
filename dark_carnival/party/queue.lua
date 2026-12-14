@@ -429,6 +429,7 @@ function tg.OnGCMessage(msg)
 			if ok and type(js) == "string" then
 				local tbl = j_decode(js)
 				if tbl then
+					gc_party.invitation_created(tbl)
 					Log.Write(string.format("[DC-Party] GC подтвердил инвайт (4502): group_id=%s steam_id=%s",
 						tostring(tbl.group_id or ""), tostring(tbl.steam_id or "")))
 				end
@@ -692,6 +693,22 @@ function tg.OnFrame()
 	end
 end
 
+-- Сервер подбирает состав. Вступление и поиск подтверждает клиент Dota.
+function gc_party.live_status(tag,action,server_size,target,stopped)
+	local live=read_party_snapshot()
+	if not stopped then
+		if live.state=="FINDING_MATCH" then
+			tag=language_code=="ru" and "Dota ищет матч" or "Dota is finding a match"
+		elseif live.size<target and (action=="accept_invite"
+			or (action=="wait_in_pool" and gc_party.waiting_for_invite(os.clock()))) then
+			tag=language_code=="ru" and "Ждём приглашение Dota" or "Waiting for Dota invite"
+		elseif live.size<target and (server_size>=target or action=="ready_to_queue" or action=="ready") then
+			tag=language_code=="ru" and "Ждём входа игроков" or "Waiting for players to join"
+		end
+	end
+	return string.format(S.party_fmt,live.size,target,tag)
+end
+
 local key_poll_t = 0
 local was_in_game = false
 function tg.OnUpdateEx()
@@ -790,6 +807,13 @@ function tg.OnUpdateEx()
 		end
 	end
 	tick_outgoing_invites(t, in_game)
+	if auth.want_accept_from and not gc_party.waiting_for_invite(t) then
+		if not in_game and #gc_party.members<2 and t>(auth.want_accept_until or 0) then
+			Log.Write("[DC-Party] Вход в пати не подтверждён за 12 с, запрашиваем актуальный состав")
+			gc_party.force_sync=true
+		end
+		gc_party.clear_expected()
+	end
 	if gc_party.pending_accept_pid and (gc_party.pending_accept_pid ~= act_cd.accept_pid or t >= act_cd.accept) then
 		accept_party_invite()
 	end
@@ -908,7 +932,7 @@ function tg.OnUpdateEx()
 		if not ui.party_on:Get() and resp.remote_search ~= 1 and raw_act == "idle" then
 			auth.party_txt = nil
 		else
-			auth.party_txt = string.format(S.party_fmt, psz, tsz, tag)
+			auth.party_txt=gc_party.live_status(tag,raw_act,psz,cur_tsz,resp.remote_search==0)
 		end
 		render_status()
 
@@ -941,10 +965,14 @@ function tg.OnUpdateEx()
 				auth.want_accept_from = nil
 				return
 			end
+			gc_party.invite_action(raw_act,resp,os.clock())
+			if gc_party.waiting_for_invite(os.clock()) then
+				next_sync_t=math.min(next_sync_t,os.clock()+2.5)
+			end
 			if resp.manage_auto_queue then
 				if resp.auto_queue == true then
 					local live = read_party_snapshot()
-					if not live.is_leader or live.size < cur_tsz or tsz ~= cur_tsz then
+					if not live.is_leader or live.size ~= cur_tsz or tsz ~= cur_tsz or raw_act=="accept_invite" then
 						apply_auto_queue(false, nil, "состав не готов")
 						next_sync_t = math.min(next_sync_t, os.clock() + 2.5)
 						return
@@ -972,20 +1000,6 @@ function tg.OnUpdateEx()
 						send_party_invite(tgt.steam_id, tgt.account_id or "")
 					end
 				end
-			elseif raw_act == "accept_invite" then
-				local from_sid = tostring(resp.from_steam_id or "")
-				if from_sid == "" or from_sid == "0" then
-					auth.want_accept_from = nil
-				elseif gc_party.is_peer_avoided(from_sid) then
-					auth.want_accept_from = nil
-				else
-					auth.want_accept_from = from_sid
-					auth.want_accept_party = tostring(resp.from_party_id or "")
-					auth.want_accept_until = os.clock() + 12.0
-					accept_party_invite()
-				end
-			else
-				auth.want_accept_from = nil
 			end
 		elseif in_game and party_active and raw_act == "leave_party" and resp.in_game_leave == true then
 			-- Mixed party: we are in a match while party mates are in menu searching -> leave ONLY the party (GC 4505)

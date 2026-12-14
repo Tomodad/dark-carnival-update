@@ -13,6 +13,7 @@ local gc_party = {
 	members = {},
 	invites = {},
 	outgoing = {},
+	unconfirmed = {},
 	skipped = {},
 	msg_counts = {},
 	last_party_json = nil,
@@ -264,7 +265,9 @@ local function parse_gc_party_json(tbl)
 		local prev_pid = gc_party.party_id
 		if tbl.party_id then gc_party.party_id = tostring(tbl.party_id) end
 		if tbl.leader_id then gc_party.leader_id = tostring(tbl.leader_id) end
+		local previous_state=gc_party.state
 		gc_party.state = gc_party.normalize_party_state(tbl.state)
+		if previous_state~=gc_party.state then invalidate_party_sync() end
 		if gc_party.state == "FINDING_MATCH" or gc_party.state == "IN_MATCH" or (prev_pid and gc_party.party_id and prev_pid ~= gc_party.party_id) then
 			gc_party.queue_fail = nil
 		end
@@ -327,10 +330,10 @@ local function parse_gc_party_json(tbl)
 			access.dirty = true
 			if prev_n ~= #list then access.next_refresh = 0 end
 			for _, m in ipairs(list) do
-				gc_party.outgoing[m.steam_id] = nil
+				gc_party.outgoing[m.steam_id],gc_party.unconfirmed[m.steam_id] = nil,nil
 				if not access.rejected[m.steam_id] then gc_party.skipped[m.steam_id] = nil end
 			end
-			if gc_party.leader_id and gc_party.leader_id ~= my_sid then gc_party.outgoing = {} end
+			if gc_party.leader_id and gc_party.leader_id ~= my_sid then gc_party.outgoing,gc_party.unconfirmed = {},{} end
 			if #list >= 2 then
 				gc_party.invites = {}
 				gc_party.pending_accept_pid = nil
@@ -393,7 +396,7 @@ local function parse_gc_invite_json(tbl)
 		end
 		-- If we are actively waiting to accept an invite from this leader, trigger immediate accept on next OnUpdateEx tick
 		if auth.want_accept_from and os.clock() <= (auth.want_accept_until or 0) then
-			if sid == auth.want_accept_from then
+			if sid == auth.want_accept_from and (not auth.want_accept_party or auth.want_accept_party == spid) then
 				gc_party.pending_accept_pid = spid
 			end
 		end
@@ -713,7 +716,12 @@ local function apply_auto_queue(want_on, target_diff, reason)
 	end
 	local ok_g, cur = pcall(w.Get, w)
 	if ok_g and cur ~= want_on then
-		pcall(w.Set, w, want_on)
+		local wrote=pcall(w.Set,w,want_on)
+		local readback,value=pcall(w.Get,w)
+		if not wrote or not readback or value~=want_on then
+			Log.Write("[DC-Party] Не удалось переключить Auto Queue, проверьте настройки Umbrella")
+			return
+		end
 		aq_state.last_set = want_on
 		local why = reason or (want_on and "пати собрана, вы лидер" or "добор пати")
 		Log.Write(string.format("[DC-Party] Auto Queue -> %s (%s)", want_on and "ON" or "OFF", why))
@@ -741,8 +749,14 @@ local function cancel_party_invite(sid)
 	return called and result ~= false
 end
 
+function gc_party.clear_expected()
+	auth.want_accept_from,auth.want_accept_party,auth.want_accept_until=nil,nil,nil
+	gc_party.pending_accept_pid=nil
+end
+
 local function reset_party_search()
-	gc_party.outgoing, gc_party.skipped = {}, {}
+	gc_party.clear_expected()
+	gc_party.outgoing, gc_party.skipped, gc_party.unconfirmed = {}, {}, {}
 	access.rejected, access.queue = {}, nil
 end
 
@@ -750,7 +764,7 @@ local function update_search_settings(diff, size)
 	if gc_party.search_diff and (gc_party.search_diff ~= diff or gc_party.search_size ~= size) then
 		-- GC membership updates already removed anyone who joined.
 		for sid in pairs(gc_party.outgoing) do cancel_party_invite(sid) end
-		gc_party.outgoing, gc_party.skipped = {}, {}
+		gc_party.outgoing, gc_party.skipped, gc_party.unconfirmed = {}, {}, {}
 		access.rejected = {}
 		auth.want_accept_from, gc_party.pending_accept_pid = nil, nil
 		access.queue = nil
@@ -760,47 +774,7 @@ local function update_search_settings(diff, size)
 	gc_party.search_diff, gc_party.search_size = diff, size
 end
 
-local function tick_outgoing_invites(t, in_game)
-	if not next(gc_party.outgoing) and not next(gc_party.skipped) then return end
-	if in_game or not (ui.party_on:Get() or auth.remote_search) then
-		reset_party_search()
-		return
-	end
-	for sid, deadline in pairs(gc_party.outgoing) do
-		if t >= deadline then
-			gc_party.outgoing[sid] = nil
-			gc_party.skipped[sid] = true
-			gc_party.force_sync = true
-			local sent = cancel_party_invite(sid)
-			Log.Write("[DC-Party] Нет входа за 15 с, ищем замену. Отмена инвайта: " ..
-				(sent and "запрошена" or "ошибка отправки"))
-		end
-	end
-end
-
-local function send_party_invite(target_sid, target_aid)
-	local sid = tostring(target_sid or "")
-	local my_sid = get_steam_info()
-	if not sid:match("^%d+$") or sid == "0" or sid == my_sid or not gc_party.is_auto_party_active()
-		or gc_party.outgoing[sid] or gc_party.is_peer_avoided(sid) then return false end
-	-- Never send invites if we are already inside someone else's party as non-leader!
-	if #gc_party.members >= 2 and gc_party.leader_id and gc_party.leader_id ~= "" and gc_party.leader_id ~= my_sid then
-		return false
-	end
-	-- Skip if target is already inside our active GC party
-	for _, m in ipairs(gc_party.members or {}) do
-		if tostring(m.steam_id or "") == sid then return false end
-	end
-	local deadline = os.clock() + 15.0
-	-- Primary: native Panorama DOTAInviteToParty (Dota C++ sends real client_version + ping_data!)
-	local js = string.format("(function(){try{$.DispatchEvent('DOTAInviteToParty','%s');}catch(e){}})();", sid)
-	local pan_ok = run_dash_js(js, "DotaDashboard")
-	if pan_ok then
-		gc_party.outgoing[sid] = deadline
-		Log.Write("[DC-Party] Отправлен Panorama инвайт (DOTAInviteToParty) игроку " .. sid)
-		return true
-	end
-	-- Fallback: raw GC CMsgInviteToParty (4501) only if Panorama Dashboard unavailable
+local function invite_via_gc(sid,deadline)
 	local cver = get_client_version()
 	if protobuf and protobuf.encodeFromJSON and GC and GC.SendMessage then
 		local payload = j_encode({steam_id = sid, client_version = cver})
@@ -818,6 +792,76 @@ local function send_party_invite(target_sid, target_aid)
 		end
 	end
 	return false
+end
+
+function gc_party.invitation_created(tbl)
+	local sid=tostring(tbl.steam_id or "")
+	if not gc_party.outgoing[sid] then return end
+	gc_party.unconfirmed[sid]=nil
+	if tbl.user_offline==true then
+		gc_party.outgoing[sid]=nil
+		gc_party.avoid_peers[sid]=os.clock()+30
+		gc_party.force_sync=true
+		Log.Write("[DC-Party] Игрок офлайн, ждем замену")
+	end
+end
+
+local function tick_outgoing_invites(t, in_game)
+	if not next(gc_party.outgoing) and not next(gc_party.skipped) then return end
+	if in_game or not gc_party.is_auto_party_active() then
+		reset_party_search()
+		return
+	end
+	for sid, deadline in pairs(gc_party.outgoing) do
+		local check=gc_party.unconfirmed[sid]
+		if #gc_party.members>=scope.get_target_size() or (#gc_party.members>=2 and gc_party.leader_id~=get_steam_info())
+			or gc_party.state=="FINDING_MATCH" or gc_party.state=="IN_MATCH" then
+			gc_party.outgoing[sid],gc_party.unconfirmed[sid]=nil,nil
+		elseif t >= deadline then
+			gc_party.unconfirmed[sid]=nil
+			gc_party.outgoing[sid] = nil
+			gc_party.skipped[sid] = true
+			gc_party.force_sync = true
+			local sent = cancel_party_invite(sid)
+			Log.Write("[DC-Party] Нет входа за 15 с, ищем замену. Отмена инвайта: " ..
+				(sent and "запрошена" or "ошибка отправки"))
+		elseif check and t>=check then
+			-- Запуск JS сам по себе не подтверждает создание инвайта в Dota.
+			gc_party.unconfirmed[sid]=nil
+			if not gc_party.is_peer_avoided(sid) then
+				Log.Write("[DC-Party] За 3 с нет подтверждения приглашения, одна повторная отправка через GC")
+				invite_via_gc(sid,deadline)
+			end
+		end
+	end
+end
+
+local function send_party_invite(target_sid, target_aid)
+	local sid = tostring(target_sid or "")
+	local my_sid = get_steam_info()
+	if not sid:match("^%d+$") or sid == "0" or sid == my_sid or not gc_party.is_auto_party_active()
+		or gc_party.outgoing[sid] or gc_party.is_peer_avoided(sid) or #gc_party.members>=scope.get_target_size()
+		or gc_party.state=="FINDING_MATCH" or gc_party.state=="IN_MATCH" then return false end
+	-- Never send invites if we are already inside someone else's party as non-leader!
+	if #gc_party.members >= 2 and gc_party.leader_id and gc_party.leader_id ~= "" and gc_party.leader_id ~= my_sid then
+		return false
+	end
+	-- Skip if target is already inside our active GC party
+	for _, m in ipairs(gc_party.members or {}) do
+		if tostring(m.steam_id or "") == sid then return false end
+	end
+	local deadline = os.clock() + 15.0
+	-- Primary: native Panorama DOTAInviteToParty (Dota C++ sends real client_version + ping_data!)
+	local js = string.format("(function(){try{$.DispatchEvent('DOTAInviteToParty','%s');}catch(e){}})();", sid)
+	local pan_ok = run_dash_js(js, "DotaDashboard")
+	if pan_ok then
+		gc_party.outgoing[sid] = deadline
+		gc_party.unconfirmed[sid] = os.clock()+3
+		Log.Write("[DC-Party] Запрошен Panorama инвайт, ждём подтверждения GC для " .. sid)
+		return true
+	end
+	-- Fallback: raw GC CMsgInviteToParty (4501) only if Panorama Dashboard unavailable
+	return invite_via_gc(sid,deadline)
 end
 
 local function try_invite_popup()
@@ -845,13 +889,15 @@ local function accept_party_invite()
 	local sid = auth.want_accept_from
 	gc_party.pending_accept_pid = nil
 	if not sid or t > (auth.want_accept_until or 0) or not gc_party.is_auto_party_active()
-		or #gc_party.members >= 2 or gc_party.is_peer_avoided(sid) then return end
+		or #gc_party.members >= 2 or gc_party.is_peer_avoided(sid)
+		or gc_party.state=="IN_MATCH" or gc_party.state=="FINDING_MATCH" then return end
 
 	-- Revalidate on every attempt: the SO may have been removed or the hub may have reassigned us.
 	local pid
 	for i = #gc_party.invites, 1, -1 do
 		local inv = gc_party.invites[i]
-		if inv.sender_id == sid and (not pid or inv.party_id == auth.want_accept_party) then
+		if inv.sender_id == sid and (not auth.want_accept_party or inv.party_id == auth.want_accept_party) then
+			if pid and pid~=inv.party_id then return end
 			pid = inv.party_id
 		end
 	end
@@ -893,6 +939,34 @@ local function accept_party_invite()
 	end
 	Log.Write("[DC-Party] Не удалось отправить GC AcceptInvite (4503)")
 	if use_popup then try_invite_popup() end
+end
+
+function gc_party.waiting_for_invite(t)
+	return auth.want_accept_from and t<=(auth.want_accept_until or 0) and #gc_party.members<2
+		and gc_party.state~="IN_MATCH" and gc_party.state~="FINDING_MATCH" and gc_party.is_auto_party_active()
+		and not gc_party.is_peer_avoided(auth.want_accept_from)
+end
+
+function gc_party.invite_action(action,resp,t)
+	if action=="accept_invite" then
+		local sid=tostring(resp.from_steam_id or "")
+		local pid=tostring(resp.from_party_id or "")
+		if pid=="" or pid=="0" then pid=nil end
+		if not sid:match("^%d+$") or sid=="0" or sid==get_steam_info() or gc_party.is_peer_avoided(sid)
+			or #gc_party.members>=2 or not gc_party.is_auto_party_active() then
+			gc_party.clear_expected()
+			return
+		end
+		local fresh=auth.want_accept_from~=sid or auth.want_accept_party~=pid
+		auth.want_accept_from,auth.want_accept_party=sid,pid
+		auth.want_accept_until=t+12
+		accept_party_invite()
+		if fresh and not gc_party.pending_accept_pid then
+			Log.Write("[DC-Party] Сервер подобрал лидера, ждём входящий инвайт Dota до 12 с")
+		end
+	elseif action~="wait_in_pool" or not gc_party.waiting_for_invite(t) then
+		gc_party.clear_expected()
+	end
 end
 
 function gc_party.decline_invite(party_id)
