@@ -1,5 +1,5 @@
 
-local DC_VERSION = "3.5.0"
+local DC_VERSION = "3.5.1"
 local DC_DEV_BUILD = false
 
 local __loaders, __loaded = {}, {}
@@ -54746,6 +54746,7 @@ local function get_steam_info()
 end
 
 local srv_state = { active_idx = 1, retry_primary_at = 0, last_logged = "" }
+local party_server = { active_idx = 1, retry_primary_at = 0, last_logged = "" }
 
 local function post_json(path, payload, cb, tag)
 	local servers = get_server_list()
@@ -54761,8 +54762,11 @@ local function post_json(path, payload, cb, tag)
 
 	-- Periodically re-probe primary VPS (#1) every 60s if we previously failed over to fallback (#2)
 	local now_t = os.clock()
-	local start_idx = srv_state.active_idx
-	if start_idx > #servers or (start_idx > 1 and now_t >= srv_state.retry_primary_at) then
+	-- A statistics or authentication timeout must not move players between independent queues.
+	local is_party = path == "/api/party/sync"
+	local route = is_party and party_server or srv_state
+	local start_idx = route.active_idx
+	if start_idx > #servers or (start_idx > 1 and now_t >= route.retry_primary_at) then
 		start_idx = 1
 	end
 
@@ -54783,18 +54787,21 @@ local function post_json(path, payload, cb, tag)
 			data = body,
 			timeout = (pos == 1 and #order > 1) and 6 or 10,
 		}, function(res)
+			if is_party and (route ~= party_server or now_t < (route.last_success or 0)) then return end
 			local code = tonumber(res and res.code) or 0
 			local data = j_decode(res and res.response)
 			local good_http = code >= 200 and code < 300 and type(data) == "table"
 			local definitive_client_err = (code == 400 or code == 401 or code == 403 or code == 404) and type(data) == "table"
 			if good_http or definitive_client_err then
-				if srv_state.active_idx ~= sidx or srv_state.last_logged ~= base then
-					srv_state.active_idx = sidx
-					srv_state.last_logged = base
-					if sidx > 1 then
-						srv_state.retry_primary_at = os.clock() + 60.0
+				if now_t >= (route.last_success or 0) then
+					route.last_success = now_t
+					if route.active_idx ~= sidx or route.last_logged ~= base or start_idx == 1 then
+						route.retry_primary_at = sidx > 1 and os.clock() + 60.0 or 0
 					end
-					Log.Write("[DC-TG] Активный сервер: " .. base)
+					if route.last_logged ~= base then
+						Log.Write((is_party and "[DC-Party] Активный сервер: " or "[DC-TG] Активный сервер: ") .. base)
+					end
+					route.active_idx, route.last_logged = sidx, base
 				end
 				if cb then cb(good_http and data.ok == true, data, code) end
 				return
@@ -56077,6 +56084,8 @@ local gc_party = {
 	state = nil,
 	members = {},
 	invites = {},
+	outgoing = {},
+	skipped = {},
 	msg_counts = {},
 	last_party_json = nil,
 	last_invite_json = nil,
@@ -56087,42 +56096,69 @@ local gc_party = {
 	queue_fail = nil,
 }
 
-local MIN_CLIENT_VERSION = 7026
-local function get_client_version()
-	if gc_party.client_version and gc_party.client_version >= MIN_CLIENT_VERSION then
-		return gc_party.client_version
+-- Cached versions survive Dota updates. Prefer the installed client over saved GC traffic.
+local MIN_CLIENT_VERSION = 7031
+local function installed_client_version()
+	for _, path in ipairs({"../../dota/steam.inf", "dota/steam.inf", "steam.inf", "game/dota/steam.inf"}) do
+		local ok, f = pcall(io.open, path, "rb")
+		if ok and f then
+			local txt = f:read(4096)
+			f:close()
+			local n = tonumber(txt and txt:match("ClientVersion%s*=%s*(%d+)"))
+			if n and n >= MIN_CLIENT_VERSION and n <= 99999 then return n end
+		end
 	end
+end
+
+-- Only the public Dota manifest is requested. Never delay the party sync waiting for it.
+local function probe_version(t)
+	if t < (gc_party.next_manifest or 0) or not (HTTP and HTTP.Request) then return end
+	gc_party.next_manifest = t + 60
+	local url = "https://raw.githubusercontent.com/SteamDatabase/GameTracking-Dota2/master/game/dota/steam.inf"
+	pcall(HTTP.Request, "GET", url, {timeout = 4}, function(res)
+		if not res or tonumber(res.code) ~= 200 or type(res.response) ~= "string" or #res.response > 4096 then return end
+		local data = "\n" .. res.response .. "\n"
+		local function field(name)
+			return tonumber(data:match("\n" .. name .. "%s*=%s*(%d+)%s*\n"))
+		end
+		local n = field("ClientVersion")
+		if field("appID") ~= 570 or not n or n < MIN_CLIENT_VERSION or n > 99999 or field("ServerVersion") ~= n then return end
+		gc_party.next_manifest = os.clock() + 300
+		if gc_party.manifest_version ~= n then
+			gc_party.manifest_version = n
+			Log.Write("[DC-Party] Резервная версия Dota из steam.inf: " .. n)
+		end
+	end, "dc_party_version")
+end
+
+local function get_client_version()
+	local t = os.clock()
+	if t >= (gc_party.next_version_check or 0) then
+		gc_party.next_version_check = t + 4
+		local ok, version = pcall(installed_client_version)
+		if ok and version then gc_party.installed_version = version end
+	end
+	local observed = gc_party.observed_version or 0
+	if gc_party.installed_version then return math.max(gc_party.installed_version, observed) end
 	if Engine and Engine.GetBuildVersion then
 		local ok, bv = pcall(Engine.GetBuildVersion)
-		if ok and bv then
-			local n = tonumber(tostring(bv):match("(%d+)"))
-			if n and n >= MIN_CLIENT_VERSION and n <= 99999 then
-				gc_party.client_version = n
-				return n
-			end
-		end
+		local n = ok and tonumber(bv)
+		if n and n >= MIN_CLIENT_VERSION and n <= 99999 and n % 1 == 0 then return math.max(n, observed) end
 	end
-	local saved_cv = tonumber(Config.ReadInt(CFG, "client_version", 0)) or 0
-	if saved_cv >= MIN_CLIENT_VERSION and saved_cv <= 99999 then
-		gc_party.client_version = saved_cv
-		return saved_cv
-	end
-	-- Try cached dc_queue_profile.json only if it is at least MIN_CLIENT_VERSION (never downgrade to stale 7011!)
-	pcall(function()
-		local f = io.open(DUMP_DIR .. "dc_queue_profile.json", "rb")
-		if f then
-			local txt = f:read("*a")
-			f:close()
-			local n = tonumber(txt and txt:match('"client_version"%s*:%s*(%d+)'))
-			if n and n >= MIN_CLIENT_VERSION and n <= 99999 then
-				gc_party.client_version = n
-			end
-		end
-	end)
-	if gc_party.client_version and gc_party.client_version >= MIN_CLIENT_VERSION then
-		return gc_party.client_version
-	end
-	return MIN_CLIENT_VERSION
+	if observed >= MIN_CLIENT_VERSION then return observed end
+	probe_version(t)
+	if gc_party.manifest_version then return gc_party.manifest_version end
+	-- An old config is a last resort, never evidence of the current build.
+	local saved = tonumber(Config.ReadInt(CFG, "client_version", 0)) or 0
+	if saved >= MIN_CLIENT_VERSION and saved <= 99999 then return saved, true end
+	return MIN_CLIENT_VERSION, true
+end
+
+local function send_versioned(req, mt)
+	gc_party.sending_versioned = true
+	local ok, result = pcall(GC.SendMessage, req.binary, mt, req.size)
+	gc_party.sending_versioned = nil
+	return ok and result ~= false
 end
 
 function gc_party.normalize_party_state(raw)
@@ -56150,6 +56186,71 @@ function gc_party.parse_account_client(tbl)
 	elseif (gc_party.self_mm_ban_until or 0) > 0 and best <= now_u then
 		gc_party.self_mm_ban_until = 0
 	end
+end
+
+-- Dota's event ascensions are indexed from 0 (Clown). The party UI is D1..D6.
+local function carnival_limit(m)
+	if type(m) ~= "table" or m.mm_data_valid == false or m.mm_data_valid == 0
+		or type(m.event_game_levels) ~= "table" then return end
+	for _, ev in ipairs(m.event_game_levels) do
+		if type(ev) == "table" and (tonumber(ev.event_id) == 54 or ev.event_id == "EVENT_ID_DARK_CARNIVAL") then
+			local n = tonumber(ev.level)
+			if n and n >= 0 and n % 1 == 0 then return math.min(6, n + 1) end
+		end
+	end
+end
+
+local access = {limits = {}, rejected = {}, next_refresh = 0}
+-- Network responses may arrive after the current roster or search has changed.
+local function invalidate_party_sync()
+	gc_party.revision = (gc_party.revision or 0) + 1
+	gc_party.force_sync = true
+end
+local function account_access(sid)
+	if access.owner ~= sid then
+		access.owner, access.report, access.badge_at = sid, nil, nil
+		access.limits, access.rejected, access.queue, access.next_refresh = {}, {}, nil, 0
+		auth.want_accept_from, gc_party.pending_accept_pid = nil, nil
+	end
+end
+-- Only report an observed personal level. A menu selection or a queue failure
+-- is not proof of access, and a party mate's progress belongs to their account.
+local function observe_personal_level(sid, limit, source)
+	if sid == "" or sid == "0" or not limit then return end
+	local last = access.report
+	if last and last.steam_id == sid and last.max_difficulty == limit and last.source == source then return end
+	access.report = {steam_id = sid, event_id = 54, max_difficulty = limit, source = source}
+	access.limits[sid] = limit
+	gc_party.force_sync = true
+	Log.Write(string.format("[DC-Party] Данные Dota (%s), открыто до D%d", source, limit))
+end
+
+local function selected_difficulty()
+	local d = (ui.diff:Get() or 4) + 1
+	local sid = get_steam_info()
+	account_access(sid)
+	local cap = access.limits[sid]
+	if ui.diff.ToolTip and access.shown ~= (cap or 0) then
+		access.shown = cap or 0
+		local ru = language_code == "ru"
+		local tip = ru and "Доступ проверяется по данным Dota" or "Checking difficulty access with Dota"
+		if cap then
+			tip = string.format(ru and "Открыто до D%d. Закрытые уровни выбрать нельзя." or "Unlocked through D%d. Higher tiers are locked.", cap)
+		end
+		pcall(ui.diff.ToolTip, ui.diff, tip)
+	end
+	if cap and d > cap then
+		if not access.setting then
+			access.setting = true
+			pcall(ui.diff.Set, ui.diff, cap - 1)
+			access.setting = nil
+			auth.want_accept_from, gc_party.pending_accept_pid = nil, nil
+			gc_party.force_sync = true
+			Log.Write(string.format("[DC-Party] D%d закрыта, доступно до D%d", d, cap))
+		end
+		return cap
+	end
+	return d
 end
 
 function gc_party.parse_queue_result(tbl)
@@ -56182,6 +56283,27 @@ function gc_party.parse_queue_result(tbl)
 	local dbg = tostring(tbl.debug_message or "")
 	local meta = tonumber(tbl.result_metadata) or 0
 	local tok_l = token:lower()
+	if res_n == 130 or res_u:gsub("_", ""):find("DIFFICULTYNOTUNLOCKED", 1, true)
+		or tok_l:find("mmmembermissingdifficultyunlock", 1, true) then
+		-- Never send a difficulty refusal to the hub as a matchmaking ban.
+		gc_party.queue_fail = nil
+		if not gc_party.is_auto_party_active() then return end
+		local d = (ui.diff:Get() or 4) + 1
+		if access.queue and (access.queue.diff ~= d or access.queue.pid ~= gc_party.party_id
+			or os.clock() - access.queue.at > 15) then return end
+		local me = get_steam_info()
+		if seen[me] and d > 1 then
+			access.limits[me] = d - 1
+			access.report = nil
+		elseif me == gc_party.leader_id then
+			for _, m in ipairs(gc_party.members) do
+				if seen[m.steam_id] then access.rejected[m.steam_id] = d end
+			end
+		end
+		access.dirty, gc_party.force_sync = true, true
+		Log.Write("[DC-Party] Dota отклонила поиск, сложность D" .. d .. " не открыта")
+		return
+	end
 	local is_in_game_err = res_u:find("IN_GAME", 1, true) ~= nil
 		or res_u:find("INGAME", 1, true) ~= nil
 		or res_u:find("ALREADY_IN_GAME", 1, true) ~= nil
@@ -56236,12 +56358,21 @@ local function parse_gc_party_json(tbl)
 			gc_party.queue_fail = nil
 		end
 		local my_sid, _, my_name = get_steam_info()
+		account_access(my_sid)
 		local list = {}
+		-- Never use another member's previous snapshot when their new metadata is incomplete.
+		local limits = {}
 		-- Dota 2 CSODOTAParty stores SteamID64 strings in `member_ids` (NOT inside `members[i]`)!
 		if type(tbl.member_ids) == "table" and #tbl.member_ids > 0 then
-			for _, raw_sid in ipairs(tbl.member_ids) do
+			local aligned = type(tbl.members) == "table" and #tbl.members == #tbl.member_ids
+			for i, raw_sid in ipairs(tbl.member_ids) do
 				local sid = tostring(raw_sid or "")
 				if sid ~= "" and sid ~= "0" then
+					local details = aligned and tbl.members[i]
+					if type(details) == "table" and tostring(details.steam_id or details.member_id or sid) == sid then
+						local limit = carnival_limit(details)
+						if limit then limits[sid] = limit end
+					end
 					list[#list + 1] = {
 						steam_id = sid,
 						name = (sid == my_sid and my_name ~= "") and my_name or sid,
@@ -56254,6 +56385,8 @@ local function parse_gc_party_json(tbl)
 				local sid = type(m) == "table" and (m.steam_id or m.member_id) or nil
 				if sid then
 					local s = tostring(sid)
+					local limit = carnival_limit(m)
+					if limit then limits[s] = limit end
 					list[#list + 1] = {
 						steam_id = s,
 						name = tostring(m.name or ((s == my_sid and my_name ~= "") and my_name or s)),
@@ -56263,8 +56396,30 @@ local function parse_gc_party_json(tbl)
 			end
 		end
 		if #list > 0 then
+			observe_personal_level(my_sid, limits[my_sid], "party_event")
+			limits[my_sid] = access.limits[my_sid]
 			local prev_n = #gc_party.members
+			local ids = {tostring(gc_party.party_id), tostring(gc_party.leader_id)}
+			for _, m in ipairs(list) do ids[#ids + 1] = m.steam_id end
+			local roster = table.concat(ids, ":")
+			if gc_party.roster ~= roster then
+				gc_party.roster = roster
+				invalidate_party_sync()
+			end
 			gc_party.members = list
+			local present = {[my_sid] = true}
+			for _, m in ipairs(list) do present[m.steam_id] = true end
+			access.limits = limits
+			for sid in pairs(access.rejected) do
+				if not present[sid] or prev_pid ~= gc_party.party_id then access.rejected[sid] = nil end
+			end
+			access.dirty = true
+			if prev_n ~= #list then access.next_refresh = 0 end
+			for _, m in ipairs(list) do
+				gc_party.outgoing[m.steam_id] = nil
+				if not access.rejected[m.steam_id] then gc_party.skipped[m.steam_id] = nil end
+			end
+			if gc_party.leader_id and gc_party.leader_id ~= my_sid then gc_party.outgoing = {} end
 			if #list >= 2 then
 				gc_party.invites = {}
 				gc_party.pending_accept_pid = nil
@@ -56273,15 +56428,14 @@ local function parse_gc_party_json(tbl)
 			local sig = tostring(gc_party.party_id) .. ":" .. tostring(gc_party.leader_id) .. ":" .. tostring(#list) .. ":" .. tostring(gc_party.state)
 			if sig ~= gc_party.last_logged_sig then
 				gc_party.last_logged_sig = sig
-				if #list ~= prev_n then
-					gc_party.force_sync = true
-				end
 				Log.Write(string.format("[DC-Party] GC Party: id=%s leader=%s members=%d state=%s",
 					tostring(gc_party.party_id), tostring(gc_party.leader_id), #list, tostring(gc_party.state or "")))
 			end
 		end
 	end
 end
+
+local act_cd = {kicked = {}, declined = {}, accept = 0, accept_pid = "", accept_tries = 0, leave = 0, last_leave_seq = 0, wrong_q = 0, dash_q_scan = 0}
 
 local function parse_gc_invite_json(tbl)
 	if type(tbl) ~= "table" then return end
@@ -56301,12 +56455,16 @@ local function parse_gc_invite_json(tbl)
 		local updated = false
 		for i, inv in ipairs(gc_party.invites) do
 			if inv.party_id == spid then
+				if act_cd.accept_pid == spid and inv.invite_gid ~= entry.invite_gid then
+					act_cd.accept_pid = ""
+				end
 				gc_party.invites[i] = entry
 				updated = true
 				break
 			end
 		end
 		if not updated then
+			if act_cd.accept_pid == spid then act_cd.accept_pid = "" end
 			gc_party.invites[#gc_party.invites + 1] = entry
 		end
 		Log.Write(string.format("[DC-Party] Получен GC инвайт: party_id=%s от %s (%s)", spid, sname, sid))
@@ -56324,7 +56482,7 @@ local function parse_gc_invite_json(tbl)
 		end
 		-- If we are actively waiting to accept an invite from this leader, trigger immediate accept on next OnUpdateEx tick
 		if auth.want_accept_from and os.clock() <= (auth.want_accept_until or 0) then
-			if sid == "" or sid == tostring(auth.want_accept_from) then
+			if sid == auth.want_accept_from then
 				gc_party.pending_accept_pid = spid
 			end
 		end
@@ -56361,25 +56519,27 @@ local function decode_so_object(type_id, obj_data, is_remove)
 	if is_remove then
 		if tid == 2003 then
 			gc_party.party_id, gc_party.leader_id, gc_party.state, gc_party.members = nil, nil, nil, {}
+			gc_party.roster = nil
+			invalidate_party_sync()
 			gc_party.queue_fail = nil
 			gc_party.last_logged_sig = nil
 			Log.Write("[DC-Party] GC Party удалена (SO remove 2003)")
 		elseif tid == 2006 then
 			local b64_list = (type(obj_data) == "table") and obj_data or (obj_data and {obj_data} or {})
-			local removed_any = false
+			local identified = false
 			for _, b64 in ipairs(b64_list) do
 				local parsed = decode_proto_b64("CSODOTAPartyInvite", b64)
 				local rpid = parsed and tostring(parsed.group_id or parsed.party_id or "") or ""
-				if rpid ~= "" then
+				if rpid ~= "" and rpid ~= "0" then
+					identified = true
 					for i = #gc_party.invites, 1, -1 do
 						if gc_party.invites[i].party_id == rpid then
 							table.remove(gc_party.invites, i)
-							removed_any = true
 						end
 					end
 				end
 			end
-			if not removed_any then
+			if not identified then
 				gc_party.invites = {}
 			end
 		end
@@ -56577,15 +56737,17 @@ local function apply_auto_queue_difficulty(diff_1based)
 		local ok_l, lst = pcall(w.List, w)
 		if ok_l and type(lst) == "table" and #lst > 0 then items = lst end
 	end
-	local max_n = items and #items or 5
-	local idx1 = math.max(1, math.min(d, max_n))
+	if items and #items < d then return false end
+	local idx1 = d
 	local target_name = (items and items[idx1]) or tostring(idx1)
 	local ok_g, cur = pcall(w.Get, w)
 	if ok_g and type(cur) == "number" then
 		-- Umbrella Combo (0-based index)
 		local idx0 = idx1 - 1
 		if cur ~= idx0 then
-			pcall(w.Set, w, idx0)
+			if not pcall(w.Set, w, idx0) then return false end
+			local ok_read, selected = pcall(w.Get, w)
+			if not ok_read or selected ~= idx0 then return false end
 			aq_state.last_diff = idx1
 			Log.Write(string.format("[DC-Party] Auto Queue Difficulties -> %s (D%d)", tostring(target_name), idx1))
 		end
@@ -56612,6 +56774,10 @@ local function apply_auto_queue_difficulty(diff_1based)
 			aq_state.last_diff = idx1
 			Log.Write(string.format("[DC-Party] Auto Queue Difficulties -> %s (D%d)", tostring(target_name), idx1))
 		end
+		for i, name in ipairs(items) do
+			local ok, on = pcall(w.Get, w, name)
+			if not ok or on ~= (i == idx1) then return false end
+		end
 		return true
 	end
 	return false
@@ -56619,8 +56785,12 @@ end
 
 local function apply_auto_queue(want_on, target_diff, reason)
 	if not ui.manage_aq:Get() then return end
-	if want_on then
-		apply_auto_queue_difficulty(target_diff or ((ui.diff and ui.diff:Get() or 4) + 1))
+	if want_on and not apply_auto_queue_difficulty(target_diff or ((ui.diff and ui.diff:Get() or 4) + 1)) then
+		want_on, reason = false, "не удалось выставить выбранную сложность"
+		if not aq_state.warned_diff then Log.Write("[DC-Party] Auto Queue OFF, " .. reason) end
+		aq_state.warned_diff = true
+	else
+		aq_state.warned_diff = nil
 	end
 	local w = get_aq_widget()
 	if not w then
@@ -56639,22 +56809,68 @@ local function apply_auto_queue(want_on, target_diff, reason)
 	end
 end
 
-local act_cd = {invited = {}, kicked = {}, declined = {}, accept = 0, accept_pid = "", accept_tries = 0, leave = 0, last_leave_seq = 0, wrong_q = 0, dash_q_scan = 0}
-
 local function run_dash_js(js, root_name)
 	if not (Panorama and Panorama.GetPanelByName and Engine and Engine.RunScript) then return false end
 	local ok_d, root = pcall(Panorama.GetPanelByName, root_name or "DotaDashboard", false)
 	if ok_d and root then
-		local ok_r = pcall(Engine.RunScript, js, root)
-		return ok_r == true
+		local ok_r, result = pcall(Engine.RunScript, js, root)
+		return ok_r and result ~= false
 	end
 	return false
+end
+
+-- Track only Auto Party invitations. Never cancel all invites or kick an existing member.
+local function cancel_party_invite(sid)
+	if not (protobuf and protobuf.encodeFromJSON and GC and GC.SendMessage) then return false end
+	local payload = j_encode({invited_steamids = {sid}})
+	if not payload then return false end
+	local ok, req = pcall(protobuf.encodeFromJSON, "CMsgDOTACancelGroupInvites", payload)
+	if not (ok and req and req.binary and (tonumber(req.size) or 0) > 0) then return false end
+	local called, result = pcall(GC.SendMessage, req.binary, 7589, req.size)
+	return called and result ~= false
+end
+
+local function reset_party_search()
+	gc_party.outgoing, gc_party.skipped = {}, {}
+	access.rejected, access.queue = {}, nil
+end
+
+local function update_search_settings(diff, size)
+	if gc_party.search_diff and (gc_party.search_diff ~= diff or gc_party.search_size ~= size) then
+		-- GC membership updates already removed anyone who joined.
+		for sid in pairs(gc_party.outgoing) do cancel_party_invite(sid) end
+		gc_party.outgoing = {}
+		auth.want_accept_from, gc_party.pending_accept_pid = nil, nil
+		access.queue = nil
+		invalidate_party_sync()
+		if gc_party.is_auto_party_active() then apply_auto_queue(false, nil, "изменены параметры поиска") end
+	end
+	gc_party.search_diff, gc_party.search_size = diff, size
+end
+
+local function tick_outgoing_invites(t, in_game)
+	if not next(gc_party.outgoing) and not next(gc_party.skipped) then return end
+	if in_game or not (ui.party_on:Get() or auth.remote_search) then
+		reset_party_search()
+		return
+	end
+	for sid, deadline in pairs(gc_party.outgoing) do
+		if t >= deadline then
+			gc_party.outgoing[sid] = nil
+			gc_party.skipped[sid] = true
+			gc_party.force_sync = true
+			local sent = cancel_party_invite(sid)
+			Log.Write("[DC-Party] Нет входа за 15 с, ищем замену. Отмена инвайта: " ..
+				(sent and "запрошена" or "ошибка отправки"))
+		end
+	end
 end
 
 local function send_party_invite(target_sid, target_aid)
 	local sid = tostring(target_sid or "")
 	local my_sid = get_steam_info()
-	if sid == "" or sid == my_sid then return false end
+	if not sid:match("^%d+$") or sid == "0" or sid == my_sid or not gc_party.is_auto_party_active()
+		or gc_party.outgoing[sid] or gc_party.is_peer_avoided(sid) then return false end
 	-- Never send invites if we are already inside someone else's party as non-leader!
 	if #gc_party.members >= 2 and gc_party.leader_id and gc_party.leader_id ~= "" and gc_party.leader_id ~= my_sid then
 		return false
@@ -56663,13 +56879,12 @@ local function send_party_invite(target_sid, target_aid)
 	for _, m in ipairs(gc_party.members or {}) do
 		if tostring(m.steam_id or "") == sid then return false end
 	end
-	local t = os.clock()
-	if t < (act_cd.invited[sid] or 0) then return false end
-	act_cd.invited[sid] = t + 12.0
+	local deadline = os.clock() + 15.0
 	-- Primary: native Panorama DOTAInviteToParty (Dota C++ sends real client_version + ping_data!)
 	local js = string.format("(function(){try{$.DispatchEvent('DOTAInviteToParty','%s');}catch(e){}})();", sid)
 	local pan_ok = run_dash_js(js, "DotaDashboard")
 	if pan_ok then
+		gc_party.outgoing[sid] = deadline
 		Log.Write("[DC-Party] Отправлен Panorama инвайт (DOTAInviteToParty) игроку " .. sid)
 		return true
 	end
@@ -56680,85 +56895,92 @@ local function send_party_invite(target_sid, target_aid)
 		if payload then
 			local ok, req = pcall(protobuf.encodeFromJSON, "CMsgInviteToParty", payload)
 			if ok and req and req.binary then
-				local ok_s = pcall(GC.SendMessage, req.binary, 4501, req.size)
+				local ok_s = send_versioned(req, 4501)
+				if ok_s then gc_party.outgoing[sid] = deadline end
 				Log.Write(string.format("[DC-Party] Отправлен GC инвайт (4501) игроку %s (ver=%d, size=%s, ok=%s)",
 					sid, cver, tostring(req.size), tostring(ok_s)))
+				return ok_s
 			else
 				Log.Write("[DC-Party] Ошибка encode CMsgInviteToParty: " .. tostring(req))
 			end
 		end
 	end
-	return true
+	return false
 end
 
-local function accept_party_invite(party_id)
-	if Engine and Engine.IsInGame and Engine.IsInGame() == true then return end
-	local pid = tostring(party_id or "")
-	-- Never re-accept if we are ALREADY inside this party!
-	if pid ~= "" and gc_party.party_id == pid and #gc_party.members >= 2 then
-		act_cd.accept_tries = 0
+local function try_invite_popup()
+	-- PendingInvitesSection is for outgoing invites. Only activate the incoming party popup.
+	local js = [[
+(function(){
+	try {
+		var d = $.GetContextPanel();
+		var p = d.FindChildTraverse('InvitingParty');
+		while (p && p.paneltype !== 'PopupPartyInvite') p = p.GetParent();
+		if (!p || !p.visible || p.BHasClass('Hidden')) return;
+		var counter = p.FindChildTraverse('InviteIOfNLabel');
+		if (counter && counter.visible && /[2-9]|[0-9]{2,}/.test(counter.text || '')) return;
+		var b = p.FindChildTraverse('AcceptButton');
+		if (b && b.visible && b.enabled !== false && b.actuallayoutwidth > 2 && b.actuallayoutheight > 2)
+			$.DispatchEvent('Activated', b, 'mouse');
+	} catch (e) {}
+})();
+]]
+	return run_dash_js(js, "PopupManager") or run_dash_js(js, "DotaDashboard")
+end
+
+local function accept_party_invite()
+	local t = os.clock()
+	local sid = auth.want_accept_from
+	gc_party.pending_accept_pid = nil
+	if not sid or t > auth.want_accept_until or not gc_party.is_auto_party_active()
+		or #gc_party.members >= 2 or gc_party.is_peer_avoided(sid) then return end
+
+	-- Revalidate on every attempt: the SO may have been removed or the hub may have reassigned us.
+	local pid
+	for i = #gc_party.invites, 1, -1 do
+		local inv = gc_party.invites[i]
+		if inv.sender_id == sid and (not pid or inv.party_id == auth.want_accept_party) then
+			pid = inv.party_id
+		end
+	end
+	if not pid then return end
+	if act_cd.accept_pid ~= pid then
+		act_cd.accept_pid, act_cd.accept_tries, act_cd.accept = pid, 0, 0
+	end
+	gc_party.pending_accept_pid = pid
+	if t < act_cd.accept then return end
+	act_cd.accept_tries = act_cd.accept_tries + 1
+	local attempt = act_cd.accept_tries
+	act_cd.accept = t + (attempt <= 2 and 4.0 or 12.0)
+
+	-- A successful send is not a join. Only the party SO confirms membership.
+	-- Alternate with the native client while the same unambiguous invite remains pending.
+	local use_popup = #gc_party.invites == 1
+	local cver, uncertain = get_client_version()
+	local prefer_popup = attempt % 2 == 0
+	if attempt == 1 then
+		gc_party.popup_first = uncertain and use_popup and Panorama ~= nil
+		if gc_party.popup_first then act_cd.accept = t + 1.5 end
+	end
+	if gc_party.popup_first then prefer_popup = attempt % 2 == 1 end
+	if prefer_popup and use_popup and try_invite_popup() then
+		Log.Write("[DC-Party] Проверяем окно инвайта Panorama")
 		return
 	end
-	local t = os.clock()
-	if t < act_cd.accept then return end
-	act_cd.accept = t + 4.0
-	if act_cd.accept_pid ~= pid then
-		act_cd.accept_pid = pid
-		act_cd.accept_tries = 0
-	end
-	local try_n = act_cd.accept_tries
-	act_cd.accept_tries = try_n + 1
-
-	-- Primary: clean GC CMsgPartyInviteResponse (4503) with valid client_version (>= 7026), NO concurrent Panorama walk!
-	local cver = get_client_version()
-	if pid ~= "" and pid ~= "0" and protobuf and protobuf.encodeFromJSON and GC and GC.SendMessage then
+	if protobuf and protobuf.encodeFromJSON and GC and GC.SendMessage then
 		local payload = j_encode({party_id = pid, accept = true, client_version = cver})
 		if payload then
 			local ok, req = pcall(protobuf.encodeFromJSON, "CMsgPartyInviteResponse", payload)
 			if ok and req and req.binary then
-				local ok_s = pcall(GC.SendMessage, req.binary, 4503, req.size)
-				Log.Write(string.format("[DC-Party] Отправлен GC AcceptInvite (4503) party_id=%s (ver=%d, size=%s, ok=%s)",
-					pid, cver, tostring(req.size), tostring(ok_s)))
-				if ok_s then return end
-			else
-				Log.Write("[DC-Party] Ошибка encode CMsgPartyInviteResponse: " .. tostring(req))
+				if send_versioned(req, 4503) then
+					Log.Write(string.format("[DC-Party] GC AcceptInvite (4503) ver=%d попытка=%d, ждём входа", cver, attempt))
+					return
+				end
 			end
 		end
 	end
-
-	-- Fallback ONLY if GC AcceptInvite could not be sent
-	local js = string.format([[
-(function(){
-	try {
-		var d = $.GetContextPanel();
-		if (!d || !d.FindChildTraverse) return;
-		var roots = [
-			d.FindChildTraverse('PendingInvitesSection'),
-			d.FindChildTraverse('PartyInvites')
-		];
-		var clicked = false;
-		var walk = function(p, dep) {
-			if (!p || clicked || dep > 7) return;
-			if (p.visible === false || (p.BHasClass && p.BHasClass('Hidden'))) return;
-			var id = (p.id || '').toLowerCase();
-			var pt = p.paneltype || '';
-			if ((pt === 'Button' || pt === 'TextButton') && (id.indexOf('accept') !== -1 || id.indexOf('confirm') !== -1 || id.indexOf('join') !== -1)) {
-				$.DispatchEvent('Activated', p, 'mouse');
-				clicked = true;
-				return;
-			}
-			var n = p.GetChildCount ? p.GetChildCount() : 0;
-			for (var i = 0; i < n; i++) walk(p.GetChild(i), dep + 1);
-		};
-		for (var r = 0; r < roots.length && !clicked; r++) {
-			if (roots[r]) walk(roots[r], 0);
-		}
-	} catch (e) {}
-})();
-]])
-	if run_dash_js(js, "DotaDashboard") then
-		Log.Write("[DC-Party] Fallback принятие инвайта через Panorama party_id=" .. pid)
-	end
+	Log.Write("[DC-Party] Не удалось отправить GC AcceptInvite (4503)")
+	if use_popup then try_invite_popup() end
 end
 
 function gc_party.decline_invite(party_id)
@@ -56772,7 +56994,7 @@ function gc_party.decline_invite(party_id)
 		if payload then
 			local ok, req = pcall(protobuf.encodeFromJSON, "CMsgPartyInviteResponse", payload)
 			if ok and req and req.binary then
-				local ok_s = pcall(GC.SendMessage, req.binary, 4503, req.size)
+				local ok_s = send_versioned(req, 4503)
 				Log.Write(string.format("[DC-Party] Отклонён GC инвайт (4503, в катке) party_id=%s (ok=%s)", pid, tostring(ok_s)))
 				return ok_s == true
 			end
@@ -56796,17 +57018,88 @@ function gc_party.kick_member(target_sid, reason)
 			local ok, req = pcall(protobuf.encodeFromJSON, "CMsgKickFromParty", payload)
 			if ok and req and req.binary then
 				-- k_EMsgGCKickFromParty = 4504
-				local ok_s = pcall(GC.SendMessage, req.binary, 4504, req.size)
-				sent = ok_s == true
+				local ok_s, result = pcall(GC.SendMessage, req.binary, 4504, req.size)
+				sent = ok_s and result ~= false
 				Log.Write(string.format("[DC-Party] Кик участника %s (GC 4504, ok=%s, причина=%s)",
-					sid, tostring(ok_s), tostring(reason or "in_game")))
+					sid, tostring(sent), tostring(reason or "in_game")))
 			end
 		end
 	end
-	local js = string.format("(function(){try{$.DispatchEvent('DOTAKickFromParty','%s');}catch(e){}})();", sid)
-	if run_dash_js(js, "DotaDashboard") then sent = true end
+	if not sent then
+		local js = string.format("(function(){try{$.DispatchEvent('DOTAKickFromParty','%s');}catch(e){}})();", sid)
+		if run_dash_js(js, "DotaDashboard") then sent = true end
+	end
 	gc_party.force_sync = true
 	return sent
+end
+
+local function request_party_levels(t)
+	if t < access.next_refresh or not (protobuf and protobuf.encodeFromJSON and GC and GC.SendMessage) then return end
+	access.next_refresh = t + 60
+	local ok, req = pcall(protobuf.encodeFromJSON, "CMsgClientToGCUpdatePartyEventGameLevel", "{}")
+	if ok and req and req.binary and req.size then
+		pcall(GC.SendMessage, req.binary, 9150, req.size)
+	end
+end
+
+-- This tooltip shows the local account's highest unlocked tier, not the selected queue.
+local function read_personal_badge()
+	local root = Panorama.GetPanelByName("Tooltips", false)
+	local badge = root and root:FindChildTraverse("CurrentAscension")
+	if not badge or not badge:IsVisible() or badge:GetPanelType() ~= "DOTADarkCarnivalAscensionBadge" then return end
+	local numeric
+	for i = 0, badge:GetChildCount() - 1 do
+		local ch = badge:GetChild(i)
+		if ch and ch:HasClass("AscensionLabel") then
+			local label = utf8_lo(ch:GetText()):gsub("<[^>]+>", ""):match("^%s*(.-)%s*$")
+			for _, lang in pairs(TEXT or {S}) do
+				for d, name in ipairs(lang.diff_list) do
+					local title = utf8_lo(name:match("·%s*(.+)") or name)
+					if label == title or (d == 6 and label:find(title, 1, true) == 1) then return d end
+				end
+			end
+		elseif ch and ch:HasClass("AscensionValue") then
+			numeric = tonumber(tostring(ch:GetText()):match("^%s*([1-6])%s*$"))
+		end
+	end
+	return numeric
+end
+
+local function check_party_access(t)
+	local changed = access.dirty
+	access.dirty = nil
+	if Engine and Engine.IsInGame and Engine.IsInGame() then return false end
+	local active = gc_party.is_auto_party_active()
+	if not active and not access.editing then
+		if changed then selected_difficulty() end
+		return false
+	end
+	access.editing = nil
+	local me = get_steam_info()
+	if me == "" then return false end
+	account_access(me)
+	if (not access.report or access.report.source == "personal_badge") and t >= (access.badge_at or 0) then
+		access.badge_at = t + 2
+		local ok, limit = pcall(read_personal_badge)
+		if ok and limit then observe_personal_level(me, limit, "personal_badge") end
+	end
+	local d = selected_difficulty()
+	request_party_levels(t)
+	if not active or gc_party.leader_id ~= me or gc_party.state ~= "UI" or #gc_party.members < 2 then return false end
+	local blocked = false
+	for _, m in ipairs(gc_party.members) do
+		local sid = m.steam_id
+		local limit = access.limits[sid]
+		if sid ~= me and ((limit and limit < d) or access.rejected[sid] == d) then
+			if not blocked then apply_auto_queue(false, nil, "недоступная сложность") end
+			blocked = true
+			if gc_party.kick_member(sid, "difficulty_locked_D" .. d) then
+				gc_party.skipped[sid] = true
+				access.rejected[sid] = d
+			end
+		end
+	end
+	return blocked
 end
 
 local function leave_party()
@@ -56849,6 +57142,7 @@ end
 function gc_party.is_peer_avoided(sid)
 	local s = tostring(sid or "")
 	if s == "" then return false end
+	if gc_party.skipped[s] then return true end
 	local until_t = gc_party.avoid_peers[s]
 	if not until_t then return false end
 	if os.clock() >= until_t then
@@ -56861,10 +57155,11 @@ end
 function gc_party.get_avoid_list()
 	local now_t = os.clock()
 	local out = {}
+	for sid in pairs(gc_party.skipped) do out[#out + 1] = sid end
 	for sid, until_t in pairs(gc_party.avoid_peers) do
 		if now_t >= until_t then
 			gc_party.avoid_peers[sid] = nil
-		else
+		elseif not gc_party.skipped[sid] then
 			out[#out + 1] = sid
 		end
 	end
@@ -57058,6 +57353,8 @@ local next_sync_t = 0
 local init_verified = false
 local key_debounce_t = 0
 ui.apply:SetCallback(function()
+	party_server = {active_idx = 1, retry_primary_at = 0}
+	invalidate_party_sync()
 	srv_state.active_idx = 1
 	srv_state.retry_primary_at = 0
 	verify_key(false)
@@ -57065,6 +57362,8 @@ end)
 if ui.server_url then
 	ui.server_url:SetCallback(function()
 		save_creds()
+		party_server = {active_idx = 1, retry_primary_at = 0}
+		invalidate_party_sync()
 		srv_state.active_idx = 1
 		srv_state.retry_primary_at = 0
 		srv_state.last_logged = ""
@@ -57077,12 +57376,15 @@ ui.key:SetCallback(function()
 end)
 if ui.bug_btn then ui.bug_btn:SetCallback(function() send_bug_report("button") end) end
 ui.party_on:SetCallback(function()
+	invalidate_party_sync()
 	auth.ui_override = true
 	next_sync_t = 0
 	if ui.party_on:Get() then
-		apply_auto_queue_difficulty((ui.diff and ui.diff:Get() or 4) + 1)
+		access.dirty = true
+		apply_auto_queue_difficulty(selected_difficulty())
 	else
 		auth.party_txt = nil
+		reset_party_search()
 		auth.want_accept_from = nil
 		auth.was_party_active = false
 		apply_auto_queue(false, nil, "авто-поиск пати выключен")
@@ -57091,11 +57393,20 @@ ui.party_on:SetCallback(function()
 end)
 if ui.diff then
 	ui.diff:SetCallback(function()
-		apply_auto_queue_difficulty((ui.diff:Get() or 4) + 1)
+		if access.setting then return end
+		auth.want_accept_from, gc_party.pending_accept_pid = nil, nil
+		access.dirty, access.editing = true, true
+		local d = selected_difficulty()
+		update_search_settings(d, get_target_size())
+		apply_auto_queue_difficulty(d)
 		next_sync_t = 0
 	end)
 end
-if ui.party_size then ui.party_size:SetCallback(function() next_sync_t = 0; render_status() end) end
+if ui.party_size then ui.party_size:SetCallback(function()
+	update_search_settings(selected_difficulty(), get_target_size())
+	next_sync_t = 0
+	render_status()
+end) end
 ui.test_log:SetCallback(function()
 	save_creds()
 	local sid = get_steam_info()
@@ -57135,8 +57446,10 @@ function tg.OnGCMessage(msg)
 			if send_proto then
 				local ok_s, js_s = pcall(protobuf.decodeToJSON, send_proto, msg.binary_buffer_send, msg.size)
 				if ok_s and type(js_s) == "string" then
-					local cv = tonumber(js_s:match('"client_version"%s*:%s*(%d+)'))
-					if cv and cv >= MIN_CLIENT_VERSION and cv <= 99999 then
+					local field = mt == 4006 and "version" or "client_version"
+					local cv = tonumber(js_s:match('"' .. field .. '"%s*:%s*"?(%d+)'))
+					if not gc_party.sending_versioned and cv and cv >= MIN_CLIENT_VERSION and cv <= 99999 then
+						gc_party.observed_version = math.max(gc_party.observed_version or 0, cv)
 						if gc_party.client_version ~= cv then
 							gc_party.client_version = cv
 							pcall(Config.WriteInt, CFG, "client_version", cv)
@@ -57150,6 +57463,7 @@ function tg.OnGCMessage(msg)
 							Log.Write(string.format("[DC-Party] БЛОК исходящего поиска НЕ ивента (%s)!", tostring(bad_desc)))
 							return false
 						end
+						access.queue = {diff = (ui.diff:Get() or 4) + 1, pid = gc_party.party_id, at = os.clock()}
 					end
 				end
 			end
@@ -57541,18 +57855,10 @@ function tg.OnUpdateEx()
 			end
 		end
 	end
-	-- Instant accept when an awaited GC party invite just arrived
-	if gc_party.pending_accept_pid then
-		local ppid = gc_party.pending_accept_pid
-		gc_party.pending_accept_pid = nil
-		local in_g = Engine and Engine.IsInGame and Engine.IsInGame() == true
-		if not in_g and ((ui.party_on:Get() == true) or auth.remote_search) then
-			accept_party_invite(ppid)
-		end
-	end
 	local in_game = Engine and Engine.IsInGame and Engine.IsInGame() == true
 	-- Trigger immediate sync on BOTH entering and exiting a match so the hub never matches an in-game player!
 	if was_in_game ~= in_game then
+		invalidate_party_sync()
 		next_sync_t = 0
 		if in_game then
 			auth.want_accept_from = nil
@@ -57560,6 +57866,25 @@ function tg.OnUpdateEx()
 		end
 	end
 	was_in_game = in_game
+	if in_game then
+		if access.queue or access.report or next(access.limits) or next(access.rejected) then
+			access.limits, access.rejected, access.queue, access.next_refresh = {}, {}, nil, 0
+			access.report, access.badge_at = nil, nil
+		end
+	elseif access.dirty or t >= next_sync_t or gc_party.force_sync or
+		(not access.report and gc_party.is_auto_party_active() and t >= (access.badge_at or 0)) then
+		check_party_access(t)
+		update_search_settings(selected_difficulty(), get_target_size())
+		if aq_state.last_set and gc_party.is_auto_party_active() and gc_party.state ~= "IN_MATCH"
+			and (#gc_party.members < get_target_size() or gc_party.leader_id ~= get_steam_info())
+			and (gc_party.roster or gc_party.force_sync) then
+			apply_auto_queue(false, nil, "изменился состав группы")
+		end
+	end
+	tick_outgoing_invites(t, in_game)
+	if gc_party.pending_accept_pid and (gc_party.pending_accept_pid ~= act_cd.accept_pid or t >= act_cd.accept) then
+		accept_party_invite()
+	end
 	-- Trigger immediate sync when GC party membership changed (e.g. just joined 2/2 or 2/4!)
 	if gc_party.force_sync then
 		gc_party.force_sync = nil
@@ -57577,6 +57902,7 @@ function tg.OnUpdateEx()
 	local sid, aid, pname = get_steam_info()
 	if sid == "" then return end
 
+	if not in_game and active_search then get_client_version() end
 	local snap = read_party_snapshot()
 	local aq_on = false
 	local aqw = get_aq_widget()
@@ -57585,7 +57911,9 @@ function tg.OnUpdateEx()
 		if ok_aq then aq_on = (v == true) end
 	end
 
-	local cur_diff = (ui.diff:Get() or 4) + 1
+	local cur_diff = selected_difficulty()
+	local report = not in_game and access.report or nil
+	if report and report.steam_id ~= sid then report = nil end
 	local cur_tsz = get_target_size()
 	local ui_ov = auth.ui_override
 	auth.ui_override = false
@@ -57611,6 +57939,8 @@ function tg.OnUpdateEx()
 			gc_party.queue_fail = nil
 		end
 	end
+	gc_party.sync_seq = (gc_party.sync_seq or 0) + 1
+	local seq, revision = gc_party.sync_seq, gc_party.revision
 	post_json("/api/party/sync", {
 		key = key,
 		steam_id = sid,
@@ -57621,6 +57951,7 @@ function tg.OnUpdateEx()
 		want_search = ui.party_on:Get() == true,
 		ui_override = ui_ov,
 		difficulty = cur_diff,
+		difficulty_access = report,
 		target_size = cur_tsz,
 		auto_queue_on = aq_on,
 		avoid_steam_ids = (#avoid_list > 0) and avoid_list or nil,
@@ -57630,6 +57961,14 @@ function tg.OnUpdateEx()
 		hero = match.hero,
 	}, function(ok, resp)
 		if not (ok and type(resp) == "table") then return end
+		if revision ~= gc_party.revision or seq <= (gc_party.applied_seq or 0)
+			or os.clock() - t >= 15 or key ~= get_tg_key() then return end
+		gc_party.applied_seq = seq
+		if sid ~= get_steam_info() or cur_tsz ~= get_target_size() or cur_diff ~= selected_difficulty()
+			or (tonumber(resp.difficulty) or cur_diff) ~= cur_diff or (not in_game and report ~= access.report) then
+			next_sync_t = 0
+			return
+		end
 		if resp.remote_leave_seq and resp.remote_leave_seq > act_cd.last_leave_seq then
 			if act_cd.last_leave_seq > 0 then
 				leave_party()
@@ -57643,6 +57982,9 @@ function tg.OnUpdateEx()
 		local tag = raw_act
 		if resp.remote_search == 0 and ui.party_on:Get() then
 			tag = S.ptags.tg_stop
+		elseif raw_act == "difficulty_unverified" then
+			tag = string.format(language_code == "ru" and "D%d не подтверждена. Откройте значок сложности в Dota"
+				or "D%d unconfirmed. Open the difficulty badge in Dota", cur_diff)
 		elseif raw_act == "search" or raw_act == "searching" or raw_act == "wait_in_pool" then
 			tag = string.format(S.queue_fmt, S.ptags.search, pool_same, tonumber(resp.difficulty) or cur_diff)
 		elseif raw_act == "wait_more" then
@@ -57665,6 +58007,7 @@ function tg.OnUpdateEx()
 		auth.remote_search = (resp.remote_search == 1)
 		local party_active = auth.remote_search or (resp.remote_search ~= 0 and ui.party_on:Get() == true)
 		if auth.was_party_active and not party_active then
+			reset_party_search()
 			apply_auto_queue(false, nil, resp.remote_search == 0 and "стоп из ТГ" or "авто-поиск пати выключен")
 		end
 		auth.was_party_active = party_active
@@ -57685,7 +58028,20 @@ function tg.OnUpdateEx()
 				resp.from_steam_id and (" from=" .. tostring(resp.from_steam_id)) or ""))
 		end
 		if not in_game and party_active then
+			if (Engine and Engine.IsInGame and Engine.IsInGame()) or check_party_access(os.clock())
+				or cur_diff ~= selected_difficulty() then
+				auth.want_accept_from = nil
+				return
+			end
 			if resp.manage_auto_queue then
+				if resp.auto_queue == true then
+					local live = read_party_snapshot()
+					if not live.is_leader or live.size < cur_tsz or tsz ~= cur_tsz then
+						apply_auto_queue(false, nil, "состав не готов")
+						next_sync_t = math.min(next_sync_t, os.clock() + 2.5)
+						return
+					end
+				end
 				apply_auto_queue(resp.auto_queue == true, tonumber(resp.difficulty) or cur_diff)
 			end
 			-- Kick any in-game / blocked member still sitting inside our Dota party if we are the leader
@@ -57710,32 +58066,15 @@ function tg.OnUpdateEx()
 				end
 			elseif raw_act == "accept_invite" then
 				local from_sid = tostring(resp.from_steam_id or "")
-				if from_sid ~= "" and gc_party.is_peer_avoided and gc_party.is_peer_avoided(from_sid) then
+				if from_sid == "" or from_sid == "0" then
 					auth.want_accept_from = nil
-					gc_party.force_sync = true
+				elseif gc_party.is_peer_avoided(from_sid) then
+					auth.want_accept_from = nil
 				else
-					auth.want_accept_from = from_sid ~= "" and from_sid or nil
+					auth.want_accept_from = from_sid
+					auth.want_accept_party = tostring(resp.from_party_id or "")
 					auth.want_accept_until = os.clock() + 12.0
-					-- Wait until a real GC invite arrived (or already exists), don't spam AcceptInvite before invite arrives!
-					local pid = nil
-					for _, inv in ipairs(gc_party.invites or {}) do
-						if inv.party_id and inv.party_id ~= "" and not (gc_party.is_peer_avoided and gc_party.is_peer_avoided(inv.sender_id))
-							and (from_sid == "" or inv.sender_id == from_sid) then
-							pid = inv.party_id
-							break
-						end
-					end
-					if not pid or pid == "" then
-						for _, inv in ipairs(gc_party.invites or {}) do
-							if inv.party_id and inv.party_id ~= "" and not (gc_party.is_peer_avoided and gc_party.is_peer_avoided(inv.sender_id)) then
-								pid = inv.party_id
-								break
-							end
-						end
-					end
-					if pid and pid ~= "" then
-						accept_party_invite(pid)
-					end
+					accept_party_invite()
 				end
 			else
 				auth.want_accept_from = nil
