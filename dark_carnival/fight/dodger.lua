@@ -750,10 +750,10 @@ end
 
 -- Seven of ten spokes fire per wave. Group actual bearings by launch,
 -- then test each wave and the gaps shared with the next one.
-local function pugna_gaps(add,hx,hy,hull,t,pri)
+local function radial_gaps(add,hx,hy,hull,t,pri)
 	local waves = {}
 	for _,h in ipairs(HAZ.active_list()) do
-		if h.pugna_ray then
+		if h.radial_ray then
 			local wave
 			for _,g in ipairs(waves) do
 				if math.abs(g.t-h.launch)<0.20 and (g.x-h.ox)^2+(g.y-h.oy)^2<100^2 then wave=g; break end
@@ -826,10 +826,10 @@ local function pugna_gaps(add,hx,hy,hull,t,pri)
 	end
 end
 
-local function pugna_margin(x,y,t,hull)
+local function radial_margin(x,y,t,hull)
 	local gap=45
 	for _,h in ipairs(HAZ.active_list()) do
-		if h.pugna_ray then
+		if h.radial_ray then
 			local dx,dy=x-h.x,y-h.y
 			local front=math.max(0,t-h.t0-0.16)*h.spd
 			local along=dx*h.ux+dy*h.uy
@@ -870,7 +870,7 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 
 	local pri = q.primary
 	if pri and pri.infest then HAZ.infest.exits(add,hx,hy,hull,RAY_COS,RAY_SIN) end
-	if pri and (pri.pugna_ray or pri.pugna_warning) then pugna_gaps(add,hx,hy,hull,t,pri) end
+	if pri and (pri.radial_ray or pri.pugna_warning) then radial_gaps(add,hx,hy,hull,t,pri) end
 	local d_out = math.max(64, (q.max_dout or 120) + 40)
 	-- Short exits also fit between the edge of a blast and a nearby wall.
 	if q.spread then
@@ -1156,6 +1156,18 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 		local dl = math.max(120, math.sqrt(dx * dx + dy * dy))
 		local base_a = math.atan(dy, dx)
 		local ha = (pri.ang or 0.65) + 0.36
+		if pri.ability_name=="dark_carnival_sven_automaton_cleaving_strike" then
+			-- A 140-degree cleave is often faster to leave through the arc.
+			local facing=math.atan(pri.fy or 0,pri.fx or 1)
+			local radius=(pri.r or 500)+hull+32
+			add(pri.x+radius*math.cos(base_a),pri.y+radius*math.sin(base_a),450)
+			for _,side in ipairs({-1,1}) do
+				local a=facing+side*(pri.ang or 1.22)
+				local x,y=math.cos(a),math.sin(a)
+				local proj=math.max(0,dx*x+dy*y)
+				add(pri.x+x*proj-side*y*(hull+38),pri.y+y*proj+side*x*(hull+38),420)
+			end
+		end
 		for _, side in ipairs({1, -1}) do
 			for _, mult in ipairs({1.0, 1.35}) do
 				local a = base_a + side * ha * mult
@@ -1284,7 +1296,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	local atk_r = (ctx and ctx.attack_range) or (NPC.GetAttackRange and NPC.GetAttackRange(hero)) or 180
 	local is_ranged = (NPC.IsRanged and NPC.IsRanged(hero)) == true or atk_r >= 320
 	local is_wheel = (q.primary and q.primary.wheel) == true
-	local pugna = q.primary and (q.primary.pugna_ray or q.primary.pugna_warning)
+	local radial = q.primary and (q.primary.radial_ray or q.primary.pugna_warning)
 	local is_tether_break = (q.primary and q.primary.break_tether) == true
 	local tb_x, tb_y, tb_d0 = nil, nil, 0
 	if is_tether_break and q.primary.x and q.primary.y then
@@ -1354,7 +1366,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			-- A reachable clear route always outranks damage uptime or a previous commitment.
 			local strictly_safe = seg.end_danger == 0 and not seg.outside_safe and not seg.imminent_mid
 			local rank = strictly_safe and 3 or (seg.outside_safe and 0 or (seg.end_danger > 0 and 1 or 2))
-			local reach_w = pugna and 750 or (spot_sz and q.danger <= 0) and 150 or (is_tether_break and 320 or ((is_wheel or has_wheels) and 520 or (multi_whip and 950 or 1850)))
+			local reach_w = radial and 750 or (spot_sz and q.danger <= 0) and 150 or (is_tether_break and 320 or ((is_wheel or has_wheels) and 520 or (multi_whip and 950 or 1850)))
 			local sc = bonus - t_reach*reach_w - seg.exposure*2000
 			if seg.blast_slack then
 				-- Prefer room for steering errors over staying in attack range.
@@ -1375,13 +1387,13 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 				sc=sc+math.min(0.35,seg.pie_slack)*2600
 				if seg.pie_slack<0 then sc=sc-6500 end
 			end
-			if pugna then
-				sc = sc + 32*pugna_margin(cx,cy,t+t_reach,def.hull)
-				if not strictly_safe and not seg.outside_safe and seg.first_hit and seg.first_hit.pugna_ray then
+			if radial then
+				sc = sc + 32*radial_margin(cx,cy,t+t_reach,def.hull)
+				if not strictly_safe and not seg.outside_safe and seg.first_hit and seg.first_hit.radial_ray then
 					-- The next spoke may arrive after we can turn again.
 					-- Never trade an immediate crossing for a later safe endpoint.
 					rank = 2
-					local gap=HAZ.pugna_step_gap(hx,hy,dx,dy,t,ft,dist/ms,def.hull,w_lag)
+					local gap=HAZ.radial_step_gap(hx,hy,dx,dy,t,ft,dist/ms,def.hull,w_lag)
 					sc = sc + math.min(1.6,seg.min_tti)*8000 + math.min(35,gap)*260
 					if cur_ux and dist>10 then sc=sc+1800*(dx*cur_ux+dy*cur_uy)/dist end
 					if seg.min_tti < t_reach then sc = sc-3200 end
@@ -1467,7 +1479,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 				local dtx, dty = cx - tx, cy - ty
 				local dt = math.sqrt(dtx * dtx + dty * dty)
 				-- Never pull forward toward an Enraged Sven/Lifestealer, while snapping Pugna Life Drain, during Wheel of Wonder, OR toward wave enemies while kiting/surrounded!
-				local suppress_pull = pugna or (q.primary and (q.primary.nether_pre or q.primary.open_wounds)) or kiting or (enraged_boss ~= nil) or is_wheel or has_wheels or is_tether_break
+				local suppress_pull = radial or (q.primary and (q.primary.nether_pre or q.primary.open_wounds)) or kiting or (enraged_boss ~= nil) or is_wheel or has_wheels or is_tether_break
 					or (not is_boss and is_ranged and ((close_m or 0) >= 1 or (pack_info and pack_info.has_heavy)))
 				if not suppress_pull then
 					local uptime = dt <= atk_r-20 and 700 or -math.min(700,(dt-atk_r)*1.3)
@@ -1985,12 +1997,12 @@ function D.tick(hero, ctx)
 	if D.commit and q.danger <= 0 and not q.outside_safe then
 		local cdx, cdy = D.commit.x - hx, D.commit.y - hy
 		local cd = math.sqrt(cdx * cdx + cdy * cdy)
-		if D.commit.pugna and D.commit.pugna.t_exp and cd>16 and cd<350 and D.commit.pugna.t_exp>def.gt
-			and def.gt<D.commit.finish_by and filter_fn(D.commit.pugna,0) then
+		if D.commit.radial and D.commit.radial.t_exp and cd>16 and cd<350 and D.commit.radial.t_exp>def.gt
+			and def.gt<D.commit.finish_by and filter_fn(D.commit.radial,0) then
 			local endseg=HAZ.eval_segment(hx,hy,D.commit.x,D.commit.y,def.gt,def.ms,filter_fn,
 				face_time(hero,D.commit.x,D.commit.y,hz_z),WHEEL_ORDER)
 			if not endseg.imminent_mid and endseg.end_danger==0 and not endseg.outside_safe then
-				q.primary,q.danger,q.max_tier,q.min_tti,q.all_exact_tti=D.commit.pugna,1,TIER_HEAVY,0,false
+				q.primary,q.danger,q.max_tier,q.min_tti,q.all_exact_tti=D.commit.radial,1,TIER_HEAVY,0,false
 				finishing_commit=true
 			end
 		elseif cd > 40 and cd < 140 then
@@ -2324,7 +2336,7 @@ function D.tick(hero, ctx)
 	--    Whenever ALL threats have 100%-authoritative physics/server timers (`all_exact_tti == true`):
 	--    keep attacking & casting until the last safe frame (`t_escape + 0.14s`) — on BOTH bosses AND waves!
 	--    Also never cancel the final <= 0.18s of an active attack swing if there is enough TTI left to finish the hit & still escape!
-	local incoming_ray = q.primary and q.primary.pugna_ray and q.min_tti<3.3
+	local incoming_ray = q.primary and q.primary.radial_ray and q.min_tti<3.3
 	local allow_lazy = q.all_exact_tti and not incoming_ray and not (q.primary and q.primary.wheel)
 	local swing_rem = (ctx and tonumber(ctx.swing_rem)) or 0
 	local finish_swing = not incoming_ray and (swing_rem > 0 and swing_rem <= 0.18) and not (q.primary and q.primary.wheel)
@@ -2410,7 +2422,7 @@ function D.tick(hero, ctx)
 				start_x = stationary and prev.start_x or hx, start_y = stationary and prev.start_y or hy,
 				x = best_pt.x, y = best_pt.y, z = best_pt.z,
 				corner = best_pt.corner, hazard = best_pt.corner and q.primary or nil,
-				pugna = q.primary and (q.primary.pugna_ray or q.primary.pugna_warning) and q.primary or nil,
+				radial = q.primary and (q.primary.radial_ray or q.primary.pugna_warning) and q.primary or nil,
 				finish_by = def.gt + t_reach + 0.30,
 				set_t = t_now, stall_t = stationary and prev.stall_t or t_now + face_time(hero,best_pt.x,best_pt.y,hz_z) + math.min(0.10, math.max(0, live_lat - 0.06)),
 				remaining = math.sqrt((best_pt.x-hx)^2+(best_pt.y-hy)^2),

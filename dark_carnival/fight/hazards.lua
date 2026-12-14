@@ -131,7 +131,7 @@ local KV_ABILITIES = {
 	["dark_carnival_sven_automaton_warcry_orbit"] = {t=2, sh="circle", dt="magic", cp=0.6, r=250, d=2000},
 	["dark_carnival_swarm_beetle_explosion"] = {t=1, sh="circle", dt="none", pbaoe=true, dly=1.5, r=300, dmin=350, dmax=350},
 	["dark_carnival_tendril_of_beyond_strike"] = {t=3, sh="capsule", dt="phys", bkb=true, cc=true, cp=1.2, w=175, d=740, dur=0.6, dmax=900, no_lazy=true},
-	["dark_carnival_tidehunter_automaton_anchor_smash"] = {t=2, sh="circle", dt="phys", pbaoe=true, bkb=true, ch=1.5, dly=1.45, r=475, dmax=450},
+	["dark_carnival_tidehunter_automaton_anchor_smash"] = {t=2, sh="circle", dt="phys", pbaoe=true, bkb=true, ch=1.5, cp=0, no_lazy=true, dly=1.45, r=475, dmax=450},
 	["dark_carnival_tidehunter_automaton_backstroke"] = {t=2, sh="capsule", dt="magic", cp=1, w=200, d=3000, spd=675, dmax=600},
 	["dark_carnival_tidehunter_automaton_dead_in_the_water"] = {t=2, sh="tracking", dt="magic", cp=0.3, d=350, spd=1000, dur=30},
 	["dark_carnival_tidehunter_automaton_gush"] = {t=2, sh="capsule", dt="magic", cp=1, w=250, d=5000, spd=545, dmax=575},
@@ -563,7 +563,10 @@ local PARTICLE_RULES = {
 -- Linear projectile pattern overrides (Layer A — `w` is TRUE HALF-WIDTH / RADIUS independent of vision radius)
 -- d is only a fallback when neither event nor poll supplied a distance.
 -- For Gush, Cleave Wave, Waveform and Icicle use the cast range as an estimate.
+local RAVAGE="dark_carnival_tidehunter_automaton_ravage"
+local GUSH="dark_carnival_tidehunter_automaton_gush"
 local LINEAR_RULES = {
+	{pat="tidehunter_arm_of_the_deep", radial_ray=true, t=TIER_LETHAL, dt="magic", cc=true, w=150, dmax=500, d=20000, ability=RAVAGE},
 	{pat = "time_zone_bolt", t = TIER_HEAVY, dt = "magic", w = 100, ability = "dark_carnival_faceless_void_time_zone_bolt"},
 	{pat = "backstroke", t = TIER_HEAVY, dt = "magic", w = 200, d = 3000, dmax = 600, ability = "dark_carnival_tidehunter_automaton_backstroke"},
 	{pat = "storm_hammer", t = TIER_LETHAL, dt = "magic", cc = true, w = 275, dmax = 1100, ability = "dark_carnival_sven_automaton_storm_hammer"},
@@ -580,7 +583,7 @@ local LINEAR_RULES = {
 	{pat = "eldritch_grasp",            t = TIER_LETHAL, dt = "magic", cc = true,  w = 125, dmax = 350, d = 1100, ability = "dark_carnival_splitting_horror_eldritch_grasp"},
 	{pat = "sven_cleave_wave",          t = TIER_LETHAL, dt = "magic", w = 150,    dmax = 1715, d = 5000, ability = "dark_carnival_sven_automaton_cleave_wave"},
 	{pat = "magnataur_shockanvil",      t = TIER_LETHAL, dt = "magic", w = 150,    dmax = 1715, d = 5000, ability = "dark_carnival_sven_automaton_cleave_wave"},
-	{pat = "pugna_dc_decrepify", pugna_ray = true, t = TIER_HEAVY,  dt = "magic", cc = true,  w = 205,    dmax = 550, d = 3000, ability = "dark_carnival_pugna_automaton_decrepify"},
+	{pat = "pugna_dc_decrepify", radial_ray = true, t = TIER_HEAVY,  dt = "magic", cc = true,  w = 205,    dmax = 550, d = 3000, ability = "dark_carnival_pugna_automaton_decrepify"},
 	{pat = "dungeon_pugna_blast",       t = TIER_HEAVY,  dt = "magic", w = 150,    dmax = 475},
 	{pat = "icicle_bomb",               t = TIER_LETHAL, dt = "magic", w = 100,   dmax = 1350, d = 1500, ability = "dark_carnival_lich_automaton_icicle_bomb"},
 	{pat = "lich_icicle",               t = TIER_LETHAL, dt = "magic", w = 100,   dmax = 1350, d = 2500, ability = "dark_carnival_lich_automaton_icicle"},
@@ -643,7 +646,7 @@ local MOVING_UNITS = {
 	-- Note: npc_dota_cogliacci_summon_box (The Box Summons) homes relentlessly to steal 1 item & spawn clowns — undodgeable, NEVER flee it into Unicycle/Daggers!
 	npc_dota_cogliacci_impalement_dagger                        = {t = TIER_LETHAL, dt = "magic", cc = true, r = 135, lead = 0.55, dmax = 2800, ability = "dark_carnival_cogliacci_impalement_arts"},
 	npc_dota_cogliacci_howling_mass                             = {t = TIER_LETHAL, dt = "magic", bkb = true, cc = true, r = 250, lead = 0.65, dmax = 1800, ability = "dark_carnival_cogliacci_transformation"},
-	npc_dota_dark_carnival_sven_automaton_warcry_orbit_shield   = {t = TIER_HEAVY,  dt = "phys",  bkb = true, r = 250, lead = 0.35, dmax = 800, ability = "dark_carnival_sven_automaton_warcry_orbit"},
+	-- Sven orbit shields are attack targets. Cleave and Storm Hammer have their own hazards.
 	npc_dota_dark_carnival_morphling_homing_missile             = {t = TIER_LETHAL, dt = "magic", cc = true, r = 210, lead = 0.40, dmax = 2520, ability = "dark_carnival_morphling_automaton_gyrocopter_homing_missile"},
 	npc_dota_dark_carnival_morphling_aether_remnant             = {t = TIER_LETHAL, dt = "magic", cc = true, r = 160, d = 1000, watch = true, lead = 0.0, dmax = 840, ability = "dark_carnival_morphling_automaton_void_spirit_aether_remnant"},
 	npc_dota_boss_aghanim_spear                                 = {t = TIER_LETHAL, dt = "magic", cc = true, r = 160, lead = 0.35, dmax = 3200, ability = "dark_carnival_aghanim_spear"},
@@ -861,6 +864,16 @@ local function rebuild_dense(t)
 				hz.updated, hz.impact = t, t + (d - step) / hz.spd
 			end
 		end
+		if hz.ability_name==RAVAGE and hz.layer~="lin" then
+			local wave=H.last_ravage
+			if wave and t>=wave.t and t-wave.t<2 and ((wave.source and wave.source==hz.src_ent)
+				or (hz.x and hz.y and (hz.x-wave.x)^2+(hz.y-wave.y)^2<=300^2)) then
+				hz.t_exp=t
+			elseif hz.layer=="cast" and hz.sh=="circle" and t>=hz.t0 then
+				-- Keep the expanding ring only as fallback for missing projectile events.
+				hz.sh,hz.r,hz.t_hit="donut",20000,0
+			end
+		end
 		if hz.t_exp and t >= hz.t_exp then
 			active[id] = nil
 		elseif hz.sh == "spotlight_arena" then
@@ -1020,9 +1033,13 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	local dist = math.max(0,range-traveled)
 	local launch = t-traveled/spd
 	if previous then launch = math.min(previous.launch, launch) end
+	if rule and rule.ability==RAVAGE then
+		-- Once the actual arms arrive the estimated ring would hide their gaps.
+		H.last_ravage={t=t,x=start.x,y=start.y,source=data.source}
+	end
 	active[id] = {
 		id=id, layer="lin", sh="capsule", handle=data.handle, wheel=rule and rule.wheel,
-		whoopie=whoopie, barrage=rule and rule.barrage==true, pugna_ray=rule and rule.pugna_ray,
+		whoopie=whoopie, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray,
 		launch=launch, ox=start.x, oy=start.y, range=range, classified=rule~=nil, pending_wave=pending_wave,
 		t=(rule and rule.t) or TIER_HEAVY, dt=(rule and rule.dt) or "magic",
 		bkb=rule and rule.bkb==true or false, cc=rule and rule.cc==true or false,
@@ -2124,8 +2141,6 @@ local function match_moving_spec(ent)
 		local ok_c, cn = pcall(Entity.GetClassName, ent)
 		if ok_c and cn == "C_DOTA_Unit_Cogliacci_HowlingMass" then
 			return "npc_dota_cogliacci_howling_mass", MOVING_UNITS.npc_dota_cogliacci_howling_mass
-		elseif ok_c and (cn == "CDOTA_DarkCarnival_SvenAutomaton_Warcry_Shield" or cn == "C_DOTA_DarkCarnival_SvenAutomaton_Warcry_Shield") then
-			return "npc_dota_dark_carnival_sven_automaton_warcry_orbit_shield", MOVING_UNITS.npc_dota_dark_carnival_sven_automaton_warcry_orbit_shield
 		end
 	end
 	return nil, nil
@@ -2320,21 +2335,22 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 	elseif sh == "donut" then
 		-- Expanding wave centered on boss (Tidehunter Ravage channels 1.7s BEFORE tentacles expand, Pugna Decrepify, Lich Hypothermia, etc.)
 		local prev = active[id]
-		local wave_delay = math.max(0, cp) + ((anm == "dark_carnival_tidehunter_automaton_ravage" and ch > 0) and ch or 0)
+		local tide=anm==RAVAGE
+		local wave_delay = (in_ch and tide and 0 or math.max(0,cp)) + (tide and ch or 0)
 		local wave_t0 = (prev and prev.cast_start == t0) and prev.t0 or (t0 + wave_delay)
 		active[id] = {
-			id = id, layer = "cast", sh = "donut", cast_start = t0,
+			id = id, layer = "cast", sh = tide and t<wave_t0 and "circle" or "donut", cast_start = t0,
 			t = kv.t, dt = kv.dt or "magic",
 			bkb = kv.bkb == true, cc = kv.cc == true,
 			dmax = kv.dmax or 1000,
 			x = np.x, y = np.y, z = np.z or 0,
-			r = (r >= 300) and math.min(r, 20000) or 1400,
+			r = (tide and t<wave_t0) and 680 or ((r >= 300) and math.min(r, 20000) or 1400),
 			spd = (kv.spd and kv.spd >= 150) and kv.spd or 700,
 			band = (kv.band and kv.band >= 100) and kv.band or 220,
 			src_ent = npc,
 			exact_tti = false,
 			t0 = wave_t0,
-			t_hit = 0,
+			t_hit = (tide and t<wave_t0) and wave_t0 or 0,
 			t_exp = math.max(t + 0.45, wave_t0 + math.max(2.4, r/math.max(150,kv.spd or 700)+0.25)),
 			label = short_label(anm), ability_name = anm, source_idx = idx,
 		}
@@ -2445,7 +2461,7 @@ function H.on_unit_animation_end(data)
 					end
 				end
 			end
-			if not still_busy and not (hz.sh=="donut" and gt_now()>=hz.t0-0.05) then active[id] = nil end
+			if not still_busy and not ((hz.sh=="donut" or hz.ability_name==RAVAGE) and gt_now()>=hz.t0-0.05) then active[id] = nil end
 		end
 	end
 end
@@ -2883,6 +2899,7 @@ function H.tick(hero)
 	refresh_ally_heroes(t)
 
 	if shared.in_airlock then
+		H.last_ravage=nil
 		if next(H.infest.zones) then H.infest.reset() end
 		recent_adaptive=nil
 		if next(active) ~= nil then
@@ -2954,6 +2971,7 @@ function H.active_list() return active_list end
 function H.safe_zones() return safe_zones end
 
 function H.reset()
+	H.last_ravage=nil
 	H.infest.reset()
 	recent_adaptive=nil
 	wheel_batch = nil
@@ -3189,7 +3207,7 @@ function H.query(px, py, t_eval, filter_fn, extra_pad)
 			if (not filter_fn) or filter_fn(hz, tti) then
 				count = count + 1
 				if hz.wheel and hz.sh == "capsule" then wheel_count = wheel_count+1 end
-				if not (hz.exact_tti == true and tti > 0) then
+				if (hz.ability_name==GUSH and tti<1.35) or not (hz.exact_tti == true and tti > 0) then
 					all_exact_tti = false
 				end
 				local w = hz.t == TIER_LETHAL and 3.0 or (hz.t == TIER_HEAVY and 1.8 or 0.9)
@@ -3308,7 +3326,7 @@ local function moving_contact(h, x, y, dx, dy, t, turn, walk, hull, lag)
 	if h.bounce and not linear then
 		life,settle = math.max(life,turn+walk+1.15),1.15
 	end
-	if h.pugna_ray and lag then settle = 2.8 end
+	if h.radial_ray and lag then settle = 2.8 end
 	if h.depth then settle=2.0 end
 	-- The blast cannot hit before launch. Clip off the part of the hero's
 	-- turn/walk that has already finished by the first projectile frame.
@@ -3324,15 +3342,15 @@ local function moving_contact(h, x, y, dx, dy, t, turn, walk, hull, lag)
 		return nil
 	end
 	local hit = moving_contact_at(h, x, y, dx, dy, vx, vy, age, radius, life, turn, walk, settle)
-	if (h.pugna_ray or h.depth or h.ew) and lag and lag > 0 then
+	if (h.radial_ray or h.depth or h.ew) and lag and lag > 0 then
 		local late = moving_contact_at(h,x,y,dx,dy,vx,vy,age,radius,life,turn+lag,walk,settle)
 		if late and (not hit or late<hit) then hit = late end
 	end
 	if linear and not h.wheel and lag and lag > 0 then
 		local lag_s = math.min(0.20, lag)
 		-- GetAll rebases t0 each tick. The launch time still bounds the rear tail.
-		if h.pugna_ray then lag_s = math.max(lag_s,0.16) end
-		local age_back = math.max(h.pugna_ray and h.launch and h.launch-h.t0 or 0, age - lag_s)
+		if h.radial_ray then lag_s = math.max(lag_s,0.16) end
+		local age_back = math.max(h.radial_ray and h.launch and h.launch-h.t0 or 0, age - lag_s)
 		if age_back < age - 0.001 then
 			local hit_back = moving_contact_at(h, x, y, dx, dy, vx, vy, age_back, radius, total_t - age_back, turn, walk, settle)
 			if hit_back and (not hit or hit_back < hit) then hit = hit_back end
@@ -3372,10 +3390,10 @@ end
 
 -- Compare the first part of a step when staggered waves leave no
 -- permanent safe stop. Include both late input and the server-side tail.
-function H.pugna_step_gap(x,y,dx,dy,t,turn,walk,hull,lag)
+function H.radial_step_gap(x,y,dx,dy,t,turn,walk,hull,lag)
 	local best=1000
 	for _,h in ipairs(active_list) do
-		if h.pugna_ray then
+		if h.radial_ray then
 			local r=h.w+hull+18
 			local rx,ry=x-h.x,y-h.y
 			local side=rx*h.uy-ry*h.ux

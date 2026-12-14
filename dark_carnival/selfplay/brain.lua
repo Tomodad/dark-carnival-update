@@ -391,6 +391,14 @@ function plates.exit_window(left,travel,buf)
 	return left<=window
 end
 
+-- Keep a short intercept alive across the usual 170-unit return threshold.
+-- Release control to the normal return route as soon as the time budget runs out.
+function plates.defend_exit(hero,units,hold,left,distance,speed,pull,open)
+	if open or #units==0 or distance>360 or pull<1.15 then return false end
+	if distance>170 and left<=1.3+1.25*distance/speed then return false end
+	return combat_step(hero,units,nil,pull,hold,nil,false,left)
+end
+
 function plates.wave_search(hero,pos,exit)
 	local start=run.stage_start_pos or run.safe
 	local dest
@@ -958,6 +966,7 @@ local function stage_step(hero)
 				hold, d, eff_d = closest, (closest - pos):Length2D(), (closest - pos):Length2D()
 				far = eff_d > (flood and leash or reach)
 			end
+			if not free_wave and plates.defend_exit(hero,units,hold,left,eff_d,speed,anchor_pull,open) then return true end
 			if far and not hurt and not fighting then
 				local urgency = flood and math.min(3.5, math.max(1.5, (travel + buf - left) / 4.2)) or (corridor and 1.35 or 1.15)
 				if flood then urgency = math.min(4.0, urgency + math.min(1.6, slow / 5.5)) end

@@ -1278,6 +1278,151 @@ local function run(ru)
     return second_orders
 end
 
+local function bossChecks3812()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,100
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,run,hero,H=api.play,api.match,assert(world.hero),api.haz
+    local D=play.use("assets.dc_dodger")
+    hero.name,hero.items,hero.abilities,hero.attack_range="npc_dota_hero_kunkka_dc",{},{},150
+    play.ui.enable:Set(true)
+    play.ui.formation:Set(false)
+    play.ui.items:Set(false)
+    local tide=npc("npc_dota_tidehunter_automaton",3,-300,0)
+    local key="dark_carnival_tidehunter_automaton_"
+    local ravage=ability(key.."ravage",{phase=true})
+    tide.abilities[0]=ravage
+    H.reset()
+    H.tick(hero)
+    local tele=H.query(0,0,world.t)
+    assert(tele.primary and tele.primary.sh=="circle" and tele.min_tti>1.8,"Ravage warning before channel")
+    assert(not H.query(450,0,world.t).primary,"Ravage retreat too far")
+    local ctx={diff=5,encounter="combat_4_tidehunter_automaton"}
+    local acted=D.tick(hero,ctx)
+    assert(acted and D.commit and D.commit.x>0,"Ravage retreat "..tostring(D.commit and D.commit.x))
+    D.reset()
+    world.t=world.t+2
+    ravage.phase=false
+    H.tick(hero)
+    assert(H.query(0,0,world.t).primary.sh=="donut","missing Ravage fallback")
+    for n,angle in ipairs({0,math.pi/2}) do
+        H.on_linear_create({handle=987+n,name="tidehunter_arm_of_the_deep",origin=tide.pos,
+            velocity=Vector(665*math.cos(angle),665*math.sin(angle),0),source=tide,distance=20000})
+    end
+    H.tick(hero)
+    local ray=assert(H.query(200,0,world.t).primary)
+    assert(ray.radial_ray and ray.w==150 and ray.cc and ray.ability_name==ravage.name,"unclassified Ravage arm")
+    assert(not H.query(65,365,world.t).primary,"false Ravage ring over gap")
+    assert(H.query(200,180,world.t).primary,"Ravage arm width")
+    H.reset()
+    tide.abilities[0]=ability(key.."anchor_smash",{phase=true})
+    world.t=world.t+1
+    H.tick(hero)
+    local smash=H.query(0,0,world.t)
+    assert(smash.primary and not smash.all_exact_tti,"Anchor Smash late dodge")
+    tide.abilities={}
+    H.reset()
+    H.on_linear_create({handle=993,name="tidehunter_carnival_gush",origin=Vector(-600,0,128),
+        velocity=Vector(545,0,0),source=tide,distance=5000})
+    H.tick(hero)
+    assert(not H.query(0,0,world.t).all_exact_tti,"near Gush should not wait")
+    H.reset()
+    tide.alive=false
+    world.t=world.t+1
+    local name="npc_dota_dark_carnival_sven_automaton_warcry_orbit_shield"
+    local function shield(x,hp,vy)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=8})
+        return {npc=e,name=name,x=x,y=0,hp=hp,vx=0,vy=vy,hull=24,weight=1,visible=true,prio_destroy=1180,attack_only=true}
+    end
+    local a,b=shield(309,8,200),shield(1129,6,0)
+    local shields={b,a}
+    ctx={diff=5,encounter="combat_9_sven_automaton"}
+    run.objectives,run.in_airlock,run.backstage_open={DefeatBoss=false},false,false
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run._dodger,run._dctx,run.encounter=D,ctx,ctx.encounter
+    hero.move_to,hero.attack=nil,nil
+    H.tick(hero)
+    assert(not H.query(309,0,world.t).primary,"shield registered as a hazard")
+    assert(not D.tick(hero,ctx),"dodging shield")
+    play.combat_step(hero,shields,nil,nil,nil,nil,false)
+    assert(hero.move_to and hero.move_to.y>0 and run.focus==a.npc,"no lead on near shield")
+    b.x,b.npc.pos=295,Vector(295,0,128)
+    assert(api.arena.sven_shield(shields,hero.pos,174,world.t+0.25,false)==a,"orbit target flicker")
+    world.t=world.t+0.45
+    a.x,a.npc.pos=125,Vector(125,0,128)
+    hero.move_to=nil
+    H.tick(hero)
+    assert(not D.tick(hero,ctx),"dodging melee shield")
+    play.combat_step(hero,shields,nil,nil,nil,nil,false)
+    assert(hero.attack==a.npc and run.swing,"no shield attack in reach")
+    a.npc.alive=false
+    assert(api.arena.sven_shield(shields,hero.pos,174,world.t+0.1,false)==b,"dead shield lock")
+    local sven=npc("npc_dota_sven_automaton",3,-395,0)
+    sven.abilities[0]=ability("dark_carnival_sven_automaton_cleaving_strike",{phase=true})
+    world.t=world.t+0.55
+    H.tick(hero)
+    assert(H.query(0,0,world.t).primary.sh=="cone" and D.tick(hero,ctx),"Sven cleave ignored")
+    D.reset()
+    io.stdout:write("3.8.12: Ravage warning, arms, Gush, Smash, Sven shield intercept and cleave OK\n")
+end
+
+local function regressions3812()
+    local function scene(distance,left,ranged)
+        language_ru=false
+        widgets,orders,commands,config,requests={},{},{},{},{}
+        world.in_game,world.level,world.hud,world.t=true,"camp",nil,100
+        world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+        build_match()
+        local _,api=inspected_session()
+        local play,run,hero=api.play,api.match,assert(world.hero)
+        local anchor=hero.pos:Clone()
+        hero.name=ranged and "npc_dota_hero_sniper" or "npc_dota_hero_kunkka_dc"
+        hero.attack_range,hero.speed,hero.hp,hero.max_hp=ranged and 650 or 150,364,638,1089
+        hero.items,hero.abilities={},{}
+        play.ui.enable:Set(true)
+        play.ui.formation:Set(false)
+        play.ui.items:Set(false)
+        run.objectives,run.in_airlock,run.backstage_open={Survive=false,GetBackstage=false},false,false
+        run.encounter="combat_2_stun_frogs"
+        run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+        local name="npc_dota_frog_melee_creep"
+        local u={name=name,npc=npc(name,3,distance,0),x=distance,y=0,hp=600,vx=0,vy=0,hull=24,weight=1,visible=true}
+        local function tick(time,open)
+            world.gamemode.fields.m_nPhaseTimeLeft=time or left
+            return play.plates.defend_exit(hero,{u},anchor,time or left,(hero.pos-anchor):Length2D(),hero.speed,1.8,open)
+        end
+        return tick,hero,u,play,run
+    end
+    local tick,h,u,play,run=scene(782,8)
+    tick()
+    assert(not h.attack and not h.move_to,"hold when the wave is far away")
+    world.t=world.t+1
+    u.x,u.npc.pos=427,Vector(427,0,128)
+    tick(7)
+    assert(h.move_to and h.move_to.x>=253 and h.move_to.x<=300 and not h.attack,"closed door: did not intercept frog at 427")
+    world.t=world.t+0.9
+    h.pos,h.move_to=h.move_to,nil
+    tick(6)
+    assert(h.attack==u.npc and run.swing,"closed door: no melee attack after short intercept")
+    assert(not tick(2),"insufficient time to get back to the gate")
+    tick,h,u=scene(427,7,true)
+    assert(not tick(7,true) and not h.attack,"open gate must bypass defense")
+    tick()
+    assert(h.attack==u.npc,"closed door: ranged hero failed to fire")
+    for _,case in ipairs({{427,2},{780,7},{427,7,"danger"},{427,7,"dodge"},{427,7,"low"}}) do
+        tick,h,u,play=scene(case[1],case[2])
+        if case[3]=="danger" then play.shared.danger_at=function(x) return x>90 and 1 or 0 end end
+        if case[3]=="dodge" then play.shared.dc_dodger_pending={free_window=0.1} end
+        if case[3]=="low" then h.hp=290 end
+        tick()
+        assert(not h.attack and (not h.move_to or h.move_to.x<=0),"unsafe door chase: "..tostring(case[3] or case[1]))
+    end
+    io.stdout:write("3.8.12: gate intercept, melee hit, ranged shot, return budget and danger checks OK\n")
+end
+
 local function regressions3811()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -3067,7 +3212,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

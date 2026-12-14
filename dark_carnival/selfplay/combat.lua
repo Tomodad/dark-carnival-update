@@ -2166,27 +2166,48 @@ local function hold_boss(hero,t)
 	return true
 end
 
--- Warcry shields move. Chase the unit itself, prefer finishing one in reach,
--- and keep a target through small changes of distance on the orbit.
-function spot.sven_shield(units, pos, range, t, rooted)
-	local best, score, contact
-	for _, u in ipairs(units) do
-		if u.attack_only and u.prio_destroy and u.visible ~= false and not u.decoy
-			and u.name and u.name:find("warcry_orbit_shield", 1, true) and (u.hp or 0) > 0 then
-			local d = fight.dist(pos.x, pos.y, u.x, u.y)
-			local inside = d <= range + (u.hull or 24)
-			if (inside or (not rooted and d <= 1150 and not spot.is_bad_target(u.npc, t)))
-				and (d <= 165 or clear_line(pos, Vector(u.x, u.y, u.z or pos.z))) then
-				local last = run.last_move
-				local locked = last and last.issued_attack and last.attack_target == u.npc and t < (last.until_t or 0)
-				local cost = d + math.min(u.hp, 8) * 55 - (locked and 160 or 0)
-				if not best or (inside and not contact) or (inside == contact and cost < score) then
-					best, score, contact = u, cost, inside
+-- Warcry shields take hits. Prefer contact, then a short intercept with
+-- enough hysteresis to keep the same target as adjacent shields rotate.
+function spot.sven_shield(units,pos,range,t,rooted)
+	local best,score,contact
+	local lock=run.sven_lock
+	for _,u in ipairs(units) do
+		if u.attack_only and u.prio_destroy and u.visible~=false and not u.decoy
+			and u.name and u.name:find("warcry_orbit_shield",1,true) and (u.hp or 0)>0
+			and u.npc and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) then
+			local d=fight.dist(pos.x,pos.y,u.x,u.y)
+			local inside=d<=range+(u.hull or 24)-8
+			if (inside or (not rooted and d<=2100 and not spot.is_bad_target(u.npc,t)))
+				and (d<=165 or clear_line(pos,Vector(u.x,u.y,u.z or pos.z))) then
+				local locked=lock and lock.npc==u.npc and t>=lock.at and t-lock.at<1.1
+				local future=fight.dist(pos.x,pos.y,u.x+(u.vx or 0)*0.45,u.y+(u.vy or 0)*0.45)
+				local cost=math.min(8,u.hp)*(inside and 45 or 24)
+					+(inside and d*0.25 or 0.4*d+0.6*future)-(locked and (inside and 85 or 260) or 0)
+				if not best or (inside and not contact) or (inside==contact and cost<score) then
+					best,score,contact=u,cost,inside
 				end
 			end
 		end
 	end
-	return best, contact
+	run.sven_lock=best and {npc=best.npc,at=t} or nil
+	return best,contact
+end
+
+function spot.shield_step(hero,pos,u,range,t)
+	local reach=range+(u.hull or 24)-32
+	local speed=math.max(1,NPC.GetMoveSpeed(hero))
+	local d=fight.dist(pos.x,pos.y,u.x,u.y)
+	if d<=reach+95 then return end
+	local dt=math.min(0.65,(d-reach)/speed)
+	local dx,dy=(u.vx or 0)*dt,(u.vy or 0)*dt
+	local scale=math.min(1,270/math.max(1,math.sqrt(dx*dx+dy*dy)))
+	for _,lead in ipairs({scale,0}) do
+		local x,y=u.x+dx*lead-pos.x,u.y+dy*lead-pos.y
+		local len=math.max(1,math.sqrt(x*x+y*y))
+		local step=math.min(320,math.max(0,len-reach))
+		local p=Vector(pos.x+x*step/len,pos.y+y*step/len,pos.z)
+		if step>30 and breakout_safe(hero,pos,p,NPC.GetHullRadius(hero) or 24,t) then return p end
+	end
 end
 
 -- A buff or the boss facing its tank is not a cast. Keep a reachable melee
@@ -2216,11 +2237,37 @@ function spot.frontline_boss(units, hx, hy, range, t)
 	return best, in_range
 end
 
+-- Intercept the front of the wave, not a distant team focus. Budget a hit
+-- and a return to the waiting spot, including turns and a coarse HUD timer.
+local function door_intercept(hero,pos,anchor,units,left,point,t)
+	local speed=math.max(1,NPC.GetMoveSpeed(hero))
+	local reach=NPC.GetAttackRange(hero)+(NPC.GetAttackRangeBonus(hero) or 0)
+	local best,step,cost
+	for _,u in ipairs(units) do
+		local dx,dy=u.x-pos.x,u.y-pos.y
+		local d=math.sqrt(dx*dx+dy*dy)
+		local walk=d-math.max(60,reach+(u.hull or 24)-16)
+		if walk>0 and walk<=300 and u.los_me and u.npc and u.visible~=false and not u.decoy
+			and (u.hp or 0)>0 and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) then
+			local p=Vector(pos.x+dx*walk/d,pos.y+dy*walk/d,pos.z)
+			local back=(p-anchor):Length2D()
+			local score=walk+0.25*back
+			if back<=320 and (not cost or score<cost) and left>1.3+point+(walk+1.25*back)/speed
+				and clear_line(p,anchor) and spot.point_hazard(p.x,p.y,t)<0.8
+				and spot.point_hazard((pos.x+p.x)/2,(pos.y+p.y)/2,t)<0.8
+				and breakout_safe(hero,pos,p,NPC.GetHullRadius(hero) or 24,t) then
+				best,step,cost=u,p,score
+			end
+		end
+	end
+	return best,step
+end
+
 -- `goal`/`pull`: somewhere to work toward while fighting (next waypoint along a corridor or exit).
 -- `anchor`: a softer pull (the exit during a survive stage) that keeps the hunt & kiting leaning toward the door.
 -- `goal_final`: final destination used for A* `walk_to` fallback when local rings can't pass a tight turn.
 -- `exit_rush`: true once backstage gate is OPEN — bias strongly toward entering instead of kiting away forever.
-function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
+function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, door_left)
 	local t = now()
 	local pos = Entity.GetAbsOrigin(hero)
 	local hx, hy = pos.x, pos.y
@@ -2337,7 +2384,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 				math.floor(team_focus.hp or 0), #units), 4.5)
 	end
 	local nearest = fight.nearest(hx, hy, units)
-	if run.priority and not (target and target.prio_destroy) and not (team_focus and team_focus.prio_destroy) then
+	if not door_left and run.priority and not (target and target.prio_destroy) and not (team_focus and team_focus.prio_destroy) then
 		team_focus = run.priority
 		if not (run.cleave and target and fight.cleave_score(fight.tide_cone(hero,attack_point(hero)),units,target,hx,hy)>=8) and not (not ranged and spot.finale(run.priority)) and (not run.guard_zone or run.guard_zone ~= fight.lc_arena) and target and not fight.elite(target) and not run.swing and not goal then
 			local p = Vector(run.priority.x, run.priority.y, pos.z)
@@ -2420,13 +2467,14 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 		end
 	end
 	local shield, shield_in
-	if not exit_rush and not goal and not fight.brawl and hp >= 0.55 and not is_tethered
+	if not exit_rush and not goal and not fight.brawl and hp >= 0.38 and not is_tethered
 		and not run.survive_boss and not spot.active and not shared.dc_spotlight_active
 		and not (run.flee_lock and t < run.flee_lock.t)
 		and (not target or not target.prio_destroy or target.prio_destroy <= 1180)
 		and (wants("DefeatBoss") or (run.encounter or ""):lower():find("sven_automaton", 1, true)) then
 		shield, shield_in = spot.sven_shield(units, pos, range, t, is_rooted)
 		if shield and not shield_in and (boxed or stuck_bodies) then shield = nil end
+		if shield then target=shield_in and shield or nil; run.focus=shield.npc end
 	end
 	-- Damage spells cannot break a hit-count shield. Keep sustain and the
 	-- native dodge path above this choice, including the normal wind-up guard.
@@ -2441,7 +2489,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 	end
 	-- Mid-combat power rune pickup (especially Arc Warden's Summon Runes spawned right beside hero!)
 	-- When actively kiting close mobs, only grab a rune we're practically stepping over (<=210u) and never walk back into mobs!
-	if not (run.guard_zone and run.guard_zone == fight.lc_arena) and not shield and not trapped and not exit_rush and hp > 0.30 and plates.grab_nearby_rune then
+	if not door_left and not (run.guard_zone and run.guard_zone == fight.lc_arena) and not shield and not trapped and not exit_rush and hp > 0.30 and plates.grab_nearby_rune then
 		local recent_aw_rune = fight.aw_rune_spawn_t and (t - fight.aw_rune_spawn_t) >= 0 and (t - fight.aw_rune_spawn_t) < 7.0
 		local rune_r = kiting_now and (recent_aw_rune and 240 or 180) or (recent_aw_rune and 560 or 420)
 		local in_sp_r = spot.active and spot.best and ui.spotlight and ui.spotlight:Get()
@@ -2800,6 +2848,10 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 		if shield_in then
 			if ready then start_swing(hero,shield.npc,t,point) end
 			return true
+		end
+		if not shared.dc_dodger_pending then
+			local step=spot.shield_step(hero,pos,shield,range,t)
+			if step then return move(step.x,step.y,"approach") end
 		end
 		if last and last.issued_attack and last.attack_target == shield.npc and t < (last.until_t or 0) then return true end
 		local sent, _, redirected = order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET, shield.npc)
@@ -3163,6 +3215,23 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 		end
 		run.flee_lock = nil
 	end
+	-- During the countdown, attack from the door or take one bounded melee step.
+	if door_left and anchor and not (exit_rush or goal or run.guard_zone or run.survive_boss
+		or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending or is_tethered
+		or evade or pinched or NPC.IsStunned(hero)) and t>=(shared.dodge_until or 0)
+		and hp>=0.40 and spot.point_hazard(hx,hy,t)<0.8 then
+		if ready and target and door_left>point+face_time(hero,target.npc)+0.25 then return shoot() end
+		if not target and not ranged and not trapped and hp>=0.48 and door_left>2
+			and not fight.ship_pending(hero,TAG) and t>=(shared.kiting_until or 0) then
+			local enemy,step=door_intercept(hero,pos,anchor,units,door_left,point,t)
+			if step then
+				run.focus=enemy.npc
+				think_log("MOVE","door_intercept",string.format("Перехват у двери: шаг %.0f, до открытия %.1f с",(step-pos):Length2D(),door_left),0.8)
+				return move(step.x,step.y,"approach")
+			end
+		end
+	end
+
 	-- Rooted: cannot walk at all — stand and pump auto-attacks immediately!
 	if is_rooted and ready and target then
 		return shoot()
@@ -3520,7 +3589,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 			if anchor and (pull or 0) >= 0.9 then
 				local cur_ad = fight.dist(hx, hy, anchor.x, anchor.y)
 				local dst_ad = fight.dist(tx, ty, anchor.x, anchor.y)
-				if dst_ad > cur_ad + 45 and ((pull or 0) >= 1.15 or dst_ad > 420) then
+				if door_left or (dst_ad > cur_ad + 45 and ((pull or 0) >= 1.15 or dst_ad > 420)) then
 					if cur_ad > 220 then
 						set_task("to_exit")
 						walk_to(anchor, false)
