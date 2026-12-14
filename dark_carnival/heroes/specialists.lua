@@ -155,12 +155,13 @@ function hb.snapfire(hero, ctx, allow_fn)
 	-- 1) Lil' Shredder (shreds boss armor + huge Spread Shooter AoE!)
 	local shred = hb.find_ab(hero, {"snapfire_lil_shredder"}, allow_fn)
 	if shred and hb.ready_ok(hero, shred, ctx) then
-		if not ctx.kiting and hb.enemies_in(units, hx, hy, fighting_range(ctx)-100) >= 1 then
+		if not ctx.kiting and not ctx.snap_volley and (ctx.snap_shot or hb.enemies_in(units, hx, hy, fighting_range(ctx)-100) >= 1) then
 			return hb.cast_nt(shred, ctx)
 		end
 	end
 
 	-- 2) Scatterblast
+	if ctx.snap_shot then return false end
 	local blast = hb.find_ab(hero, {"snapfire_scatterblast"}, allow_fn)
 	if blast and hb.ready_ok(hero, blast, ctx) then
 		local rng = hb.ab_range(hero, blast, 800)
@@ -202,7 +203,7 @@ function hb.snapfire(hero, ctx, allow_fn)
 	-- 4) Safe Mortimer Kisses (Autocannon souvenir fires rapid volleys -> eager on bosses too!)
 	local ult = hb.find_ab(hero, {"snapfire_mortimer_kisses"}, allow_fn)
 	local autocan = hb.has_mod(hero, "modifier_item_dark_carnival_relic_autocannon")
-	if ult and hb.ready_ok(hero, ult, ctx) and not ctx.kiting and ctx.hp >= 0.48 and (precious_ok(ctx) or autocan) then
+	if not ctx.snap_in_range and ult and hb.ready_ok(hero, ult, ctx) and not ctx.kiting and ctx.hp >= 0.48 and (precious_ok(ctx) or autocan) then
 		if hb.can_channel(ctx,460) then
 			local rng = hb.ab_range(hero, ult, 2400)
 			local x, y, sc, hits = fight.best_circle(hx, hy, units, 320, rng, 0.8, ctx.focus)

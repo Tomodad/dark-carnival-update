@@ -1280,6 +1280,136 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3830()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,850
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local hero,play,run=world.hero,api.play,api.match
+    hero.name,hero.items,hero.pos="npc_dota_hero_snapfire",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged=550,true
+    local O=Enum.UnitOrder
+    local mv,atk=O.DOTA_UNIT_ORDER_MOVE_TO_POSITION,O.DOTA_UNIT_ORDER_ATTACK_TARGET
+    play.shared.dc_dodger_native_active=true
+    run.task="approach"
+    for i=0,15 do
+        world.t=850+i/16
+        hero.move_to=nil
+        play.move_to(Vector(890+i%3*24,0,128),false)
+    end
+    assert(orders[mv]==4,"Snapfire: retries during delayed movement "..tostring(orders[mv]))
+    hero.move_to=nil
+    play.move_to(Vector(0,890,128),false)
+    assert(orders[mv]==5,"Snapfire: new direction")
+    run.task,hero.move_to="pull",nil
+    play.move_to(Vector(0,890,128),false)
+    assert(orders[mv]==5,"Snapfire: pull spam")
+    play.shared.dc_dodger_pending={free_window=0.01}
+    play.move_to(Vector(0,890,128),false)
+    assert(orders[mv]==6,"Snapfire: dodge priority")
+    play.shared.dc_dodger_pending,play.shared.dc_dodger_native_active=nil,false
+    run.last_move,hero.move_to,run.task=nil,nil,"fight"
+    local q=ability("snapfire_scatterblast",{behavior=B_POINT,range=850})
+    local w=ability("snapfire_firesnap_cookie",{behavior=B_UNIT,range=700})
+    local e=ability("snapfire_lil_shredder",{behavior=B_NO_TARGET,cast_point=0})
+    local r=ability("snapfire_mortimer_kisses",{behavior=B_POINT,range=2400})
+    hero.abilities={}
+    for i,ab in ipairs({q,w,e,r}) do hero.abilities[i-1]=ab;hero.abilities[ab.name]=ab end
+    local function enemy(x)
+        local name="npc_dota_dark_carnival_frog_melee_creep"
+        return {npc=npc(name,3,x,0),name=name,x=x,y=0,vx=0,vy=0,hp=600,hull=24,visible=true,weight=1}
+    end
+    local a,b=enemy(540),enemy(490)
+    local function step(t,units)
+        world.t=t
+        play.combat_step(hero,units,nil,nil,nil,nil,false)
+    end
+    step(852,{a})
+    assert(e.cd>world.t and q.cd==0,"Snapfire: Shredder first")
+    step(852.14,{a})
+    assert(hero.attack==a.npc and orders[atk]==1,"Snapfire: shoot instead of spell")
+    run.anim={t=852.16,point=0.12}
+    step(852.58,{b,a})
+    assert(orders[mv]==6 and orders[atk]==1 and q.cd==0 and w.cd==0,"Snapfire: interrupted volley")
+    step(853.16,{b,a})
+    assert(hero.attack==a.npc and orders[atk]==2,"Snapfire: lost target")
+    run.anim={t=853.18,point=0.12}
+    hero.mods.modifier_snapfire_lil_shredder_buff=true
+    step(853.6,{b,a})
+    assert(q.cd==0 and w.cd==0,"Snapfire: ignored active buff")
+    a.npc.alive=false
+    step(854.22,{b})
+    assert(hero.attack==b.npc and orders[atk]==3,"Snapfire: switch after kill")
+    run.anim={t=854.24,point=0.12}
+    hero.mods.modifier_snapfire_lil_shredder_buff=nil
+    step(854.61,{b})
+    assert(q.cd>world.t,"Snapfire: use Q between attacks")
+    play.shared.dc_dodger_pending={free_window=0.01}
+    step(855.4,{b})
+    assert(orders[atk]==3,"Snapfire: attack into pending dodge")
+    play.shared.dc_dodger_pending=nil
+    hero.abilities,hero.attack,run.anim,run.swing={ },nil,nil,nil
+    local far=enemy(1100)
+    local before=orders[mv]
+    play.shared.dc_dodger_native_active=true
+    for i=0,7 do
+        hero.move_to=nil
+        step(856+i/16,{far})
+    end
+    assert(orders[mv]-before==2,"Snapfire: combat approach spam "..(orders[mv]-before))
+    step(856.5,{far,b})
+    assert(hero.attack==b.npc,"Snapfire: attack when target enters range")
+    hero.attack,hero.move_to,run.swing,run.anim=nil,nil,nil,nil
+    play.shared.dc_dodger_native_active=false
+    run.objectives={Survive=true,GetBackstage=false}
+    local gate=Vector(620,0,128)
+    local route=play.plates.exit_plan(hero,gate,857)
+    local rosh=npc("npc_dota_cosmic_roshan",3,-4200,0)
+    local enemies=play.fight.enemies
+    local pack={b}
+    play.fight.enemies=function() return pack end
+    local function farm(t,left)
+        world.t=t
+        return play.plates.exit_farm(hero,route,rosh,rosh.pos,t,left or 0)
+    end
+    assert(farm(857) and hero.attack==b.npc and not hero.move_to,"exit farm: attack from gate")
+    local shots=orders[atk]
+    assert(farm(857.06) and orders[atk]==shots,"exit farm: attack windup")
+    rosh.pos=Vector(-1150,0,128)
+    assert(not farm(857.1),"exit farm: Roshan near hero")
+    rosh.pos=Vector(2350,0,128)
+    assert(not farm(857.2),"exit farm: Roshan near gate")
+    rosh.pos=Vector(-4200,0,128)
+    assert(not play.plates.exit_farm(hero,route,nil,nil,857.25,0),"exit farm: unknown Roshan")
+    hero.hp=hero.max_hp*0.68
+    assert(not farm(857.3),"exit farm: low hp")
+    hero.hp,hero.mana=hero.max_hp,hero.max_mana*0.2
+    assert(not farm(857.4),"exit farm: low mana")
+    hero.mana=hero.max_mana
+    assert(not farm(857.5,2),"exit farm: deadline")
+    play.shared.dc_dodger_pending={free_window=0.1}
+    assert(not farm(857.6),"exit farm: pending dodge")
+    play.shared.dc_dodger_pending=nil
+    local danger=play.shared.danger_at
+    play.shared.danger_at=function(x) return x>250 and x<400 and 1 or 0 end
+    assert(not farm(857.7),"exit farm: unsafe gate path")
+    play.shared.danger_at=danger
+    pack={far}
+    assert(not farm(858) and not hero.move_to,"exit farm: no chase")
+    pack={enemy(130),enemy(170),enemy(200)}
+    assert(not farm(858.1),"exit farm: surrounded")
+    pack={b}
+    play.ui.exit_farm:Set(false)
+    assert(not farm(858.2),"exit farm: disabled")
+    play.ui.exit_farm:Set(true)
+    assert(not farm(862.1) and orders[atk]==shots,"exit farm: bounded")
+    play.fight.enemies=enemies
+    io.stdout:write("3.8.30: exit farm, Roshan, resources, path, dodge, timeout OK\n")
+    io.stdout:write("3.8.30: Snapfire movement, Shredder, focus, attack timing, dodge OK\n")
+end
+
 local function regressions3827()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -5111,7 +5241,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

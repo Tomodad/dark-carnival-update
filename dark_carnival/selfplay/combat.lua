@@ -1507,6 +1507,13 @@ end
 -- buffs that turn each attack into area damage / high-value bubble or arena brawler:
 -- worth standing & swinging instead of running away with swings=0!
 local AOE_ATTACK_BUFFS = {"flak", "magnetic_field", "overwhelming_odds", "gladiators_unite"}
+local function snap_volley(hero,t)
+	-- Короткое окно до появления модификатора после принятого каста.
+	return (run.snap_shred_t and t>=run.snap_shred_t and t-run.snap_shred_t<1.20)
+		or NPC.HasModifier(hero,"modifier_snapfire_lil_shredder_buff")
+		or NPC.HasModifier(hero,"modifier_snapfire_lil_shredder")
+end
+
 local function attack_buff_up(hero)
 	local t = now()
 	if run.buff_check and t < run.buff_check.until_t then return run.buff_check.up end
@@ -1546,13 +1553,13 @@ end
 
 -- Cache only a real attack. After a short allowance for turning and
 -- latency, the animation or the engine must confirm that it started.
-local function start_swing(hero,target,t,point,units,tide_only)
+local function start_swing(hero,target,t,point,units,tide_only,basic_only)
 	if fight.largo_active(hero) then return false end
 	if fight.ship_pending(hero,TAG) then return false end
 	local pending=shared.dc_dodger_pending
 	if pending and pending.free_window and pending.free_window<face_time(hero,target)+point+0.05 then return false end
 	local sent,_,redirected,reason
-	if run.cleave and not pending and t>=(shared.dodge_until or 0) then
+	if not basic_only and run.cleave and not pending and t>=(shared.dodge_until or 0) then
 		sent=fight.cast_tide(hero,target,units,TAG,scope.spell_user_enabled,point,tide_only)
 	end
 	if not sent then
@@ -1582,6 +1589,7 @@ local function start_swing(hero,target,t,point,units,tide_only)
 		local ack=t+face_time(hero,target)+0.18
 		run.swing={target=target,t=t,in_range=true,ack=ack,release=ack+point}
 		run.last_shot,run.last_move=t,nil
+		if run.snap_physical then run.snap_target=target end
 	else
 		run.swing=nil
 	end
@@ -1618,6 +1626,8 @@ local function target_in_range(hero, units, hx, hy, range, z)
 	local origin = z and Vector(hx, hy, z) or nil
 	local want_boss = wants("DefeatBoss")
 	local focus_npc = run.focus
+	local recent = run.snap_physical and run.last_shot and now()-run.last_shot
+	local snap_lock = recent and recent>=0 and recent<0.85 and run.snap_target
 	local team_prio = (not fight.brawl) and TEAM.priority_target(units) or nil
 	local prio_npc = team_prio and team_prio.npc or nil
 	local cone=run.cleave and fight.tide_cone(hero,attack_point(hero))
@@ -1667,6 +1677,7 @@ local function target_in_range(hero, units, hx, hy, range, z)
 					score=score-fight.cleave_score(cone,units,u,hx,hy)
 				end
 				if focus_npc == u.npc then score = score - 0.5 end
+				if snap_lock and snap_lock == u.npc and not u.decoy then score = score - 1.6 end
 				if not best or score < best_score then
 					local los = (not origin) or d <= 185 or clear_line(origin, Vector(u.x, u.y, u.z or z))
 					if ranged or los then
@@ -2240,6 +2251,62 @@ function spot.frontline_boss(units, hx, hy, range, t)
 	return best, in_range
 end
 
+-- После открытия ворот разрешены только удары с места. При потере запаса
+-- времени на выход маршрут больше не прерывается до следующего этапа.
+function plates.exit_farm(hero,route,roshan,rpos,t,left)
+	if route.farm_done or not (ui.exit_farm:Get() and ui.fight:Get() and roshan and rpos) or fight.brawl
+		or route.phase=="inside" or route.depth>=-40 or run.in_vestibule or run.in_airlock
+		or run.minigame or run.objectives.GetBackstage==true or run.objectives.StandOnPressurePlate==false
+		or shared.dc_dodger_pending or shared.dc_spotlight_active or spot.active or t<(shared.dodge_until or 0)
+		or NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero) or fight.largo_active(hero)
+		or fight.ship_pending(hero,TAG) or hp_frac(hero)<0.75
+		or NPC.GetMana(hero)<0.35*NPC.GetMaxMana(hero) then return false end
+	local pos,gate=Entity.GetAbsOrigin(hero),route.goal
+	local distance=(gate-pos):Length2D()
+	local gap=math.min((pos-rpos):Length2D(),(gate-rpos):Length2D())
+	local speed=NPC.GetMoveSpeed(hero)
+	if speed<=0 or distance>700 or gap<1900 or (route.farm_at and t-route.farm_at>=5)
+		or not clear_line(pos,gate) or spot.point_hazard(pos.x,pos.y,t)>=0.5
+		or spot.point_hazard(gate.x,gate.y,t)>=0.5
+		or spot.point_hazard((gate.x+pos.x)/2,(gate.y+pos.y)/2,t)>=0.5 then return false end
+
+	local range=(NPC.GetAttackRange(hero) or 150)+(NPC.GetAttackRangeBonus(hero) or 0)
+	local point=attack_point(hero)
+	local nearby,close,best,score=0,0
+	for _,u in ipairs(fight.enemies(hero,pos,math.max(800,range))) do
+		local d=fight.dist(pos.x,pos.y,u.x,u.y)
+		if u.big or u.hero or u.prio_destroy or fight.elite(u) then return false end
+		if d<550 then nearby=nearby+1 end
+		if d<260 then close=close+1 end
+		if close>=3 or nearby>=6 then return false end
+		if u.npc and u.npc~=roshan and u.visible~=false and not u.decoy and not u.attack_only
+			and u.hp>0 and d<=range-8 and clear_line(pos,Vector(u.x,u.y,u.z or pos.z)) then
+			local cost=u.hp+0.15*d
+			if not score or cost<score then best,score=u.npc,cost end
+		end
+	end
+	if not best then return false end
+	-- Нулевой таймер завершённого раунда не является таймером следующей фазы.
+	local need=(distance+180)/speed+point+face_time(hero,best)+0.85
+	if (left and left>0 and left<=need+1) or gap<900+need*math.max(450,NPC.GetMoveSpeed(roshan)) then return false end
+	local swinging,ready=attack_clock(hero,t,pos.x,pos.y,range,attack_interval(hero))
+	if not swinging and ready then
+		if not start_swing(hero,best,t,point,nil,false,true) then return false end
+		-- Доджер уже заменил атаку движением. Не перезаписываем его в этом тике.
+		if not run.swing then route.farm_done=true; return true end
+	elseif not swinging and (not route.farm_at or NPC.IsRunning(hero)) then
+		return false
+	end
+	if not route.farm_at then
+		route.farm_at=t
+		log("exit farm",string.format("gate=%.0f roshan=%.0f need=%.1f",distance,gap,need))
+	end
+	route.progress=t
+	run.exit_push,run.mv,run.spot,shared.goal=nil,nil,nil,nil
+	set_task("fight","exit farm")
+	return true
+end
+
 -- Intercept the front of the wave, not a distant team focus. Budget a hit
 -- and a return to the waiting spot, including turns and a coarse HUD timer.
 local function door_intercept(hero,pos,anchor,units,left,point,t)
@@ -2485,6 +2552,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	local hp = hp_frac(hero)
 	local ranged = NPC.IsRanged(hero)
 	run.standoff = ranged
+	run.snap_physical = ranged and not fight.brawl and hero_key(hero):gsub("_dc$","")=="snapfire"
 	local range = (NPC.GetAttackRange(hero) or 150) + (NPC.GetAttackRangeBonus(hero) or 0) + (NPC.GetHullRadius(hero) or 24)
 	size_up(units, hero)
 	if ui.debug and ui.debug:Get() and (wants("DefeatBoss") or spot.boss) then boss_dump(hero,units) end
@@ -2582,7 +2650,11 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	local nearest = fight.nearest(hx, hy, units)
 	if not door_left and run.priority and not (target and target.prio_destroy) and not (team_focus and team_focus.prio_destroy) then
 		team_focus = run.priority
-		if not (run.cleave and target and fight.cleave_score(fight.tide_cone(hero,attack_point(hero)),units,target,hx,hy)>=8) and not (not ranged and spot.finale(run.priority)) and (not run.guard_zone or run.guard_zone ~= fight.lc_arena) and target and not fight.elite(target) and not run.swing and not goal then
+		if target and not run.swing and not goal and not fight.elite(target)
+			and not (run.snap_physical and not run.priority.prio_destroy and not fight.elite(run.priority))
+			and not (run.cleave and fight.cleave_score(fight.tide_cone(hero,attack_point(hero)),units,target,hx,hy)>=8)
+			and not (not ranged and spot.finale(run.priority))
+			and (not run.guard_zone or run.guard_zone ~= fight.lc_arena) then
 			local p = Vector(run.priority.x, run.priority.y, pos.z)
 			if clear_line(pos, p) and (not shared.danger_at or shared.danger_at(p.x, p.y) <= 0.25) then
 				target, goal, pull = nil, p, 1.1
@@ -2697,7 +2769,17 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	local tide=run.cleave and ready and target and not (kiting_now or goal or run.guard_zone or is_tethered
 		or spot.active or run.survive_boss or shared.dc_spotlight_active or (run.flee_lock and t<run.flee_lock.t))
 		and hp>=0.40 and spot.point_hazard(hx,hy,t)<0.8 and target.npc
-	if not shield and fight_step(hero, units, kiting_now, true, {tide=tide,exit_rush=exit_rush,kiting=kiting_now, max_cp=cast_max_cp, trapped=trapped, boss_uptime=solo_boss,
+	-- Между выстрелами оставляем время на разворот. В серии E сохраняем все выстрелы.
+	local snap = run.snap_physical and target and hp>=0.58 and not (exit_rush or kiting_now or shield
+		or shared.dc_dodger_pending or shared.dc_spotlight_active or spot.active or run.survive_boss)
+		and t>=(shared.dodge_until or 0) and spot.point_hazard(hx,hy,t)<0.7
+	local volley = snap and snap_volley(hero,t)
+	if snap and not ready and run.anim then
+		cast_max_cp = math.min(cast_max_cp or 2,math.max(0,run.anim.t+spa-t-0.15))
+	end
+	if not shield and fight_step(hero, units, kiting_now, true, {
+		snap_in_range=snap, snap_shot=snap and (ready or volley or (cast_max_cp or 2)<0.10),
+		snap_volley=volley, tide=tide,exit_rush=exit_rush,kiting=kiting_now, max_cp=cast_max_cp, trapped=trapped, boss_uptime=solo_boss,
 		no_dash=is_tethered or is_rooted or exit_rush, chain_escape=kiting_now and not spot.active}) then return true end
 	-- Step away between swings, keeping ready attacks in reach unless contact is lethal.
 	if largo and not (shield or exit_rush or door_left or trapped or is_tethered or run.guard_zone
@@ -2711,7 +2793,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	end
 	-- Mid-combat power rune pickup (especially Arc Warden's Summon Runes spawned right beside hero!)
 	-- When actively kiting close mobs, only grab a rune we're practically stepping over (<=210u) and never walk back into mobs!
-	if not door_left and not fight.ship_pending(hero,TAG) and not (run.guard_zone and run.guard_zone == fight.lc_arena) and not shield and not trapped and not exit_rush and hp > 0.30 and plates.grab_nearby_rune then
+	if not (snap and (ready or volley)) and not door_left and not fight.ship_pending(hero,TAG) and not (run.guard_zone and run.guard_zone == fight.lc_arena) and not shield and not trapped and not exit_rush and hp > 0.30 and plates.grab_nearby_rune then
 		local recent_aw_rune = fight.aw_rune_spawn_t and (t - fight.aw_rune_spawn_t) >= 0 and (t - fight.aw_rune_spawn_t) < 7.0
 		local rune_r = kiting_now and (recent_aw_rune and 240 or 180) or (recent_aw_rune and 560 or 420)
 		local in_sp_r = spot.active and spot.best and ui.spotlight and ui.spotlight:Get()
@@ -2947,10 +3029,11 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		end
 		run.spot = {x = x, y = y, until_t = t + 0.6}
 		local dest = Vector(x, y, pos.z)
+		if label=="approach" and scope.snap_approaching(hero,dest,t) then return true end
 		local last = run.last_move
 		if not (last and last.pos and last.attack==false and t<(last.until_t or 0) and (last.pos - dest):Length2D() < 60 and NPC.IsRunning(hero)) then
 			local sent,actual,redirected = order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, dest)
-			run.last_move = sent and {pos = actual or dest, attack = false, sent_t=t, until_t = t + 1, attack_target = focus and focus.npc} or nil
+			run.last_move = sent and {pos = actual or dest, attack = false, approach=label=="approach" and not redirected, sent_t=t, until_t = t + 1, attack_target = focus and focus.npc} or nil
 			if redirected then run.spot,run.mv=nil,nil end
 		end
 		return true
@@ -3425,6 +3508,16 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	-- alternate every 0.3s and the hero just shuffled in place while the pack hit it. Once a flee direction is
 	-- chosen, commit to it for ~0.9s — BUT ranged heroes still orb-walk shoot whenever attack is ready and safe,
 	-- and if we get ROOTED or BOXED IN (shut >= 10 / body-blocked), drop flee_lock immediately and FIGHT!
+	if snap and not (goal or door_left or run.guard_zone or need_chase_prio or evade or pinched
+		or trapped or is_tethered or run.minigame) and adjacent==0 and threatened<=allowance and here_haz<0.7 then
+		if ready then return shoot() end
+		-- Не меняем позицию между безопасными выстрелами по одной цели.
+		if run.snap_target==target.npc and not NPC.IsRunning(hero) and not run.flee_lock then
+			set_task("fight")
+			run.mv,run.spot=nil,nil
+			return true
+		end
+	end
 	if trapped then run.flee_lock = nil end
 	local lk = run.flee_lock
 	if lk then
@@ -3973,6 +4066,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	ctx.kiting = opts.kiting == true or on_the_move == true
 	ctx.trapped = opts.trapped == true
 	ctx.max_cast_point = opts.max_cp
+	ctx.snap_in_range,ctx.snap_shot,ctx.snap_volley=opts.snap_in_range,opts.snap_shot,opts.snap_volley
 	ctx.dodge_pending = shared.dc_dodger_pending and true or false
 	ctx.no_dash = opts.no_dash
 	ctx.chain_escape = opts.chain_escape and not ctx.no_dash and not ctx.dodge_pending
@@ -4093,6 +4187,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	if fight.hero_brain_step then
 		local hb_fired, hb_cp, hb_inst = fight.hero_brain_step(hero, ctx, spell_user_enabled)
 		if hb_fired then
+			if ctx.cast_name and ctx.cast_name:find("snapfire_lil_shredder",1,true) then run.snap_shred_t=now() end
 			scope.ext.pt_on_cast(hero, hb_cp or 0)
 			log("brain", hkl, "units", #units, opts.kiting and "(kite)" or "")
 			think_log("BRAIN", "hb:" .. hkl .. ":" .. (ctx.cast_name or ""),
@@ -4108,6 +4203,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 		end
 	end
 	for _, ab in ipairs(fight.combo_order(hero)) do
+		if ctx.snap_in_range then break end
 		if is_arc then
 			local anm = (Ability.GetName(ab) or ""):lower()
 			if anm:find("arc_warden_", 1, true) then

@@ -514,7 +514,7 @@ local function stage_step(hero)
 			end
 		end
 	end
-	local _, roshan_pos, roshan_dist = plates.find_roshan(hero)
+	local roshan, roshan_pos, roshan_dist = plates.find_roshan(hero)
 	local roshan_live = roshan_pos ~= nil
 	if not open then run.opt_open_since = nil end
 	-- If the backstage gate JUST opened while we're inches from finishing a crystal delivery or VIP crystal mine
@@ -596,6 +596,15 @@ local function stage_step(hero)
 		run.last_exit_goal=exit_goal
 		local rush_s=t_now-run.backstage_since
 		local dist_exit=(exit_goal-pos):Length2D()
+		if not route.farm_done and (route.farm_at or (dist_exit<=700 and roshan_live)) then
+			if open and not is_boss_room_now and not enc_c:find("^bonus_") and not enc_c:find("^sideshow_") and not enc_c:find("^minigame_")
+				and plates.exit_farm(hero,route,roshan,roshan_pos,t_now,fleft) then return true end
+			route.farm_done=true
+			if route.farm_at then
+				log("exit farm ended",string.format("%.1fs",t_now-route.farm_at))
+				run.swing,run.last_move=nil,nil
+			end
+		end
 		local past_threshold=route.phase=="cross" and route.pending and route.depth>=260
 		if route.phase=="inside" or past_threshold then
 			shared.goal=nil
@@ -2186,7 +2195,8 @@ local function selfplay_on_update_body()
 				if door then
 					dctx.exit_x, dctx.exit_y = door.x, door.y
 					local hpos_d = Entity.GetAbsOrigin(hero)
-					if hpos_d and (door - hpos_d):Length2D() <= 540 and hp_frac(hero) > 0.25 then
+					if hpos_d and (door - hpos_d):Length2D() <= 540 and hp_frac(hero) > 0.25
+				and not (run.exit_route and run.exit_route.farm_at and not run.exit_route.farm_done) then
 						dctx.rush_door = true
 					end
 				end

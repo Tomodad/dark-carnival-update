@@ -191,6 +191,10 @@ do
 	local obj_gear = ui.objectives:Gear("Objective Settings")
 	ui.optional = switch(obj_gear, "Optional Objectives", true, "\u{f005}", S.optional, S.optional_tip)
 	ui.party_roles = switch(obj_gear, "Party Roles", true, "\u{f0c0}", S.party_roles, S.party_roles_tip)
+	ui.exit_farm = switch(obj_gear, "Farm Open Gate", true, "\u{f51e}",
+		ru and "Фарм у открытого выхода" or "Farm at the open exit",
+		ru and "До 5 секунд бьёт крипов с места, если Рошан далеко, путь свободен, здоровье от 75% и мана от 35%."
+		or "Attack creeps without chasing for up to 5s with Roshan far away, a clear exit, 75% health and 35% mana.")
 	ui.boss_coins = switch(obj_gear, "Loot Boss Coins", true, "\u{f51e}", S.boss_coins, S.boss_coins_tip)
 
 	ui.sideshows = switch(tasks, "Sideshows", true, "\u{f630}", S.sideshows, S.sideshows_tip)

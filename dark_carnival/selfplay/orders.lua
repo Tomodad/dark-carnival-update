@@ -135,6 +135,15 @@ local function attack_once(hero,target)
 end
 
 -- only resent when the goal changes or the hero stopped, or it stutters
+-- IsRunning может оставаться false до подтверждения первого приказа.
+function scope.snap_approaching(hero, pos, t)
+	local last = run.last_move
+	return last and last.approach and last.pos and last.sent_t and t >= last.sent_t and t-last.sent_t < 0.24
+		and not shared.dc_dodger_pending and not shared.dc_spotlight_active
+		and last.sent_t >= (shared.dodge_until or 0) and (last.pos-pos):Length2D() < 90
+		and scope.hero_key(hero):gsub("_dc$", "") == "snapfire"
+end
+
 local function move_to(pos, attack_move, skip_clip)
 	local hero = Heroes.GetLocal()
 	if not hero or not pos then return end
@@ -144,6 +153,8 @@ local function move_to(pos, attack_move, skip_clip)
 	local last = run.last_move
 	local t = now()
 	attack_move = attack_move == true
+	local approach = (run.task=="approach" or run.task=="hunt" or run.task=="pull") and not attack_move and not skip_clip
+	if approach and scope.snap_approaching(hero, pos, t) then return end
 	if run.backstage_since and run.task=="backstage" and not attack_move and last and last.pos
 		and last.attack==false and last.sent_t and t>=last.sent_t and t-last.sent_t<0.30
 		and (last.pos-pos):Length2D()<65 then return end
@@ -153,10 +164,10 @@ local function move_to(pos, attack_move, skip_clip)
 		if NPC.IsStunned(hero) and t < (last.sent_t or 0) + 0.45 then return end
 		if (run.in_airlock or not shared.dc_dodger_native_active) and t < (last.sent_t or 0) + 0.35 then return end
 	end
-	local sent, actual = order(attack_move and ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE or ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, pos, nil, skip_clip)
+	local sent, actual, redirected = order(attack_move and ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE or ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, pos, nil, skip_clip)
 	if sent == false then return end
 	pos = actual or pos
-	run.last_move = {pos = pos, attack = attack_move, sent_t = t, until_t = t + 1.5}
+	run.last_move = {pos = pos, attack = attack_move, approach = approach and not redirected, sent_t = t, until_t = t + 1.5}
 	shared.goal = {x = pos.x, y = pos.y, until_t = t + 2}
 end
 
