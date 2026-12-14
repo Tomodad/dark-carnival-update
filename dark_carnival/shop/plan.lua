@@ -90,7 +90,7 @@ local function card_option(offer, prof, v, init_state)
 		offer.is_boots_upgrade = offer.is_upgrade and ((ITEM_DATA[offer.item] and ITEM_DATA[offer.item].boots == true) or (pair_p_co ~= nil and ITEM_DATA[pair_p_co] and ITEM_DATA[pair_p_co].boots == true) or false)
 		local final_co = B.is_final_shop and B.is_final_shop() or false
 		local min_m = offer.is_upgrade and (final_co and 0.55 or 0.68) or (has_great_aug and 0.74 or 0.78)
-		local ach_relic = ACH.is_target_relic(offer.item) and offer.aug_fit ~= "curse" and B.count_owned(offer.item) == 0
+		local ach_relic = B.target_relic(offer.item) and offer.aug_fit ~= "curse" and B.count_owned(offer.item) == 0
 		local ach_rp, ach_rp_sib = nil, 0
 		if not ach_relic and offer.aug_fit ~= "curse" then
 			ach_rp, ach_rp_sib = B.target_relic_part(offer.item, state and state.counts)
@@ -273,7 +273,7 @@ local function lto_option(entry, prof, v, is_bot)
 		end
 		entry.note, entry.tag = string.format(S.why_tier, tier), "relic_" .. tier
 		entry.is_good_souvenir = (tier == "S" or tier == "A" or tier == "B" or wr_good)
-		if ACH.souvenir_mode() and not ACH.has_souvenir(relic) then
+		if ACH.relic_mode() and ACH.souvenir_mode() and not ACH.has_souvenir(relic) then
 			local rnd = B.current_round and B.current_round() or 0
 			val = val + (rnd >= 4 and 4600 or 2800)
 			entry.tag = "ach_souvenir"
@@ -306,7 +306,7 @@ local function lto_option(entry, prof, v, is_bot)
 		end
 		entry.worth = function(state)
 			local gain, _, replaced, _, _, _, mult, tag, is_core = slot_change(item, {}, state, prof, v, entry.price)
-			local lto_ach_r = ACH.is_target_relic(item) and B.count_owned(item) == 0 and aug_neg >= 0
+			local lto_ach_r = B.target_relic(item) and B.count_owned(item) == 0 and aug_neg >= 0
 			local lto_ach_p, lto_ach_sib = nil, 0
 			if not lto_ach_r and aug_neg >= 0 then
 				lto_ach_p, lto_ach_sib = B.target_relic_part(item, state and state.counts)
@@ -446,7 +446,7 @@ function B.craft_option(entry, prof, v, init_state)
 		local slot_relief = (un >= 2 and (cap_n >= 6 and 2400 or 1650) or (cap_n >= 6 and 1100 or 750))
 		entry.is_core = is_core or ((mult or 0) >= 0.80) or (un >= 2 and (mult or 0) >= 0.68)
 		local floor_val = ((mult or 0) >= 0.72) and ((entry.price or 0) * 1.38 + slot_relief) or (gain + slot_relief)
-		local ach_c = (ACH.is_target_relic(item) and B.count_owned(item) == 0) and 2400 or 0
+		local ach_c = (B.target_relic(item) and B.count_owned(item) == 0) and 2400 or 0
 		return math.max(gain + slot_relief, floor_val) + ach_c, replaced
 	end
 	entry.apply = function(state) apply_purchase(item, consumed, state, prof, v, entry.price) end
@@ -580,7 +580,7 @@ local function plan_shop(options, money, state, prof, job)
 		local cur_cap_sv = B.owned_cap_count(state)
 		local cap_sv = B.max_items_cap()
 		for _, o in ipairs(options) do
-			local ach_r_sv = ACH.is_target_relic(o.item) and o.aug_fit ~= "curse" and B.count_owned(o.item) == 0
+			local ach_r_sv = B.target_relic(o.item) and o.aug_fit ~= "curse" and B.count_owned(o.item) == 0
 			local high_prio = o.is_core or (o.is_upgrade and (o.mult or 0) >= 0.95) or ((o.mult or 0) >= 1.15 and o.parts) or ach_r_sv
 			local allowed_sv = ((cur_cap_sv < cap_sv) or o.is_upgrade or (not B.is_cap_item(o.item))) or ach_r_sv
 			if not o.defer and allowed_sv and high_prio and o.kind ~= "craft" and o.item and o.cost and o.cost > money and o.gain and o.gain > lambda * o.cost and o.aug_fit ~= "curse" then
@@ -639,7 +639,7 @@ local function plan_shop(options, money, state, prof, job)
 						gain,replaced=B.shop_gain(o,state,ctx)
 					end
 					-- Guard low late-game lambda: slot replacements still require strong items
-					local quality_ok = (not replaced) or o.kind == "craft" or o.is_core or (o.mult or 0) >= 0.92 or ACH.is_target_relic(o.item)
+					local quality_ok = (not replaced) or o.kind == "craft" or o.is_core or (o.mult or 0) >= 0.92 or B.target_relic(o.item)
 					local net = quality_ok and (gain - lam * o.cost) or -9999
 					if net > 0 and (not best or net > best_net) then best, best_net = o, net end
 					o.net, o.replaced_now = net, replaced

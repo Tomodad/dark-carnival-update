@@ -874,7 +874,7 @@ function B.manage_pins(money)
 			local c_pair = B.owned_pair_upgrade(o.item, counts, v)
 			local is_guided_boot = o.is_boots_upgrade and (o.is_core or c_boot_p or (o.mult or 0) >= 1.0)
 			local started_craft = owned_real > 0 or buyer.crafted_items[o.item] == true
-			local is_ach_relic = ACH.is_target_relic(o.item) and (o.aug_fit ~= "curse") and (not already_have)
+			local is_ach_relic = B.target_relic(o.item) and (o.aug_fit ~= "curse") and (not already_have)
 			local ach_rp_pin, ach_rp_sib_pin = nil, 0
 			if not is_ach_relic and o.aug_fit ~= "curse" then
 				ach_rp_pin, ach_rp_sib_pin = B.target_relic_part(o.item, counts)
@@ -990,6 +990,7 @@ function B.manage_pins(money)
 			local unpin_why = nil
 			if (not want_pin) and o.pinned then
 				if o.defer=="ally_aura" then unpin_why = "аура уже есть у союзника"
+				elseif o.defer=="veno_mom" then unpin_why = "Веномансеру нужна свобода применения способностей"
 				elseif o.defer=="largo_crit" then unpin_why = "Ларго не атакует во время пения"
 				elseif o.defer then unpin_why = "не подходит для этого этапа"
 				elseif m.already_have then unpin_why = "уже куплен"
@@ -1136,7 +1137,7 @@ function B.pick_partial_craft(money)
 			local owned_n, owned_real, _, non_rec_miss = B.card_part_counts(o)
 			local is_curse_noncore = (o.aug_fit == "curse") and not o.is_core
 			local is_save_card = (st_item ~= nil and o.item == st_item) or (active_started ~= nil and o.item == active_started.item)
-			local is_ach_r_pc = ACH.is_target_relic(o.item) and (o.aug_fit ~= "curse")
+			local is_ach_r_pc = B.target_relic(o.item) and (o.aug_fit ~= "curse")
 			local ach_rp_pc, ach_rp_sib_pc = nil, 0
 			if not is_ach_r_pc and o.aug_fit ~= "curse" then
 				ach_rp_pc, ach_rp_sib_pc = B.target_relic_part(o.item, shop.counts)
@@ -1247,7 +1248,7 @@ function B.try_swap_weak_slot(money, final_s, t)
 			and not (B.REMOVED_742 and B.REMOVED_742[o.item])
 			and B.count_owned(o.item) == 0 then
 			local od = ITEM_DATA[o.item]
-			local is_ach_r = ACH.is_target_relic(o.item) and (o.aug_fit ~= "curse")
+			local is_ach_r = B.target_relic(o.item) and (o.aug_fit ~= "curse")
 			local is_dup_boot = (not is_ach_r) and od and od.boots == true and B.owned_boot_branch(shop.counts) ~= nil
 			local need_g = math.max(o.cost or 0, o.parts_sum or 0)
 			local full_c = B.item_cost(o.item, need_g)
@@ -1266,7 +1267,7 @@ function B.try_swap_weak_slot(money, final_s, t)
 	end
 	if not best_card then return false end
 	local new_c = B.item_cost(best_card.item, best_card.cost or 0)
-	local swapping_for_relic = ACH.is_target_relic(best_card.item)
+	local swapping_for_relic = B.target_relic(best_card.item)
 
 	-- 2) Count filled sockets & max augment rarity per slot (never throw away heavily-socketed core items;
 	--    extract valuable augments with Extract Tool before selling when available!)
@@ -2855,7 +2856,7 @@ local function log_shop_plan(money)
 		local skipped={}
 		for _,o in ipairs(shop.offers or {}) do
 			if o.defer then
-				local why=o.defer=="ally_aura" and "аура уже у союзника" or o.defer=="largo_crit" and "Ларго не атакует во время пения" or o.defer=="timing" and "рано по этапу" or "мало урона или времени на атаки"
+				local why=o.defer=="veno_mom" and "MoM мешает применять способности Веномансера" or o.defer=="ally_aura" and "аура уже у союзника" or o.defer=="largo_crit" and "Ларго не атакует во время пения" or o.defer=="timing" and "рано по этапу" or "мало урона или времени на атаки"
 				skipped[#skipped+1]=o.item:gsub("^item_","").." ("..why..")"
 			end
 		end

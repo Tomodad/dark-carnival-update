@@ -133,8 +133,17 @@ function B.purchase_block(name,refresh)
 	if B.largo_crit(name) then return "largo_crit" end
 	if type(name)~="string" then return end
 	if name:sub(1,12)=="item_recipe_" then name="item_"..name:sub(13) end
+	if name=="item_mask_of_madness" or name=="item_dc_mask_of_madness"
+		or name=="item_slippers_of_the_abyss" or name=="item_dc_slippers_of_the_abyss" then
+		local key=hero_key()
+		if key=="venomancer" or key=="venomancer_dc" then return "veno_mom" end
+	end
 	local group=family(name)
 	if group and B.scan_ally_auras(refresh)[group] then return "ally_aura" end
+end
+
+function B.target_relic(name)
+	return scope.ACH.is_target_relic(name) and not B.purchase_block(name)
 end
 
 function B.scan_ally_auras(refresh)

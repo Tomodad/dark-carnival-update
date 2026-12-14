@@ -167,6 +167,10 @@ do
 	ui.auto_reroll = ab_menu:Find("Auto-Reroll Shop") or ab_menu:Switch("Auto-Reroll Shop", true, "\u{f021}")
 	ui.auto_reroll:ForceLocalization(S.auto_reroll)
 	ui.auto_reroll:ToolTip(S.auto_reroll_tip)
+	ui.ach_buy = ab_menu:Find("Achievement Purchases") or ab_menu:Switch("Achievement Purchases", false, "\u{f091}")
+	ui.ach_buy:ForceLocalization(language_code == "ru" and "Покупки для достижений" or "Achievement purchases")
+	ui.ach_buy:ToolTip(language_code == "ru" and "Даёт приоритет недостающим реликвиям и их частям. Для платных сувениров также включите «Собирать сувениры». Если выключено, лавка выбирает вещи по сборке. Прогресс достижений сохраняется."
+		or "Prioritize missing relics and their components. Paid souvenirs also require Farm Souvenirs. Turn off to shop by build while keeping achievement progress.")
 	ui.protect = ab_menu:Find("Protect Components") or ab_menu:Switch("Protect Components", true, "\u{f023}")
 	ui.protect:ForceLocalization(language_code == "ru" and "Защита от автосборки" or "Protect Components from Auto-Combine")
 	ui.protect:ToolTip(language_code == "ru" and "Временно блокировать конфликтующую сборку Kaya, Yasha и Sange. Ручные блокировки сохраняются."
@@ -407,6 +411,14 @@ end
 --#endregion
 
 scope.B = B
+	local function sync_ach_buy()
+		local enabled=ui.ach_buy:Get()==true
+		if ACH.mode_relics==enabled then return end
+		ACH.mode_relics=enabled
+		if B.release_shop then B.release_shop() end
+	end
+	ui.ach_buy:SetCallback(sync_ach_buy)
+	sync_ach_buy()
 scope.ITEM_BY_TITLE = ITEM_BY_TITLE
 scope.RARITY = RARITY
 scope.hero_key = hero_key

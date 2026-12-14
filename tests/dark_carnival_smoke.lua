@@ -1280,6 +1280,91 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3826()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,850
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local s,B,hero,fight=api.storefront,api.B,world.hero,api.play.fight
+    local toggle=assert(widgets["Miscellaneous/Other/Dark Carnival/Shop/Auto-Buy/Achievement Purchases"])
+    local mask,boots="item_mask_of_madness","item_slippers_of_the_abyss"
+    hero.name,hero.items,hero.pos="npc_dota_hero_venomancer",{},Vector(0,0,128)
+    local A=s.ACH
+    assert(toggle:Visible() and not toggle:Get() and not A.relic_mode(),"3.8.26: default shop setting")
+    A.mode_souvenirs=true
+    toggle:Set(true)
+    assert(A.relic_mode() and A.is_target_relic(boots),"3.8.26: relic mode missing")
+    assert(not B.target_relic(boots) and not B.target_relic_part(mask,{}),"3.8.26: achievement override")
+    local function plan(enabled)
+        local card=panel("Offer",nil,{panel("Icon",nil,nil,{kind="Image",src="items/mask_of_madness.png"}),
+            panel("Price",nil,nil,{kind="Label",text="Total: 1820"}),panel("PinButton",nil,nil,{kind="Button"}),
+            panel("ItemComponentContainer")})
+        world.hud=panel("DotaHud",nil,{panel("CustomUIRoot",{"ShopIsOpen"},{
+            panel("ShopFrame",nil,{panel("BasicItemsContainer",nil,{card}),panel("RecipeItemsContainer"),
+                panel("Currency",nil,nil,{kind="Label",text="3318"})})})})
+        s.dialog={npc=s.SHOPKEEPER,opened=world.clock}
+        local offer,gift
+        for i=1,48 do
+            world.clock,world.t=world.clock+0.016,world.t+0.016
+            s.read_shop(true)
+            local job=assert(s.shop.batch)
+            if job.phase=="prepare" then
+                job.money=3318
+                offer=assert(job.cards[0])
+                assert(offer.item==mask)
+                offer.pinned=true
+                gift={kind="offer",index=0,item="item_dark_carnival_relic_tether",price=1200}
+                job.specials.offers={gift}
+            elseif job.phase=="ready" then
+                assert(offer.defer=="veno_mom" and not offer.is_ach_relic_part,"3.8.26: MoM planned")
+                assert(gift.tag and (gift.tag=="ach_souvenir")==enabled,"3.8.26: paid souvenir priority")
+                for _,p in ipairs(job.picked) do assert(p.item~=mask) end
+                kill(world.hud)
+                world.hud,s.dialog=nil,nil
+                B.release_shop()
+                world.clock=world.clock+2
+                return
+            end
+        end
+        error("3.8.26: shop not ready")
+    end
+    plan(true)
+    for _,id in ipairs({mask,boots,"item_recipe_mask_of_madness","item_recipe_slippers_of_the_abyss","item_dc_mask_of_madness"}) do
+        assert(B.purchase_block(id)=="veno_mom")
+        for _,kind in ipairs({"craft","offer"}) do
+            local gain,reason=B.strategy_gain({kind=kind,item=id,is_ach_relic_part=true},8000,{}, {})
+            assert(gain<0 and reason=="veno_mom","3.8.26: achievement or craft bypass")
+        end
+    end
+    assert(not B.purchase_block("item_phase_boots") and not B.purchase_block("item_lifesteal"))
+    assert(not B.next_unowned_part({item=mask,parts={{item="item_lifesteal",price=900}}},nil,3318))
+    local it=ability(mask,{behavior=B_NO_TARGET})
+    local mob={npc=npc("npc_dota_boss_cogliacci",3,180,0),x=180,y=0,hp=5000,visible=true,big=true,weight=4}
+    local calls,old=0,Ability.CastNoTarget
+    Ability.CastNoTarget=function() calls=calls+1;return true end
+    local function press(dodge)
+        world.t=world.t+1
+        local ctx=fight.context(hero,{mob},mob,"dc_selfplay",false)
+        ctx.dodge_only=dodge
+        return fight.use_item(it,ctx)
+    end
+    assert(not press(false) and not press(true) and calls==0,"3.8.26: Venomancer self-silence")
+    hero.name="npc_dota_hero_sniper"
+    assert(not B.purchase_block(mask) and B.target_relic(boots) and B.target_relic_part(mask,{})==boots)
+    assert(press(false) and calls==1,"3.8.26: other hero lost mask")
+    Ability.CastNoTarget=old
+    s.shop.batch,s.shop.picked,s.shop.save_target={},{item=mask},{item=boots}
+    toggle:Set(false)
+    assert(not A.relic_mode() and A.souvenir_mode() and not B.target_relic(boots) and not B.target_relic_part(mask,{}))
+    assert(not s.shop.batch and not s.shop.picked and not s.shop.save_target,"3.8.26: stale achievement plan")
+    hero.name="npc_dota_hero_venomancer_dc"
+    plan(false)
+    assert(B.purchase_block(mask) and not press(false),"3.8.26: dc hero variant")
+    io.stdout:write("3.8.26: achievement purchases, Venomancer MoM, crafts and combat OK\n")
+end
+
 local function regressions3825()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -4421,6 +4506,8 @@ local function run_update(ru)
     assert(get(page .. "/Compatibility/Dodge Yield"):Get() == 550)
     assert(not widgets[root .. shop .. "/Auto-Buy/Build Guide Panel"])
     assert(get(shop .. "/Auto-Buy/Sell a Weak Item for a Strong One"):Get())
+    local ach_buy=get(shop .. "/Auto-Buy/Achievement Purchases")
+    assert(ach_buy:Visible() and ach_buy.text==(ru and "Покупки для достижений" or "Achievement purchases"))
     local sp = get(page .. "/Self-Play/Enable")
     local build = get(shop .. "/Build Helper/Enable")
     assert(not sp:Get(), "Автоигра включилась при загрузке")
@@ -4757,7 +4844,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

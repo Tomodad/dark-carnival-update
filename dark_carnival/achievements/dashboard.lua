@@ -14,9 +14,9 @@ local TEXT = {
 	en = {
 		group = "Achievements",
 		souvenirs = "Farm Souvenirs",
-		souvenirs_tip = "Prioritizes uncollected souvenirs in NPC/DoorPrize dialogs and LTO.\nFalls back to normal best-pick when all offered souvenirs are already collected.",
-		relics = "Farm Relics",
-		relics_tip = "Pins and crafts uncollected Dark Carnival relics in the shop while keeping your core build viable.",
+		souvenirs_tip = "Prefers new souvenirs in dialogs. Paid offers also require Achievement purchases.\nFalls back to normal best-pick when all offered souvenirs are already collected.",
+		relics = "Achievement purchases → Shop / Auto-buy",
+		relics_tip = "Progress is tracked even when achievement purchases are off.",
 		diff5 = "Diff 5+ Hero Rotation",
 		diff5_tip = "Auto-Pick prioritizes unlocked heroes that haven't beaten Difficulty 5 (Puppet King) yet.",
 		diff5_buy = "Auto-Buy Diff 5+ Heroes",
@@ -31,9 +31,9 @@ local TEXT = {
 	ru = {
 		group = "Достижения",
 		souvenirs = "Собирать сувениры",
-		souvenirs_tip = "В диалогах и LTO берёт ещё не собранные сувениры.\nЕсли все предложенные уже собраны — работает обычная логика.",
-		relics = "Собирать реликвии",
-		relics_tip = "Закрепляет и собирает недостающие реликвии без поломки основного билда.",
+		souvenirs_tip = "В диалогах выбирает новые сувениры. Для платных предложений включите покупки для достижений.\nЕсли все предложенные уже собраны — работает обычная логика.",
+		relics = "Покупки для достижений → Лавка / Автозакупка",
+		relics_tip = "Прогресс сохраняется и при отключённой закупке.",
 		diff5 = "Герои для сложности 5+",
 		diff5_tip = "Авто-пик в первую очередь берёт открытых героев, ещё не выигрывавших 5-ю сложность.",
 		diff5_buy = "Покупать героев для 5+",
@@ -56,7 +56,7 @@ local ach_group = PAGES.group(PAGES.pick, "Achievements")
 ach_group:ForceLocalization(S.group)
 
 -- Hide legacy widgets on hot-reload
-for _, old_w in ipairs({"Diff 5 Reminder", "Dump Achievements"}) do
+for _, old_w in ipairs({"Diff 5 Reminder", "Dump Achievements", "Farm Relics"}) do
 	local ow = ach_group:Find(old_w)
 	if ow and ow.Visible then pcall(ow.Visible, ow, false) end
 end
@@ -66,7 +66,7 @@ ui.souvenirs = ach_group:Find("Farm Souvenirs") or ach_group:Switch("Farm Souven
 ui.souvenirs:ForceLocalization(S.souvenirs)
 ui.souvenirs:ToolTip(S.souvenirs_tip)
 
-ui.relics = ach_group:Find("Farm Relics") or ach_group:Switch("Farm Relics", false, "\u{f3a5}")
+ui.relics = ach_group:Find("Achievement Shop Hint") or ach_group:Label("Achievement Shop Hint")
 ui.relics:ForceLocalization(S.relics)
 ui.relics:ToolTip(S.relics_tip)
 
@@ -95,7 +95,6 @@ ui.dump:ToolTip(S.dump_tip)
 
 local function sync_modes()
 	ACH.mode_souvenirs = ui.souvenirs:Get() == true
-	ACH.mode_relics = ui.relics:Get() == true
 	ACH.mode_diff5 = ui.diff5:Get() == true
 	ACH.mode_diff5_autobuy = ui.diff5_buy and (ui.diff5_buy:Get() == true) or false
 	if ui.diff5_warn and ui.diff5_warn.Visible then
@@ -127,7 +126,6 @@ local function ask_gc_event_points(force)
 end
 
 ui.souvenirs:SetCallback(function() sync_modes() end)
-ui.relics:SetCallback(function() sync_modes() end)
 ui.diff5:SetCallback(function()
 	sync_modes()
 	local pm = PAGES.find(PAGES.pick, "Hero Select", "Pick Mode v2")

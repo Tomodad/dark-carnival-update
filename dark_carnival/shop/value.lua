@@ -468,7 +468,7 @@ function B.phase_sub_branch(counts)
 	if br == "t3_done" then return nil end
 	local has_mom = B.same_count(counts, "item_mask_of_madness") > 0
 	local has_arm = B.same_count(counts, "item_armlet") > 0
-	if has_mom and not has_arm then return "slippers" end
+	if has_mom and not has_arm and not B.purchase_block("item_slippers_of_the_abyss") then return "slippers" end
 	if has_arm and not has_mom then return "sabatons" end
 	return nil
 end
@@ -542,7 +542,7 @@ local function pair_info(name, counts, v)
 		end
 	end
 	local function eval_parent(cname)
-		if parents[cname]~=1 or B.NEVER_BUY[cname] or B.EARLY_JUNK[cname] or B.REMOVED_742[cname] then return false end
+		if parents[cname]~=1 or B.purchase_block(cname) or B.NEVER_BUY[cname] or B.EARLY_JUNK[cname] or B.REMOVED_742[cname] then return false end
 		if cname == "item_trident" and ITEM_DATA.item_dc_trident then return false end
 		if B.same_count(counts, cname) > 0 then return false end
 		local d = ITEM_DATA[cname]
@@ -1552,7 +1552,7 @@ function B.has_pending_upgrades(state, v)
 			for parent, depth in pairs(parents_by_part[base_item(owned)] or {}) do
 				local pd = ITEM_DATA[parent]
 				if depth == 1 and parent ~= owned and pd and pd.parts and #pd.parts > 0
-					and not B.NEVER_BUY[parent] and not B.EARLY_JUNK[parent]
+					and not B.purchase_block(parent) and not B.NEVER_BUY[parent] and not B.EARLY_JUNK[parent]
 					and not (B.REMOVED_742 and B.REMOVED_742[parent])
 					and not (parent == "item_trident" and ITEM_DATA.item_dc_trident) then
 					local pc = B.item_cost(parent, 0)
@@ -1657,7 +1657,7 @@ end
 
 function B.target_relic_part(item, counts)
 	if not (ACH and ACH.relic_mode and ACH.relic_mode() and item) then return nil, 0, 0 end
-	if item:find("^item_recipe_") or B.NEVER_BUY[item] then return nil, 0, 0 end
+	if item:find("^item_recipe_") or B.NEVER_BUY[item] or B.purchase_block(item) then return nil, 0, 0 end
 	local rmap = get_relic_part_map()
 	local rel_list = rmap[item]
 	if not rel_list then
@@ -1669,7 +1669,7 @@ function B.target_relic_part(item, counts)
 	local best_relic, best_sib, best_tot = nil, -1, 99
 	for _, relic in ipairs(rel_list) do
 		local owned_rel = (counts and B.same_count(counts, relic) or B.count_owned(relic)) > 0
-		if ACH.is_target_relic(relic) and not owned_rel then
+		if B.target_relic(relic) and not owned_rel then
 			local rd = ITEM_DATA[relic]
 			if rd and type(rd.parts) == "table" then
 				local need_this, sib_owned, non_rec = 0, 0, 0
@@ -1704,7 +1704,7 @@ function B.cap_allows(item, consumed_n, state, is_core, cost, has_pair, is_pinne
 	if not B.is_cap_item(item) then return true end
 	local bp_free = (state and state.bp_free) or 0
 	-- Achievement Relic / Relic-component bypass: allow owning uncollected relics (even in backpack!)
-	if ACH.is_target_relic(item) and B.count_owned(item) == 0 then
+	if B.target_relic(item) and B.count_owned(item) == 0 then
 		if (state and (state.free or 0) > 0) or bp_free >= 1 or (B.is_final_shop and B.is_final_shop()) then
 			return true
 		end
@@ -1887,7 +1887,7 @@ local function slot_change(item, consumed, state, prof, v, fallback_cost, is_pin
 	-- parent with at most ONE missing piece (e.g. Dragon Lance -> Hydra's Breath: Specialists Array owned,
 	-- only Orb of Venom + recipe missing). These are bought to PROGRESS the build, not for raw stats.
 	local guided_tight = (c_parent ~= nil and c_depth == 1) or (c_pair ~= nil and (pair_miss or 99) <= 1)
-	local is_ach_r = ACH.is_target_relic(item) and B.count_owned(item) == 0
+	local is_ach_r = B.target_relic(item) and B.count_owned(item) == 0
 	local ach_rp, ach_rp_sib = B.target_relic_part(item, state.counts)
 	if not is_ach_r and not B.cap_allows(item, used_n, state, is_core, c, c_pair ~= nil, is_pinned) then
 		return -9999, bw * mult, nil, used_eq, used_bp, nil, mult, tag .. "+cap", is_core, used_n
