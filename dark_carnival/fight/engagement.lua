@@ -82,6 +82,7 @@ end
 
 -- Keep generic casts from bypassing a hero-specific safety check.
 local managed = {
+	largo_frogstomp=true, largo_croak_of_genius=true, largo_dc_catchy_lick=true, largo_catchy_lick=true,
 	kunkka_x_marks_the_spot=true, kunkka_return=true,
 	kunkka_ghostship=true, kunkka_torrent=true, kunkka_tidebringer=true,
 	kez_falcon_rush=true, mirana_starfall=true, hoodwink_bushwhack=true,

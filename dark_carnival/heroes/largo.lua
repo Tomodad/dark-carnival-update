@@ -461,6 +461,7 @@ local function largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 	local beat_t = largo_mem.beat_t0 + off + beat_idx * beat
 	-- Fire centered on the server beat (with ping lead in `phase_off`), never way late (+0.22s+) where it misses!
 	if t < beat_t - 0.015 then return false end
+	if (ctx.healing_only or ctx.exit_rush) and support(hero,elixir,t,true).hurt==0 then return false end
 	if t > beat_t + math.min(0.20,beat*0.23) then
 		largo_log("t=%.2f beat=%d SKIP late=%.0fms",t,beat_idx,(t-beat_t)*1000)
 		-- Missed this window while stunned/silenced: skip cleanly to the next beat without strumming off-beat!
@@ -477,7 +478,10 @@ local function largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 		and (not largo_mem.speed_at or t<largo_mem.speed_at or t-largo_mem.speed_at>=2.4*beat)
 	local heal=team.urgent or min_hp<0.76
 	local pref
-	if heal then
+	if ctx.healing_only or ctx.exit_rush then
+		if not heal or not elixir then return false end
+		pref={elixir}
+	elseif heal then
 		pref=speed and {elixir,hustle,blitz} or {elixir,blitz}
 	elseif speed then
 		pref={hustle,blitz}
@@ -610,8 +614,6 @@ function fight.largo_step(hero, ctx)
 	local silenced = NPC.HasState(hero, SILENCED)
 	local cr_bonus = NPC.GetCastRangeBonus(hero) or 0
 	local TEAM_FRIEND = Enum.TargetTeam.DOTA_UNIT_TARGET_TEAM_FRIENDLY
-	local TEAM_ENEMY = Enum.TargetTeam.DOTA_UNIT_TARGET_TEAM_ENEMY
-	local TEAM_BOTH = Enum.TargetTeam.DOTA_UNIT_TARGET_TEAM_BOTH
 
 	local function spell_range(ab, fallback)
 		local r = (Ability.GetCastRange(ab) or 0)
@@ -638,7 +640,7 @@ function fight.largo_step(hero, ctx)
 	local function has_croak_buff(unit)
 		for _, m in ipairs(NPC.GetModifiers(unit) or {}) do
 			local mn = (Modifier.GetName(m) or ""):lower()
-			if mn:find("croak", 1, true) then return true end
+			if mn:find("croak", 1, true) and not mn:find("passive",1,true) and not mn:find("intrinsic",1,true) then return true end
 		end
 		return false
 	end
@@ -650,149 +652,131 @@ function fight.largo_step(hero, ctx)
 		local attack_cost=blitz and (Ability.GetManaCost(blitz) or 0) or 0
 		local needed=hurt_team and heal_cost or attack_cost+(#team.allies>0 and heal_cost or 0)
 		local retry=urgent_heal and t<(largo_mem.retry_until or 0)
-		local can_sing=not silenced and not ctx.physical_only and has_songs and ult and Ability.GetLevel(ult)>0
+		local can_sing=not silenced and (not ctx.enabled or (ult and ctx.enabled(ult))) and (not ctx.physical_only or urgent_heal) and has_songs and ult and Ability.GetLevel(ult)>0
 			and t-(largo_mem.last_toggle or 0)>=(retry and 0.55 or 1.8) and ready(hero,ult) and fight.cast_window(ult,ctx)
 			and (ctx.mana>=0.15 or (urgent_heal and elixir~=nil))
 			and NPC.GetMana(hero)>=needed+(Ability.GetManaCost(ult) or 0)
 
-		if not ctx.dodge_only and not silenced and #ctx.units>0 and not (can_sing and urgent_heal) then
-			-- 1a) Croak of Genius: friendly buff (mana cost reduction + bonus spell echo damage) or enemy cast if reworked
-			if croak and ready(hero, croak) and fight.cast_window(croak, ctx) then
-				local cflags = Ability.GetBehavior(croak, false) or Ability.GetBehavior(croak, true) or 0
-				local cteam = Ability.GetTargetTeam(croak, false) or Ability.GetTargetTeam(croak, true) or 0
-				local cp = Ability.GetCastPoint(croak, false) or Ability.GetCastPoint(croak, true) or 0.2
-				local c_enemy_only = has(cteam, TEAM_ENEMY_BIT) and not has(cteam, TEAM_FRIEND)
-				if has(cflags, B_NO_TARGET) then
-					Ability.CastNoTarget(croak, false, ctx.push == true, true, ctx.tag)
-					mark(croak)
-					return "basic", cp
-				elseif has(cflags, B_UNIT) and not c_enemy_only then
-					local rng = spell_range(croak, 800)
-					local ally_tgt = nil
-					if not has_croak_buff(hero) then
-						ally_tgt = hero
+		local pack=heavy>=2 and (ctx.near_count or #ctx.units)>=3
+		local want_song=urgent_heal or (not ctx.dodge_only and not ctx.exit_rush and (bossish or hurt_team or pack))
+		local rescue=can_sing and urgent_heal and elixir
+		local pressure=ctx.trapped or ctx.breakout or (close_p and (ctx.kiting or ctx.hp<0.6))
+		if not (ctx.dodge_only or ctx.exit_rush or ctx.physical_only or ctx.last_hit or silenced or rescue) and #ctx.units>0 then
+			local mana=NPC.GetMana(hero)
+			local reserve=can_sing and want_song and (needed+(Ability.GetManaCost(ult) or 0)) or 0
+			local function available(ab)
+				return ab and ready(hero,ab) and fight.cast_window(ab,ctx)
+					and (not ctx.enabled or ctx.enabled(ab))
+					and mana>=(Ability.GetManaCost(ab) or 0)+reserve
+			end
+			local function cast(ab,target,x,y,hits)
+				local flags=Ability.GetBehavior(ab,false) or Ability.GetBehavior(ab,true) or 0
+				local cp=Ability.GetCastPoint(ab,false) or Ability.GetCastPoint(ab,true) or 0.25
+				if has(flags,B_NO_TARGET) then
+					if Ability.CastNoTarget(ab,false,ctx.push==true,true,ctx.tag)==false then return end
+					mark(ab)
+				elseif has(flags,B_POINT) and x then
+					if not cast_point(ab,x,y,ctx) then return end
+				elseif has(flags,B_UNIT) and target then
+					if not cast_route_ok(ctx.tag,ab,Entity.GetAbsOrigin(target)) then return end
+					if Ability.CastTarget(ab,target,false,ctx.push==true,true,ctx.tag)==false then return end
+					mark(ab)
+				else return end
+				largo_log("t=%.2f basic=%s hp=%.2f predicted=%d pressure=%s",t,Ability.GetName(ab),ctx.hp,hits or 1,tostring(pressure==true))
+				return cp
+			end
+			-- Stun the pursuing pack first. Don't spend the mana for the next healing beat.
+			local frog_ready=available(frog)
+			if frog_ready then
+				local flags=Ability.GetBehavior(frog,false) or Ability.GetBehavior(frog,true) or 0
+				local cp=Ability.GetCastPoint(frog,false) or 0.25
+				local radius=special(frog,RADIUS_KEYS) or 0
+				if radius<=0 then radius=260 end
+				local range=spell_range(frog,950)
+				local delay=cp+0.18
+				local valid={}
+				for _,u in ipairs(ctx.units) do
+					if not u.immune and not u.decoy and not u.attack_only and u.visible~=false
+						and (not pressure or dist(hx,hy,u.x,u.y)<=math.max(440,radius+190)) then
+						valid[#valid+1]=u
+					end
+				end
+				local x,y,hits,target
+				if has(flags,B_POINT) then
+					local score
+					x,y,score,hits=fight.best_circle(hx,hy,valid,radius,range,delay,nil,true)
+				elseif has(flags,B_NO_TARGET) then
+					hits=0
+					for _,u in ipairs(valid) do
+						if dist(hx,hy,u.x+(u.vx or 0)*delay,u.y+(u.vy or 0)*delay)<=radius+(u.hull or 24)*0.5 then hits=hits+1 end
+					end
+				else
+					local u=best_enemy_for(frog,950)
+					if u and (not pressure or dist(hx,hy,u.x,u.y)<=440) then target,hits=u.npc,1 end
+				end
+				if hits and hits>0 and (hits>=2 or pressure or bossish or (not want_song and heavy>0 and ctx.mana>=0.35)) then
+					local held=cast(frog,target,x,y,hits)
+					if held then return "basic",held end
+				end
+			end
+			if not (pressure or ctx.breakout or ctx.kiting or (want_song and can_sing)) then
+				if available(croak) and (bossish or heavy>0) then
+					local flags=Ability.GetBehavior(croak,false) or 0
+					local targets=Ability.GetTargetTeam(croak,false) or 0
+					local ally_cast=has(flags,B_UNIT) and (not has(targets,TEAM_ENEMY_BIT) or has(targets,TEAM_FRIEND))
+					local target,x,y
+					if ally_cast then
+						-- Prefer a caster already in contact when our own area spell is cooling down.
+						local best=math.huge
+						for _,a in ipairs(team.allies) do
+							if a.d<=spell_range(croak,800) and not has_croak_buff(a.npc) then
+								local near=fight.nearest(a.x,a.y,ctx.units)
+								local gap=near and dist(a.x,a.y,near.x,near.y) or math.huge
+								if gap<=650 and gap<best then target,best=a.npc,gap end
+							end
+						end
+						if not target and not has_croak_buff(hero) then target=hero end
 					else
-						local team = Entity.GetTeamNum(hero)
-						local best_ad = math.huge
-						for _, a in ipairs(Heroes.InRadius(Entity.GetAbsOrigin(hero), rng + 40, team, Enum.TeamType.TEAM_FRIEND, true, true) or {}) do
-							if a ~= hero and Entity.IsAlive(a) and not NPC.IsIllusion(a) and not has_croak_buff(a) then
-								local ax, ay = origin(a)
-								local ad = dist(hx, hy, ax, ay)
-								if ad < best_ad then ally_tgt, best_ad = a, ad end
+						local u=best_enemy_for(croak,900)
+						if u then target,x,y=u.npc,u.x,u.y end
+					end
+					if target then
+						local held=cast(croak,target,x,y)
+						if held then return "basic",held end
+					end
+				end
+				if available(lick) then
+					local u=best_enemy_for(lick,750)
+					local range=spell_range(lick,750)
+					if NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_bottomless_gullet") then
+						local low=520
+						for _,v in ipairs(ctx.units) do
+							if not v.immune and v.visible~=false and dist(hx,hy,v.x,v.y)<=range and (v.hp or 9999)<=low then
+								low,u=v.hp,v
 							end
 						end
 					end
-					if ally_tgt then
-						if not cast_route_ok(ctx.tag, croak, Entity.GetAbsOrigin(ally_tgt)) then return false end
-						Ability.CastTarget(croak, ally_tgt, false, ctx.push == true, true, ctx.tag)
-						mark(croak)
-						return "basic", cp
-					end
-				elseif has(cflags, B_UNIT) and c_enemy_only then
-					local et = best_enemy_for(croak, 900)
-					if et then
-						if not cast_route_ok(ctx.tag, croak, Entity.GetAbsOrigin(et.npc)) then return false end
-						Ability.CastTarget(croak, et.npc, false, ctx.push == true, true, ctx.tag)
-						mark(croak)
-						return "basic", cp
-					end
-				elseif has(cflags, B_POINT) then
-					local et = best_enemy_for(croak, 900)
-					if et then
-						if not cast_point(croak, et.x, et.y, ctx) then return false end
-						return "basic", cp
-					end
-				end
-			end
-
-			-- 1b) Frogstomp: primary AoE clear + mini-stun zone
-			if frog and ready(hero, frog) and fight.cast_window(frog, ctx) then
-				local fflags = Ability.GetBehavior(frog, false) or Ability.GetBehavior(frog, true) or 0
-				local cp = Ability.GetCastPoint(frog, false) or Ability.GetCastPoint(frog, true) or 0.25
-				local radius = special(frog, RADIUS_KEYS) or 0
-				if radius <= 0 then radius = 260 end
-				if has(fflags, B_POINT) then
-					local range = spell_range(frog, 950)
-					local bx, by, score, hits = fight.best_circle(hx, hy, ctx.units, radius, range, cp, ctx.focus)
-					if bx and hits >= 1 then
-						if not cast_point(frog, bx, by, ctx) then return false end
-						return "basic", cp
-					end
-				elseif has(fflags, B_NO_TARGET) then
-					local near_f = 0
-					for _, u in ipairs(ctx.units) do
-						if not u.immune and dist(hx, hy, u.x + (u.vx or 0)*cp, u.y + (u.vy or 0)*cp) <= radius + (u.hull or 24)*0.5 then
-							near_f = near_f + 1
-						end
-					end
-					if near_f >= 1 then
-						Ability.CastNoTarget(frog, false, ctx.push == true, true, ctx.tag)
-						mark(frog)
-						return "basic", cp
-					end
-				elseif has(fflags, B_UNIT) then
-					local ft = best_enemy_for(frog, 950)
-					if ft then
-						if not cast_route_ok(ctx.tag, frog, Entity.GetAbsOrigin(ft.npc)) then return false end
-						Ability.CastTarget(frog, ft.npc, false, ctx.push == true, true, ctx.tag)
-						mark(frog)
-						return "basic", cp
-					end
-				end
-			end
-
-			-- 1c) Catchy Lick: long-range rune lick (RUNE_TARGET!) -> Bottomless Gullet finisher -> best in-range enemy
-			if lick and ready(hero, lick) and fight.cast_window(lick, ctx) then
-				local lflags = Ability.GetBehavior(lick, false) or Ability.GetBehavior(lick, true) or 0
-				local cp = Ability.GetCastPoint(lick, false) or Ability.GetCastPoint(lick, true) or 0.25
-				local lrng = spell_range(lick, 750)
-				if not bossish and not hurt_team and not close_p and has(lflags, B_UNIT) and Runes and Runes.GetAll then
-					local ok_r, rlist = pcall(Runes.GetAll)
-					if ok_r and type(rlist) == "table" then
-						for _, r in pairs(rlist) do
-							if r and Entity.IsEntity(r) and not Entity.IsDormant(r) then
-								local ro = Entity.GetAbsOrigin(r)
-								if ro and dist(hx, hy, ro.x, ro.y) <= lrng then
-									if not cast_route_ok(ctx.tag, lick, Entity.GetAbsOrigin(r)) then return false end
-									-- Only some event builds accept a rune as a spell target.
-									local ok_cast, accepted = pcall(Ability.CastTarget, lick, r, false, ctx.push == true, true, ctx.tag)
-									if ok_cast and accepted ~= false then
-										mark(lick)
-										return "basic", cp
+					if u then
+						local held=cast(lick,u.npc,u.x,u.y)
+						if held then return "basic",held end
+					elseif not hurt_team and not bossish and not close_p and Runes and Runes.GetAll
+						and has(Ability.GetBehavior(lick,false) or 0,B_UNIT) then
+						local ok,runes=pcall(Runes.GetAll)
+						if ok and type(runes)=="table" then
+							for _,r in pairs(runes) do
+								if Entity.IsEntity(r) and not Entity.IsDormant(r) then
+									local p=Entity.GetAbsOrigin(r)
+									if p and dist(hx,hy,p.x,p.y)<=range then
+										local success,held=pcall(cast,lick,r)
+										if success and held then return "basic",held end
 									end
 								end
 							end
 						end
 					end
 				end
-				local lt = nil
-				if NPC.HasModifier(hero, "modifier_item_dark_carnival_relic_bottomless_gullet") then
-					local low_hp = 520
-					for _, u in ipairs(ctx.units) do
-						if not u.immune and dist(hx, hy, u.x, u.y) <= lrng + 40 and (u.hp or 9999) <= low_hp then
-							low_hp, lt = u.hp, u
-						end
-					end
-				end
-				lt = lt or best_enemy_for(lick, 750)
-				if lt then
-					if has(lflags, B_UNIT) then
-						if not cast_route_ok(ctx.tag, lick, Entity.GetAbsOrigin(lt.npc)) then return false end
-						Ability.CastTarget(lick, lt.npc, false, ctx.push == true, true, ctx.tag)
-					elseif has(lflags, B_POINT) then
-						if not cast_point(lick, lt.x, lt.y, ctx) then return false end
-					else
-						Ability.CastNoTarget(lick, false, ctx.push == true, true, ctx.tag)
-					end
-					mark(lick)
-					return "basic", cp
-				end
 			end
 		end
-
-		-- 2) Enter Amphibian Rhapsody after basic skills are on cooldown (or immediately for urgent team healing!)
-		local want_song = ((not ctx.dodge_only and (bossish or hurt_team or (#ctx.units >= 3 and heavy >= 2)))
-			or (ctx.dodge_only and urgent_heal))
 		if want_song and can_sing then
 			if not largo_switch_ult(hero, ult, ctx.push, ctx.tag, true, t) then return nil end
 			-- Do NOT prematurely lock largo_mem.on / beat_t0 before the server actually enters Rhapsody:
@@ -846,7 +830,7 @@ function fight.largo_step(hero, ctx)
 		and (t - (largo_mem.song_since or t)) >= 12.0 and ctx.mana >= 0.22
 	local physical=ctx.physical_only==true
 	for _,u in ipairs(ctx.units) do
-		if u.prio_destroy or u.attack_only then physical=true; break end
+		if (u.prio_destroy or u.attack_only) and (not ctx.focus or ctx.focus.npc==u.npc) then physical=true; break end
 	end
 	local finish_creep=#ctx.units==1 and not bossish and not hurt_team and clean_exit_win
 		and t-(largo_mem.song_since or t)>=2.0
@@ -863,7 +847,7 @@ function fight.largo_step(hero, ctx)
 end
 
 -- Frame-accurate rhythm beat strummer (called directly from OnUpdate before the 0.1s think throttle!)
-function fight.largo_beat_tick(hero, tag, push, dodging)
+function fight.largo_beat_tick(hero, tag, push, dodging, healing_only)
 	if not hero or not Entity.IsAlive(hero) then return false end
 	local ult, blitz, hustle, elixir, frog, lick, croak = largo_kit(hero)
 	if not ult or not (blitz or hustle or elixir) then return false end
@@ -892,6 +876,7 @@ function fight.largo_beat_tick(hero, tag, push, dodging)
 	local ctx = fight.context(hero, units, nil, tag, push)
 	local team=support(hero,elixir,t)
 	if not in_fight and team.hurt==0 and support(hero,elixir,t,true).hurt==0 then return false end
+	ctx.healing_only=healing_only
 	ctx.dodge_only=dodging==true
 	return largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 end
@@ -905,7 +890,7 @@ function fight.largo_idle(hero, tag, push, rescue)
 		song_state(hero,ult,blitz,hustle,elixir,t,false)
 		if not rescue or not elixir then return false end
 		local team=support(hero,elixir,t)
-		if team.near>=0.55 and team.hurt<2 then return false end
+		if not team.urgent and team.hurt<2 then return false end
 	end
 	-- NEVER treat Largo as idle/out-of-combat when called from sustain() inside combat_step or while enemies are nearby!
 	if largo_mem.in_fight_until and t <= largo_mem.in_fight_until then

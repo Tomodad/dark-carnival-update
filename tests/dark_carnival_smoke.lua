@@ -1280,6 +1280,94 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3819()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,200
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local hero,play,run=world.hero,api.play,api.match
+    local fight=play.fight
+    hero.name,hero.items,hero.pos="npc_dota_hero_largo",{},Vector(0,0,128)
+    hero.hp,hero.max_hp,hero.mana,hero.max_mana=1000,1000,500,500
+    play.ui.enable:Set(true)
+    play.ui.items:Set(false)
+    local frog=ability("largo_frogstomp",{range=750,behavior=B_POINT,specials={radius=210}})
+    local croak=ability("largo_croak_of_genius",{behavior=B_UNIT})
+    local lick=ability("largo_dc_catchy_lick",{behavior=B_UNIT})
+    local ult=ability("largo_amphibian_rhapsody",{cast_point=0,mana_cost=0})
+    local heal=ability("largo_song_good_vibrations",{cast_point=0,hidden=true})
+    local blitz=ability("largo_song_fight_song",{cast_point=0,hidden=true})
+    local function enemy(x,y)
+        return {npc=npc("npc_dota_frog_melee_creep",3,x,y),name="npc_dota_frog_melee_creep",x=x,y=y,vx=0,vy=0,hp=600,hull=24,visible=true,weight=1,reach=150}
+    end
+    local group={enemy(160,0),enemy(170,80),enemy(190,-75),enemy(-610,0)}
+    group[4].weight=40
+    local ally=npc("npc_dota_hero_axe",2,350,0,{is_hero=true,hp=1000,max_hp=1000})
+    local op,ot,on,oi=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget,NPC.IsIllusion
+    NPC.IsIllusion=function() return false end
+    local calls={}
+    local function record(ab,target) calls[#calls+1]={ab,target}; return true end
+    Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=record,record,record
+    local function step(opts)
+        world.t=world.t+1
+        calls={}
+        local ctx=fight.engagement(hero,group,group[4].npc,"dc_selfplay")
+        for k,v in pairs(opts or {}) do ctx[k]=v end
+        local state=fight.largo_step(hero,ctx)
+        assert(#calls<=1,"multiple actions in a single turn")
+        return state,calls[1] and calls[1][1],calls[1] and calls[1][2]
+    end
+    hero.abilities={[0]=lick,[1]=frog,[2]=croak}
+    local state,ab,pos=step({breakout=true,trapped=true,kiting=true})
+    assert(state=="basic" and ab==frog and (pos-Vector(190,-75,128)):Length2D()<=222,"3.8.19: stun pursuing pack before breakout")
+    assert(not step({max_cast_point=0.03,kiting=true}),"3.8.19: long cast in dodge window")
+    assert(not step({exit_rush=true}),"3.8.19: stop casting while rushing exit")
+    assert(not step({enabled=function() return false end}),"3.8.19: ability disabled")
+    frog.cd=300
+    assert(not step({kiting=true}),"3.8.19: no pulling enemies during retreat")
+    state,ab,pos=step()
+    assert(ab==croak and pos==ally,"3.8.19: buff nearby ally")
+    croak.cd=300
+    state,ab=step()
+    assert(ab==lick,"3.8.19: resume attacks in safety")
+    hero.hp=300
+    local prev=#orders
+    assert(api.arena.largo_position(hero,group,hero.pos,nil,nil,world.t,0.3,true) and #orders>prev,"3.8.19: no retreat")
+    assert(run.last_move and run.last_move.pos.x<0,"3.8.19: ran into crowd")
+    hero.hp=1000
+    frog.cd,croak.cd=0,0
+    run.objectives,run.in_airlock,run.backstage_open={},false,false
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    play.ui.formation:Set(false)
+    play.shared.dc_dodger_native_active=true
+    local ring={}
+    for i=1,8 do ring[i]=enemy(100*math.cos(i*math.pi/4),100*math.sin(i*math.pi/4)) end
+    calls,world.t={},world.t+1
+    play.combat_step(hero,ring,nil,nil,nil,nil,false)
+    assert(#calls==1 and calls[1][1]==frog and run.next_order>=world.t+0.3 and not run.breakout,"3.8.19: breakout cancelled control")
+    assert(not fight.cast_spell(lick,fight.engagement(hero,ring,nil,"dc_selfplay")),"3.8.19: generic caster bypassed retreat")
+    hero.abilities[5],hero.abilities[6],hero.abilities[7]=ult,heal,blitz
+    hero.mana=110
+    state,ab=step()
+    assert(state=="song" and ab==ult,"3.8.19: reserve mana for attack and healing notes")
+    hero.mana=500
+    heal.hidden,blitz.hidden=false,false
+    step()
+    calls,world.t={},world.t+1
+    assert(not fight.largo_beat_tick(hero,"dc_selfplay",false,false,true) and #calls==0,"3.8.19: wasted note at exit")
+    ally.hp,world.t=400,world.t+1
+    assert(fight.largo_beat_tick(hero,"dc_selfplay",false,false,true) and #calls==1 and calls[1][1]==heal,"3.8.19: no exit heal")
+    heal.hidden,blitz.hidden=true,true
+    world.t=world.t+3
+    ally.hp=310
+    state,ab=step({breakout=true,kiting=true})
+    assert(state=="song" and ab==ult,"3.8.19: rescue before stun")
+    Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget,NPC.IsIllusion=op,ot,on,oi
+    io.stdout:write("3.8.19: Largo pack, breakout, casting window, retreat, ally buff, healing OK\n")
+end
+
 local function shop_frames3817()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -4057,7 +4145,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

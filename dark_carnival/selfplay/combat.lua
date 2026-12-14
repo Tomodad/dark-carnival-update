@@ -2349,14 +2349,14 @@ function spot.seer_step(hero,units,pos,target,t,range,ready,spa)
 	if len>40 then return step(pos.x+(x-pos.x)*len/d,pos.y+(y-pos.y)*len/d) end
 end
 
-function spot.largo_position(hero,units,pos,goal,anchor,t,hp)
+function spot.largo_position(hero,units,pos,goal,anchor,t,hp,defending)
 	local hx,hy,z=pos.x,pos.y,pos.z
 	local lead=fight.nearest(hx,hy,units)
 	if not lead then return false end
 	local team=fight.largo_support(hero,t)
 	local watch=run.largo_walk
-	if not watch or watch.hero~=hero or t<watch.last or t-watch.last>0.85 or watch.stage~=run.encounter then
-		watch={hero=hero,last=t,stage=run.encounter,bad={}}
+	if not watch or watch.defending~=defending or watch.hero~=hero or t<watch.last or t-watch.last>0.85 or watch.stage~=run.encounter then
+		watch={hero=hero,last=t,stage=run.encounter,bad={},defending=defending}
 		run.largo_walk=watch
 	end
 	watch.last=t
@@ -2364,11 +2364,11 @@ function spot.largo_position(hero,units,pos,goal,anchor,t,hp)
 		return (not spot.active or spot.point_inside(x,y,35)) and spot.point_hazard(x,y,t)<0.8
 	end
 	local danger=not safe(hx,hy)
-	if not danger and t<(watch.retry or 0) then return true end
+	if not danger and t<(watch.retry or 0) then return not defending end
 	local dest=watch.dest
 	if dest then
 		local left=fight.dist(hx,hy,dest.x,dest.y)
-		if left<56 or not safe(dest.x,dest.y) then
+		if left<56 or not safe(dest.x,dest.y) or not run.last_move or run.last_move.sent_t~=watch.sent then
 			watch.dest=nil
 		elseif left<watch.left-30 then
 			watch.left,watch.progress=left,t
@@ -2391,15 +2391,18 @@ function spot.largo_position(hero,units,pos,goal,anchor,t,hp)
 			local gap=(u.ranged and 235 or math.max(300,math.min(480,(u.reach or 150)+135)))+(hp<0.5 and 90 or 0)
 			cost=cost+math.max(0,gap-d)*1.6
 		end
-		cost=cost+math.max(0,closest-510)*0.75
+		if hp>=0.5 then cost=cost+math.max(0,closest-510)*0.75 end
+		local cover=math.huge
 		for _,a in ipairs(team.allies) do
 			local critical=a.hp<0.55 or a.falling
 			local d=fight.dist(x,y,a.x,a.y)
-			local weight=critical and 3.2 or (a.hp<0.76 and 1.65 or 0.24)
+			if a.hp>=0.6 then cover=math.min(cover,d) end
+			local weight=defending and 0.25 or (critical and 3.2 or (a.hp<0.76 and 1.65 or 0.24))
 			cost=cost+math.max(0,d-team.radius+110)*weight
-			if critical and a.inside and d>team.radius then cost=cost+600 end
+			if not defending and critical and a.inside and d>team.radius then cost=cost+600 end
 		end
-		if goal then cost=cost+fight.dist(x,y,goal.x,goal.y)*1.55 end
+		if cover<math.huge and hp<0.6 then cost=cost+math.max(0,cover-325)*0.65 end
+		if goal then cost=cost+fight.dist(x,y,goal.x,goal.y)*(hp<0.5 and 0.35 or 1.55) end
 		if anchor then cost=cost+math.max(0,fight.dist(x,y,anchor.x,anchor.y)-320)*1.4 end
 		return cost
 	end
@@ -2440,11 +2443,13 @@ function spot.largo_position(hero,units,pos,goal,anchor,t,hp)
 		move_to(at,false)
 		local sent=run.last_move
 		if sent and sent.pos and sent.sent_t and math.abs(sent.sent_t-t)<0.04 then
-			watch.dest,watch.sent,watch.progress=sent.pos,t,t
+			watch.dest,watch.sent,watch.progress=sent.pos,sent.sent_t,t
 			watch.left=(sent.pos-pos):Length2D()
 		else
 			watch.dest,watch.retry=nil,t+0.15
+			if defending then return false end
 		end
+	elseif defending then return false
 	else
 		set_task("fight")
 	end
@@ -2602,16 +2607,23 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	end
 	local stuck_bodies = (run.body_trapped_until ~= nil and t < run.body_trapped_until and close_melee >= 1.8)
 	local close_u,press,blocked,walls=pressure_ring(pos,units)
+	local largo=hero_key(hero):gsub("_dc$","")=="largo"
 	local boxed=press>=2 and (stuck_bodies or (walls>=3 and blocked>=6)
 		or (press>=3 and blocked>=8 and (ranged or hp<0.75 or press>=4)))
 	if not (exit_rush or is_rooted or is_tethered or fight.brawl or NPC.IsStunned(hero))
 		and (boxed or (run.breakout and run.breakout.dest and t<run.breakout.until_t and press>0)) then
+		if largo and boxed and not shared.dc_dodger_pending and not fight.busy(hero)
+			and not fight.largo_active(hero) and spot.point_hazard(hx,hy,t)<0.8
+			and fight_step(hero,units,true,true,{breakout=true,trapped=true,no_dash=true,max_cp=0.35}) then
+			run.breakout,run.largo_walk=nil,nil
+			return true
+		end
 		if breakout_step(hero,pos,close_u,t) then return true end
 	else
 		run.breakout=nil
 	end
 	local trapped=is_rooted or (not exit_rush and not is_tethered and not fight.brawl and boxed)
-	if fight.largo_active(hero) then
+	if largo and fight.largo_active(hero) then
 		run.swing,run.anim,run.last_shot=nil,nil,nil
 		if run.last_move and run.last_move.issued_attack then run.last_move=nil end
 		if fight_step(hero,units,false,true,{kiting=exit_rush or close_melee>0,no_dash=true,exit_rush=exit_rush}) then return true end
@@ -2680,6 +2692,12 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		and hp>=0.40 and spot.point_hazard(hx,hy,t)<0.8 and target.npc
 	if not shield and fight_step(hero, units, kiting_now, true, {tide=tide,exit_rush=exit_rush,kiting=kiting_now, max_cp=cast_max_cp, trapped=trapped, boss_uptime=solo_boss,
 		no_dash=is_tethered or is_rooted or exit_rush, chain_escape=kiting_now and not spot.active}) then return true end
+	-- Step away between swings, keeping ready attacks in reach unless contact is lethal.
+	if largo and not (shield or exit_rush or door_left or trapped or is_tethered or run.guard_zone
+		or fight.brawl or shared.dc_dodger_pending or NPC.IsStunned(hero) or (target and target.prio_destroy))
+		and close_melee>0 and (hp<0.38 or (close_melee>=2.5 and hp<0.75) or (not ready and close_melee>=2))
+		and (hp<0.38 or not ready or not target or fight.dist(hx,hy,target.x,target.y)>range+(target.hull or 24))
+		and spot.largo_position(hero,units,pos,nil,anchor,t,hp,true) then return true end
 	if is_rooted then
 		if ready and target then start_swing(hero,target.npc,t,point,units) end
 		return true
@@ -3956,13 +3974,14 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	end
 	ctx.danger_fn = shared.danger_at
 	-- Parallel summon/clone micro (Arc Warden Tempest Double + controllable clones/golems) — never blocks main hero!
-	if fight.micro_summons then fight.micro_summons(hero, ctx) end
+	if not opts.breakout and fight.micro_summons then fight.micro_summons(hero, ctx) end
 	-- Largo swaps to songs while the Rhapsody is up; basic skills hold their full cast point so movement never cancels them!
 	local largo_state, largo_cp
 	if hero_key(hero):lower():find("largo", 1, true) ~= nil and fight.largo_step then
 		for _,u in ipairs(units) do
-			if u.prio_destroy or (u.attack_only and #ctx.units==0) then ctx.physical_only=true; break end
+			if ((u.prio_destroy or u.attack_only) and (u.npc==intended or #ctx.units==0)) then ctx.physical_only=true; break end
 		end
+		ctx.exit_rush,ctx.breakout,ctx.enabled=opts.exit_rush,opts.breakout,spell_user_enabled
 		largo_state, largo_cp = fight.largo_step(hero, ctx)
 		if largo_state == "basic" then
 			run.next_order = now() + math.max(0.28, (largo_cp or 0.25) + 0.14)
@@ -3973,6 +3992,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 			return true
 		end
 	end
+	if opts.breakout then return false end
 	local largo_in_song = (largo_state == "songmode")
 	local hkl = hero_key(hero):lower()
 	if hkl=="dark_seer" or hkl=="dark_seer_dc" then ctx.exit_rush=opts.exit_rush end
@@ -4167,6 +4187,7 @@ function dodge_cast(hero)
 
 	-- Let Largo keep strumming instant Rhapsody songs (heal/speed/dmg) while dodging!
 	if hero_key(hero):lower():find("largo", 1, true) ~= nil and fight.largo_step then
+		ctx.enabled,ctx.max_cast_point=spell_user_enabled,0.03
 		local ls = fight.largo_step(hero, ctx)
 		if ls == "song" then return end
 	end

@@ -13,6 +13,11 @@ local function next_skill(hero)
 	local h_lvl = NPC.GetCurrentLevel(hero)
 	local npc_name = NPC.GetUnitName(hero)
 	local hkey = hero_key(hero)
+	if hkey=="largo" or hkey=="largo_dc" then
+		local ult=NPC.GetAbility(hero,"largo_amphibian_rhapsody") or NPC.GetAbility(hero,"largo_amphibian_rhapsody_dc")
+		if ult and Ability.GetLevel(ult)==0 and not Ability.IsHidden(ult) and Ability.CanBeUpgraded(ult)
+			and t>=(run.train_blocked[Entity.GetIndex(ult)] or 0) then return ult,"largo_rescue" end
+	end
 	-- Largo's trainable skills are cast by fight.largo_step (only skipped by the generic caster),
 	-- so NEVER block leveling Frogstomp / Croak of Genius / Catchy Lick / Amphibian Rhapsody!
 	if (hkey=="dark_seer" or hkey=="dark_seer_dc") and NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_pocket_mirror") then
