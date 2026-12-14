@@ -32,11 +32,21 @@ local settings = Menu.Create("Miscellaneous", "Other", "Dark Carnival", "Dark Ca
 local compatibility = settings:Find("Classic 2.1") or settings:Switch("Classic 2.1", false)
 local modern = not compatibility:Get()
 local preset_switch = settings:Find("Apply Umbrella preset") or settings:Switch("Apply Umbrella preset", false)
-local releases = settings:Find("Run separate upstream releases") or settings:Switch("Run separate upstream releases", false)
+local DC_VERSION = "3.6.1"
+local UPDATE_REPO = "int3re/dark-carnival-update"
+local UPDATE_CONFIG = "dc_int3re"
+local releases = settings:Find("Use int3re releases") or settings:Switch("Use int3re releases", true)
+
+-- A downloaded bundle includes this same bootstrap. Only delegate to a strictly newer build.
+local function vnum(version)
+	if type(version) ~= "string" or #version > 11 then return 0 end
+	local a, b, c = version:match("^(%d+)%.(%d+)%.(%d+)$")
+	if not a or #a > 3 or #b > 3 or #c > 3 then return 0 end
+	return tonumber(a) * 1000000 + tonumber(b) * 1000 + tonumber(c)
+end
 local function release_name(version)
-	if type(version) ~= "string" or #version > 20 then return nil end
-	if not (version:match("^%d+%.%d+%.%d+$") or version:match("^%d+%.%d+$")) then return nil end
-	return "dc_release_" .. version:gsub("%.", "_")
+	if vnum(version) <= vnum(DC_VERSION) then return nil end
+	return "dc_int3re_" .. version:gsub("%.", "_")
 end
 local play_switch, build_switch
 local routines = {}
@@ -712,36 +722,34 @@ do
 	preset_switch:ToolTip(ru and "Один раз включить режим разработчика, автопринятие матчей без задержки и помощников мини-игр." or "Enable developer mode, instant match acceptance and minigame helpers once.")
 	preset_switch:Visible(modern)
 	releases:Visible(modern)
-	releases:ForceLocalization(ru and "Запускать новые версии автора" or "Run new upstream releases")
+	releases:ForceLocalization(ru and "Использовать версии int3re" or "Use int3re releases")
 	releases:ToolTip(ru
-		and "Запускает оригинальный Lua-код автора с GitHub после обновления. У него свои настройки сети и автоматизации. Для возврата отключите и перезагрузите скрипты."
-		or "Run the author's original Lua code from GitHub after updating. It controls its own network and automation settings. Switch off and reload scripts to return.")
-	-- A newer release runs independently. Neither the merged file nor its classic profile is overwritten.
+		and "Загружать установленную версию из int3re/dark-carnival-update. Выключите и перезагрузите скрипты для возврата к встроенной версии."
+		or "Load the installed build from int3re/dark-carnival-update. Disable and reload scripts to return to the bundled version.")
 	if modern and releases:Get() then
-	local version = Config.ReadString("dc_merged", "installed", "")
-	local prior = Config.ReadString("dc_merged", "previous", "")
-	if release_name(version) then
-		for _, candidate in ipairs({version, prior}) do
-			local name = release_name(candidate)
-			if name then
-				local ok, api = pcall(require, "assets.data." .. name)
-				if ok and type(api) == "table" and type(api.OnUpdate) == "function" then
+		local version = Config.ReadString(UPDATE_CONFIG, "installed", "")
+		local prior = Config.ReadString(UPDATE_CONFIG, "previous", "")
+		if release_name(version) then
+			for _, candidate in ipairs({version, prior}) do
+				local name = release_name(candidate)
+				if name and (candidate == version or vnum(candidate) < vnum(version)) then
+					-- Point the bootstrap at the fallback before loading it to avoid retrying a broken release.
 					if candidate ~= version then
-						Config.WriteString("dc_merged", "installed", candidate)
-						Config.WriteString("dc_merged", "previous", "")
+						Config.WriteString(UPDATE_CONFIG, "installed", candidate)
+						Config.WriteString(UPDATE_CONFIG, "previous", "")
 					end
-					preset_switch:Visible(false)
-					settings:Label("GitHub " .. candidate)
-					return api
+					local ok, api = pcall(require, "assets.data." .. name)
+					if ok and type(api) == "table" and type(api.OnUpdate) == "function" then return api end
+					Config.WriteString(UPDATE_CONFIG, "failed", version)
+					Log.Write("[DarkCarnival] Cannot load " .. name .. ", rolling back")
 				end
-				Log.Write("[DarkCarnival] Cannot load " .. name .. ", rolling back")
+				if prior == version then break end
 			end
+			Config.WriteString(UPDATE_CONFIG, "installed", "")
+			Config.WriteString(UPDATE_CONFIG, "previous", "")
 		end
-		Config.WriteString("dc_merged", "installed", "")
-		Config.WriteString("dc_merged", "previous", "")
 	end
-	end
-	settings:Label((ru and "Активная версия " or "Active version ") .. (modern and "3.6.0" or "2.1"))
+	settings:Label((ru and "Активная версия " or "Active version ") .. (modern and DC_VERSION or "2.1"))
 end
 
 -- @dc-part shared/runtime
@@ -5710,7 +5718,6 @@ end
 
 local function register_update(__modules, shared_state)
 
-local DC_VERSION = "3.6.0"
 local DC_DEV_BUILD = false
 
 local __loaders, __loaded = {}, {}
@@ -20856,27 +20863,15 @@ end
 
 -- @dc-part modern/updater
 __loaders["assets.dc_updater"] = function()
--- Fetch tagged upstream releases to a staging file. Never replace the merged script.
-
-
+-- The version pointer and executable code come only from the owner's GitHub repository.
 local U = {}
 local VERSION = DC_VERSION
-local CONFIG = "dc_updater"
-
-local REPO = "vovchikscripts/dark-carnival-update"
-local FILE = "dark_carnival/dark_carnival.lua"
-local LATEST = "latest.txt"
-local TAG = "dark-carnival-v"
--- raw + jsdelivr CDNs, same fallback chain as dc_stats
-local MIRROR_TPL = {
-	"https://raw.githubusercontent.com/%s/%s/%s",
-	"https://gcore.jsdelivr.net/gh/%s@%s/%s",
-	"https://fastly.jsdelivr.net/gh/%s@%s/%s",
-	"https://cdn.jsdelivr.net/gh/%s@%s/%s",
-}
+local BASE = "https://raw.githubusercontent.com/" .. UPDATE_REPO .. "/"
+local LATEST = BASE .. "main/latest.txt"
+local TAG = BASE .. "dark-carnival-v"
+local FILE = "/dark_carnival/dark_carnival.lua"
 local CHECK_ON_START_DELAY = 6
 local CHECK_EVERY = 3600
-local BUMP_BETWEEN = 30
 local NET_TIMEOUT = 12
 local BODY_MIN = 150000
 local ulog = function(fmt, ...) if Log and Log.Write then Log.Write("[DarkCarnival updater] " .. string.format(fmt, ...)) end end
@@ -20898,8 +20893,7 @@ local LT = ru and {
 	err_net = "GitHub не ответил. Проверь сеть / включи VPN, либо положи файл в скрипты вручную",
 	err_file = "файл пришёл битым, попробуй позже",
 	err_write = "не могу записать файл скрипта",
-	err_path = "скрипт не найден, скачай вручную",
-	unset = "репозиторий не настроен",
+	err_rollback = "Откат после ошибки запуска. Повторить вручную",
 	dev = "dev-сборка · %s (автообновление выкл)",
 	check = "Проверить", install = "Скачать",
 	github_ok = "версия %s скачана отдельно",
@@ -20913,61 +20907,25 @@ local LT = ru and {
 	err_net = "GitHub did not answer. Check the network / use a VPN, or drop the file in scripts manually",
 	err_file = "file came broken, try later",
 	err_write = "cannot write the script file",
-	err_path = "script file not found, download it manually",
-	unset = "repository not configured",
+	err_rollback = "Rolled back after startup failure. Retry manually",
 	dev = "dev build · %s (auto-update off)",
 	check = "Check", install = "Download",
 	github_ok = "downloaded version %s separately",
 }
 
--- accepts "2.5" and "2.5.0": the repo once published a two-part latest.txt, and the strict
--- three-part pattern silently zeroed it (the updater went quiet = "GitHub did not answer")
-local function vnum(v)
-	local s = tostring(v or "")
-	local a, b, c = s:match("^(%d+)%.(%d+)%.(%d+)$")
-	if not a then
-		a, b = s:match("^(%d+)%.(%d+)$")
-		c = "0"
+-- Ignore late callbacks, including callbacks arriving after a timeout or a retry.
+local function fetch(url, done)
+	local function finish(body)
+		if U.pending ~= finish then return end
+		U.pending, U.deadline = nil, nil
+		done(body)
 	end
-	if not a then return 0 end
-	return tonumber(a) * 1000000 + tonumber(b) * 1000 + (tonumber(c) or 0)
-end
-
-
-local function mirrors()
-	local list = {}
-	if REPO == "" then return list end
-
-	for _, tpl in ipairs(MIRROR_TPL) do list[#list + 1] = tpl:format(REPO, "%s", "%s") end
-	return list
-end
-
--- one shot per mirror, starting from the last one that worked (persisted in Config)
-local function mirror_get(ref, file, check, done, github_only)
-	local list = mirrors()
-	if github_only then list = {list[1]} end
-	if #list == 0 then done(nil) return end
-	local start = Config.ReadInt(CONFIG, "upd_mirror", 1)
-	if not list[start] then start = 1 end
-	local tried = {}
-	local function attempt(k)
-		local idx = ((start - 1 + k) % #list) + 1
-		if tried[idx] then done(nil) return end
-		tried[idx] = true
-		local ok_request, sent = pcall(HTTP.Request, "GET", string.format(list[idx], ref, file), {timeout = NET_TIMEOUT}, function(res)
-			local body = tonumber(res and res.code) == 200 and type(res.response) == "string" and res.response or nil
-			if not body or not check(body) then
-				if k + 1 < #list then attempt(k + 1) else done(nil) end
-				return
-			end
-			Config.WriteInt(CONFIG, "upd_mirror", idx)
-			done(body)
-		end, "dc_updater")
-		if not ok_request or sent == false then
-			if k + 1 < #list then attempt(k + 1) else done(nil) end
-		end
-	end
-	attempt(0)
+	U.pending, U.deadline = finish, os.time() + NET_TIMEOUT + 3
+	local ok, sent = pcall(HTTP.Request, "GET", url, {timeout = NET_TIMEOUT}, function(res)
+		local body = tonumber(res and res.code) == 200 and type(res.response) == "string" and res.response or nil
+		finish(body)
+	end, "dc_int3re_" .. U.state)
+	if not ok or sent == false then finish(nil) end
 end
 
 local function file_path()
@@ -21013,22 +20971,18 @@ local function stage(path, body)
 end
 
 local function valid_body(body, want)
-	if #body < BODY_MIN then return false end
-	if body:match('DC_VERSION%s*=%s*"([%d%.]+)"') ~= want then return false end
+	if #body < BODY_MIN or not body:match("^%-%- @dc%-part core/bootstrap") then return false end
+	if body:match('local DC_VERSION%s*=%s*"([%d%.]+)"') ~= want then return false end
+	if body:match('local UPDATE_REPO%s*=%s*"([^"]+)"') ~= UPDATE_REPO then return false end
 	if not body:match("return suite%s*$") then return false end
 	return true
 end
 
-U.state, U.err, U.latest = "idle", nil, nil
-U.path, U.next_check, U.loaded, U.first, U.reload_at = nil, 0, false, true, nil
-U.ui = nil
+U.state = "idle"
+U.next_check = os.time() + CHECK_ON_START_DELAY
 
 local function is_dev_build()
-	if DC_DEV_BUILD then return true end
-	local p = file_path()
-	if type(p) ~= "string" then return false end
-	local lp = p:lower()
-	return lp:find("%.dev%.") ~= nil or lp:find("_dev%.lua") ~= nil or lp:find("%.dev%.lua") ~= nil
+	return DC_DEV_BUILD
 end
 
 function U.auto_on()
@@ -21040,176 +20994,78 @@ function U.auto_on()
 	return false
 end
 
--- Version probe: latest.txt lives on a BRANCH ref, and jsdelivr edge nodes can serve a stale
--- (older but VALID) copy for hours after a publish (observed: gcore/cdn kept serving "2.4.3" while
--- main already said "2.5.1"). A plain first-success chain then reports "you have the latest version"
--- forever. Fix: query EVERY mirror and keep the HIGHEST valid version (a stale mirror can only
--- under-report). The heavy script download stays on the immutable tag + first-success chain.
-function U.check(manual)
-	if U.state == "checking" or U.state == "loading" then return end
-	if REPO == "" then U.state, U.err = "error", "unset"; U.render() return end
-	U.state, U.err = "checking", nil
-	U.err_codes = nil
-	U.fail_codes = {}
+local function failed(reason)
+	U.state, U.err = "error", reason
+	U.next_check = os.time() + 600
 	U.render()
-	local list = mirrors()
-	if #list == 0 then U.state, U.err = manual and "error" or "idle", "err_net"; U.render() return end
+end
 
-	-- Sequential probe of EVERY mirror instead of four parallel requests on one "dc_updater" tag:
-	-- the parallel design depended on ALL FOUR callbacks firing, but Umbrella's HTTP layer dispatches
-	-- same-tag callbacks to the latest registration, so responses were swallowed and the check never
-	-- completed (or only fell through the os.clock deadline with best = nil) = "GitHub не ответил"
-	-- on every single poll. The dc-build-brain stats loader uses the sequential same-tag chain and
-	-- demonstrably works — mirror it. Highest valid version wins (stale edges under-report, fine).
-	local best, finalized = nil, false
-	local idx = 0
-
-	local function finish()
-		if finalized then return end
-		finalized = true
-		U.check_deadline = nil
-		U.check_finish = nil
-		if Log and Log.Write and U.fail_codes and #U.fail_codes > 0 then
-			Log.Write("[Updater] mirrors: " .. table.concat(U.fail_codes, ",") .. (best and (" | best=" .. best) or " | ALL FAILED"))
-		end
-		local want = best
-		if not want then
-			-- No mirror answered (edge failures / filtered or DPI-throttled network). If a previous check
-			-- had already spotted a newer build, install it instead of showing a dead-end error;
-			-- auto-polls stay silent otherwise (no fake error toast every hour).
-			local cached = ""
-			if Config and Config.ReadString then cached = Config.ReadString(CONFIG, "upd_latest", "") or "" end
-			if vnum(cached) > vnum(VERSION) then
-				pcall(Config.WriteInt, CONFIG, "upd_fail", 0)
-				U.latest, U.state = cached, "available"
-				U.render()
-				if not manual and U.auto_on() then U.install() end
-				return
-			end
-			-- Backoff: after consecutive dead-network checks, auto-polls wait 10/20/30 minutes
-			-- instead of hammering a broken route every BUMP_BETWEEN seconds.
-			local fails = 0
-			if Config and Config.ReadInt then fails = Config.ReadInt(CONFIG, "upd_fail", 0) or 0 end
-			fails = fails + 1
-			pcall(Config.WriteInt, CONFIG, "upd_fail", fails)
-			U.next_check = os.time() + math.min(600 * fails, 1800)
-			if manual then
-				U.err_codes = table.concat(U.fail_codes or {}, ",")
-				U.state, U.err = "error", "err_net"
-			else
-				U.state, U.err = "idle", nil
-			end
-			U.render()
-			return
-		end
-		pcall(Config.WriteInt, CONFIG, "upd_fail", 0)
-		pcall(Config.WriteInt, CONFIG, "upd_checked", os.time())
-		pcall(Config.WriteString, CONFIG, "upd_latest", want)
-		pcall(Config.WriteInt, CONFIG, "upd_mirror", U.win_mirror or 1)
+function U.check(manual)
+	if U.pending or U.queued or U.reload_at then return end
+	U.state, U.err, U.latest = "checking", nil, nil
+	U.next_check = os.time() + CHECK_EVERY
+	U.render()
+	fetch(LATEST, function(body)
+		local want = body and body:gsub("^\239\187\191", ""):match("^%s*(%d+%.%d+%.%d+)%s*$")
+		if vnum(want) == 0 then failed(body and "err_file" or "err_net") return end
 		U.latest = want
 		if vnum(want) <= vnum(VERSION) then
 			U.state = "latest"
-			U.render()
-			return
+		elseif Config.ReadString(UPDATE_CONFIG, "failed", "") == want then
+			-- A broken release must never put the client into a reload loop.
+			U.state, U.err = "error", "err_rollback"
+		else
+			U.state = "available"
+			if not manual and U.auto_on() then U.install(false) return end
 		end
-		U.state = "available"
 		U.render()
-		if not manual and U.auto_on() then U.install() end
-	end
-
-	local function next_attempt()
-		idx = idx + 1
-		if idx > #list then finish() return end
-		local cur = idx
-		local url = string.format(list[cur], "main", LATEST)
-		local sent
-		local ok = pcall(function()
-			sent = HTTP.Request("GET", url, {timeout = NET_TIMEOUT}, function(res)
-				local code = tonumber(res and res.code) or 0
-				local body = code == 200 and type(res.response) == "string" and res.response:gsub("^\239\187\191", "") or nil
-				local want = body and (body:match("^%s*(%d+%.%d+%.%d+)%s*$") or body:match("^%s*(%d+%.%d+)%s*$"))
-				if want then
-					if not best or vnum(want) > vnum(best) then
-						best = want
-						U.win_mirror = cur
-					end
-				else
-					U.fail_codes[#U.fail_codes + 1] = string.format("%d:%s", cur, tostring(code))
-				end
-				next_attempt()
-			end, "dc_updater_check")
-		end)
-		if not ok or sent == false then
-			U.fail_codes[#U.fail_codes + 1] = string.format("%d:send", cur)
-			next_attempt()
-		end
-	end
-
-	next_attempt()
-	-- the deadline only needs to cover the full sequential chain (NET_TIMEOUT per mirror + slack)
-	U.check_deadline = os.clock() + NET_TIMEOUT * #list + 10
-	U.check_finish = finish
+	end)
 end
+
 function U.install(manual)
-	if is_dev_build() then return end
 	local want = U.latest
-	if not want or vnum(want) <= vnum(VERSION) then return end
-	if U.state == "loading" or U.state == "done" then return end
-	if Engine.IsInGame() then
-		U.queued = {version=want, manual=manual, activate=releases:Get()}
-		U.render()
-		return
-	end
 	local name = release_name(want)
-	if not name then return end
+	if not name or is_dev_build() or U.pending or U.reload_at or U.queued then return end
 	local activate = releases:Get()
-	local path = file_path()
-	if not path then
-		U.state, U.err = "error", "err_path"
+	local function defer()
+		U.state, U.queued = "available", {version=want, manual=manual, activate=activate}
 		U.render()
-		return
 	end
+	if Engine.IsInGame() then defer() return end
 	U.state, U.err = "loading", nil
 	U.render()
-	mirror_get(TAG .. want, FILE, function(body) return valid_body(body, want) end, function(body)
-		if not body then
-			U.state, U.err = "error", "err_file"
+	fetch(TAG .. want .. FILE, function(body)
+		if not manual and not U.auto_on() or activate ~= releases:Get() or compatibility:Get() then
+			U.state = "available"
 			U.render()
 			return
 		end
-		if Engine.IsInGame() then
-			U.state, U.queued = "available", {version=want, manual=manual, activate=activate}
-			U.render()
-			return
-		end
-		local install = activate and releases:Get() and not compatibility:Get()
-		if install then
+		if not body then failed("err_net") return end
+		if not valid_body(body, want) then failed("err_file") return end
+		if Engine.IsInGame() then defer() return end
+		local path = file_path()
+		if activate then
 			path = Engine.GetCheatDirectory():gsub("[\\/]$", "") .. "\\assets\\data\\" .. name .. ".lua"
 		end
-		if not stage(path, body) then
-			U.state, U.err = "error", "err_write"
-			U.render()
-			return
-		end
-
-
-		U.state = "done"
-		if install then
-			local last = Config.ReadString("dc_merged", "installed", "")
-			if last ~= want then Config.WriteString("dc_merged", "previous", last) end
-			Config.WriteString("dc_merged", "installed", want)
+		if not stage(path, body) then failed("err_write") return end
+		U.state, U.activated = "done", activate
+		if activate then
+			local last = Config.ReadString(UPDATE_CONFIG, "installed", "")
+			Config.WriteString(UPDATE_CONFIG, "previous", last == VERSION and last or "")
+			Config.WriteString(UPDATE_CONFIG, "installed", want)
+			Config.WriteString(UPDATE_CONFIG, "failed", "")
 			U.reload_at = os.time() + 1
 		end
 		ulog(LT.github_ok, want)
 		U.render()
-	end, activate)
+	end)
 end
 
 function U.action()
 	local st = U.state
-	if st == "checking" or st == "loading" then return nil end
+	if U.pending or U.queued or U.reload_at or st == "checking" or st == "loading" then return nil end
 	if st == "done" then return "check" end
-	if U.latest and vnum(U.latest) > vnum(VERSION) and U.err ~= "err_path" and not is_dev_build() then return "install" end
+	if U.latest and vnum(U.latest) > vnum(VERSION) and not is_dev_build() then return "install" end
 	return "check"
 end
 
@@ -21219,49 +21075,26 @@ function U.act(kind)
 
 end
 
-local clock0 = os.time()
-
 function U.tick()
+	local now = os.time()
+	if U.pending and now >= U.deadline then U.pending(nil) end
+	if Engine.IsInGame() then return end
+	if U.reload_at then
+		if now < U.reload_at then return end
+		U.reload_at = nil
+		if releases:Get() and not compatibility:Get() then pcall(Engine.ReloadScriptSystem) end
+		U.render()
+		return
+	end
 	if U.queued then
-		if Engine.IsInGame() then return end
 		local job = U.queued
 		U.queued = nil
-		if job.version == U.latest and (job.manual or U.auto_on()) and job.activate == releases:Get() then
+		if job.version == U.latest and (job.manual or U.auto_on()) and job.activate == releases:Get() and not compatibility:Get() then
 			U.install(job.manual)
 		else U.render() end
 		return
 	end
-	if U.reload_at and os.time() >= U.reload_at and not Engine.IsInGame() then
-		U.reload_at = nil
-		if releases:Get() and not compatibility:Get() then pcall(Engine.ReloadScriptSystem) end
-		return
-	end
-	if U.state == "checking" and U.check_deadline and os.clock() > U.check_deadline then
-		if U.check_finish then U.check_finish() end
-	end
-	if is_dev_build() then
-		if not U.dev_rendered then
-			U.dev_rendered = true
-			U.render()
-		end
-		return
-	end
-	if not U.auto_on() then return end
-	local t = os.time()
-	if t < clock0 + CHECK_ON_START_DELAY or t < (U.next_check or 0) then return end
-	U.next_check = t + BUMP_BETWEEN
-	if not U.loaded then
-		U.loaded = true
-		local v = Config.ReadString(CONFIG, "upd_latest", "")
-		if vnum(v) > vnum(VERSION) then
-			U.latest, U.state = v, "available"
-			U.render()
-			if U.auto_on() then U.install() end
-		end
-	end
-	if not U.first and os.time() - Config.ReadInt(CONFIG, "upd_checked", 0) < CHECK_EVERY then return end
-	U.first = false
-	U.check(false)
+	if now >= U.next_check and not U.pending and not compatibility:Get() and U.auto_on() then U.check(false) end
 end
 
 function U.render()
@@ -21270,9 +21103,8 @@ function U.render()
 	local text, btn
 	if st == "error" then
 		text = LT[err or "err_net"]
-		if U.err_codes and U.err_codes ~= "" then text = text .. ((ru and " · коды: " or " · codes: ") .. U.err_codes) end
+		if U.action() == "install" then btn = LT.install else btn = LT.check end
 		if U.latest then text = text .. ((ru and " · доступна " or " · available ") .. U.latest) end
-		btn = LT.check
 	elseif st == "available" or st == "loading" or st == "done" then
 		if is_dev_build() then
 			text = string.format(LT.dev, VERSION) .. (U.latest and ((ru and " · GitHub " or " · GitHub ") .. U.latest) or "")
@@ -21285,8 +21117,6 @@ function U.render()
 		text, btn = string.format(LT.latest, VERSION), LT.check
 	elseif st == "idle" and is_dev_build() then
 		text, btn = string.format(LT.dev, VERSION), LT.check
-	elseif st == "idle" and REPO == "" then
-		text, btn = LT.unset, LT.check
 	elseif st == "checking" then
 		text, btn = LT.checking, nil
 	else
@@ -21296,8 +21126,9 @@ function U.render()
 		text = ru and "Установка отложена до выхода из матча" or "Installation deferred until the match ends"
 		btn = nil
 	end
+	if U.state == "done" and U.activated then text = (ru and "Установлена версия " or "Installed version ") .. U.latest end
 	if U.reload_at then
-		text = ru and "Версия автора установлена. Перезапуск в меню." or "Upstream release installed. Reloading in menu."
+		text = ru and "Версия int3re установлена. Перезапуск в меню." or "int3re release installed. Reloading in menu."
 	end
 	if U.ui.status and text ~= U.ui.shown_text then
 		U.ui.shown_text = text
@@ -60438,8 +60269,8 @@ local UPD = __require("assets.dc_updater")
 local PAGES = __require("assets.dc_menu")
 
 local TEXT = {
-	en = {group="Updates", auto="Auto-download", auto_tip="Check hourly and save new releases separately for review.", check="Check Now", status="Status"},
-	ru = {group="Обновления", auto="Автозагрузка", auto_tip="Проверять раз в час и сохранять обновления отдельно для проверки.", check="Проверить", status="Статус"},
+	en = {group="Updates", auto="Auto-update", auto_tip="Check int3re/dark-carnival-update on startup and hourly. Apply outside matches only. With int3re releases disabled, only save the file.", check="Check Now", status="Status"},
+	ru = {group="Обновления", auto="Автообновление", auto_tip="Проверять int3re/dark-carnival-update при запуске и раз в час. Применять обновление только вне матча. При отключённых версиях int3re только сохранять файл.", check="Проверить", status="Статус"},
 }
 
 local language_setting = find_widget("SettingsHidden", "", "", "", "Main", "Language")
@@ -60454,8 +60285,9 @@ local function group(name, title)
 end
 
 local upd_group = group("Updates", S.group)
+upd_group:Label(UPDATE_REPO)
 local ui = {}
-ui.auto = upd_group:Find("Stage Releases") or upd_group:Switch("Stage Releases", false, "\u{f033}")
+ui.auto = upd_group:Find("Auto-Update int3re") or upd_group:Switch("Auto-Update int3re", true, "\u{f033}")
 ui.auto:ForceLocalization(S.auto)
 ui.auto:ToolTip(S.auto_tip)
 ui.status = upd_group:Find("Status") or upd_group:Label(S.status)

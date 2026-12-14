@@ -4817,9 +4817,10 @@ local function run_update(ru)
     script = dofile(SCRIPT)
     assert(not get("Dark Carnival/Version/Classic 2.1"):Get())
     assert(not get("Dark Carnival/Version/Apply Umbrella preset"):Get())
-    local releases = get("Dark Carnival/Version/Run separate upstream releases")
-    assert(not releases:Get())
-    assert(not get(shop .. "/Updates/Stage Releases"):Get())
+    local releases = get("Dark Carnival/Version/Use int3re releases")
+    local auto = get(shop .. "/Updates/Auto-Update int3re")
+    assert(releases:Get() and auto:Get())
+    auto:Set(false)
     assert(not get(lobby .. "/Telegram & Party/Telegram Network"):Get())
     get(lobby .. "/Achievements/Farm Souvenirs")
     get(page .. "/Dodger v4/Show Hazard Hitboxes"):Set(true)
@@ -4930,76 +4931,140 @@ local function run_update(ru)
     assert(#requests == count, "после отключения Telegram остался активен")
     requests = {}
     get(shop .. "/Updates/Check"):Set(true)
-    assert(#requests > 0, "проверка обновлений не вызвана")
-    for _, req in ipairs(requests) do
-        assert(req.method == "GET" and req.url:match("^https://") and req.url:match("latest%.txt$"), req.url)
-    end
+    local base = "https://raw.githubusercontent.com/int3re/dark-carnival-update/"
+    local pointer = base .. "main/latest.txt"
+    assert(#requests == 1 and requests[1].method == "GET" and requests[1].url == pointer)
     collect_errors(tag .. " обновления и Telegram")
-    -- Check the download path, consent and rollback without writing or executing the downloaded text.
-    -- Exercise both branches on each full test run.
-    local request, open = HTTP.Request, io.open
-    local written, path, reads = nil, nil, 0
-    local disk = {}
-    local body = 'local DC_VERSION = "3.6.1"' .. string.rep(" ", 155000) .. "return suite"
-    local release = "assets.data.dc_release_3_6_1"
+
+    local real_time, request, open, reload = os.time, HTTP.Request, io.open, Engine.ReloadScriptSystem
+    local now, checks, downloads, reloads = real_time() + 7200, 0, 0, 0
+    local disk, written, path = {}, nil, nil
+    local handle = assert(open(SCRIPT, "rb"))
+    local source = handle:read("a")
+    handle:close()
+    local current = assert(source:match('local DC_VERSION = "([%d%.]+)"'))
+    local major, minor, patch = current:match("^(%d+)%.(%d+)%.(%d+)$")
+    local function future(n) return major .. "." .. minor .. "." .. (tonumber(patch) + n) end
+    local want = future(1)
+    local body = source:gsub('local DC_VERSION = "[%d%.]+"', 'local DC_VERSION = "' .. want .. '"', 1)
+    local release = "assets.data.dc_int3re_" .. want:gsub("%.", "_")
+    local bad = "assets.data.dc_int3re_" .. future(2):gsub("%.", "_")
+    local answer, content, late = current, body, nil
     releases:Set(ru)
+    config["dc_merged/installed"] = "9.0.0"
+    config["dc_updater/upd_latest"] = "9.0.0"
+    rawset(os, "time", function() return now end)
+    Engine.ReloadScriptSystem = function() reloads = reloads + 1 end
     rawset(io, "open", function(filename, mode)
         path = filename
         if mode == "rb" and disk[filename] == nil then return nil end
         return {
             write = function(self, data)
                 assert(mode == "wb")
-                written = data
-                disk[filename] = data
+                written, disk[filename] = data, data
                 return self
             end,
-            read = function() assert(mode == "rb"); reads = reads + 1; return disk[filename] end,
+            read = function() assert(mode == "rb"); return disk[filename] end,
             close = function() return true end,
         }
     end)
     HTTP.Request = function(method, url, _, cb)
-        assert(method == "GET" and url:match("^https://"))
-        if url:match("latest%.txt$") then
-            cb({code="200", response="3.6.1"})
+        assert(method == "GET")
+        if url == pointer then
+            checks = checks + 1
+            if answer then cb({code=200, response=answer}) else late = cb end
         else
-            assert(url:find("dark%-carnival%-v3%.6%.1"))
-            if ru then assert(url:match("^https://raw%.githubusercontent%.com/")) end
-            cb({code="200", response=body})
+            assert(url == base .. "dark-carnival-v" .. want .. "/dark_carnival/dark_carnival.lua", url)
+            downloads = downloads + 1
+            if content then cb({code=200, response=content}) else late = cb end
         end
         return true
     end
-    local ok, err = pcall(function()
-        get(shop .. "/Updates/Check"):Set(true)
-        assert(not written, "Проверка версии записала файл")
-        world.in_game = true
-        get(shop .. "/Updates/Check"):Set(true)
-        assert(not written, "Установка во время матча")
-        world.in_game = false
+    local function tick(step)
+        now = now + step
         call("OnUpdateEx")
+    end
+    local ok, err = pcall(function()
+        tick(1)
+        assert(checks == 0)
+        auto:Set(true)
+        world.in_game = true
+        tick(1)
+        assert(checks == 0)
+        world.in_game = false
+        tick(1)
+        tick(3599)
+        assert(checks == 1 and downloads == 0)
+        answer = "2.9.9"
+        tick(1)
+        assert(checks == 2 and downloads == 0)
+        answer = nil
+        tick(3600)
+        tick(16)
+        assert(late)({code=200, response=want})
+        assert(checks == 3 and downloads == 0)
+        answer, content = want, source
+        tick(600)
+        assert(downloads == 1 and not written, "Принята неверная версия")
+        content = body:gsub("int3re/dark%-carnival%-update", "other/repo")
+        tick(600)
+        assert(downloads == 2 and not written, "Принят чужой источник")
+        content = nil
+        tick(600)
+        auto:Set(false)
+        assert(late)({code=200, response=body})
+        assert(downloads == 3 and not written)
+        content = body
+        if ru then
+            auto:Set(true)
+            tick(3600)
+            assert(downloads == 4 and written == body and reloads == 0)
+            world.in_game = true
+            tick(2)
+            assert(reloads == 0)
+            world.in_game = false
+            tick(1)
+            tick(1)
+            assert(reloads == 1)
+        else
+            world.in_game = true
+            get(shop .. "/Updates/Check"):Set(true)
+            assert(not written, "Установка во время матча")
+            world.in_game = false
+            tick(1)
+            assert(reloads == 0 and written == body)
+        end
+        local expected = ru and ("dc_int3re_" .. want:gsub("%.", "_") .. ".lua") or "dark_carnival.lua.pending"
+        assert(path == Engine.GetCheatDirectory() .. "\\assets\\data\\" .. expected)
+        assert(disk[path] == body)
     end)
-    HTTP.Request = request
+    HTTP.Request, Engine.ReloadScriptSystem = request, reload
+    rawset(os, "time", real_time)
     rawset(io, "open", open)
     assert(ok, err)
-    local expected = ru and "dc_release_3_6_1.lua" or "dark_carnival.lua.pending"
-    assert(path == Engine.GetCheatDirectory() .. "\\assets\\data\\" .. expected)
-    assert(reads == 1 and written == body)
     if ru then
-        assert(config["dc_merged/installed"] == "3.6.1")
-        local sentinel = {OnUpdate = function() end}
-        package.preload[release] = function() return sentinel end
-        assert(dofile(SCRIPT) == sentinel, "Профиль обновления не загрузился")
-        config["dc_merged/previous"] = "3.6.1"
-        config["dc_merged/installed"] = "3.6.2"
-        package.preload["assets.data.dc_release_3_6_2"] = function() error("broken update") end
-        assert(dofile(SCRIPT) == sentinel and config["dc_merged/installed"] == "3.6.1",
+        assert(config["dc_int3re/installed"] == want)
+        local loads = 0
+        package.preload[release] = function()
+            loads = loads + 1
+            assert(loads == 1, "Рекурсивный запуск обновления")
+            return assert(load(body, "@updated.lua"))()
+        end
+        local updated = dofile(SCRIPT)
+        assert(loads == 1 and type(updated.OnUpdate) == "function" and config["dc_int3re/installed"] == want)
+        config["dc_int3re/previous"] = want
+        config["dc_int3re/installed"] = future(2)
+        package.preload[bad] = function() error("broken update") end
+        assert(dofile(SCRIPT) == updated and config["dc_int3re/installed"] == want and config["dc_int3re/failed"] == future(2),
             "Нет возврата на последнюю рабочую версию")
-        package.preload["assets.data.dc_release_3_6_2"] = nil
+        package.preload[bad] = nil
         releases:Set(false)
-        assert(dofile(SCRIPT) ~= sentinel, "Не сработал возврат к встроенной версии")
+        assert(dofile(SCRIPT) ~= updated, "Не сработал возврат к встроенной версии")
         package.preload[release], package.loaded[release] = nil, nil
     else
-        assert(not config["dc_merged/installed"], "Автозапуск без разрешения")
+        assert(not config["dc_int3re/installed"], "Автозапуск без разрешения")
     end
+    io.stdout:write(tag .. ": int3re, график проверок, таймаут, загрузка, перезапуск и откат — OK\n")
     io.stdout:write(string.format("%s: %d / %d приказов, меню, события, запросы и смена матча — OK\n", tag, first, second_orders))
     return second_orders
 end
