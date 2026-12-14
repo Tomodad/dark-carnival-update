@@ -1371,6 +1371,10 @@ local function stage_step(hero)
 		--  2) If the boss hasn't spawned yet after entering the room, walk straight to the TRUE arena center
 		--     (`spot.arena_center`) to trigger boss spawn immediately instead of standing AFK at the door!
 		if is_boss_stage and not spot.active then
+			if spot.transition_wait(hero,t_now) and not (live_boss and not live_boss_inv and Entity.GetHealth(live_boss)>1) then
+				set_task("hold","boss transition")
+				return true
+			end
 			if live_boss_pos then
 				local db = (live_boss_pos - pos):Length2D()
 				local stand_off = live_boss_inv and 420 or math.max(180, (NPC.GetAttackRange(hero) or 150) - 40)
@@ -1818,6 +1822,23 @@ function ext.check_hopeless_solo(hero, t)
 	end
 end
 
+-- Only current activity is evidence of progress. The debug swing counter
+-- can remain positive for the rest of the run when debug output is off.
+function ext.busy_at_rest(hero,t)
+	if run.task=="sideshow" then
+		if run.detail=="cannonball" and side.cannon_mounted then return true end
+		if run.detail=="globe" then
+			if NPC.HasModifier(hero,"modifier_dark_carnival_rolling_globe_on_ball") then return true end
+			local dash=NPC.GetAbility(hero,"dark_carnival_rolling_globe_mad_dash")
+			return dash and not Ability.IsHidden(dash) and Ability.IsActivated(dash)
+		end
+	end
+	if run.task~="fight" and run.task~="boss" and run.task~="optional" then return false end
+	local a = shared.last_attack_t
+	return NPC.IsAttacking(hero) or (a and t>=a and t-a<0.7)
+		or (run.swing and run.swing.t and run.swing.release and t<=run.swing.release and t>=run.swing.t)
+end
+
 local function think(hero)
 	if not Entity.IsAlive(hero) then
 		set_task("dead")
@@ -1853,6 +1874,7 @@ local function think(hero)
 		and not run.in_vestibule and not run.backstage_since and not run.backstage_open
 		and not run.boss_killed and not backstage_open()
 		and (wants("DefeatBoss") or next(run.objectives or {}) == nil or (shared.round_num or 0) >= 13)
+		and not spot.transition_wait(hero,now()) and not spot.active and not shared.dc_spotlight_active
 		and (now() - (run.last_order_t or 0)) > 2.0 and #fight.enemies(hero, Entity.GetAbsOrigin(hero), 3400) == 0 then
 		local pos_w = Entity.GetAbsOrigin(hero)
 		local step_w = spot.arena_center(hero, pos_w) or hint_spot(hero)
@@ -2239,7 +2261,7 @@ local function selfplay_on_update_body()
 	-- flush stuck caches and nudge toward the active room/teammate so Self-Play never silently stalls.
 	local enc_now = (run.encounter or ""):lower()
 	if Entity.IsAlive(hero) and not hero_restricted(hero) and not run.dialog
-		and not sready.has_ready_mod(hero)
+		and not sready.has_ready_mod(hero) and not ext.busy_at_rest(hero,t)
 		and not NPC.HasModifier(hero, "modifier_dark_carnival_mystery_box_in_box")
 		and not __hero_channel_like(hero)
 		and not (run.task == "sideshow" and (run.detail == "mystery shuffle" or run.detail == "mystery opening" or run.detail == "mystery done"))
@@ -2248,7 +2270,6 @@ local function selfplay_on_update_body()
 		and run.task ~= "hold" and run.task ~= "spotlight_in" and run.task ~= "dodge_manual" then
 		local hpos = Entity.GetAbsOrigin(hero)
 		local moving = NPC.IsRunning(hero) or fight.busy(hero)
-			or ((run.task == "fight" or run.task == "optional") and ((run.attacks or 0) > 0 or NPC.IsAttacking(hero)))
 		local wd = run.wd
 		if moving or not wd or (hpos - wd.pos):Length2D() > 55 then
 			run.wd = {pos = hpos, since = t, nudged = 0}
@@ -2431,6 +2452,7 @@ end
 function selfplay.OnGameEnd()
 	scope.routines.summonFocus = nil
 	run.interaction, run.interact_retry = nil, nil
+	run.final_transition,run.boss_path = nil,nil
 	run.minigame, run.external_until, run.pt_cycle, run.pt_next = false, nil, nil, 0
 	run.breakout,run.phase_retry_at,run.boss_stop_at,run.body_trapped_until,run.body_trapped_pos=nil,nil,nil,nil,nil
 	shared.stage_boss, shared.is_stage_boss, shared.dodge_resume_at, shared.boss_active_name = nil,nil,nil,nil

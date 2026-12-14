@@ -1418,7 +1418,13 @@ local function regressions382()
     Humanizer.IsSafeToCastOrder=function() return true end
     local function dodge(label)
         hero.move_to = nil
-        local acted=D.tick(hero,{items=false,diff=3,encounter="combat_8_cosmic_tusks"})
+        local event={items=false,diff=3,encounter=label=="hook" and "combat_15_cogliacci" or "combat_8_cosmic_tusks"}
+         if label=="hook" then
+             -- A previous sidestep ended within 12 units and the next hook just spawned.
+             D.commit={x=hero.pos.x+12,y=hero.pos.y,z=128,remaining=12,sent=true,stall_t=os.clock()-0.40,finish_by=world.t+0.12}
+         end
+         local before=#log_lines
+         local acted=D.tick(hero,event)
         assert(acted and D.issued_step and hero.move_to, label .. " did not move: " .. tostring(D.last_reason) .. "/" .. tostring(D.state))
         D.reset()
     end
@@ -1460,7 +1466,10 @@ local function regressions382()
      world.t=world.t+0.12
      H.tick(hero)
     hero.ranged,hero.attack_range,hero.pos=false,150,Vector(0,0,128)
-    local boss=unit(630,0,90000)
+    -- Retire the earlier swarm. A separate blocker below exercises the detour.
+     for _,u in ipairs(swarm) do u.npc.alive=false end
+     close.npc.alive=false
+     local boss=unit(630,0,90000)
     boss.big,boss.name,boss.npc.name=true,"npc_dota_boss_cogliacci","npc_dota_boss_cogliacci"
     local act,step=D.spotlight_action(hero,630,0,boss.npc)
     assert(act=="move" and step.x>60 and step.x<240,"melee: no bounded step after a hook")
@@ -1487,6 +1496,64 @@ local function regressions382()
     play.ext.resume_after_dodge(world.t)
     play.combat_step(hero,{boss},nil,nil,nil,nil,false)
     assert(hero.move_to and hero.move_to.x>hero.pos.x and hero.move_to.x<=hero.pos.x+281,"melee: no gap close after spotlight")
+    local tide=unit(705,0,19500)
+     tide.big,tide.name,tide.npc.name=true,"npc_dota_tidehunter_automaton","npc_dota_tidehunter_automaton"
+     run.encounter="combat_4_tidehunter_automaton"
+     hero.move_to,run.last_move,run.next_order=nil,nil,0
+     world.t=world.t+0.5
+     play.ext.resume_after_dodge(world.t)
+     play.combat_step(hero,{tide},nil,nil,nil,nil,false)
+     assert(hero.move_to and hero.move_to.x>hero.pos.x and hero.move_to.x<=hero.pos.x+281,"Tide: no short step after dodge")
+     tide.npc.alive=false
+     run.encounter=ctx.encounter
+     local blocker=unit(265,0,5000)
+    local alt,route = D.boss_approach(hero,boss,190,nil)
+    assert(alt and route and alt.x>hero.pos.x and math.abs(alt.y)>55,"boss: blocked route was not bypassed")
+    local alt2 = D.boss_approach(hero,boss,190,route)
+    assert(alt2 and alt2.y*alt.y>0,"boss: detour changed sides without cause")
+    blocker.npc.alive=false
+    local straight = D.boss_approach(hero,boss,190,route)
+    assert(straight and math.abs(straight.y)<1,"boss: stale detour")
+    hero.attack,hero.move_to,run.swing,run.last_move,run.anim=nil,nil,nil,nil,nil
+    world.t=world.t+1
+    run.encounter="combat_16_cogliacci_transformed"
+    local add=unit(180,120,250)
+    boss.x,boss.npc.pos.x=305,305
+    play.ext.resume_after_dodge(world.t-0.31)
+    shared.last_attack_t=world.t-1
+    play.combat_step(hero,{add,boss},nil,nil,nil,nil,false)
+    assert(hero.attack==boss.npc,"boss: lost focus after dodge with add in reach")
+    run.task="boss"
+    assert(play.ext.busy_at_rest(hero,world.t),"watchdog: stationary attack counted as idle")
+    hero.attack,run.swing=nil,nil
+    shared.last_attack_t=world.t-0.25
+    assert(play.ext.busy_at_rest(hero,world.t),"watchdog: recent attack missed")
+    run.task,run.attacks="fight",500
+    assert(not play.ext.busy_at_rest(hero,world.t+3),"watchdog: old debug counter hid idle hero")
+    run.task,run.detail,side.cannon_mounted="sideshow","cannonball",true
+    assert(play.ext.busy_at_rest(hero,world.t),"watchdog: fired inside cannon")
+    run.detail="cannonball: enter cannon"
+    assert(not play.ext.busy_at_rest(hero,world.t),"watchdog: approach to cannon incorrectly protected")
+    side.cannon_mounted=false
+     run.detail="globe"
+     hero.mods.modifier_dark_carnival_rolling_globe_on_ball=true
+     assert(play.ext.busy_at_rest(hero,world.t),"watchdog: fired on mounted globe")
+     hero.mods.modifier_dark_carnival_rolling_globe_on_ball=nil
+     assert(not play.ext.busy_at_rest(hero,world.t),"watchdog: failed to resume after globe")
+    run.encounter="combat_15_cogliacci"
+    boss.hp,boss.npc.hp=1,1
+    world.t=world.t+1
+    play.combat_step(hero,{boss},nil,nil,nil,nil,false)
+    assert(api.arena.transition_wait(hero,world.t+20),"boss: stale chase during transformation")
+    boss.hp,boss.npc.hp=104999,104999
+    assert(not api.arena.transition_wait(hero,world.t+21),"boss: still waiting after transformation")
+    fight.lc_arena={x=-100,y=0,r=360,radius=360,center=Vector(-100,0,128),owner=hero,verify_at=world.t+4,until_t=world.t+10}
+    api.arena.formation_focus(hero,{boss},hero.pos,1,world.t,false)
+    assert(not run.guard_zone and run.priority==boss,"LC: holding an empty arena while boss is out of reach")
+    api.arena.formation_focus(hero,{boss,add},hero.pos,1,world.t,false)
+    assert(run.guard_zone and run.priority==add,"LC: ignored a real kill in the arena")
+    fight.lc_arena=nil
+    io.stdout:write("3.8.4: boss detour, attack resume, transition, Legion, watchdog OK\n")
     fight.combo_order=combo
     D.reset()
     local s=api.storefront

@@ -103,6 +103,27 @@ function spot.legion_focus(arena, units, pos)
 	return best
 end
 
+function spot.finale(u)
+	return u and (u.name=="npc_dota_boss_cogliacci" or u.name=="npc_dota_practice_cogliacci")
+end
+
+-- The first form stops taking damage at 1 HP. While it transforms its
+-- last position is not a navigation target. Live enemies still take priority.
+function spot.transition_wait(hero,t)
+	local w=run.final_transition
+	if not w then return false end
+	if w.room~=run.encounter or t<w.at or t-w.at>36 or run.in_airlock or run.backstage_open then
+		run.final_transition=nil
+		return false
+	end
+	if Entity.IsEntity(w.npc) and Entity.IsAlive(w.npc) and not Entity.IsDormant(w.npc)
+		and Entity.GetHealth(w.npc)>1 and not NPC.HasState(w.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE) then
+		run.final_transition=nil
+		return false
+	end
+	return (Entity.GetAbsOrigin(hero)-w.pos):Length2D()<680
+end
+
 function spot.formation_focus(hero, units, pos, hp, t, rush)
 	run.guard_zone, run.frontline, run.priority, run.ranged_focus = nil, false, nil, nil
 	local own = fight.lc_arena
@@ -115,8 +136,23 @@ function spot.formation_focus(hero, units, pos, hp, t, rush)
 	local left = phase_left()
 	if left and left > 0 and left < 8 then return end
 	if own and (pos - own.center):Length2D() <= own.radius + 620 then
-		run.guard_zone, run.frontline = own, true
 		run.priority = spot.legion_focus(own, units, pos)
+		local chase
+		if not run.priority then
+			for _,u in ipairs(units) do
+				if spot.finale(u) and u.visible~=false and not u.decoy and u.npc and Entity.IsAlive(u.npc)
+					and (u.hp or 0)>1 and not NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE) then
+					chase=u
+					break
+				end
+			end
+		end
+		if chase then
+			-- No kills left in this arena. Re-evaluate next tick if a victim returns.
+			run.priority,run.frontline=chase,true
+		else
+			run.guard_zone,run.frontline=own,true
+		end
 		return
 	end
 	if not ui.formation:Get() then return end

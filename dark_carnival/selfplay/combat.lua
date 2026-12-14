@@ -2300,6 +2300,16 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 		end
 	end
 
+	if run.encounter=="combat_15_cogliacci" then
+		for _,u in ipairs(units) do
+			if spot.finale(u) and not u.decoy and u.visible~=false then
+				if u.hp==1 then
+					run.final_transition={at=t,room=run.encounter,npc=u.npc,pos=Vector(u.x,u.y,pos.z)}
+				elseif (u.hp or 0)>1 then run.final_transition=nil end
+				break
+			end
+		end
+	end
 	spot.formation_focus(hero, units, pos, hp, t, exit_rush or (goal and (pull or 0) >= 1.4))
 	if run.guard_zone and not goal and (pos - run.guard_zone.center):Length2D() > run.guard_zone.radius - 115 then
 		goal, pull = run.guard_zone.center, 1.3
@@ -2318,7 +2328,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 	local nearest = fight.nearest(hx, hy, units)
 	if run.priority and not (target and target.prio_destroy) and not (team_focus and team_focus.prio_destroy) then
 		team_focus = run.priority
-		if (not run.guard_zone or run.guard_zone ~= fight.lc_arena) and target and not fight.elite(target) and not run.swing and not goal then
+		if not (not ranged and spot.finale(run.priority)) and (not run.guard_zone or run.guard_zone ~= fight.lc_arena) and target and not fight.elite(target) and not run.swing and not goal then
 			local p = Vector(run.priority.x, run.priority.y, pos.z)
 			if clear_line(pos, p) and (not shared.danger_at or shared.danger_at(p.x, p.y) <= 0.25) then
 				target, goal, pull = nil, p, 1.1
@@ -2374,9 +2384,29 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 	end
 	local solo_boss=not (exit_rush or is_tethered or trapped or spot.active) and #units==1
 		and boss_attack_safe(hero,target,pos,hp,ranged) and spot.point_hazard(hx,hy,t)<0.8
-	if target and solo_boss and ready and shared.dodge_resume_at and t-shared.dodge_resume_at<0.20 then
-		set_task("boss")
-		if start_swing(hero,target.npc,t,point,units) then return true end
+	-- Resume on the first safe attack frame. A nearby add doesn't make an
+	-- already reachable boss disappear, and a long attack cooldown can outlast 200 ms.
+	local resumed=shared.dodge_resume_at
+	if ready and resumed and t>=resumed and t-resumed<=math.min(1.2,spa+0.20)
+		and (not shared.last_attack_t or shared.last_attack_t<resumed)
+		and not (exit_rush or goal or trapped or is_tethered or run.guard_zone or fight.brawl)
+		and hp>=0.40 and not (target and target.prio_destroy) then
+		local hit = solo_boss and target or nil
+		if not ranged then
+			for _,u in ipairs(units) do
+				if u.prio_destroy then hit=nil; break end
+				if spot.finale(u) and (u.hp or 0)>1 and boss_attack_safe(hero,u,pos,hp,false)
+					and fight.dist(hx,hy,u.x,u.y)<=range+(u.hull or 24)-8
+					and clear_line(pos,Vector(u.x,u.y,pos.z)) and spot.point_hazard(hx,hy,t)<0.8 then
+					hit=u
+				end
+			end
+		end
+		if hit and start_swing(hero,hit.npc,t,point,units) then
+			set_task("boss")
+			run.focus=hit.npc
+			return true
+		end
 	end
 	local shield, shield_in
 	if not exit_rush and not goal and not fight.brawl and hp >= 0.55 and not is_tethered
@@ -2677,7 +2707,11 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 	-- After a hook the previous target may be a distant add. Close the gap
 	-- in short, filtered steps even while the next melee attack is on cooldown.
 	if boss_fight_mode and boss_tgt and not ranged and not spot.active and not shared.dc_spotlight_active
-		and (boss_tgt.name=="npc_dota_boss_cogliacci" or boss_tgt.name=="npc_dota_practice_cogliacci")
+		and (spot.finale(boss_tgt) or (resumed and t>=resumed and t-resumed<=1.2 and hp>=0.55
+			and #units==1 and boss_tgt.name and boss_tgt.name:find("_automaton$")
+			and (not boss_tgt.boss_state or (not boss_tgt.boss_state.enraged
+				and (boss_tgt.boss_state.aura_r or 0)<=0 and (boss_tgt.boss_state.cast_r or 0)<=0))))
+		and not NPC.HasState(boss_tgt.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
 		and not (evade or pinched or is_tethered or is_rooted or prio_obj or trapped or goal or run.guard_zone)
 		and hp>=0.35 and here_haz<0.8 and not shared.dc_dodger_pending
 		and boss_attack_safe(hero,boss_tgt,pos,hp,false) then
@@ -2685,15 +2719,30 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 		local d = math.sqrt(dx*dx+dy*dy)
 		local reach = range+(boss_tgt.hull or 24)-8
 		if d>reach then
-			local step = math.min(280,d-reach+35)
-			local dest = Vector(hx+dx*step/d,hy+dy*step/d,pos.z)
-			if clear_line(pos,dest) and walkable(dest.x,dest.y,pos.z,hx,hy,t) and spot.point_hazard(dest.x,dest.y,t)<0.8 then
+			local dest
+			if shared.dc_dodger_native_active and run._dodger and run._dodger.boss_approach then
+				local turn
+				dest,turn=run._dodger.boss_approach(hero,boss_tgt,reach,run.boss_path)
+				if turn then run.boss_path=turn end
+			else
+				local step = math.min(280,d-reach+35)
+				dest=Vector(hx+dx*step/d,hy+dy*step/d,pos.z)
+			end
+			if dest and clear_line(pos,dest) and walkable(dest.x,dest.y,pos.z,hx,hy,t) and spot.point_hazard(dest.x,dest.y,t)<0.8 then
 				run.focus = boss_tgt.npc
 				return move(dest.x,dest.y,"approach")
 			end
-		elseif ready and start_swing(hero,boss_tgt.npc,t,point,units) then
-			set_task("boss")
-			return true
+			-- A blocked approach is a chance to hit a nearby add without chasing it.
+			if ready and target and target~=boss_tgt and not target.decoy
+				and fight.dist(hx,hy,target.x,target.y)<=range+(target.hull or 24)-8
+				and start_swing(hero,target.npc,t,point,units) then return true end
+		elseif clear_line(pos,Vector(boss_tgt.x,boss_tgt.y,pos.z)) then
+			run.focus,run.boss_path=boss_tgt.npc,nil
+			if not ready then return hold_boss(hero,t) end
+			if start_swing(hero,boss_tgt.npc,t,point,units) then
+				set_task("boss")
+				return true
+			end
 		end
 	end
 	local ring = run.guard_zone

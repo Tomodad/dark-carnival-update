@@ -1691,10 +1691,11 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn)
 	if last_move_x and same_kind then
 		local dx, dy = pt.x - last_move_x, pt.y - last_move_y
 		if dx * dx + dy * dy < 18 * 18 then
-			-- A dropped first order during Open Wounds used to go straight
-			-- from the 300 ms dedupe window to the 220 ms stall pivot.
-			local retry=not running and not hold and D.commit and D.commit.jump
+			-- Give one lost move a retry before the 220 ms stall pivot. A hero
+			-- already at the destination or still turning needs no new order.
+			local retry=not running and not hold and D.commit and D.commit.sent
 				and not D.commit.retried and t>=D.commit.stall_t+0.14
+				and (pt.x-hx)^2+(pt.y-hy)^2>32^2
 			if dt < (running and 0.75 or 0.30) and not retry then return true end
 		elseif dt < 0.095 then
 			-- A fresh safe solution may supersede a now-dangerous order, even during
@@ -1718,7 +1719,7 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn)
 		if Log and Log.Write then Log.Write("[DC-Dodger] PrepareUnitOrders ERR: " .. tostring(err)) end
 		return false
 	end
-	if not hold and D.commit and D.commit.jump then
+	if not hold and D.commit then
 		if D.commit.sent then D.commit.retried=true end
 		D.commit.sent=true
 	end
@@ -2156,13 +2157,19 @@ function D.tick(hero, ctx)
 
 	-- Anti-stall & Fast-Path Commit Lock (straight-line sidestep with ZERO zigzag jitter!)
 	local fast_commit = nil
+	-- A completed step is not a stall. Replan for the next projectile
+	-- without marking the last successful direction as blocked.
+	if D.commit and ((D.commit.x-hx)^2+(D.commit.y-hy)^2<=22^2 or (D.commit.finish_by and def.gt>D.commit.finish_by)) then
+		D.commit=nil
+		last_move_x,last_move_y=nil,nil
+	end
 	if D.commit then
 		local t_now = clock_tick
 		local remaining = math.sqrt((D.commit.x-hx)^2+(D.commit.y-hy)^2)
 		local stall_wait = (def.tethered or def.ms <= 220) and 0.30 or 0.22
 		if remaining < (D.commit.remaining or math.huge) - math.min(16,def.ms*0.08) then
 			D.commit.remaining, D.commit.stall_t = remaining, t_now
-		elseif can_walk and t_now - D.commit.stall_t > stall_wait then
+		elseif can_walk and D.commit.sent and t_now - D.commit.stall_t > stall_wait then
 			-- Instant bodyblock breaker: pop Phase Boots / Spider Legs when stalled inside a creep/zombie pack!
 			if items_allowed and not def.tethered and NPC.GetItem then
 				local mana_p = NPC.GetMana(hero) or 0
@@ -2392,12 +2399,12 @@ function D.tick(hero, ctx)
 			-- A changing destination isn't progress. Preserve the original turn allowance
 			-- across replans until the hero actually moves.
 			local prev = D.commit
-			local stationary = prev and prev.start_x and (hx-prev.start_x)^2 + (hy-prev.start_y)^2 < 4^2
+			local stationary = prev and prev.sent and prev.start_x and (hx-prev.start_x)^2 + (hy-prev.start_y)^2 < 4^2
 			D.commit = {
+				sent = stationary and prev.sent, retried = stationary and prev.retried,
 				start_x = stationary and prev.start_x or hx, start_y = stationary and prev.start_y or hy,
 				x = best_pt.x, y = best_pt.y, z = best_pt.z,
 				corner = best_pt.corner, hazard = best_pt.corner and q.primary or nil,
-				jump = q.primary and q.primary.open_wounds,
 				pugna = q.primary and (q.primary.pugna_ray or q.primary.pugna_warning) and q.primary or nil,
 				finish_by = def.gt + t_reach + 0.30,
 				set_t = t_now, stall_t = stationary and prev.stall_t or t_now + face_time(hero,best_pt.x,best_pt.y,hz_z) + math.min(0.10, math.max(0, live_lat - 0.06)),
@@ -2553,8 +2560,48 @@ function D.can_cast_at(hero, ab, pt)
 	return ok and clear
 end
 
--- Choose a firing position without chasing beyond the light. The solver
--- still owns emergencies and may interrupt any of these short steps.
+-- Pick a short approach that makes progress even when the direct path crosses
+-- a marker. Retain the successful side briefly, but test it against every new hit.
+function D.boss_approach(hero,u,reach,previous)
+	local p=Entity.GetAbsOrigin(hero)
+	local dx,dy=u.x-p.x,u.y-p.y
+	local d=math.sqrt(dx*dx+dy*dy)
+	if d<=reach or D.active or D.pending or nearest_spotlight(p.x,p.y) then return end
+	local def=hero_defenses(hero)
+	local _,blocks=collect_enemies(hero,p,false,def.gt)
+	local angle=math.atan(dy,dx)
+	local length=math.min(280,d-reach+35)
+	local sign=previous and previous.npc==u.npc and previous.until_t>def.gt and previous.side or 1
+	local function route(a,step,sideways)
+		local x,y=p.x+math.cos(a)*step,p.y+math.sin(a)*step
+		if not sideways and (x-u.x)^2+(y-u.y)^2>=(d-6)^2 then return end
+		local ok,clear=check_walkable(p.x,p.y,x,y,p.z)
+		if not ok or not clear or segment_bodyblocked(p.x,p.y,x,y,def.hull,blocks) then return end
+		local seg=HAZ.eval_segment(p.x,p.y,x,y,def.gt,def.ms,nil,face_time(hero,x,y,p.z),WHEEL_ORDER)
+		if seg.imminent_mid or seg.outside_safe or seg.guarded or seg.wheel_hits or seg.blast_hit
+			or seg.bounce or seg.end_danger>0 or seg.exposure>0 then return end
+		return Vector(x,y,p.z)
+	end
+	local direct=route(angle,length)
+	if direct then return direct end
+	for _,offset in ipairs({0.52,0.95,1.25}) do
+		for _,side in ipairs({sign,-sign}) do
+			local step=math.min(length,185,d*math.cos(offset))
+			local dest=route(angle+offset*side,step)
+			if dest then return dest,{npc=u.npc,side=side,until_t=def.gt+0.45} end
+		end
+	end
+	-- A touching blocker can cover the entire forward arc. Allow one
+	-- perpendicular step, then require forward progress again.
+	if not (previous and previous.npc==u.npc and previous.until_t>def.gt and previous.sideways) then
+		for _,side in ipairs({sign,-sign}) do
+			local dest=route(angle+side*math.pi/2,112,true)
+			if dest then return dest,{npc=u.npc,side=side,until_t=def.gt+0.45,sideways=true} end
+		end
+	end
+end
+
+-- Choose a firing position without chasing beyond the light.
 function D.spotlight_action(hero, tx, ty, target)
 	local p = Entity.GetAbsOrigin(hero)
 	local sz = nearest_spotlight(p.x,p.y)
