@@ -1,5 +1,5 @@
 
-local DC_VERSION = "3.5.1"
+local DC_VERSION = "3.5.2"
 local DC_DEV_BUILD = false
 
 local __loaders, __loaded = {}, {}
