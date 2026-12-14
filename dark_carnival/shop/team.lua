@@ -129,6 +129,27 @@ local function family(name)
 	return aura_family[name]
 end
 
+-- Only pursue the optional mask route after the normal build is established.
+local function safe_slippers()
+	if not scope.ACH.is_target_relic("item_slippers_of_the_abyss") then return false end
+	if B.count_owned("item_phase_boots")==0 or B.count_owned("item_armlet")>0
+		or B.count_owned("item_berserkers_sabatons")>0 or B.count_owned("item_slippers_of_the_abyss")>0 then return false end
+	local hero=Heroes.GetLocal()
+	if not hero then return false end
+	local cores=0
+	for slot=0,5 do
+		local item=NPC.GetItemByIndex(hero,slot)
+		local id=item and Ability.GetName(item)
+		local data=id and scope.ITEM_DATA[id]
+		if data and not data.boots and id~="item_mask_of_madness" and id~="item_dc_mask_of_madness"
+			and B.is_cap_item(id,item) and not B.is_raw_component(id) and (data.c or 0)>=1500 then
+			cores=cores+1
+			if cores>=2 then return true end
+		end
+	end
+	return false
+end
+
 function B.purchase_block(name,refresh)
 	if B.largo_crit(name) then return "largo_crit" end
 	if type(name)~="string" then return end
@@ -136,7 +157,9 @@ function B.purchase_block(name,refresh)
 	if name=="item_mask_of_madness" or name=="item_dc_mask_of_madness"
 		or name=="item_slippers_of_the_abyss" or name=="item_dc_slippers_of_the_abyss" then
 		local key=hero_key()
-		if key=="venomancer" or key=="venomancer_dc" then return "veno_mom" end
+		local reason=(key=="venomancer" or key=="venomancer_dc") and "veno_mom"
+			or (key=="snapfire" or key=="snapfire_dc") and "snap_mom"
+		if reason and not safe_slippers() then return reason end
 	end
 	local group=family(name)
 	if group and B.scan_ally_auras(refresh)[group] then return "ally_aura" end

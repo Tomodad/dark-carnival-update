@@ -1415,7 +1415,7 @@ local function regressions3826()
     toggle:Set(true)
     assert(A.relic_mode() and A.is_target_relic(boots),"3.8.26: relic mode missing")
     assert(not B.target_relic(boots) and not B.target_relic_part(mask,{}),"3.8.26: achievement override")
-    local function plan(enabled)
+    local function plan(enabled,blocked)
         local card=panel("Offer",nil,{panel("Icon",nil,nil,{kind="Image",src="items/mask_of_madness.png"}),
             panel("Price",nil,nil,{kind="Label",text="Total: 1820"}),panel("PinButton",nil,nil,{kind="Button"}),
             panel("ItemComponentContainer")})
@@ -1436,7 +1436,7 @@ local function regressions3826()
                 gift={kind="offer",index=0,item="item_dark_carnival_relic_tether",price=1200}
                 job.specials.offers={gift}
             elseif job.phase=="ready" then
-                assert(offer.defer=="veno_mom" and not offer.is_ach_relic_part,"3.8.26: MoM planned")
+                assert(offer.defer==(blocked or "veno_mom") and not offer.is_ach_relic_part,"3.8.26: MoM planned")
                 assert(gift.tag and (gift.tag=="ach_souvenir")==enabled,"3.8.26: paid souvenir priority")
                 for _,p in ipairs(job.picked) do assert(p.item~=mask) end
                 kill(world.hud)
@@ -1469,6 +1469,47 @@ local function regressions3826()
         return fight.use_item(it,ctx)
     end
     assert(not press(false) and not press(true) and calls==0,"3.8.26: Venomancer self-silence")
+    for _,unit in ipairs({"npc_dota_hero_snapfire","npc_dota_hero_snapfire_dc"}) do
+        hero.name=unit
+        for _,id in ipairs({mask,boots,"item_recipe_mask_of_madness","item_recipe_slippers_of_the_abyss",
+                            "item_dc_mask_of_madness","item_dc_slippers_of_the_abyss"}) do
+            assert(B.purchase_block(id)=="snap_mom" and not B.target_relic(id))
+            local gain,reason=B.strategy_gain({kind="craft",item=id,is_ach_relic_part=true},8000,{}, {})
+            assert(gain<0 and reason=="snap_mom","Snapfire achievement bypass")
+        end
+        local phase={item_phase_boots=1,item_mask_of_madness=1}
+        assert(B.phase_sub_branch(phase)=="sabatons" and not B.target_relic_part(mask,phase))
+        assert(not B.purchase_block("item_armlet") and not B.purchase_block("item_berserkers_sabatons"))
+        assert(not B.next_unowned_part({item=mask,parts={{item="item_lifesteal",price=900}}},nil,3318))
+        assert(not press(false) and not press(true) and calls==0,"Snapfire self silence")
+    end
+    plan(true,"snap_mom")
+    local phase="item_phase_boots"
+    hero.items={[0]=ability(phase),[1]=ability("item_greater_crit"),[2]=ability("item_satanic")}
+    local inventory={money=2800,free=3,counts={[phase]=1}}
+    local offer={kind="offer",item=mask,is_ach_relic_part=true,cost=2300}
+    assert(B.target_relic(boots) and B.target_relic_part(mask,inventory.counts)==boots,"eligible missing Slippers")
+    assert(B.strategy_gain(offer,3000,inventory,{})==3000,"missing relic blocked")
+    assert(B.strategy_gain(offer,3000,inventory,{hurt=true})<0,"MoM over emergency")
+    inventory.money=451
+    assert(B.strategy_gain(offer,3000,inventory,{})<0,"reserve unaffordable MoM")
+    inventory.money=2800
+    offer.worth=function() return 5000,{cost=3500,raw=false} end
+    assert(B.shop_gain(offer,inventory,{})<0 and offer.defer=="relic_delay","sacrificed core")
+    assert(not press(false) and calls==0,"achievement mask activated")
+    hero.items[3]=ability("item_armlet")
+    assert(B.purchase_block(mask) and not B.target_relic(boots),"conflicting Armlet route")
+    hero.items[3]=nil
+    A.pending_relics[boots]=true
+    assert(B.purchase_block(mask) and not B.target_relic_part(mask,inventory.counts),"pending relic repeated")
+    A.pending_relics[boots]=nil
+    A.relics[boots]=true
+    assert(B.purchase_block(mask) and not B.target_relic(boots),"completed relic repeated")
+    A.relics[boots]=nil
+    toggle:Set(false)
+    assert(B.purchase_block(mask) and B.purchase_block(boots),"achievement disabled")
+    toggle:Set(true)
+    hero.items={}
     hero.name="npc_dota_hero_sniper"
     assert(not B.purchase_block(mask) and B.target_relic(boots) and B.target_relic_part(mask,{})==boots)
     assert(press(false) and calls==1,"3.8.26: other hero lost mask")
@@ -2875,6 +2916,24 @@ local function regressions3815()
     stale_auth.cb({code=503})
     assert(#pending == num and applied == 27, "network opt-out ignored during retry")
     party.ui.original_vps:Set(false)
+    party.ui.network:Set(true)
+    party.ui.key:Set("DC-1234")
+    party.verify_key(false)
+    assert(#pending==num and party.auth.label:find("/key",1,true),"incomplete key sent")
+    party.ui.key:Set("Key: dc‑a123 – b456-7890")
+    assert(party.get_tg_key()=="DC-A123-B456-7890","copied key formatting")
+    party.verify_key(false)
+    assert(pending[#pending].url==cf..verify)
+    pending[#pending].cb({code=401,response='{"ok":false,"error":"invalid_key"}'})
+    assert(not party.auth.verified and party.auth.label:find("Cloudflare",1,true) and #pending==num+1)
+    party.ui.original_vps:Set(true)
+    party.verify_key(false)
+    assert(pending[#pending].url==vps..verify)
+    pending[#pending].cb({code=200,response='{"ok":true,"tg_username":"test"}'})
+    assert(party.auth.verified and party.auth.who=="@test")
+    party.ui.key:Set("")
+    assert(party.get_tg_key()=="" and not party.auth.verified)
+    party.ui.network:Set(false)
     io.stdout:write("Telegram: original endpoints, opt-in, isolated HTTPS fallback, stale replies OK\n")
     party.ui.network:Set(false)
     HTTP.Request,GC.SendMessage=http,send
@@ -3493,7 +3552,39 @@ local function regressions389()
      assert(H.query(110,40,world.t).primary,"particle fire ignored")
      H.on_particle_destroy({index=813})
      H.reset()
-     local tide=npc("npc_dota_tidehunter_automaton",3,-1000,0)
+    do
+        local clown=npc("npc_dota_ranged_clown",3,-420,0)
+        local attack=ability("ranged_clown_attack",{phase=true})
+        clown.abilities[0]=attack
+        H.tick(hero)
+        local q=H.query(0,0,world.t)
+        assert(q.primary and q.primary.windup and q.min_tti>1.0 and q.min_tti<1.2,"clown windup + flight")
+        assert(not H.query(0,270,world.t).primary and not H.query(-650,0,world.t).primary,"outside shot")
+        local launch=q.primary.launch
+        for i=1,4 do world.t=world.t+0.08; H.tick(hero) end
+        q=H.query(0,0,world.t)
+        assert(q.primary and q.primary.launch==launch and q.min_tti<0.9,"windup restarted")
+        assert(not H.eval_segment(0,0,0,290,world.t,500).imminent_mid,"escape before launch")
+        attack.phase=false
+        world.t=world.t+0.08
+        H.tick(hero)
+        assert(not H.query(0,0,world.t).primary,"cancelled shot")
+        attack.phase=true
+        H.on_unit_animation({unit=clown})
+        H.tick(hero)
+        assert(H.query(0,0,world.t).primary,"animation missed")
+        for i=1,9 do world.t=world.t+0.08; H.tick(hero) end
+        H.on_linear_create({handle=884,source=clown,origin=clown.pos,velocity=Vector(950,0,0)})
+        H.tick(hero)
+        q=H.query(0,0,world.t)
+        assert(q.primary and q.primary.layer=="lin" and q.primary.ranged_shot and q.min_tti<0.4,"real shot handoff")
+        local n=0
+        for _,h in ipairs(H.active_list()) do if h.ability_name=="ranged_clown_attack" then n=n+1 end end
+        assert(n==1,"duplicate projectile")
+        attack.phase=false
+        H.reset()
+    end
+    local tide=npc("npc_dota_tidehunter_automaton",3,-1000,0)
     local slide=ability("dark_carnival_tidehunter_automaton_backstroke",{phase=true})
     tide.abilities[0]=slide
     H.tick(hero)

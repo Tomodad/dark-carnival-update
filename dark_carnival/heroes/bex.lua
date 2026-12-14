@@ -436,9 +436,11 @@ end
 function fight.use_item(item, ctx)
 	local hero = ctx.hero
 	local spec, name = fight.item_spec(item)
-	-- Existing or manually bought masks must not silence Venomancer, including during dodges.
-	if (name=="item_mask_of_madness" or name=="item_dc_mask_of_madness")
-		and (NPC.GetUnitName(hero) or ""):find("venomancer",1,true) then return false end
+	-- Do not silence spell-dependent heroes even if a mask was acquired manually.
+	if name=="item_mask_of_madness" or name=="item_dc_mask_of_madness" then
+		local unit=NPC.GetUnitName(hero) or ""
+		if unit:find("venomancer",1,true) or unit:find("snapfire",1,true) then return false end
+	end
 	if not spec or NPC.HasState(hero, MUTED) or not Ability.IsCastable(item, NPC.GetMana(hero)) then return false end
 	local active, beh = item_is_active(item)
 	if not active then return false end

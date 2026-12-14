@@ -106,7 +106,7 @@ spot.BOSS_PROFILES = {
 	{key = "axe_automaton",           style = "melee",  ranged_min = 445, aoe_r = 360, cull_hp = 0.32, cull_r = 450},
 	{key = "sven_automaton",          style = "melee",  ranged_min = 490, aoe_r = 460, enrage_mod = "gods_strength", enrage_r = 670, flank_heavy = true},
 	{key = "tidehunter_automaton",    style = "melee",  ranged_min = 475, aoe_r = 440},
-	{key = "life_stealer_automaton",  style = "melee",  ranged_min = 475, aoe_r = 420, life_stealer = true, enrage_r = 650, flank_heavy = true},
+	{key = "life_stealer_automaton",  style = "melee",  ranged_min = 475, aoe_r = 500, life_stealer = true, enrage_r = 650, flank_heavy = true},
 	{key = "dark_carnival_smashy",    style = "melee",  ranged_min = 500, aoe_r = 450, enrage_mod = "enrag", enrage_r = 580},
 	{key = "dark_carnival_bashy",     style = "melee",  ranged_min = 455, aoe_r = 280, enrage_mod = "enrag", enrage_r = 580},
 	{key = "primal_beast",            style = "melee",  ranged_min = 465, aoe_r = 360, trample_mod = "trample", trample_r = 395},
@@ -3341,7 +3341,10 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 				or (aura_r > 0 and hp < 0.48 and d_boss_now < aura_r + 30)
 				or (enraged and flank_heavy and d_boss_now < 540)
 			)
-			local too_close_ranged = ranged and (min_shoot_r > 0)
+			-- Swipe lands in 0.36 s. Sidestep the approaching front before starting another ranged attack.
+			local swipe_front = ranged and bprof and bprof.life_stealer and fdot > 0.62
+				and math.min(d_boss_now,d_boss_pred) < cone_lim
+			local too_close_ranged = swipe_front or ranged and (min_shoot_r > 0)
 				and (d_boss_now < min_shoot_r or (closing_b and d_boss_pred < min_shoot_r - 25))
 			if ready and pump_target and here_haz < 0.8 and (not too_close_ranged) and (not melee_danger) and (ranged or not in_front) then
 				set_task("boss")

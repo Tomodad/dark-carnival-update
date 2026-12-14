@@ -293,17 +293,22 @@ local function get_base_url()
 	return list[1] or ""
 end
 
+local key_pattern = "DC%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x"
 local function normalize_tg_key(raw)
-	local s = trim(raw or ""):upper()
-	local extracted = s:match("DC%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x")
-	return extracted or s
+	local s=trim(raw or ""):upper()
+	-- Telegram copies may include non-breaking hyphens, invisible spaces and Markdown.
+	local clean=s:gsub("\226\128[\144-\148]","-"):gsub("\226\136\146","-")
+	clean=clean:gsub("\226\128\139",""):gsub("\239\187\191",""):gsub("\194\160"," "):gsub("%s*%-%s*","-")
+	local key=clean:match(key_pattern.."%f[^%x]")
+	if key then return key end
+	if get_custom_url()~="" then return s end
+	return ""
 end
 
 local function get_tg_key()
 	if not ui.network:Get() then return "" end
-	local k = normalize_tg_key(ui.key:Get() or "")
-	if k == "" then k = normalize_tg_key(Config.ReadString(CFG, "tg_key", "")) end
-	return k
+	-- Saved values are restored into the widget at startup. Never reuse a cleared key.
+	return normalize_tg_key(ui.key:Get())
 end
 
 local function save_creds()
@@ -405,7 +410,7 @@ local function post_json(path, payload, cb, tag)
 					end
 					route.active_idx, route.last_logged = sidx, base
 				end
-				if cb then cb(good_http and data ~= nil and data.ok == true, data, code) end
+				if cb then cb(good_http and data ~= nil and data.ok == true, data, code, base) end
 				return
 			end
 			-- Network error / timeout / 5xx -> fail over to next server in list
@@ -486,7 +491,8 @@ local function verify_key(silent)
 	if key == "" or get_base_url() == "" then
 		auth.verified = false
 		auth.who = nil
-		set_tg_status(S.unlinked)
+		local invalid = key=="" and ui.network:Get() and trim(ui.key:Get())~=""
+		set_tg_status(invalid and (PAGES.is_ru and "ТГ: проверьте формат ключа из /key" or "TG: check /key format") or S.unlinked)
 		return
 	end
 	local sid, aid, pname = get_steam_info()
@@ -496,7 +502,7 @@ local function verify_key(silent)
 		steam_id = sid,
 		account_id = aid,
 		persona_name = pname,
-	}, function(ok, data, code)
+	}, function(ok, data, code, base)
 		if ok and data then
 			auth.verified = true
 			local who = (data.tg_username and data.tg_username ~= "" and ("@" .. data.tg_username)) or data.tg_name or data.tg_id or "OK"
@@ -507,8 +513,17 @@ local function verify_key(silent)
 			auth.verified = false
 			auth.who = nil
 			local err = (data and data.error) or tostring(code)
-			set_tg_status(string.format(S.err_fmt, tostring(err)))
-			Log.Write("[DC-TG] Ошибка проверки ключа: " .. tostring(err))
+			local server=base==PRIMARY_VPS_URL and "VPS HTTP" or base==FALLBACK_CF_URL and "Cloudflare HTTPS" or "custom"
+			if err=="invalid_key" then
+				local hint=PAGES.is_ru and "ключ отклонён, проверьте /key" or "key rejected, check /key"
+				if base==FALLBACK_CF_URL and not ui.original_vps:Get() then
+					hint=hint..(PAGES.is_ru and " · выбор сервера в ⚙" or " · server in ⚙")
+				end
+				set_tg_status(server.." · "..hint)
+			else
+				set_tg_status(string.format(S.err_fmt,tostring(err)))
+			end
+			Log.Write("[DC-TG] Ошибка проверки ключа (" .. server .. "): " .. tostring(err))
 		end
 	end, "dc_tg_verify")
 end

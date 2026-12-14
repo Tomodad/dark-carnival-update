@@ -731,7 +731,6 @@ local CAST_SKIP = {
 	dark_carnival_bubble_cannon                    = true, -- emits real Layer A linear projectiles
 	dark_carnival_flamethrower                     = true, -- emits 24 real Layer A mini_rosh_fire projectiles
 	jester_arrow_barrage                           = true, -- emits real Layer A clinkz_searing_arrow_linear_proj
-	ranged_clown_attack                            = true, -- emits real Layer A ranged_tower_good_linear
 	dark_carnival_frog_shaman_fish_hex             = true, -- emits real Layer A hex_shockwave
 	dark_carnival_frogmen_tendrils_of_the_deep     = true, -- emits real Layer A frogmen_arm_of_the_deep
 	dark_carnival_nyx_assassin_impale              = true, -- emits real Layer A linear projectile
@@ -959,6 +958,31 @@ function H.on_start_sound(data)
 end
 
 local WHOOPIE_RULE = match_rule(LINEAR_RULES, "whoopie_blast")
+local RANGED_ATTACK = "ranged_clown_attack"
+local RANGED_RULE = match_rule(LINEAR_RULES, "ranged_tower_good_linear")
+
+-- Retire only the wind-up that corresponds to this shot. GetAll can omit the name.
+local function handoff_ranged(source, rule, src, start, ux, uy, speed, t)
+	local named = rule and rule.ability==RANGED_ATTACK
+	if not named and (rule or math.abs(speed-950)>35) then return false end
+	local idx = source=="npc_dota_ranged_clown" and Entity.GetIndex(src)
+	if not idx and (named or not src) then
+		local best = 155^2
+		for _,h in pairs(active) do
+			if h.windup and h.ability_name==RANGED_ATTACK and h.ux*ux+h.uy*uy>0.90
+				and t>=h.launch-0.3 and t<=h.launch+0.2 then
+				local dist=(h.x-start.x)^2+(h.y-start.y)^2
+				if dist<best then best,idx=dist,h.caster_idx end
+			end
+		end
+	end
+	if idx then
+		local id="cast:"..tostring(idx)
+		if active[id] and active[id].ability_name==RANGED_ATTACK then active[id]=nil end
+		cast_seen["shot:"..tostring(idx)]=t
+	end
+	return named or idx~=nil
+end
 local ignored_linear = {}
 local function linear_range(d)
 	if type(d) == "number" and d > 50 and d <= 20000 then return d end
@@ -1031,7 +1055,8 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	end
 	local ux, uy = vx/spd, vy/spd
 	local whoopie = whoopie_shot(data.source, rule, start.x, start.y, ux, uy, t)
-	if whoopie then rule = WHOOPIE_RULE end
+	if whoopie then rule = WHOOPIE_RULE
+	elseif handoff_ranged(source,rule,data.source,start,ux,uy,spd,t) then rule=RANGED_RULE end
 	local fow = data.fowRadius or data.fow_radius
 	local w = (rule and rule.w) or (type(fow)=="number" and fow>=50 and fow<=350 and fow) or 115
 	local range = linear_range(data.distance) or linear_range(data.max_dist) or (rule and rule.d) or 1400
@@ -1053,7 +1078,7 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	end
 	active[id] = {
 		id=id, layer="lin", sh="capsule", handle=data.handle, wheel=rule and rule.wheel,
-		whoopie=whoopie, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray,
+		whoopie=whoopie, ranged_shot=rule==RANGED_RULE, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray,
 		launch=launch, ox=start.x, oy=start.y, range=range, classified=rule~=nil, pending_wave=pending_wave,
 		t=(rule and rule.t) or TIER_HEAVY, dt=(rule and rule.dt) or "magic",
 		bkb=rule and rule.bkb==true or false, cc=rule and rule.cc==true or false,
@@ -2318,16 +2343,17 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 				label="backstroke",ability_name=anm,source_idx=idx}
 			return true
 		end
-		if anm==WHOOPIE then
+		if anm==WHOOPIE or anm==RANGED_ATTACK then
 			if t-(cast_seen["shot:"..tostring(idx)] or -99)<0.35 then return false end
 			local prev=active[id]
-			local launch=(prev and prev.whoopie and prev.t_exp>t and prev.launch) or t+cp
+			local launch=(prev and prev.windup and prev.ability_name==anm and prev.t_exp>t and prev.launch) or t+cp
 			local fx,fy,known=ent_forward(npc)
 			if not known then return false end
-			active[id]={id=id,layer="cast",sh="capsule",whoopie=true,caster_idx=idx,
+			active[id]={id=id,layer="cast",sh="capsule",windup=true,caster_idx=idx,
+				whoopie=anm==WHOOPIE,ranged_shot=anm==RANGED_ATTACK,bkb=kv.bkb,
 				x=np.x,y=np.y,z=np.z or 0,ux=fx,uy=fy,dist=kv.d,spd=kv.spd,w=kv.w,
 				t=kv.t,dt=kv.dt,dmax=kv.dmax,launch=launch,t0=launch,t_hit=launch,
-				t_exp=math.min(t+0.18,launch+0.2),exact_tti=false,label="whoopie_blast",ability_name=anm,source_idx=idx}
+				t_exp=math.min(t+0.18,launch+0.2),exact_tti=false,label=anm==WHOOPIE and "whoopie_blast" or "clown_windup",ability_name=anm,source_idx=idx}
 			return true
 		end
 		-- The wind-up is directional and local. The real projectile takes
@@ -2543,9 +2569,9 @@ local function scan_casts_and_units(hero, t)
 					end
 				end
 				-- Special live boss/miniboss state tracking
-				if not cast_hit and un_s=="npc_dota_dark_carnival_whoopie_clown" then
+				if not cast_hit and (un_s=="npc_dota_dark_carnival_whoopie_clown" or un_s=="npc_dota_ranged_clown") then
 					local cid="cast:"..tostring(idx)
-					if active[cid] and active[cid].whoopie then active[cid]=nil end
+					if active[cid] and active[cid].windup then active[cid]=nil end
 				end
 				if un_s == "npc_dota_pie_catapult" then
 					pie_catapult_seen_t = t
@@ -2649,10 +2675,12 @@ local function scan_casts_and_units(hero, t)
 										t = TIER_LETHAL, dt = "magic", bkb = true, cc = true,
 										dmax = 750,
 										x = np.x, y = np.y, z = np.z or 0,
-										r = 465, src_ent = npc,
-										exact_tti = has_die and (die_t - t) >= 0.85,
+										r = 505, src_ent = npc,
+										-- A host may be released early. Do not postpone the escape to modifier expiry.
+										exact_tti = false,
 										t0 = t, t_hit = has_die and die_t or (t + 1.2), t_exp = t + 0.35,
-										label = "ls_infest", ability_name="dark_carnival_life_stealer_automaton_infest",
+										label = "ls_infest", ability_name=lmn:find("infest_ally",1,true)
+											and "dark_carnival_life_stealer_automaton_infest_ally" or "dark_carnival_life_stealer_automaton_infest",
 									}
 									break
 								end
@@ -3085,7 +3113,7 @@ local function eval_one(hz, px, py, t_eval, hull)
 		local ux, uy = hz.ux or 1, hz.uy or 0
 		local spd = hz.spd or 1000
 		local total_d = hz.dist or 1200
-		local is_static = (hz.layer == "cast" and not hz.whoopie) or hz.static_beam == true
+		local is_static = (hz.layer == "cast" and not hz.windup) or hz.static_beam == true
 		local traveled = is_static and 0 or math.max(0, (t_eval - (hz.t0 or t_eval)) * spd)
 		if traveled > total_d + 120 then return false, 99, 0 end
 		local rem = math.max(0, total_d - traveled)
@@ -3121,7 +3149,7 @@ local function eval_one(hz, px, py, t_eval, hull)
 			local chord = math.sqrt(math.max(0, half_w * half_w - perp * perp))
 			if proj < -(chord + back_lag) or proj > rem + chord then return false, 99, 0 end
 			tti = math.max(0, (proj - chord) / math.max(1, spd))
-			if hz.slide or (hz.whoopie and hz.layer=="cast") then
+			if hz.slide or hz.windup then
 				tti=tti+math.max(0,hz.launch-t_eval)
 				-- Do not interrupt a distant fight for the full cast + 2s flight.
 				if tti>1.35 then return false,99,0 end
@@ -3351,7 +3379,7 @@ local function moving_contact(h, x, y, dx, dy, t, turn, walk, hull, lag)
 	if h.depth then settle=2.0 end
 	-- The blast cannot hit before launch. Clip off the part of the hero's
 	-- turn/walk that has already finished by the first projectile frame.
-	if (h.slide or (h.whoopie and h.layer=="cast")) and t<h.launch then
+	if (h.slide or h.windup) and t<h.launch then
 		local delay=h.launch-t
 		local walked=math.min(walk,math.max(0,delay-turn))
 		local f=walk>0 and walked/walk or 0
@@ -3576,7 +3604,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 				if spare and (not filter_fn or filter_fn(h,h.t_hit-t0)) then
 					seg.blast_slack=math.min(seg.blast_slack or math.huge,spare)
 				end
-			elseif h.sh == "moving_unit" or (h.sh == "capsule" and (h.layer ~= "cast" or h.whoopie) and not h.static_beam) then
+			elseif h.sh == "moving_unit" or (h.sh == "capsule" and (h.layer ~= "cast" or h.windup) and not h.static_beam) then
 				impact = moving_contact(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
 				at_end = impact and impact >= arrive
 			else

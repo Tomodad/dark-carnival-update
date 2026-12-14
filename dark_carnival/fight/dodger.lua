@@ -1742,7 +1742,7 @@ local function humanizer_ready(t)
 end
 
 -- Rate-limited dodge move order (NEVER spam at 60-144Hz when stationary -> avoids Umbrella Humanizer spam-filter drops!)
-local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn)
+local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, forecast)
 	local player = Players and Players.GetLocal and Players.GetLocal() or nil
 	if not player then return false end
 	local t = os.clock()
@@ -1792,8 +1792,8 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn)
 	if Log and Log.Write and (t - last_move_log_t >= 0.30) then
 		last_move_log_t = t
 		local d = (hx and hy) and math.sqrt((pt.x - hx) ^ 2 + (pt.y - hy) ^ 2) or 0
-		Log.Write(string.format("[DC-Dodger] STEP (%.0f,%.0f)->(%.0f,%.0f) d=%.0f run=%s why=%s",
-			hx or 0, hy or 0, pt.x, pt.y, d, running and "1" or "0", tostring(why or "")))
+		Log.Write(string.format("[DC-Dodger] STEP (%.0f,%.0f)->(%.0f,%.0f) d=%.0f run=%s why=%s t=%.2f eta=%.0fms",
+			hx or 0, hy or 0, pt.x, pt.y, d, running and "1" or "0", tostring(why or ""), gt_now(), forecast and forecast.min_tti*1000 or -1))
 	end
 	return true
 end
@@ -1912,7 +1912,7 @@ function D.filter_order(hero, kind, target, pos, diff, context)
 		-- Never replace a pending escape with a chase. Stationary attacks
 		-- already returned above. Movement out of the zone remains possible.
 		if kind == ORDER_ATK then return "block", nil end
-		if not (inside.primary and (inside.primary.wheel or inside.primary.nether_pre or inside.primary.guarded or inside.primary.pie_size or inside.primary.whoopie)) then return "allow", pos end
+		if not (inside.primary and (inside.primary.wheel or inside.primary.nether_pre or inside.primary.guarded or inside.primary.pie_size or inside.primary.whoopie or inside.primary.ranged_shot)) then return "allow", pos end
 	end
 	local dx, dy = dest_x - hx, dest_y - hy
 	local dl = math.sqrt(dx * dx + dy * dy)
@@ -2120,10 +2120,10 @@ function D.tick(hero, ctx)
 			local route = HAZ.eval_segment(hx,hy,hx+fx*look_d,hy+fy*look_d,def.gt,def.ms,filter_fn,0,WHEEL_ORDER)
 			local hit = route.first_hit
 			local is_soft_zone = hit and hit.sh == "zone" and hit.t < TIER_LETHAL and not hit.cc
-			local tti_lim = (hit and (hit.nether_pre or hit.wheel or hit.bounce or hit.pie_size or hit.whoopie)) and 0.85 or ((hit and hit.layer == "lin" and hit.t >= TIER_LETHAL) and 0.75 or 0.45)
+			local tti_lim = (hit and (hit.nether_pre or hit.wheel or hit.bounce or hit.pie_size or hit.whoopie or hit.ranged_shot)) and 0.85 or ((hit and hit.layer == "lin" and hit.t >= TIER_LETHAL) and 0.75 or 0.45)
 			-- `hit` ALREADY passed `filter_fn` (`should_dodge == true`): intercept any dodged linear projectile (incl. Diff 5 / barrage Bubble Cannon!)
 			if hit and not is_soft_zone and route.min_tti <= tti_lim
-				and (hit.t >= TIER_HEAVY or hit.cc or hit.wheel or hit.landing or hit.layer == "lin")
+				and (hit.t >= TIER_HEAVY or hit.cc or hit.wheel or hit.landing or hit.ranged_shot or hit.layer == "lin")
 				and not (rush_door and hit.t < TIER_LETHAL and hit.landing ~= "smash") then
 				q.primary, q.min_tti, q.danger = hit, route.min_tti, route.max_danger
 				q.max_tier, q.has_cc, q.all_exact_tti = route.max_tier, hit.cc, false
@@ -2433,9 +2433,10 @@ function D.tick(hero, ctx)
 	--    keep attacking & casting until the last safe frame (`t_escape + 0.14s`) — on BOTH bosses AND waves!
 	--    Also never cancel the final <= 0.18s of an active attack swing if there is enough TTI left to finish the hit & still escape!
 	local incoming_ray = q.primary and q.primary.radial_ray and q.min_tti<3.3
-	local allow_lazy = q.all_exact_tti and not incoming_ray and not (q.primary and q.primary.wheel)
+	local urgent_shot = q.primary and q.primary.ranged_shot and q.min_tti <= 0.85
+	local allow_lazy = q.all_exact_tti and not incoming_ray and not urgent_shot and not (q.primary and q.primary.wheel)
 	local swing_rem = (ctx and tonumber(ctx.swing_rem)) or 0
-	local finish_swing = not incoming_ray and (swing_rem > 0 and swing_rem <= 0.18) and not (q.primary and q.primary.wheel)
+	local finish_swing = not urgent_shot and not incoming_ray and (swing_rem > 0 and swing_rem <= 0.18) and not (q.primary and q.primary.wheel)
 		and q.min_tti > 0 and q.min_tti > t_escape + swing_rem + 0.04
 	if (allow_lazy or finish_swing) and not D.commit and not q.spread and can_walk and best_pt and best_pt.safe
 		and not q.outside_safe and not spotlight_drift and not finishing_commit and not predictive_intercept
@@ -2535,7 +2536,7 @@ function D.tick(hero, ctx)
 			D.state = "step"
 			D.active = true
 			D.last_reason = spotlight_drift and "spotlight_track" or (q.primary and q.primary.label or "dodge")
-			D.active = issue_dodge_move(hero, best_pt, hx, hy, D.last_reason, false, def, filter_fn)
+			D.active = issue_dodge_move(hero, best_pt, hx, hy, D.last_reason, false, def, filter_fn, q)
 			return D.active
 		end
 	end

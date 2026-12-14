@@ -146,6 +146,17 @@ function B.strategy_gain(o,base,st,c)
 	local id=o.item
 	local block=B.purchase_block(id)
 	if block then return -9999,block end
+	-- Never reserve an unfinished mask at the expense of an urgent purchase.
+	if id=="item_mask_of_madness" or id=="item_dc_mask_of_madness" then
+		local key=hero_key():gsub("_dc$","")
+		if key=="snapfire" or key=="venomancer" then
+			local cost=o.cost or o.price or 0
+			if c.hurt or o.aug_fit=="curse" or (st.free or 0)<1 or cost>(st.money or 0)
+				or (st.counts and (st.counts.item_armlet or 0)>0) or (B.is_final_shop() and B.count_owned("item_talisman_of_evasion")==0) then
+				return -9999,"relic_delay"
+			end
+		end
+	end
 	if not id or o.is_ach_relic or o.is_ach_relic_part or o.kind=="craft" then return base end
 	if o.kind and o.kind~="offer" then return base end
 	local d=ITEM_DATA[id]
@@ -266,6 +277,11 @@ end
 function B.shop_gain(o,st,ctx,trial)
 	local raw,rep=o.worth(st,trial and o or nil)
 	if not raw then return -9999,rep end
+	-- The achievement bonus must never pay for displacing a finished core.
+	if (o.is_ach_relic or o.is_ach_relic_part) and type(rep)=="table" and not rep.raw and (rep.cost or 0)>=1500 then
+		o.defer="relic_delay"
+		return -9999,rep
+	end
 	local value,defer,why=B.strategy_gain(o,raw,st,ctx)
 	o.defer,o.strategy=defer,why
 	return value,rep

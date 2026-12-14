@@ -702,7 +702,7 @@ function tg.OnUpdateEx()
 	end
 	if not init_verified then
 		init_verified = true
-		if get_tg_key() ~= "" and get_base_url() ~= "" then
+		if scope.trim(ui.key:Get()) ~= "" and get_base_url() ~= "" then
 			verify_key(true)
 		end
 	end
@@ -716,14 +716,7 @@ function tg.OnUpdateEx()
 	if key_debounce_t > 0 and t >= key_debounce_t then
 		key_debounce_t = 0
 		local cur_k = get_tg_key()
-		if cur_k == "" then
-			auth.last_key = ""
-			auth.verified = false
-			auth.who = nil
-			auth.party_txt = nil
-			auth.remote_search = false
-			set_tg_status(S.unlinked)
-		elseif cur_k ~= auth.last_key then
+		if cur_k == "" or cur_k ~= auth.last_key then
 			verify_key(false)
 		end
 	end

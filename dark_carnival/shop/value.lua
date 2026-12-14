@@ -466,6 +466,7 @@ function B.phase_sub_branch(counts)
 	if not counts then return nil end
 	local br = B.owned_boot_branch(counts)
 	if br == "t3_done" then return nil end
+	if br=="phase" and B.purchase_block("item_slippers_of_the_abyss")=="snap_mom" then return "sabatons" end
 	local has_mom = B.same_count(counts, "item_mask_of_madness") > 0
 	local has_arm = B.same_count(counts, "item_armlet") > 0
 	if has_mom and not has_arm and not B.purchase_block("item_slippers_of_the_abyss") then return "slippers" end

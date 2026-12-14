@@ -169,8 +169,8 @@ do
 	ui.auto_reroll:ToolTip(S.auto_reroll_tip)
 	ui.ach_buy = ab_menu:Find("Achievement Purchases") or ab_menu:Switch("Achievement Purchases", false, "\u{f091}")
 	ui.ach_buy:ForceLocalization(language_code == "ru" and "Покупки для достижений" or "Achievement purchases")
-	ui.ach_buy:ToolTip(language_code == "ru" and "Даёт приоритет недостающим реликвиям и их частям. Для платных сувениров также включите «Собирать сувениры». Если выключено, лавка выбирает вещи по сборке. Прогресс достижений сохраняется."
-		or "Prioritize missing relics and their components. Paid souvenirs also require Farm Souvenirs. Turn off to shop by build while keeping achievement progress.")
+	ui.ach_buy:ToolTip(language_code == "ru" and "Приоритет только для недостающих реликвий. На Snapfire и Venomancer для MoM нужны Phase Boots и два основных предмета без Armlet. Для платных сувениров также включите «Собирать сувениры». Если выключено, лавка выбирает вещи по сборке. Прогресс достижений сохраняется."
+		or "Only prioritize missing relics. Snapfire and Venomancer need Phase Boots and two core items without Armlet for MoM. Paid souvenirs also require Farm Souvenirs. Turn off to shop by build while keeping achievement progress.")
 	ui.protect = ab_menu:Find("Protect Components") or ab_menu:Switch("Protect Components", true, "\u{f023}")
 	ui.protect:ForceLocalization(language_code == "ru" and "Защита от автосборки" or "Protect Components from Auto-Combine")
 	ui.protect:ToolTip(language_code == "ru" and "Временно блокировать конфликтующую сборку Kaya, Yasha и Sange. Ручные блокировки сохраняются."

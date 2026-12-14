@@ -990,6 +990,8 @@ function B.manage_pins(money)
 			local unpin_why = nil
 			if (not want_pin) and o.pinned then
 				if o.defer=="ally_aura" then unpin_why = "аура уже есть у союзника"
+				elseif o.defer=="relic_delay" then unpin_why = "сохраняем основную сборку"
+				elseif o.defer=="snap_mom" then unpin_why = "Slippers пока не подходят для сборки"
 				elseif o.defer=="veno_mom" then unpin_why = "Веномансеру нужна свобода применения способностей"
 				elseif o.defer=="largo_crit" then unpin_why = "Ларго не атакует во время пения"
 				elseif o.defer then unpin_why = "не подходит для этого этапа"
@@ -1004,7 +1006,7 @@ function B.manage_pins(money)
 				end
 			end
 			local do_unpin = unpin_why ~= nil
-			if o.pinned and not m.already_have and not m.is_banned and not m.is_curse_noncore
+			if o.pinned and o.defer~="relic_delay" and not m.already_have and not m.is_banned and not m.is_curse_noncore
 				and (m.missing_n == 0 or m.started_craft) and not (final_s and (o.cost or 0) > money) then
 				do_unpin = false
 			end
@@ -2857,7 +2859,7 @@ local function log_shop_plan(money)
 		local skipped={}
 		for _,o in ipairs(shop.offers or {}) do
 			if o.defer then
-				local why=o.defer=="veno_mom" and "MoM мешает применять способности Веномансера" or o.defer=="ally_aura" and "аура уже у союзника" or o.defer=="largo_crit" and "Ларго не атакует во время пения" or o.defer=="timing" and "рано по этапу" or "мало урона или времени на атаки"
+				local why=o.defer=="relic_delay" and "сохраняем основную сборку" or o.defer=="snap_mom" and "нет цели Slippers или не готова основная сборка" or o.defer=="veno_mom" and "MoM мешает применять способности Веномансера" or o.defer=="ally_aura" and "аура уже у союзника" or o.defer=="largo_crit" and "Ларго не атакует во время пения" or o.defer=="timing" and "рано по этапу" or "мало урона или времени на атаки"
 				skipped[#skipped+1]=o.item:gsub("^item_","").." ("..why..")"
 			end
 		end
