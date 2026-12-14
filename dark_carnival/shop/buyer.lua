@@ -171,6 +171,7 @@ end
 
 -- Non-recipe parts first (great augment -> discounted -> most expensive); recipe strictly last & never while disabled
 function B.next_unowned_part(offer, skip_idx, max_price)
+	if B.largo_crit(offer.item) then return nil end
 	local best, best_sc
 	local any_non_recipe = false
 	local bought_at = (buyer and buyer.bought_at) or nil
@@ -867,7 +868,7 @@ function B.manage_pins(money)
 			local owned_all, owned_real, missing_n = B.card_part_counts(o)
 			local eff_owned = math.max(owned_all, B.effective_owned_parts(o, counts))
 			local already_have = B.count_owned(o.item) > 0
-			local is_banned = B.NEVER_BUY[o.item] == true
+			local is_banned = B.NEVER_BUY[o.item] == true or B.largo_crit(o.item)
 			local is_curse_noncore = (o.aug_fit == "curse") and not o.is_core
 			local c_parent, _, c_depth, c_boot_p = B.core_part_of(o.item, v, counts)
 			local c_pair = B.owned_pair_upgrade(o.item, counts, v)
@@ -988,7 +989,8 @@ function B.manage_pins(money)
 			local do_pin = want_pin and (not o.pinned)
 			local unpin_why = nil
 			if (not want_pin) and o.pinned then
-				if o.defer then unpin_why = "не подходит для этого этапа"
+				if o.defer=="largo_crit" then unpin_why = "Ларго не атакует во время пения"
+				elseif o.defer then unpin_why = "не подходит для этого этапа"
 				elseif m.already_have then unpin_why = "уже куплен"
 				elseif m.is_banned then unpin_why = "в бане"
 				elseif m.is_curse_noncore then unpin_why = "проклятье"
@@ -1084,7 +1086,7 @@ function B.pick_partial_craft(money)
 	if #crafts > 0 and not buyer.craft_disabled then
 		for _, cr in ipairs(crafts) do
 			local ck = (cr.item or cr.kind or "?") .. ":" .. tostring(cr.slot or cr.index or 0)
-			if not buyer.skip[ck] and cr.cost and cr.cost >= 0 and (cur_cap >= cap - 1 or money < cr.cost + 1200) then
+			if not cr.defer and not buyer.skip[ck] and cr.cost and cr.cost >= 0 and (cur_cap >= cap - 1 or money < cr.cost + 1200) then
 				return nil, nil
 			end
 		end
@@ -1226,7 +1228,7 @@ function B.try_swap_weak_slot(money, final_s, t)
 	-- Never swap while a ready, unskipped craftable recipe exists
 	for _, cr in ipairs((shop.specials and shop.specials.crafts) or {}) do
 		local ck = (cr.item or cr.kind or "?") .. ":" .. tostring(cr.slot or cr.index or 0)
-			if not buyer.skip[ck] and cr.cost and cr.cost >= 0 and money >= cr.cost and not buyer.craft_disabled then
+			if not cr.defer and not buyer.skip[ck] and cr.cost and cr.cost >= 0 and money >= cr.cost and not buyer.craft_disabled then
 			return false
 		end
 	end
@@ -2607,6 +2609,7 @@ function B.try_auto_socket_loose(sync_only)
 end
 
 local function send_purchase(pick, way, forced_part)
+	if B.largo_crit(pick.item) or (forced_part and B.largo_crit(forced_part.item)) then return false end
 	if ui.protect:Get() and (forced_part or pick.item) then
 		local ready = routines.protect_part(pick, forced_part, B, shop.view, shop.counts)
 		if ready == false then return false, nil, "wait_lock" end
@@ -2846,13 +2849,13 @@ local function log_shop_plan(money)
 		local skipped={}
 		for _,o in ipairs(shop.offers or {}) do
 			if o.defer then
-				local why=o.defer=="timing" and "рано по этапу" or "мало урона или времени на атаки"
+				local why=o.defer=="largo_crit" and "Ларго не атакует во время пения" or o.defer=="timing" and "рано по этапу" or "мало урона или времени на атаки"
 				skipped[#skipped+1]=o.item:gsub("^item_","").." ("..why..")"
 			end
 		end
 		plan_msg=plan_msg..string.format(" | PvE R%d %s/%s%s%s%s",ctx.round,ctx.phase,ctx.role,
 			ctx.hurt and " lowHP" or "",ctx.dry and " lowMP" or "",
-			#skipped>0 and (" | позже "..table.concat(skipped,", ")) or "")
+			#skipped>0 and (" | пропуск "..table.concat(skipped,", ")) or "")
 	end
 	Log.Write(plan_msg)
 	local sh_bp = use("assets.dc_shared")
@@ -3198,7 +3201,7 @@ local function auto_buy()
 	if not pick then
 		for _, p in ipairs(shop.picked or {}) do
 			local k = pick_key(p)
-			if not buyer.skip[k] and not (final_s and p.kind == "scroll") then
+			if not p.defer and not B.largo_crit(p.item) and not buyer.skip[k] and not (final_s and p.kind == "scroll") then
 				if p.kind == "craft" and (p.cost or 0) <= money then
 					if buyer.craft_disabled then
 						buyer.skip[k] = true

@@ -1280,6 +1280,73 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3823()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,850
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local s,B=api.storefront,api.B
+    world.hero.name,world.hero.items="npc_dota_hero_largo",{}
+    local clay={item="item_claymore",index=0,price=1350}
+    local blade={item="item_blades_of_attack",index=1,price=360}
+    local recipe={item="item_recipe_lesser_crit",index=2,price=200,recipe=true}
+    local function run_shop(gold,started)
+        local card=panel("Offer",nil,{panel("Icon",nil,nil,{kind="Image",src="items/lesser_crit.png"}),
+            panel("Price",nil,nil,{kind="Label",text="Total: 1910"}),panel("PinButton",nil,nil,{kind="Button"}),
+            panel("ItemComponentContainer")})
+        world.hud=panel("DotaHud",nil,{panel("CustomUIRoot",{"ShopIsOpen"},{
+            panel("ShopFrame",nil,{panel("BasicItemsContainer",nil,{card}),panel("RecipeItemsContainer"),
+                panel("Currency",nil,nil,{kind="Label",text=tostring(gold)})})})})
+        s.dialog={npc=s.SHOPKEEPER,opened=world.clock}
+        local offer,craft
+        for i=1,48 do
+            world.clock,world.t=world.clock+0.016,world.t+0.016
+            s.read_shop(true)
+            local job=assert(s.shop.batch)
+            if job.phase=="prepare" then
+                job.money=gold
+                offer=assert(job.cards[0])
+                assert(offer.item=="item_lesser_crit")
+                offer.parts,offer.pinned={clay,blade,recipe},true
+                clay.owned,blade.owned=started,started
+                if started then
+                    craft={item="item_lesser_crit",price=200,kind="craft",index=0,consumed={clay.item,blade.item}}
+                    job.specials.crafts={craft,{item="item_dc_imp_claw",price=500,kind="craft",index=1,consumed=craft.consumed}}
+                end
+            elseif job.phase=="ready" then
+                assert(offer.defer=="largo_crit" and not job.save_target and #job.picked==0,"3.8.23: crit planned or reserved")
+                assert(not B.next_unowned_part(offer,nil,gold),"3.8.23: partial Crystalys")
+                for _,cr in ipairs(job.specials.crafts) do
+                    assert(cr.defer=="largo_crit" and cr.gain<0,"3.8.23: crit via craft")
+                end
+                kill(world.hud)
+                world.hud,s.dialog=nil,nil
+                B.release_shop()
+                world.clock=world.clock+2
+                return
+            end
+        end
+        error("3.8.23: shop did not finish")
+    end
+    run_shop(1899,false)
+    run_shop(189,true)
+    run_shop(2745,true)
+    blade.owned=false
+    assert(B.next_unowned_part({item="item_vladmir",parts={blade}},nil,450)==blade,"3.8.23: Vladmir blocked")
+    world.hero.name="npc_dota_hero_largo_dc"
+    for _,id in ipairs({"item_lesser_crit","item_recipe_lesser_crit","item_greater_crit","item_dc_imp_claw","item_dc_khanda"}) do
+        assert(B.is_banned_item(id))
+        local value,why=B.strategy_gain({kind="offer",item=id,is_ach_relic_part=true},8000,{}, {})
+        assert(value<0 and why=="largo_crit","3.8.23: special offer bypass")
+    end
+    world.hero.name="npc_dota_hero_kunkka"
+    assert(not B.is_banned_item("item_lesser_crit") and B.next_unowned_part({item="item_lesser_crit",parts={blade}})==blade)
+    assert(B.strategy_gain({kind="craft",item="item_lesser_crit"},4155,{},{})==4155)
+    io.stdout:write("3.8.23: Largo partial, pin, saved recipe, craft, offer, Vladmir and Kunkka OK\n")
+end
+
 local function regressions3822()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -4479,7 +4546,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

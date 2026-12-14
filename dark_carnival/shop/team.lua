@@ -79,9 +79,24 @@ function B.match_difficulty()
 	return tonumber(STATS and STATS.read_difficulty and STATS.read_difficulty()) or 1
 end
 
+-- Rhapsody replaces Largo's attacks. Filter the completed purchase, not
+-- shared parts such as Blades of Attack in Vladmir's Offering.
+local attack_crits = {
+	item_lesser_crit=true, item_greater_crit=true, item_dc_imp_claw=true,
+	item_imp_claw=true, item_dc_khanda=true, item_khanda=true,
+}
+function B.largo_crit(name)
+	if type(name)~="string" then return false end
+	if name:sub(1,12)=="item_recipe_" then name="item_"..name:sub(13) end
+	if not attack_crits[name] then return false end
+	local key=hero_key()
+	return key=="largo" or key=="largo_dc"
+end
+
 -- Allow defensive Blink / Wind Waker on Diff 4-5 for immobile heroes ONLY when confirmed top-WR by dc-build-brain.
 function B.is_banned_item(name, v)
 	if not name then return true end
+	if B.largo_crit(name) then return true end
 	if not B.NEVER_BUY[name] then return false end
 	local mob_target = B.DIFF4_MOBILITY_ITEMS[name]
 	if not mob_target then return true end

@@ -144,6 +144,7 @@ end
 -- A recipe with all parts, an achievement and the last shop are special.
 function B.strategy_gain(o,base,st,c)
 	local id=o.item
+	if B.largo_crit(id) then return -9999,"largo_crit" end
 	if not id or o.is_ach_relic or o.is_ach_relic_part or o.kind=="craft" then return base end
 	if o.kind and o.kind~="offer" then return base end
 	local d=ITEM_DATA[id]
