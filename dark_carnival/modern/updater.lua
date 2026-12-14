@@ -2,7 +2,6 @@ return function(scope)
 local Config = scope.Config
 local DC_VERSION, UPDATE_REPO, find_widget, DC_DEV_BUILD = scope.DC_VERSION, scope.UPDATE_REPO, scope.find_widget, scope.DC_DEV_BUILD
 local vnum, UPDATE_CONFIG, release_name, releases = scope.vnum, scope.UPDATE_CONFIG, scope.release_name, scope.releases
-local compatibility = scope.compatibility
 
 -- The version pointer and executable code come only from the owner's GitHub repository.
 local U = {}
@@ -168,7 +167,7 @@ function U.install(manual)
 	U.state, U.err = "loading", nil
 	U.render()
 	fetch(TAG .. want .. FILE, function(body)
-		if not manual and not U.auto_on() or activate ~= (releases:Get() and scope.persistent) or compatibility:Get() then
+		if not manual and not U.auto_on() or activate ~= (releases:Get() and scope.persistent) then
 			U.state = "available"
 			U.render()
 			return
@@ -219,19 +218,19 @@ function U.tick()
 	if U.reload_at then
 		if now < U.reload_at then return end
 		U.reload_at = nil
-		if releases:Get() and not compatibility:Get() then pcall(Engine.ReloadScriptSystem) end
+		if releases:Get() then pcall(Engine.ReloadScriptSystem) end
 		U.render()
 		return
 	end
 	if U.queued then
 		local job = U.queued
 		U.queued = nil
-		if job.version == U.latest and (job.manual or U.auto_on()) and job.activate == (releases:Get() and scope.persistent) and not compatibility:Get() then
+		if job.version == U.latest and (job.manual or U.auto_on()) and job.activate == (releases:Get() and scope.persistent) then
 			U.install(job.manual)
 		else U.render() end
 		return
 	end
-	if now >= U.next_check and not U.pending and not compatibility:Get() and U.auto_on() then U.check(false) end
+	if now >= U.next_check and not U.pending and U.auto_on() then U.check(false) end
 end
 
 function U.render()

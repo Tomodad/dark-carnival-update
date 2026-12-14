@@ -98,5 +98,9 @@ function shared.hero_spell_dump(hero, name)
 		table.concat(parts, ", "), named, name, ours)
 end
 
+function shared.dodging()
+	return GameRules.GetGameTime() < (shared.dodge_until or 0)
+end
+
 return shared
 end

@@ -87,7 +87,6 @@ function B.observe_combat(hero,t)
 end
 
 function build.OnEntityHurt(data)
-	if ui.planner:Get() then return end
 	local r=B.room
 	if not r or pve_shared.in_airlock or pve_shared.run_stage~=r.stage or not data or data.target~=r.hero then return end
 	local amount=tonumber(data.damage) or 0
@@ -373,7 +372,6 @@ end
 
 function build.OnUpdate()
 	routines.unlock_parts(not ui.enable:Get() or not in_mode())
-	if ui.planner:Get() then return end
 	if not ui.enable:Get() or not in_mode() then return end
 	if not Heroes.GetLocal() then return end
 	local t_upd = os.clock()
@@ -436,7 +434,6 @@ function build.OnUpdate()
 end
 
 function build.OnDraw()
-	if ui.planner:Get() then return end
 	if not ui.enable:Get() or not in_mode() then return end
 	if not Heroes.GetLocal() then return end
 	local gs_prog = (Enum.GameState and Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS) or 5
@@ -498,6 +495,5 @@ function build.OnGameEnd()
 end
 
 function build.OnPreReload() routines.unlock_parts(true) end
-routines.reset_shop = build.OnGameEnd
 return build
 end

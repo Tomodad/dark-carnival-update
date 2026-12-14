@@ -1,5 +1,5 @@
 return function(scope)
-local routines, modern = scope.routines, scope.modern
+local routines = scope.routines
 
 -- Components are locked only while a conflicting purchase is being built.
 -- Never release an item the player had locked before our order.
@@ -45,7 +45,7 @@ do
 		end
 	end
 	function routines.protect_part(pick, part, planner, view, counts)
-		if not modern or not routines.build.protect:Get() then return true end
+		if not routines.build.protect:Get() then return true end
 		local incoming = (part and part.item) or pick.item
 		local partners = family[incoming]
 		local hero = Heroes.GetLocal()

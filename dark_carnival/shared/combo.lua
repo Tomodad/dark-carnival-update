@@ -1,6 +1,6 @@
 return function(scope)
 local Config = scope.Config
-local use, routines = scope.use, scope.routines
+local use = scope.use
 
 -- Act 2 combo: hold the key and the hero spends the chosen spells and items on whatever is under
 -- the cursor. Creep packs get the AoE aimed at their thickest spot; in the FFA arena heroes come first.
@@ -172,7 +172,7 @@ function combo.OnUpdate()
 		state.attack_target = nil
 		return
 	end
-	if not Entity.IsAlive(hero) or now < state.next_action or routines.dodging() or fight.busy(hero) then return end
+	if not Entity.IsAlive(hero) or now < state.next_action or shared.dodging() or fight.busy(hero) then return end
 	local push = true
 	if fight.recall_chakram(hero, TAG, push) then
 		state.next_action = now + 0.1
@@ -207,7 +207,6 @@ end
 function combo.OnGameEnd()
 	shown = ""
 	state.attack_target = nil
-	fight.forget()
 end
 --#endregion
 

@@ -1,6 +1,7 @@
 ---
 title: Dark Carnival
 aliases:
+  - Dark Carnival 3.8
   - Dark Carnival 3.7
   - Dark Carnival 3.6
   - Dark Carnival 3.5
@@ -11,7 +12,7 @@ tags:
   - lua
   - dark-carnival
 updated: 2026-12-14
-version: "3.7.1"
+version: "3.8.0"
 upstream_version: "3.5.0"
 repository: "https://github.com/int3re/dark-carnival-update"
 ---
@@ -20,9 +21,16 @@ repository: "https://github.com/int3re/dark-carnival-update"
 
 [Репозиторий](https://github.com/int3re/dark-carnival-update) · [Установка](https://github.com/int3re/dark-carnival-update#установка) · [Карта модулей](#карта-модулей) · [Обновление и восстановление](#обновление-и-восстановление) · [Журнал изменений](#журнал-изменений)
 
-В 3.7.1 загрузчик и 117 Lua-модулей лежат отдельно. Для работы нужны оба элемента — загрузчик в корне `scripts` и соседняя папка `dark_carnival`. При переносе этой заметки в Obsidian ссылки на исходники останутся доступны.
+В 3.8.0 для каждого типа этапа работает одна тактика. Навигация, бой, уклонение и закупки используют общее состояние матча. При ручной установке скопируйте в `scripts` загрузчик `dark_carnival.lua` и папку `dark_carnival` со всеми 87 модулями.
 
-## Новое в 3.7
+## Что изменилось в 3.8
+
+- Бот сам определяет момент отхода к выходу по таймеру и обстановке. Классический профиль, выбор маршрутов и тактик 2.1 удалены.
+- Лавка использует один план. Автозакупка учитывает защиту компонентов, ручные блокировки, сокеты и разрешение на продажу слабого предмета.
+- За уклонение и отображение угроз отвечает Dodger v4. Можно включить внешнего помощника и настроить паузу после его команды.
+- На мини-играх бот ищет вход и стартовую кнопку. Для каната, пушки, моноцикла, шаров и ящиков нужны помощники Umbrella. В Big Top Brawl бот сражается сам.
+
+### Призывы и история
 
 | Путь в меню | Начальное значение | Что меняет |
 | --- | --- | --- |
@@ -35,13 +43,13 @@ repository: "https://github.com/int3re/dark-carnival-update"
 
 ## Быстрый старт
 
-1. Откройте **Miscellaneous → Other → Dark Carnival**. Проверьте раздел **Dark Carnival → Version**. Для автоматического запуска новых сборок оставьте «Классический режим 2.1» выключенным, а «Использовать версии int3re» включённым.
+1. Откройте **Miscellaneous → Other → Dark Carnival**. В разделе **Dark Carnival → Version** проверьте номер сборки. Для запуска автообновлений оставьте включённым «Использовать версии int3re».
 2. В **Бот → Основное** включите автоигру. По умолчанию **F7** ставит её на паузу и возобновляет. Для ручного комбо удерживайте **Пробел**, если модуль комбо включён. Обе клавиши можно переназначить.
-3. В **Бот → Поведение** выберите тактику по типу этапа. Например, включите «Маршруты за кулисами 2.1» и оставьте выключенными обе тактики боя 2.1. Тогда за кулисами бот пойдёт по маршруту 2.1, а в бою продолжит использовать 3.7.
-4. Для закупки по правилам 2.1 включите **Лавка → Авто-закуп → План закупки 2.1**. Выбор плана не меняет тактику боя.
+3. В **Бот → Поведение** проверьте настройки боя, мини-игр и Power Treads. В **Бот → Управление** настройте уклонение.
+4. В **Лавка** включите помощника сборки и проверьте настройки автозакупки.
 
-> [!note] Переключение версий
-> Изменение общего режима Classic 2.1 применяется после перезагрузки скрипта. Настройки отдельных функций в режиме 3.7 действуют без перезагрузки. Сохранённые в Umbrella значения могут отличаться от заводских.
+> [!note] Переход с 3.7.1
+> Если активен Classic, выключите его и перезагрузите скрипты для проверки обновлений. При ручной установке замените целиком каталог модулей и загрузчик. В корне `scripts` оставьте одну копию скрипта.
 
 ## Билеты, командная тактика и крафт
 
@@ -49,7 +57,7 @@ repository: "https://github.com/int3re/dark-carnival-update"
 | --- | --- | --- |
 | Лобби → Выбор героя → Фармить дефицитные билеты | Выкл. | Включите автопик и отметьте кандидатов. Для каждого героя складывается количество уже полученных билетов по трём наградам текущего акта. Первым идёт герой с меньшей суммой. |
 | Бот → Поведение → Бой и скиллы (32 героя) → ⚙ → Командная тактика | Вкл. | В основном боевом алгоритме танки выбирают ближайшего капитана или босса и стараются оставаться в зоне Legion Commander. При уходе к выходу, критическом здоровье и активном прожекторе удержание зоны отключается. |
-| Лавка → Авто-закуп → Защитить компоненты от автосборки | Вкл. | В обоих планах 3.7 бот временно блокирует конфликтующую деталь Kaya, Yasha или Sange и проверяет результат до покупки. Ручные блокировки сохраняются. Дополнительная пара не покупается. |
+| Лавка → Авто-закуп → Защитить компоненты от автосборки | Вкл. | Бот временно блокирует конфликтующую деталь Kaya, Yasha или Sange и проверяет результат до покупки. Ручные блокировки сохраняются. Дополнительная пара не покупается. |
 
 **Пример с билетами.** В первом акте Lina даёт два билета типа 2 и один типа 4. При запасах 3 и 7 её сумма равна 13. Если у другого героя сумма 9, он получит приоритет. При равенстве сохраняется прежний порядок. В режиме 5+ сначала учитывается незакрытое прохождение. Открытие героев за шестерёнки по-прежнему требует включённого разрешения на покупку.
 
@@ -72,26 +80,18 @@ repository: "https://github.com/int3re/dark-carnival-update"
 
 | Раздел и настройка | По умолчанию | Действие |
 | --- | --- | --- |
-| Основное → Стиль комнат (выход) | По ситуации (3.6) | На этапах выживания задаёт момент отхода и допустимую дальность преследования. «Умно» учитывает угрозы, «Агрессивно» дольше оставляет героя в бою, «Безопасно» раньше ведёт к двери. |
-| Поведение → Самостоятельные мини-игры | Вкл. | При включённых мини-играх позволяет самому проходить канат, пушки, шар, дерби и ящики. Когда внешний помощник управляет героем, бот уступает ему управление. |
-| Поведение → Абуз Power Treads | Вкл. | Для подходящих заклинаний переключает ботинки на интеллект на время замаха, затем возвращает основной атрибут. |
-| Поведение → Маршруты за кулисами 2.1 | Выкл. | Использует маршрут 2.1 для NPC, сундуков, лавки и нажимных плит. |
-| Поведение → Тактика волн 2.1 | Выкл. | Включает логику 2.1 для обычных этапов, включая бой, способности и цели. |
-| Поведение → Тактика боссов 2.1 | Выкл. | Использует приоритеты боя 2.1 и работу с прожектором на этапах боссов. |
-| Управление → Встроенное уклонение v4 | Вкл. | Управляет уклонением 3.7. Отключите, если хотите передать уклонение внешнему помощнику Umbrella. |
-| Управление → Пауза под доджер | 550 мс | Время уступки управления после внешнего приказа. Диапазон от 200 до 1500 мс. |
-| Управление → Не вставать в опасные зоны | Вкл. | Учитывает карту угроз 2.1 при оценке безопасных позиций. Сам модуль карты не отдаёт приказов. |
-| Управление → Рисовать опасные зоны | Выкл. | Показывает угрозы карты 2.1. Отображение хитбоксов v4 настраивается отдельно в «Доджер v4». |
+| Поведение → Мини-игры | Вкл. | Идёт ко входу и занимает стартовую кнопку. Заранее включите нужных помощников Umbrella. |
+| Поведение → Переключать Power Treads | Вкл. | Для подходящих заклинаний переключает ботинки на интеллект на время замаха, затем возвращает основной атрибут. |
+| Управление → Встроенное уклонение v4 | Вкл. | Управляет уклонением v4. Отключите, если хотите передать уклонение внешнему помощнику Umbrella. |
+| Управление → Пауза после уклонения | 550 мс | Время уступки управления после внешнего приказа. Диапазон от 200 до 1500 мс. |
 
 ### Лавка
 
 | Настройка в разделе «Авто-закуп» | По умолчанию | Действие |
 | --- | --- | --- |
-| План закупки 2.1 | Выкл. | Меняет алгоритм выбора предметов, крафта и работы с сокетами. При смене плана сбрасываются незавершённые операции обоих покупателей. |
-| Панель подсказок сборки | Вкл. | Показывает справа от лавки гайд 2.1 при наличии места и данных. Если включена собственная панель 3.7, она имеет приоритет. |
-| Продавать слабый предмет ради сильного | Вкл. | При заполненном инвентаре разрешает освободить слот под доступный сильный предмет. Отключение запрещает такую замену в обоих планах. |
+| Продавать слабый предмет ради сильного | Вкл. | При заполненном инвентаре разрешает освободить слот под доступный сильный предмет. Отключение запрещает такую замену. |
 
-Общие настройки помощника сборки управляют статистикой, приоритетом жизней, закреплением предметов и обновлением ассортимента. Для подсказок и автозакупки нужен включённый помощник.
+Общие настройки помощника сборки управляют статистикой, приоритетом жизней, закреплением предметов и обновлением ассортимента. Для подсказок и автозакупки нужен включённый помощник. В настройках отображения помощника можно включить «Свой RU-гайд». По умолчанию дополнительная панель выключена.
 
 ### Другие разделы
 
@@ -113,17 +113,18 @@ repository: "https://github.com/int3re/dark-carnival-update"
 
 | Что нужно изменить | Куда смотреть | Что проверить после изменения |
 | --- | --- | --- |
-| Подключение контроллера | [main.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/main.lua), [core/catalog.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/core/catalog.lua) | Порядок запуска, зависимости и выбранный профиль |
+| Подключение контроллера | [main.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/main.lua), [core/catalog.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/core/catalog.lua) | Порядок запуска, зависимости и регистрацию сервисов |
 | Номер версии, настройки и запуск | [core/settings.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/core/settings.lua), [core/version.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/core/version.lua), [core/config.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/core/config.lua) | Переход на новую версию, возврат к встроенной, отсутствие Config |
-| Игровые события | [core/dispatch.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/core/dispatch.lua), [core/bridge.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/core/bridge.lua) | Один обработчик на событие, приоритет отмены команды и разделение состояний |
+| Игровые события | [core/dispatch.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/core/dispatch.lua) | Порядок вызовов, отмена команд и сброс состояния после матча |
 | Автоигра и пауза | [selfplay/ui.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/ui.lua), [state.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/state.lua), [brain.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/brain.lua) | Пауза, ручное управление и сброс после матча |
 | Навигация и мини-игры | [pathing.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/pathing.lua), [objectives.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/objectives.lua), [sideshows.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/sideshows.lua) | Плиты, препятствия, комнаты и выход |
 | Решения героя в бою | [fight/registry.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/registry.lua), [heroes/](https://github.com/int3re/dark-carnival-update/tree/main/dark_carnival/heroes/), [selfplay/combat.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/combat.lua) | Доступность способности, дальность, выбранная цель и повторный приказ |
 | Призывы и иллюзии | [fight/summons.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/summons.lua), [selfplay/orders.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/orders.lua) | Выбор цели в `pick_summon_focus`, недоступная цель и выключенное управление |
-| Опасные зоны | [fight/hazards.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/hazards.lua), [fight/dodger.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/dodger.lua), [classic/danger.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/classic/danger.lua) | Исчезновение угрозы и возврат управления |
+| Опасные зоны | [fight/hazards.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/hazards.lua), [fight/dodger.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/fight/dodger.lua) | Исчезновение угрозы и возврат управления |
 | Автопик, билеты и роли | [lobby/event.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/lobby/event.lua), [selection.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/lobby/selection.lua), [modern/team.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/modern/team.lua) | Чужой аккаунт, акт, равный баланс, приоритет 5+ и выбор союзников |
-| Лавка, планирование и крафт | [shop/plan.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/plan.lua), [buyer.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/buyer.lua), [locks.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/locks.lua), [classic/shop/](https://github.com/int3re/dark-carnival-update/tree/main/dark_carnival/classic/shop/) | Отказ покупки, ручные блокировки, смена плана и стоимость |
-| Функции 2.1 | [classic/](https://github.com/int3re/dark-carnival-update/tree/main/dark_carnival/classic/), [shared/](https://github.com/int3re/dark-carnival-update/tree/main/dark_carnival/shared/) | Оба профиля и выборочная активация в современной версии |
+| Лавка, планирование и крафт | [shop/plan.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/plan.lua), [buyer.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/buyer.lua), [locks.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shop/locks.lua) | Отказ покупки, ручные блокировки, продажа и стоимость |
+| Power Treads | [selfplay/treads.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/treads.lua), [selfplay/combat.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/combat.lua) | Переключение перед тратой маны и возврат основного атрибута |
+| Ручной бой и помощники | [shared/combo.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shared/combo.lua), [shared/sniper.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shared/sniper.lua), [shared/helpers.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/shared/helpers.lua) | Передача управления при нажатии комбо, выбор цели и отрисовка |
 | Сводка и достижения | [selfplay/history.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/selfplay/history.lua), [achievements/](https://github.com/int3re/dark-carnival-update/tree/main/dark_carnival/achievements/) | Конец матча, повторная загрузка, очистка и выключенная запись |
 | Пати и Telegram | [party/](https://github.com/int3re/dark-carnival-update/tree/main/dark_carnival/party/) | Отключённый модуль не должен отправлять данные |
 | Обновления | [modern/updater.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/modern/updater.lua), [core/release.lua](https://github.com/int3re/dark-carnival-update/blob/main/dark_carnival/core/release.lua) | Тег, имена файлов, целостность записи, откат и запуск вне матча |
@@ -132,10 +133,10 @@ repository: "https://github.com/int3re/dark-carnival-update"
 
 1. Для нового поведения существующего героя откройте его файл в `heroes/` и найдите обработчик в `hb.DISPATCH`. Для новой независимой функции создайте файл в соответствующей папке.
 2. Возвращайте из файла функцию, создающую экземпляр модуля. Общие сервисы доступны через `scope.use`. Состояние одного матча держите внутри экземпляра и сбрасывайте в `OnGameEnd`.
-3. Для самостоятельного контроллера добавьте вызов `add` в `main.lua`. Для части уже существующей группы внесите путь в `core/catalog.lua` после её зависимостей. Последняя часть группы возвращает готовый объект. Сервисы из таблиц `modern` и `classic` создаются при первом обращении.
+3. Для самостоятельного контроллера добавьте вызов `add` в `main.lua`. Для части уже существующей группы внесите путь в `core/catalog.lua` после её зависимостей. Последняя часть группы возвращает готовый объект. Сервисы из таблицы `services` создаются при первом обращении.
 4. Добавьте русские и английские названия, проверьте выключенное состояние и включите сценарий в `tests/dark_carnival_smoke.lua`.
 
-Пример отдельного счётчика для современного профиля в `selfplay/counter.lua`. При подключении через `add(profile, "counter", "selfplay/counter")` он получает события от общего диспетчера.
+Пример отдельного счётчика в `selfplay/counter.lua`. При подключении через `add(profile, "counter", "selfplay/counter")` он получает события от общего диспетчера.
 
 ```lua
 return function(scope)
@@ -157,7 +158,7 @@ end
 **Лавка → Обновления → Автообновление** включено по умолчанию. Первая проверка выполняется через 6 секунд, затем каждый час. При ошибке повтор запланирован через 10 минут. Во время матча автоматическая проверка, установка и перезапуск ждут выхода в меню. Для ручной проверки есть кнопка «Проверить».
 
 1. Скрипт читает [latest.txt](https://github.com/int3re/dark-carnival-update/blob/main/latest.txt). Для новой версии запрашивает файл из соответствующего тега `dark-carnival-vX.Y.Z`.
-2. Ветка `main` содержит модули. В тег добавляется совместимый с 3.6.1 файл доставки `dark_carnival/dark_carnival.lua`. Версия 3.7 проверяет его структуру и сохраняет части отдельно в `assets/data/dc_int3re_X_Y_Z__*.lua`.
+2. Ветка `main` содержит модули. В тег добавляется совместимый с 3.6.1 файл доставки `dark_carnival/dark_carnival.lua`. Обновлятор проверяет его структуру и сохраняет части отдельно в `assets/data/dc_int3re_X_Y_Z__*.lua`.
 3. Точка входа новой версии записывается последней. При ошибке записи активная версия не меняется. Старые копии при перезаписи получают суффикс `.backup`. Проверки структуры и чтения с диска не заменяют цифровую подпись.
 4. Если модуль не загрузился, загрузчик пробует предыдущую версию, затем встроенную. Повторная автоматическая установка неудачной версии блокируется. Версии записываются в `dc_int3re`, история забегов в `dc_int3re_runs`.
 
@@ -166,7 +167,7 @@ end
 | Симптом | Что проверить |
 | --- | --- |
 | Много строк `file access denied` с `path=''` | Проверьте версию корневого загрузчика. У 3.7.0 он может обращаться к пустому пути ещё до старта автообновлённого модуля. При необходимости обновите файл в корне `scripts` вместе с каталогом модулей. |
-| Неясно, загрузился ли скрипт | Найдите `[DarkCarnival] 3.7.1 loaded (modern)` или `[DarkCarnival] 3.7.1 loaded (classic 2.1)`. Общий статус перезагрузки не подтверждает запуск отдельного скрипта. |
+| Неясно, загрузился ли скрипт | Найдите `[DarkCarnival] 3.8.0 loaded`. Общий статус перезагрузки не подтверждает запуск отдельного скрипта. |
 | Ошибка про `_ENV` до запуска | Старая сборка не успевает обновиться. Скопируйте загрузчик и папку модулей по пути из журнала клиента. |
 | Не найден `dark_carnival.main` | Рядом с загрузчиком должен быть файл `dark_carnival/main.lua`. Проверьте вложенность после распаковки архива. |
 | Изменение в исходниках не видно | Посмотрите активную версию. При необходимости переключитесь на встроенную сборку и перезагрузите скрипты. |
@@ -183,11 +184,17 @@ $env:DC_BUNDLE = "dist/dark_carnival.lua"
 lua tests/dark_carnival_smoke.lua
 ```
 
-Без `DC_MODERN` тесты охватывают все три профиля на русском и английском языках. Значение `0` выбирает 2.1, `1` — основной режим, `2` — функции 2.1 в основном режиме. При заданном `DC_BUNDLE` дополнительно проверяется полный файл доставки и запуск распакованных модулей. Для проверки самого файла доставки укажите `DC_SCRIPT=dist/dark_carnival.lua` и `DC_MODULE_ROOT=./`. Итог успешного прогона — `dark_carnival_smoke: OK`.
+По умолчанию тесты идут на русском и английском языках. Переменная `DC_TEST=game` выбирает симуляцию матчей, `DC_TEST=features` проверяет функции и автообновление. С `DC_BUNDLE` тест также загружает распакованные модули файла доставки. Для запуска самого файла укажите `DC_SCRIPT=dist/dark_carnival.lua` и `DC_MODULE_ROOT=./`. При успехе последняя строка содержит `dark_carnival_smoke: OK`.
 
 Для выпуска измените `DC_VERSION` в `core/settings.lua`, номер в `latest.txt` и запись журнала. После тестов зафиксируйте модули в `main`. Для тега создайте отдельный коммит на основе этого состояния, добавив результат сборки по пути `dark_carnival/dark_carnival.lua`. Опубликуйте тег и указатель версии одновременно. Сравните файл из тега с локальным результатом сборки. Не изменяйте опубликованные теги.
 
 ## Журнал изменений
+
+### 2026-12-14 — единый режим 3.8.0
+
+- [Версия 3.8.0](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v3.8.0) удаляет 30 модулей Classic и связующий модуль `core/bridge.lua`. Переключение Power Treads вынесено в `selfplay/treads.lua`.
+- Сохранены ручное комбо, Assassinate, ESP, пауза после внешнего уклонения, выбор героев по билетам, управление призывами и история забегов.
+- Тесты проверяют единственный набор настроек, бой, препятствия, паузу, перезагрузку, второй матч, обновление и откат на макете API.
 
 ### 2026-12-14 — загрузчик 3.7.1
 

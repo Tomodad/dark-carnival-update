@@ -172,11 +172,11 @@ do
 	ui.protect:ToolTip(language_code == "ru" and "Временно блокировать конфликтующую сборку Kaya, Yasha и Sange. Ручные блокировки сохраняются."
 		or "Prevent unintended Kaya, Yasha and Sange combinations. Manual locks are preserved.")
 	ui.protect:SetCallback(function() if not ui.protect:Get() then routines.unlock_parts(true) end end)
-	ui.planner = ab_menu:Find("Purchase Planner 2.1") or ab_menu:Switch("Purchase Planner 2.1", false, "\u{f290}")
-	ui.planner:ForceLocalization(language_code == "ru" and "План закупки 2.1" or "Purchase Planner 2.1")
-	ui.planner:ToolTip(language_code == "ru" and "Использовать правила выбора предметов, крафта и сокетов из 2.1."
-		or "Use the 2.1 item, crafting and socket rules.")
-	routines.build, routines.auto_buy_menu = ui, ab_menu
+	ui.sell_weak = ab_menu:Find("Sell a Weak Item for a Strong One") or ab_menu:Switch("Sell a Weak Item for a Strong One", true, "\u{f155}")
+	ui.sell_weak:ForceLocalization(language_code == "ru" and "Продавать слабый предмет ради сильного" or "Sell a Weak Item for a Strong One")
+	ui.sell_weak:ToolTip(language_code == "ru" and "При заполненных слотах освобождает место для более сильной покупки."
+		or "Make room for a stronger purchase when the inventory is full.")
+	routines.build = ui
 end
 
 local font = Render.LoadFont("Inter", Enum.FontCreate.FONTFLAG_ANTIALIAS, 600)
@@ -301,7 +301,6 @@ local function on_custom_event(name, data)
 end
 
 function build.OnPostReceivedNetMessage(msg)
-	if ui.planner:Get() then return end
 	if msg.message_id ~= 148 then return end
 	local js = protobuf.decodeToJSONfromObject(msg.msg_object)
 	local name = js:match('"event_name":%s*"([^"]*)"')

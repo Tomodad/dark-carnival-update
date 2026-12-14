@@ -5,7 +5,7 @@ local ITEM_IDS, B, shop, shop_open = scope.ITEM_IDS, scope.B, scope.shop, scope.
 local ITEM_DATA, hero_profile, read_grid, ACH = scope.ITEM_DATA, scope.hero_profile, scope.read_grid, scope.ACH
 local ui, find, grid_open, sockets = scope.ui, scope.find, scope.grid_open, scope.sockets
 local inventory_state, augment_worth, hero_key, socket_advice = scope.inventory_state, scope.augment_worth, scope.hero_key, scope.socket_advice
-local HERO_PLAN, modern, routines, gold = scope.HERO_PLAN, scope.modern, scope.routines, scope.gold
+local HERO_PLAN, routines, gold = scope.HERO_PLAN, scope.routines, scope.gold
 local read_shop, TOOL_GOLD = scope.read_shop, scope.TOOL_GOLD
 
 --#region Self-play buying
@@ -2537,7 +2537,7 @@ function B.try_auto_socket_loose(sync_only)
 end
 
 local function send_purchase(pick, way, forced_part)
-	if modern and ui.protect:Get() and (forced_part or pick.item) then
+	if ui.protect:Get() and (forced_part or pick.item) then
 		local ready = routines.protect_part(pick, forced_part, B, shop.view, shop.counts)
 		if ready == false then return false, nil, "wait_lock" end
 		if ready == nil then return false end
@@ -2711,7 +2711,7 @@ local function pick_key(pick)
 end
 
 local function finish_shopping(reason)
-	if modern then routines.unlock_parts(true) end
+	routines.unlock_parts(true)
 	buyer.done = true
 	buyer.active = nil
 	B.shop_done_at = os.clock()

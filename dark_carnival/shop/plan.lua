@@ -7,7 +7,7 @@ local item_worth, hero_profile, PAGES, gold = scope.item_worth, scope.hero_profi
 local inventory_state, read_offer, read_specials, find = scope.inventory_state, scope.read_offer, scope.read_specials, scope.find
 local round, measure, font, STATS = scope.round, scope.measure, scope.font, scope.STATS
 local upper, item_title, TEXT, bounds = scope.upper, scope.item_title, scope.TEXT, scope.bounds
-local each_child, image_src, read_augment, routines = scope.each_child, scope.image_src, scope.read_augment, scope.routines
+local each_child, image_src, read_augment = scope.each_child, scope.image_src, scope.read_augment
 
 local function shop_open()
 	recover_dialog()
@@ -1565,7 +1565,6 @@ function draw_sockets()
 end
 --#endregion
 
-routines.custom_guide = draw_guide
 function draw_shop()
 	if not B.shop_panel_visible() then return end
 	local profile_started = shop.profile_start()
@@ -1589,10 +1588,7 @@ function draw_shop()
 	for _, offer in ipairs(shop.offers) do draw_card(offer, c, v) end
 	for _, e in ipairs(shop.specials.scrolls or {}) do draw_special(e, c, v) end
 	for _, e in ipairs(shop.specials.offers or {}) do draw_special(e, c, v) end
-	if dc.fr then
-		if dc.show_guide then draw_guide(dc.fr, c, v)
-		elseif ui.guide_panel:Get() then routines.draw_guide(dc.fr, c, v) end
-	end
+	if dc.fr and dc.show_guide then draw_guide(dc.fr, c, v) end
 	shop.profile_finish("draw", profile_started)
 end
 end

@@ -1,22 +1,23 @@
 return function(scope)
 local Config = scope.Config
-local use, compatibility, preset_switch, modern = scope.use, scope.compatibility, scope.preset_switch, scope.modern
+local use, preset_switch = scope.use, scope.preset_switch
 local releases, UPDATE_CONFIG, release_name, vnum = scope.releases, scope.UPDATE_CONFIG, scope.release_name, scope.vnum
 local settings, DC_VERSION = scope.settings, scope.DC_VERSION
 
 do
+	-- An older bootstrap may have created this widget before starting the installed release.
+	local previous_switch = settings:Find("Classic 2.1")
+	if previous_switch then previous_switch:Visible(false) end
 	local ru = use("assets.dc_menu").language == "ru"
-	compatibility:ForceLocalization(ru and "Классический режим 2.1" or "Classic mode 2.1")
-	compatibility:ToolTip(ru and "Перезагрузите скрипты после смены режима." or "Reload scripts after switching profiles.")
 	preset_switch:ForceLocalization(ru and "Применить настройки Umbrella" or "Apply Umbrella preset")
 	preset_switch:ToolTip(ru and "Один раз включить режим разработчика, автопринятие матчей без задержки и помощников мини-игр." or "Enable developer mode, instant match acceptance and minigame helpers once.")
-	preset_switch:Visible(modern)
-	releases:Visible(modern)
+	preset_switch:Visible(true)
+	releases:Visible(true)
 	releases:ForceLocalization(ru and "Использовать версии int3re" or "Use int3re releases")
 	releases:ToolTip(ru
 		and "Загружать установленную версию из int3re/dark-carnival-update. Выключите и перезагрузите скрипты для возврата к встроенной версии."
 		or "Load the installed build from int3re/dark-carnival-update. Disable and reload scripts to return to the bundled version.")
-	if modern and releases:Get() then
+	if releases:Get() then
 		local version = Config.ReadString(UPDATE_CONFIG, "installed", "")
 		local prior = Config.ReadString(UPDATE_CONFIG, "previous", "")
 		if release_name(version) then
@@ -39,6 +40,6 @@ do
 			Config.WriteString(UPDATE_CONFIG, "previous", "")
 		end
 	end
-	settings:Label((ru and "Активная версия " or "Active version ") .. (modern and DC_VERSION or "2.1"))
+	settings:Label((ru and "Активная версия " or "Active version ") .. DC_VERSION)
 end
 end

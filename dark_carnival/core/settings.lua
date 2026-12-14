@@ -2,8 +2,6 @@ return function()
 -- Dark Carnival for Umbrella, modular release.
 -- v3.5.0 source https://github.com/vovchikscripts/dark-carnival-update/commit/081f875b30ce0208d22ec4f3acd2188a9fd857a0
 -- 3.6.0: event rewards, build planning and arena tactics informed by Wintreist/dark-carnaval @ 47f7f0f.
--- One controller per activity. The modern controller owns the session and can use individual 2.1 routines.
--- The compatibility setting takes effect on script reload so no handlers are swapped mid-match.
 local function extension(api, name)
 	if not api then return nil end
 	local ok, value = pcall(function() return api[name] end)
@@ -41,10 +39,8 @@ local function learned(hero, name)
 end
 
 local settings = Menu.Create("Miscellaneous", "Other", "Dark Carnival", "Dark Carnival", "Version")
-local compatibility = settings:Find("Classic 2.1") or settings:Switch("Classic 2.1", false)
-local modern = not compatibility:Get()
 local preset_switch = settings:Find("Apply Umbrella preset") or settings:Switch("Apply Umbrella preset", false)
-local DC_VERSION = "3.7.1"
+local DC_VERSION = "3.8.0"
 local UPDATE_REPO = "int3re/dark-carnival-update"
 local UPDATE_CONFIG = "dc_int3re"
 local releases = settings:Find("Use int3re releases") or settings:Switch("Use int3re releases", true)
@@ -61,22 +57,6 @@ local function release_name(version)
 	return "dc_int3re_" .. version:gsub("%.", "_")
 end
 local routines = {}
--- Modes 0..2 are the same in both menus. 3 keeps the adaptive 3.6 defaults.
-function routines.exit_buffer(mode, danger, corridor)
-	if mode == 3 then return danger and 10 or (corridor and 8 or 5) end
-	if mode == 2 then return 18 end
-	if mode == 1 then return danger and 9 or 5 end
-	return danger and 15 or (corridor and 12 or 8)
-end
-
-function routines.hunt_range(mode, left, reach, danger)
-	if mode == 2 then
-		return left > 26 and math.max(3000, reach) or (left > 14 and math.max(2000, reach) or (left > 6 and 1050 or 550))
-	end
-	if mode == 1 then return left > 12 and 6500 or (left > 6 and 2000 or 650) end
-	return (left > 18 and not danger) and 5800
-		or (left > 11 and math.max(2600, reach) or (left > 6 and 1150 or 520))
-end
 local function stats_enabled()
 	return Engine.GetLevelNameShort() == "camp"
 		and ((routines.play_switch and routines.play_switch:Get()) or (routines.build_switch and routines.build_switch:Get()))
@@ -94,8 +74,6 @@ return {
 	optional = optional,
 	learned = learned,
 	settings = settings,
-	compatibility = compatibility,
-	modern = modern,
 	preset_switch = preset_switch,
 	DC_VERSION = DC_VERSION,
 	UPDATE_REPO = UPDATE_REPO,

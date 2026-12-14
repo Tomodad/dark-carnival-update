@@ -10,7 +10,6 @@ local fight = use("assets.dc_fight")
 local net = use("assets.dc_net")
 local HERO_PLAN = use("assets.dc_hero_plan")
 local STATS = use("assets.dc_stats")
-routines.stats = STATS
 local PAGES = use("assets.dc_menu")
 local shared = use("assets.dc_shared")
 local ACH = use("assets.dc_ach")
@@ -226,13 +225,23 @@ do
 	hide_old(compat_g, {"Debug Log"})
 
 	ui.yield_manual = switch(compat_g, "Yield to Manual Clicks", true, "\u{f245}", S.yield_manual, S.yield_manual_tip)
-	local old = ui.yield_manual:Gear("Control Settings"):Find("Dodge Yield")
-	if old and old.Visible then old:Visible(false) end
+	local ru = PAGES.is_ru
+	ui.pt_abuse = switch(tasks, "Power Treads Abuse", true, "\u{f362}",
+		ru and "Переключать Power Treads" or "Switch Power Treads",
+		ru and "При подготовке заклинания переключает ботинки на интеллект, затем возвращает основной атрибут."
+			or "Switch to Intelligence during a cast and restore the primary attribute afterwards.")
+	ui.dodge_yield = compat_g:Find("Dodge Yield") or compat_g:Slider("Dodge Yield", 200, 1500, 550, "%dms")
+	ui.dodge_yield:Icon("\u{f252}")
+	ui.dodge_yield:ForceLocalization(ru and "Пауза после уклонения" or "Dodger pause")
+	ui.dodge_yield:ToolTip(ru and "Сколько ждать после внешней команды уклонения." or "How long to wait after an external dodge order.")
+	ui.native_dodge = switch(compat_g, "Native Dodger", true, "\u{f3ed}",
+		ru and "Встроенное уклонение v4" or "Native Dodger v4",
+		ru and "Отключите для управления уклонением через Umbrella. Задержка задаёт время ожидания после внешнего приказа."
+			or "Turn off to let Umbrella dodge. Dodge Yield controls how long to wait after an external order.")
 
 	ui.trace = switch(compat_g, "Brain Trace Logs", true, "\u{f5dc}", S.trace, S.trace_tip)
 	local log_gear = ui.trace:Gear("Log Settings")
 	ui.debug = switch(log_gear, "Debug Log", false, "\u{f188}", S.debug, S.debug_tip)
-routines.play = ui
 end
 
 local font = Render.LoadFont("Inter", Enum.FontCreate.FONTFLAG_ANTIALIAS, 600)

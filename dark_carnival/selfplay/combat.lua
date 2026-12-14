@@ -8,7 +8,7 @@ local ORDER, clear_line, integration, hp_frac = scope.ORDER, scope.clear_line, s
 local set_task, TAG, move_to, learn_wall_cell = scope.set_task, scope.TAG, scope.move_to, scope.learn_wall_cell
 local think_log, engage_limit, phase_left, learned = scope.think_log, scope.engage_limit, scope.phase_left, scope.learned
 local walk_to, pick_skirt_detour, nearest_pickup, stalled = scope.walk_to, scope.pick_skirt_detour, scope.nearest_pickup, scope.stalled
-local allowed_item, routines, attack_once = scope.allowed_item, scope.routines, scope.attack_once
+local allowed_item, attack_once = scope.allowed_item, scope.attack_once
 
 local fight_step, sustain
 --#region Combat movement
@@ -3645,7 +3645,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	if fight.hero_brain_step then
 		local hb_fired, hb_cp, hb_inst = fight.hero_brain_step(hero, ctx, spell_user_enabled)
 		if hb_fired then
-			routines.pt_on_cast(hero, hb_cp or 0)
+			scope.ext.pt_on_cast(hero, hb_cp or 0)
 			log("brain", hkl, "units", #units, opts.kiting and "(kite)" or "")
 			think_log("BRAIN", "hb:" .. hkl,
 				string.format("Мозг героя %s сработал (врагов=%d, hp=%d%%, кайт=%s)",
@@ -3671,7 +3671,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 			if ab and ctx.formation and fight.tactical_spells[(Ability.GetName(ab) or ""):gsub("_dc$", "")] then ab = nil end
 		if ab and spell_user_enabled(ab) and fight.cast_spell(ab, ctx) then
 			local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
-		routines.pt_on_cast(hero, cp)
+		scope.ext.pt_on_cast(hero, cp)
 			local flags = Ability.GetBehavior(ab, false) or Ability.GetBehavior(ab, true) or 0
 			local instant_nt = cp <= 0.03 and has_flag(flags, NO_TARGET) and not has_flag(flags, 128)
 			log("cast", Ability.GetName(ab), "units", #units, opts.kiting and "(kite)" or "")

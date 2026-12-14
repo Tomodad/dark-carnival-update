@@ -6,10 +6,14 @@ local find_widget = scope.find_widget
 -- Third-level tab titles cannot be relabeled dynamically, so they follow the menu language.
 local language_setting = find_widget("SettingsHidden", "", "", "", "Main", "Language")
 local language_name = language_setting and language_setting:List()[language_setting:Get() + 1]
-local ru = (language_name and language_name:match("%a+")) == "ru"
+local language = language_name and language_name:match("%a+")
+local ru = language == "ru"
 
 local M = {
 	is_ru = ru,
+	language = language,
+	fight = ru and "Бой (вручную)" or "Combat",
+	helpers = ru and "Помощники и ESP" or "Helpers & ESP",
 	autoplay = ru and "Бот" or "Autoplay",
 	pick = ru and "Лобби" or "Lobby",
 	shop = ru and "Лавка" or "Shop",

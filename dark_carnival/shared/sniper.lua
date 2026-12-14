@@ -1,5 +1,5 @@
 return function(scope)
-local use, routines = scope.use, scope.routines
+local use = scope.use
 
 -- Sniper: Assassinate finishes captains one shot can kill. Each captain it kills gives +3 agility,
 -- +50 Assassinate damage and 5% shorter aim (up to 50%), for the rest of the run.
@@ -68,7 +68,7 @@ function sniper.OnUpdate()
 	next_check = t + 0.1
 	local hero = Heroes.GetLocal()
 	if not hero or NPC.GetUnitName(hero) ~= "npc_dota_hero_sniper" or not Entity.IsAlive(hero) then return end
-	if routines.dodging() then return end
+	if shared.dodging() then return end
 	if NPC.IsStunned(hero) or NPC.IsSilenced(hero) or NPC.IsChannellingAbility(hero) then return end
 	local ability = NPC.GetAbility(hero, "sniper_assassinate_dc")
 	if not ability or Ability.GetLevel(ability) <= 0 or t - last_cast < 1 then return end

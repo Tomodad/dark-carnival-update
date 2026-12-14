@@ -11,7 +11,7 @@ local hint_spot, exit_spot, carrying_crystal, optional_safe = scope.hint_spot, s
 local optional_step, shared, think_log, nearest_npc = scope.optional_step, scope.shared, scope.think_log, scope.nearest_npc
 local path_length, NAV, move_to, waypoint = scope.path_length, scope.NAV, scope.move_to, scope.waypoint
 local stalled, sustain, fight_step, clear_line = scope.stalled, scope.sustain, scope.fight_step, scope.clear_line
-local combat_step, hold_spot, engage_limit, routines = scope.combat_step, scope.hold_spot, scope.engage_limit, scope.routines
+local combat_step, hold_spot, engage_limit = scope.combat_step, scope.hold_spot, scope.engage_limit
 local attack_once, RING, closed_cost, ext = scope.attack_once, scope.RING, scope.closed_cost, scope.ext
 local level_up, handle_dialog, ROPE_WALKING, ROPE_READY = scope.level_up, scope.handle_dialog, scope.ROPE_WALKING, scope.ROPE_READY
 local hero_key, selfplay, hero_restricted, walkable = scope.hero_key, scope.selfplay, scope.hero_restricted, scope.walkable
@@ -1110,8 +1110,7 @@ local function stage_step(hero)
 			local in_danger = hp_now < 0.44 or overwhelmed
 			-- Buffer before gate opens: tight when healthy & close (5s open / 8s corridor / 10s hurt)
 			-- so the hero fights actively instead of camping AFK at an empty closed gate with 15s left!
-			local emode = ui.exit_mode:Get()
-			local buf = routines.exit_buffer(emode, in_danger, corridor)
+			local buf = in_danger and 10 or (corridor and 8 or 5)
 			-- Strong Schmitt-trigger hysteresis stops optional/capture <-> pull ping-pong,
 			-- while releasing immediately once we're already close to the gate with plenty of clock left.
 			free_wave=not plates.exit_window(left,travel,buf)
@@ -1138,10 +1137,10 @@ local function stage_step(hero)
 			-- to fight packs within ~1200-2300u instead of idling at an empty closed door!
 			local safe_roam = math.max(240, (left - (in_danger and 8 or 5)) * speed * 0.65)
 			local leash = left <= 4.5 and 220 or (flood and math.max(in_danger and 360 or 520, math.min(1400, safe_roam)) or 2600)
-			if emode == 2 and not flood then leash = 1200 end
+
 			-- Smooth Rolling Advance: starting at left <= 24s, gently lean fights toward the gate
 			local pull_win = in_danger and 28 or 22
-			if emode ~= 3 then pull_win = emode == 2 and 34 or (in_danger and 24 or 16) end
+
 			if left <= math.max(7, buf + 2) then
 				anchor_pull = 1.25 + (1 - left / math.max(7, buf + 2)) * 1.15
 			elseif left <= pull_win then
@@ -1151,7 +1150,7 @@ local function stage_step(hero)
 			end
 			local hurt = not flood and hp_now < 0.42
 			local shrink_t = in_danger and 12 or 6
-			if emode ~= 3 then shrink_t = emode == 2 and 30 or (in_danger and 18 or (emode == 1 and 8 or 11)) end
+
 			local reach = math.max(leash, (left - shrink_t) * speed * 0.72)
 			-- Leash hysteresis: once moving to_exit (eff_d > eff_lim), keep closing until <= eff_lim - 220u
 			-- so we never bounce 519u <-> 521u between fight/approach and to_exit!
@@ -1169,7 +1168,7 @@ local function stage_step(hero)
 			-- so the hero never walks out toward a mob only to get immediately yanked back by `far`!
 			local raw_hunt = (left > 20 and not in_danger) and 5800
 				or (left > 10 and math.max(1400, safe_roam) or (left > 5.5 and math.max(600, safe_roam) or 280))
-			if emode ~= 3 then raw_hunt = routines.hunt_range(emode, left, reach, in_danger) end
+
 			hunt_reach = (left <= 20) and math.min(raw_hunt, math.max(260, eff_lim - 120)) or raw_hunt
 			if fighting then run.progress = nil end
 			if not free_wave and (corridor or left <= 24) and fighting and eff_d > math.min(leash, corridor and 1100 or leash) then corridor_goal = hold end
@@ -2189,20 +2188,6 @@ function ext.resume_after_dodge(t)
 	shared.goal,shared.dodge_until=nil,t
 end
 
--- Choose by activity, never run two movement loops for the same frame.
-function ext.use_room(hero)
-	routines.minigame = false
-	if run.in_airlock then return ui.routes:Get() end
-	local enc = (run.encounter or ""):lower()
-	if enc:find("^bonus_") or side.detect_kind(hero) then
-		routines.minigame = ui.independent:Get() and ui.sideshows:Get()
-		return routines.minigame
-	end
-	if wants("DefeatBoss") or enc:find("boss", 1, true) then return ui.boss:Get() end
-	return ui.wave:Get()
-end
-
-
 local function selfplay_on_update_body()
 	if run._dodger and run._dodger.running and (not ui.enable:Get() or not run.on or not ui.fight:Get() or combo_held()
 		or run.in_airlock or (run.manual_until and now() < run.manual_until)) then
@@ -2277,23 +2262,16 @@ local function selfplay_on_update_body()
 		polled = true
 	end
 	if polled then
-		local selected = ext.use_room(hero)
-		if selected ~= routines.active then
-			if run._dodger and run._dodger.running then run._dodger.reset() end
-			ext.resume_after_dodge(t)
-			routines.transition(selected)
-			routines.active = selected
-		end
+		run.minigame = not run.in_airlock and ui.sideshows:Get()
+			and ((run.encounter or ""):find("^bonus_") ~= nil or side.detect_kind(hero) ~= nil)
 	end
-	if not ui.native_dodge:Get() and run._dodger and run._dodger.running then
+	if (not ui.native_dodge:Get() or run.minigame) and run._dodger and run._dodger.running then
 		run._dodger.reset()
 		ext.resume_after_dodge(t)
 	end
-	if not routines.active then
-		routines.pt_tick(hero)
-		if not run.in_airlock and t < (run.external_until or 0) then set_task("dodge_ext"); return end
-	end
-	if not routines.active and not combo_held() then
+	ext.pt_tick(hero)
+	if not run.in_airlock and t < (run.external_until or 0) then set_task("dodge_ext"); return end
+	if not combo_held() then
 		if run._ui_fight == nil then run._ui_fight = ui.fight:Get() end
 		if run._ui_items == nil then run._ui_items = ui.items:Get() end
 		-- Continuous parallel summon & clone controller (Arc Warden Tempest Double, Dark Seer illusions, Golems):
@@ -2304,14 +2282,14 @@ local function selfplay_on_update_body()
 	end
 	if Entity.IsAlive(hero) and not combo_held() then
 		-- 60 Hz Reactive Defense: runs BEFORE 0.1s think throttle and even while Dodger owns movement.
-		if not routines.active and run._ui_fight and fight.reactive_defense_tick then
+		if run._ui_fight and fight.reactive_defense_tick then
 			local ro = run._rd_opts
 			if not ro then ro = {}; run._rd_opts = ro end
 			ro.items = run._ui_items
 			ro.in_airlock = run.in_airlock
 			fight.reactive_defense_tick(hero, TAG, false, ro)
 		end
-		if ui.native_dodge:Get() and not routines.minigame and ui.fight:Get() and not run.in_airlock then
+		if ui.native_dodge:Get() and not run.minigame and ui.fight:Get() and not run.in_airlock then
 			local dd = run._dodger
 			if not dd then dd = use("assets.dc_dodger"); run._dodger = dd end
 			local dctx = run._dctx
@@ -2383,24 +2361,18 @@ local function selfplay_on_update_body()
 				ext.resume_after_dodge(t)
 			end
 		end
-		if not routines.active then
-			if run._is_largo and fight.largo_beat_tick then
-				fight.largo_beat_tick(hero, TAG, false)
-			elseif run._is_invoker and fight.invoker_fast_tick then
-				fight.invoker_fast_tick(hero, TAG, false)
-			elseif run._is_bex and fight.bex_check_shriek_stop and NPC.IsChannellingAbility(hero) then
-				local pos_b = Entity.GetAbsOrigin(hero)
-				fight.bex_check_shriek_stop(hero, fight.enemies(hero, pos_b, 1050), TAG, false, shared.danger_at)
-			elseif fight.check_channel_stop and (NPC.IsChannellingAbility(hero)
-				or NPC.HasModifier(hero, "modifier_crystal_maiden_freezing_field")
-				or NPC.HasModifier(hero, "modifier_crystal_maiden_freezing_field_dc")) then
-				fight.check_channel_stop(hero, TAG, false, shared.danger_at)
-			end
-	end
-	end
-	if routines.active and t < run.next_think then
-		if not combo_held() then routines.beat(hero) end
-		return
+		if run._is_largo and fight.largo_beat_tick then
+			fight.largo_beat_tick(hero, TAG, false)
+		elseif run._is_invoker and fight.invoker_fast_tick then
+			fight.invoker_fast_tick(hero, TAG, false)
+		elseif run._is_bex and fight.bex_check_shriek_stop and NPC.IsChannellingAbility(hero) then
+			local pos_b = Entity.GetAbsOrigin(hero)
+			fight.bex_check_shriek_stop(hero, fight.enemies(hero, pos_b, 1050), TAG, false, shared.danger_at)
+		elseif fight.check_channel_stop and (NPC.IsChannellingAbility(hero)
+			or NPC.HasModifier(hero, "modifier_crystal_maiden_freezing_field")
+			or NPC.HasModifier(hero, "modifier_crystal_maiden_freezing_field_dc")) then
+			fight.check_channel_stop(hero, TAG, false, shared.danger_at)
+		end
 	end
 	if t < run.next_think then return end
 	-- Adaptive combat tick: 20 Hz (0.05s) when enemies are within 1200u or on a boss, 10 Hz (0.10s) out of combat
@@ -2424,7 +2396,7 @@ local function selfplay_on_update_body()
 	ext.check_hopeless_solo(hero, t)
 	if ext.check_auto_leave(hero, t) then return end
 	if not polled then read_hud() end
-	if not routines.active then survey_optional(hero) end
+	survey_optional(hero)
 	if Entity.IsAlive(hero) then spot.scan(hero, t) else spot.active, spot.aim, spot.best = false, nil, nil end
 	-- Publish active stage-boss name for Boss DPS/Dodge Telemetry (`tg_party`)
 	if not run.in_airlock and spot.boss and Entity.IsEntity(spot.boss) and Entity.IsAlive(spot.boss)
@@ -2434,11 +2406,6 @@ local function selfplay_on_update_body()
 		shared.boss_active_name = (ok_bn and type(bnm) == "string" and bnm ~= "") and bnm or shared.boss_active_name
 	else
 		shared.boss_active_name,shared.stage_boss = nil,nil
-	end
-	if routines.active then
-		set_task(routines.step())
-		if ext.leave_countdown_at then set_task("leaving", math.max(1, math.ceil(ext.leave_countdown_at - t))) end
-		return
 	end
 	if side.uni_unstick(hero, t) then return end
 	if t >= (run.next_beat or 0) and Entity.IsAlive(hero) then
@@ -2548,7 +2515,7 @@ function selfplay.OnUpdate()
 end
 
 function ext.external_order(data)
-	if routines.active or not data or not run.on or not in_mode() then return end
+	if not data or not run.on or not in_mode() then return end
 	local id = data.identifier
 	if type(id) ~= "string" or id == "dc_dodger" or not id:lower():find("dodger", 1, true) then return end
 	if data.npc and data.npc ~= Heroes.GetLocal() then return end
@@ -2561,7 +2528,7 @@ end
 function selfplay.OnPrepareUnitOrders(data)
 	ext.external_order(data)
 	local w = side.uni_watch
-	if not routines.active and w and w.goal and run.on and ui.enable:Get() and ui.sideshows:Get()
+	if w and w.goal and run.on and ui.enable:Get() and ui.sideshows:Get()
 		and data and data.identifier == "dark_carnival_unicycle"
 		and data.order == ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION and now() < w.until_t
 		and not combo_held() and not Input.IsKeyDown(Enum.ButtonCode.KEY_MOUSE1)
@@ -2588,7 +2555,7 @@ end
 
 function selfplay.OnUnitOrderAdded(data)
 	ext.external_order(data)
-	if not routines.active and data and data.identifier == "dark_carnival_unicycle" and run.on and run._ui_en
+	if data and data.identifier == "dark_carnival_unicycle" and run.on and run._ui_en
 		and data.order == ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION and ui.sideshows:Get()
 		and (not data.npc or data.npc == Heroes.GetLocal()) then
 		local t = now()
@@ -2673,7 +2640,6 @@ function selfplay.OnDraw()
 		ext._cam_next = tc + 0.10
 		ext.update_camera(in_m and Heroes.GetLocal() or nil)
 	end
-	if in_m and run.on and routines.active and ui.spotlight:Get() then routines.draw_spot(Heroes.GetLocal()) end
 	if not in_m or not ui.enable:Get() or not ui.status:Get() then return end
 	local dc = run._draw_c
 	local tone = not run.on and 0 or ((run.task == "leaving") and 2 or 1)
@@ -2716,7 +2682,7 @@ end
 
 function selfplay.OnGameEnd()
 	scope.routines.summonFocus = nil
-	routines.active, routines.minigame, run.external_until = false, false, nil
+	run.minigame, run.external_until, run.pt_cycle, run.pt_next = false, nil, nil, 0
 	run.breakout,run.phase_retry_at,run.boss_stop_at,run.body_trapped_until,run.body_trapped_pos=nil,nil,nil,nil,nil
 	shared.stage_boss, shared.is_stage_boss, shared.dodge_resume_at, shared.boss_active_name = nil,nil,nil,nil
 	run._dctx, run._dodger, run.exit_route, run.light_stop_at = nil, nil, nil, nil
