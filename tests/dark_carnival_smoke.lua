@@ -1280,6 +1280,111 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3824()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,300
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero=api.play,world.hero
+    local fight=play.fight
+    hero.name,hero.items,hero.pos="npc_dota_hero_largo",{},Vector(0,0,128)
+    hero.hp,hero.max_hp,hero.mana,hero.max_mana=1000,1000,600,600
+    local ally=npc("npc_dota_hero_ursa",2,330,0,{is_hero=true,hp=1000,max_hp=1000})
+    local boss={npc=npc("npc_dota_lich_automaton",3,470,0),x=470,y=0,vx=0,vy=0,hp=8000,hull=44,visible=true,big=true,weight=4}
+    local e=ability("largo_croak_of_genius",{behavior=B_UNIT,target_team=Enum.TargetTeam.DOTA_UNIT_TARGET_TEAM_FRIENDLY})
+    local w=ability("largo_frogstomp",{behavior=B_POINT,range=780,specials={radius=220}})
+    local r=ability("largo_amphibian_rhapsody",{cast_point=0,mana_cost=0})
+    local heal=ability("largo_song_good_vibrations",{cast_point=0,hidden=true})
+    local damage=ability("largo_song_fight_song",{cast_point=0,hidden=true})
+    hero.abilities={[1]=w,[2]=e,[5]=r,[6]=heal,[7]=damage}
+    local op,ot,on,oi=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget,NPC.IsIllusion
+    NPC.IsIllusion=function() return false end
+    local calls={}
+    local function record(ab,target) calls[#calls+1]={ab,target}; return true end
+    Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=record,record,record
+    local haste=ability("largo_song_double_time",{cast_point=0,hidden=true,mana_cost=25})
+    hero.abilities[8]=haste
+    heal.mana_cost=30
+    local prev=fight.enemies
+    fight.enemies=function() return {} end
+    local function mode(on)
+        damage.hidden,heal.hidden,haste.hidden=not on,not on,not on
+    end
+    local function idle(dt,enabled)
+        world.t=world.t+dt
+        return fight.largo_idle(hero,"dc_selfplay",false,true,enabled)
+    end
+    local function tick(dt)
+        if dt>=1 then
+            world.t=world.t+dt-0.5
+            fight.largo_results(false)
+            fight.largo_beat_tick(hero,"dc_selfplay",false,false,false)
+            if hero.move_to then hero.pos=hero.pos+Vector(40,0,0) end
+            dt=0.5
+        end
+        world.t=world.t+dt
+        fight.largo_results(false)
+        local before=#calls
+        fight.largo_beat_tick(hero,"dc_selfplay",false,false,false)
+        return calls[before+1] and calls[before+1][1]
+    end
+    hero.move_to=nil
+    assert(not idle(1) and #calls==0,"3.8.24: idle at full HP")
+    hero.move_to=Vector(800,0,128)
+    assert(not idle(0.1,function() return false end),"3.8.24: disabled R")
+    assert(idle(0.1) and calls[1][1]==r,"3.8.24: no travel R")
+    mode(true)
+    assert(not tick(0.1))
+    hero.pos=Vector(100,0,128)
+    hero.mod_list={{name="modifier_item_dark_carnival_affix_largo_double_time"}}
+    assert(tick(1)==haste,"3.8.24: no speed on first beat")
+    hero.pos=Vector(200,0,128)
+    assert(not tick(1),"3.8.24: repeated speed or empty fight song")
+    ally.hp=900
+    assert(tick(1)==heal,"3.8.24: no out-of-combat top up")
+    hero.mod_list={{name="modifier_largo_song_double_time"}}
+    hero.pos,ally.hp=Vector(300,0,128),1000
+    assert(not tick(1),"3.8.24: repeated active speed buff")
+    hero.hp=500
+    hero.pos=Vector(400,0,128)
+    assert(tick(1)==heal,"3.8.24: missed self heal")
+    hero.mod_list,hero.hp={},1000
+    hero.pos=Vector(500,0,128)
+    assert(tick(1)==haste,"3.8.24: speed not resumed")
+    hero.move_to=nil
+    local n=#calls
+    for _=1,6 do idle(0.5) end
+    assert(#calls==n,"3.8.24: stopped singing between packs")
+    fight.largo_results(true)
+    mode(false)
+    local pack={}
+    for i=1,2 do
+        pack[i]={npc=npc("npc_dota_clown_melee_creep",3,740,i*30),x=740,y=i*30,vx=0,vy=0,hp=800,hull=24,visible=true,weight=1}
+    end
+    local function step(dt)
+        world.t=world.t+dt
+        local before=#calls
+        fight.largo_step(hero,fight.engagement(hero,pack,pack[1].npc,"dc_selfplay"))
+        return calls[before+1] and calls[before+1][1]
+    end
+    assert(step(3)==e and step(0.4)==w and step(0.4)==r,"3.8.24: two-creep E/W/R")
+    mode(true)
+    tick(0.1)
+    assert(step(12.32)==r,"3.8.24: planned return to basics")
+    mode(false)
+    assert(step(0.4)==w,"3.8.24: no W after leaving R")
+    assert(step(0.4)==r,"3.8.24: waiting 1.8 s or repeated W after exit")
+    fight.largo_results(true)
+    assert(step(3)==e and step(0.4)==w)
+    assert(idle(0.4) and calls[#calls][1]==r,"3.8.24: lost R after last enemy died")
+    fight.largo_results(true)
+    fight.enemies=prev
+    Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget,NPC.IsIllusion=op,ot,on,oi
+    io.stdout:write("3.8.24: Largo quick return, lost pack, travel speed, heals, active buff, toggle OK\n")
+end
+
 local function regressions3823()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -4546,7 +4651,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

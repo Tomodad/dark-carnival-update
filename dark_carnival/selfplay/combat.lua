@@ -4240,7 +4240,7 @@ function sustain(hero)
 	local hkl = hero_key(hero):lower()
 	if hkl:find("largo", 1, true) ~= nil and fight.largo_idle then
 		if not fight.largo_between_rounds(run) and not run.dialog and (not run.minigame or run.encounter=="bonus_player_battle")
-			and ui.fight:Get() and fight.largo_idle(hero,TAG,false,true) then
+			and ui.fight:Get() and fight.largo_idle(hero,TAG,false,true,spell_user_enabled) then
 			run.next_order = now() + 0.08
 			return true
 		end

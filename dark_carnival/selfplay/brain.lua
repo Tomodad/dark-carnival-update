@@ -2223,7 +2223,7 @@ local function selfplay_on_update_body()
 				run._was_dc_dodge = true
 				set_task("dc_dodge", dd.last_reason)
 				if run._is_largo and ui.fight:Get() and not largo_paused and not dd.issued_step and not fight.busy(hero)
-					and fight.largo_beat_tick(hero,TAG,false,true,run.task=="backstage") then return end
+					and fight.largo_beat_tick(hero,TAG,false,true,run.task=="backstage",scope.spell_user_enabled) then return end
 				-- Cast-While-Stepping: fire instant no-turn items/spells only once moving (never race frame-0 move!)
 				if ui.fight:Get() and t >= (run.next_dodge_cast or 0) and NPC.IsRunning(hero) then
 					run.next_dodge_cast = t + 0.16
@@ -2237,7 +2237,7 @@ local function selfplay_on_update_body()
 		end
 		if run._is_largo and ui.fight:Get() and not largo_paused and not run.dialog
 			and (not run.minigame or run.encounter=="bonus_player_battle") then
-			if not fight.busy(hero) then fight.largo_beat_tick(hero,TAG,false,false,run.task=="backstage") end
+			if not fight.busy(hero) then fight.largo_beat_tick(hero,TAG,false,false,run.task=="backstage",scope.spell_user_enabled) end
 			if fight.largo_hold(hero,t) then return end
 		elseif run._is_invoker and fight.invoker_fast_tick then
 			fight.invoker_fast_tick(hero, TAG, false)
@@ -2318,6 +2318,14 @@ local function selfplay_on_update_body()
 	end
 	if t < run.next_order then return end
 	-- An ally can need a dispel even with no enemy in Legion's attack radius.
+	if run._is_largo and not in_combat_tick and ui.fight:Get() and not fight.largo_between_rounds(run)
+		and not run.minigame and not run.dialog and not run.interaction and not run.swing
+		and Entity.IsAlive(hero) and not hero_restricted(hero) and not fight.busy(hero)
+		and not __hero_channel_like(hero) and not NPC.IsStunned(hero) and not sready.has_ready_mod(hero)
+		and not fight.largo_active(hero) and fight.largo_idle(hero,TAG,false,true,scope.spell_user_enabled) then
+		run.next_order=t+0.08
+		return
+	end
 	if run._is_legion and ui.fight:Get() and not run.in_airlock and not run.minigame and not run.dialog
 		and Entity.IsAlive(hero) and not fight.busy(hero) and not __hero_channel_like(hero)
 		and not NPC.HasState(hero, Enum.ModifierState.MODIFIER_STATE_SILENCED) and not NPC.IsStunned(hero)
