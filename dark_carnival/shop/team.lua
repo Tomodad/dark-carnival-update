@@ -96,7 +96,7 @@ end
 -- Allow defensive Blink / Wind Waker on Diff 4-5 for immobile heroes ONLY when confirmed top-WR by dc-build-brain.
 function B.is_banned_item(name, v)
 	if not name then return true end
-	if B.largo_crit(name) then return true end
+	if B.purchase_block(name) then return true end
 	if not B.NEVER_BUY[name] then return false end
 	local mob_target = B.DIFF4_MOBILITY_ITEMS[name]
 	if not mob_target then return true end
@@ -115,33 +115,49 @@ function B.is_banned_item(name, v)
 	return true
 end
 
--- Scan all teammates' inventories (0..8) for non-stacking team auras/debuffs (cached 1.0s).
-function B.scan_ally_auras()
+-- Scan all teammates' inventories (0..8) for non-stacking team auras/debuffs (cached 0.5s).
+-- Only shared auras belong here. The soft penalties for personal debuffs stay separate.
+local aura_family={
+	item_vladmir="vladmir",item_ristuls_devotion="vladmir",item_wraith_pact="vladmir",
+	item_mekansm="greaves",item_guardian_greaves="greaves",
+	item_ancient_janggo="bearing",item_boots_of_bearing="bearing",
+	item_pipe="pipe",item_crimson_guard="crimson",item_assault="assault",item_shivas_guard="shiva",
+}
+local function family(name)
+	if type(name)~="string" then return end
+	if name:sub(1,8)=="item_dc_" then name="item_"..name:sub(9) end
+	return aura_family[name]
+end
+
+function B.purchase_block(name,refresh)
+	if B.largo_crit(name) then return "largo_crit" end
+	if type(name)~="string" then return end
+	if name:sub(1,12)=="item_recipe_" then name="item_"..name:sub(13) end
+	local group=family(name)
+	if group and B.scan_ally_auras(refresh)[group] then return "ally_aura" end
+end
+
+function B.scan_ally_auras(refresh)
 	local t = os.clock()
 	local c = B._ally_aura_c
-	if c and t < c.until_t then return c.has, c.team_size end
 	local hero = Heroes.GetLocal()
+	if not refresh and c and c.hero==hero and t < c.until_t then return c.has, c.team_size end
 	local has_map, team_sz = {}, 1
 	if hero and Entity.IsEntity(hero) then
 		local my_team = Entity.GetTeamNum(hero)
 		local ok_h, all_h = pcall(Heroes.GetAll)
 		if ok_h and type(all_h) == "table" then
 			for _, h in ipairs(all_h) do
-				if h and h ~= hero and Entity.IsEntity(h) and not NPC.IsIllusion(h) and Entity.GetTeamNum(h) == my_team then
+				if h and h ~= hero and Entity.IsEntity(h) and Entity.GetTeamNum(h) == my_team and not (NPC.IsIllusion and NPC.IsIllusion(h)) then
 					team_sz = team_sz + 1
 					for slot = 0, 8 do
 						local it = NPC.GetItemByIndex(h, slot)
-						if it and (not Entity.IsAbility or (pcall(Entity.IsAbility, it) and Entity.IsAbility(it))) then
+						if it then
 							local ok_n, inm = pcall(Ability.GetName, it)
 							if ok_n and type(inm) == "string" and inm ~= "" then
 								has_map[inm] = (has_map[inm] or 0) + 1
-								local spec = B.TEAM_AURAS[inm]
-								if spec and spec.family == "bearing" then
-									has_map["item_boots_of_bearing"] = (has_map["item_boots_of_bearing"] or 0) + 1
-									has_map["item_dc_boots_of_bearing"] = (has_map["item_dc_boots_of_bearing"] or 0) + 1
-								elseif inm == "item_mekansm" then
-									has_map["item_guardian_greaves"] = (has_map["item_guardian_greaves"] or 0) + 1
-								end
+								local group=family(inm)
+								if group then has_map[group]=true end
 							end
 						end
 					end
@@ -149,7 +165,7 @@ function B.scan_ally_auras()
 			end
 		end
 	end
-	B._ally_aura_c = {until_t = t + 1.0, has = has_map, team_size = team_sz}
+	B._ally_aura_c = {hero=hero,until_t = t + 0.5, has = has_map, team_size = team_sz}
 	return has_map, team_sz
 end
 
@@ -166,7 +182,7 @@ function B.team_aura_wanted(name, prof, counts)
 	local hero = Heroes.GetLocal()
 	if not hero then return false end
 	local ally_has, team_sz = B.scan_ally_auras()
-	if team_sz < 2 or ally_has[name] or B.same_count(counts, name) > 0 then return false end
+	if team_sz < 2 or ally_has[name] or ally_has[family(name)] or B.same_count(counts, name) > 0 then return false end
 	if spec.boots then
 		-- Don't force Greaves onto an attacker or onto someone who already committed to T2/T3 non-arcane boots
 		if prof and prof.attacker then return false end
@@ -193,6 +209,7 @@ function B.team_aura_adjust(name, mult, tag, is_core, parent, prof, counts)
 	if not spec then return mult, tag, is_core, false end
 	local ally_has, team_sz = B.scan_ally_auras()
 	if team_sz < 2 then return mult, tag, is_core, false end
+	if ally_has[family(name)] then return 0,"ally_aura",false,false end
 	if ally_has[name] then
 		-- Still allow buying Veil strictly as a direct component for Bloodstone
 		if spec.part_exempt and parent == spec.part_exempt then

@@ -2351,9 +2351,10 @@ end
 
 function spot.largo_position(hero,units,pos,goal,anchor,t,hp,defending)
 	local hx,hy,z=pos.x,pos.y,pos.z
-	local lead=fight.nearest(hx,hy,units)
-	if not lead then return false end
 	local team=fight.largo_support(hero,t)
+	local link=not (goal or defending) and team.link or nil
+	local lead=fight.nearest(hx,hy,units) or link
+	if not lead or (#units==0 and (not link or link.d<=525)) then return false end
 	local watch=run.largo_walk
 	if not watch or watch.defending~=defending or watch.hero~=hero or t<watch.last or t-watch.last>0.85 or watch.stage~=run.encounter then
 		watch={hero=hero,last=t,stage=run.encounter,bad={},defending=defending}
@@ -2401,6 +2402,11 @@ function spot.largo_position(hero,units,pos,goal,anchor,t,hp,defending)
 			local weight=defending and 0.25 or (critical and 3.2 or (a.hp<0.76 and 1.65 or 0.24))
 			cost=cost+math.max(0,d-team.radius+110)*weight
 			if not defending and critical and a.inside and d>team.radius then cost=cost+600 end
+		end
+		if link then
+			local gap=fight.dist(x,y,link.x,link.y)
+			local weight=(hp<0.5 or team.urgent) and 0.45 or 1.35
+			cost=cost+weight*(math.max(0,gap-475)+math.max(0,gap-600)*0.55+math.max(0,gap-940))
 		end
 		if cover<math.huge then cost=cost+math.max(0,cover-325)*(hp<0.6 and 0.65 or 0.28) end
 		if goal then cost=cost+fight.dist(x,y,goal.x,goal.y)*(hp<0.5 and 0.35 or 1.55) end

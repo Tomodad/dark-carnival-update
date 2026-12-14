@@ -171,7 +171,7 @@ end
 
 -- Non-recipe parts first (great augment -> discounted -> most expensive); recipe strictly last & never while disabled
 function B.next_unowned_part(offer, skip_idx, max_price)
-	if B.largo_crit(offer.item) then return nil end
+	if B.purchase_block(offer.item) then return nil end
 	local best, best_sc
 	local any_non_recipe = false
 	local bought_at = (buyer and buyer.bought_at) or nil
@@ -868,7 +868,7 @@ function B.manage_pins(money)
 			local owned_all, owned_real, missing_n = B.card_part_counts(o)
 			local eff_owned = math.max(owned_all, B.effective_owned_parts(o, counts))
 			local already_have = B.count_owned(o.item) > 0
-			local is_banned = B.NEVER_BUY[o.item] == true or B.largo_crit(o.item)
+			local is_banned = B.NEVER_BUY[o.item] == true or B.purchase_block(o.item)~=nil
 			local is_curse_noncore = (o.aug_fit == "curse") and not o.is_core
 			local c_parent, _, c_depth, c_boot_p = B.core_part_of(o.item, v, counts)
 			local c_pair = B.owned_pair_upgrade(o.item, counts, v)
@@ -989,7 +989,8 @@ function B.manage_pins(money)
 			local do_pin = want_pin and (not o.pinned)
 			local unpin_why = nil
 			if (not want_pin) and o.pinned then
-				if o.defer=="largo_crit" then unpin_why = "Ларго не атакует во время пения"
+				if o.defer=="ally_aura" then unpin_why = "аура уже есть у союзника"
+				elseif o.defer=="largo_crit" then unpin_why = "Ларго не атакует во время пения"
 				elseif o.defer then unpin_why = "не подходит для этого этапа"
 				elseif m.already_have then unpin_why = "уже куплен"
 				elseif m.is_banned then unpin_why = "в бане"
@@ -2609,7 +2610,12 @@ function B.try_auto_socket_loose(sync_only)
 end
 
 local function send_purchase(pick, way, forced_part)
-	if B.largo_crit(pick.item) or (forced_part and B.largo_crit(forced_part.item)) then return false end
+	-- A teammate may have completed the aura since the cards were scored.
+	local blocked=B.purchase_block(pick.item,true) or (forced_part and B.purchase_block(forced_part.item,true))
+	if blocked then
+		if blocked=="ally_aura" then Log.Write("[Build] Покупка отменена, аура уже у союзника: "..tostring(pick.item)) end
+		return false
+	end
 	if ui.protect:Get() and (forced_part or pick.item) then
 		local ready = routines.protect_part(pick, forced_part, B, shop.view, shop.counts)
 		if ready == false then return false, nil, "wait_lock" end
@@ -2849,7 +2855,7 @@ local function log_shop_plan(money)
 		local skipped={}
 		for _,o in ipairs(shop.offers or {}) do
 			if o.defer then
-				local why=o.defer=="largo_crit" and "Ларго не атакует во время пения" or o.defer=="timing" and "рано по этапу" or "мало урона или времени на атаки"
+				local why=o.defer=="ally_aura" and "аура уже у союзника" or o.defer=="largo_crit" and "Ларго не атакует во время пения" or o.defer=="timing" and "рано по этапу" or "мало урона или времени на атаки"
 				skipped[#skipped+1]=o.item:gsub("^item_","").." ("..why..")"
 			end
 		end
@@ -3201,7 +3207,7 @@ local function auto_buy()
 	if not pick then
 		for _, p in ipairs(shop.picked or {}) do
 			local k = pick_key(p)
-			if not p.defer and not B.largo_crit(p.item) and not buyer.skip[k] and not (final_s and p.kind == "scroll") then
+			if not p.defer and not B.purchase_block(p.item) and not buyer.skip[k] and not (final_s and p.kind == "scroll") then
 				if p.kind == "craft" and (p.cost or 0) <= money then
 					if buyer.craft_disabled then
 						buyer.skip[k] = true
@@ -3272,7 +3278,7 @@ local function auto_buy()
 		local best_pin, best_pm
 		for _, o in ipairs(shop.offers or {}) do
 			local k = pick_key(o)
-			if not o.defer and o.item and o.parts and o.slot ~= nil and not buyer.skip[k] and not B.NEVER_BUY[o.item] and B.count_owned(o.item) == 0 then
+			if not o.defer and o.item and o.parts and o.slot ~= nil and not buyer.skip[k] and not B.purchase_block(o.item) and not B.NEVER_BUY[o.item] and B.count_owned(o.item) == 0 then
 				local owned_all, owned_real = B.card_part_counts(o)
 				local eff_owned = math.max(owned_all, B.effective_owned_parts(o, shop.counts))
 				local started = owned_real > 0 or (buyer.crafted_items and buyer.crafted_items[o.item] == true)

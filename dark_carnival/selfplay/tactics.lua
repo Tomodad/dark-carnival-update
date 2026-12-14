@@ -109,8 +109,14 @@ end
 
 -- The first form stops taking damage at 1 HP. While it transforms its
 -- last position is not a navigation target. Live enemies still take priority.
-function spot.transition_wait(hero,t)
+function spot.transition_wait(hero,t,boss)
 	local w=run.final_transition
+	if not w and boss and run.encounter=="combat_15_cogliacci"
+		and (Entity.GetHealth(boss)==1 or (NPC.HasState(boss,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
+			and NPC.HasModifier(boss,"modifier_dark_carnival_cogliacci_borrowed_time_fx"))) then
+		w={room=run.encounter,at=t,npc=boss,pos=Entity.GetAbsOrigin(boss)}
+		run.final_transition=w
+	end
 	if not w then return false end
 	if w.room~=run.encounter or t<w.at or t-w.at>36 or run.in_airlock or run.backstage_open then
 		run.final_transition=nil
@@ -121,7 +127,7 @@ function spot.transition_wait(hero,t)
 		run.final_transition=nil
 		return false
 	end
-	return (Entity.GetAbsOrigin(hero)-w.pos):Length2D()<680
+	return (Entity.GetAbsOrigin(hero)-w.pos):Length2D()<(w.room=="combat_15_cogliacci" and 1400 or 680)
 end
 
 function spot.formation_focus(hero, units, pos, hp, t, rush)

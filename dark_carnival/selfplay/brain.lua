@@ -1380,8 +1380,11 @@ local function stage_step(hero)
 		--  2) If the boss hasn't spawned yet after entering the room, walk straight to the TRUE arena center
 		--     (`spot.arena_center`) to trigger boss spawn immediately instead of standing AFK at the door!
 		if is_boss_stage and not spot.active then
-			if spot.transition_wait(hero,t_now) and not (live_boss and not live_boss_inv and Entity.GetHealth(live_boss)>1) then
-				set_task("hold","boss transition")
+			if spot.transition_wait(hero,t_now,live_boss) and not (live_boss and not live_boss_inv and Entity.GetHealth(live_boss)>1) then
+				if run._is_largo and not shared.dc_dodger_pending and not (Enum.ModifierState.MODIFIER_STATE_ROOTED and NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_ROOTED))
+				and not NPC.IsStunned(hero) and not fight.largo_hold(hero,t_now)
+				and spot.largo_position(hero,{},pos,nil,nil,t_now,hp) then return true end
+			set_task("hold","boss transition")
 				return true
 			end
 			if live_boss_pos then

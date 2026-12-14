@@ -1280,6 +1280,111 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3825()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,300
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero=api.play,world.hero
+    local fight=play.fight
+    hero.name,hero.items,hero.pos="npc_dota_hero_largo",{},Vector(0,0,128)
+    hero.hp,hero.max_hp,hero.mana,hero.max_mana=1000,1000,600,600
+    local ally=npc("npc_dota_hero_ursa",2,330,0,{is_hero=true,hp=1000,max_hp=1000})
+    local boss={npc=npc("npc_dota_lich_automaton",3,470,0),x=470,y=0,vx=0,vy=0,hp=8000,hull=44,visible=true,big=true,weight=4}
+    local e=ability("largo_croak_of_genius",{behavior=B_UNIT,target_team=Enum.TargetTeam.DOTA_UNIT_TARGET_TEAM_FRIENDLY})
+    local w=ability("largo_frogstomp",{behavior=B_POINT,range=780,specials={radius=220}})
+    local r=ability("largo_amphibian_rhapsody",{cast_point=0,mana_cost=0})
+    local heal=ability("largo_song_good_vibrations",{cast_point=0,hidden=true})
+    local damage=ability("largo_song_fight_song",{cast_point=0,hidden=true})
+    hero.abilities={[1]=w,[2]=e,[5]=r,[6]=heal,[7]=damage}
+    local op,ot,on,oi=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget,NPC.IsIllusion
+    NPC.IsIllusion=function() return false end
+    local calls={}
+    local function record(ab,target) calls[#calls+1]={ab,target}; return true end
+    Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=record,record,record
+    local haste=ability("largo_song_double_time",{cast_point=0,hidden=true,mana_cost=25})
+    hero.abilities[8]=haste
+    heal.mana_cost=30
+    local B=api.B
+    ally.items={[7]=ability("item_ristuls_devotion")}
+    assert(B.purchase_block("item_vladmir",true)=="ally_aura" and B.purchase_block("item_recipe_vladmir")
+        and B.purchase_block("item_dc_ristuls_devotion"),"3.8.25: ally Ristul")
+    assert(not B.purchase_block("item_ring_of_basilius") and not B.purchase_block("item_pipe"))
+    ally.items={[0]=ability("item_vladmir"),[1]=ability("item_pipe")}
+    assert(B.purchase_block("item_pipe",true) and B.purchase_block("item_ristuls_devotion"),"3.8.25: late ally purchase")
+    NPC.IsIllusion=function(n) return n==ally end
+    assert(not B.purchase_block("item_vladmir",true),"3.8.25: illusion blocked team")
+    NPC.IsIllusion=function() return false end
+    hero.items,ally.items=ally.items,{}
+    assert(not B.purchase_block("item_ristuls_devotion",true),"3.8.25: own upgrade blocked")
+    local other=npc("npc_dota_hero_mars",2,535,0,{is_hero=true,hp=1000,max_hp=1000})
+    assert(not fight.largo_support(hero,world.t).link)
+    hero.mods.modifier_item_dark_carnival_relic_tether_order=true
+    world.t=world.t+0.2
+    assert(fight.largo_support(hero,world.t).link.npc==ally)
+    ally.pos=Vector(855,0,128)
+    world.t=world.t+0.2
+    assert(fight.largo_support(hero,world.t).link.npc==ally,"3.8.25: switched within 1000")
+    assert(api.arena.largo_position(hero,{},hero.pos,nil,nil,world.t,1) and play.run.last_move.pos.x>0,"3.8.25: no tether follow")
+    ally.pos=Vector(1010,0,128)
+    world.t=world.t+0.2
+    other.pos=Vector(100,0,128)
+    assert(fight.largo_support(hero,world.t).link.npc==other,"3.8.25: no tether change")
+    hero.mods.modifier_item_dark_carnival_relic_tether_order=nil
+    hero.mods.modifier_item_ultimate_scepter_consumed=true
+    ally.pos=Vector(330,0,128)
+    local function step(dt)
+        world.t=world.t+dt
+        local before=#calls
+        fight.largo_step(hero,fight.engagement(hero,{boss},boss.npc,"dc_selfplay"))
+        return calls[before+1] and calls[before+1][1]
+    end
+    local function mode(on) damage.hidden,heal.hidden,haste.hidden=not on,not on,not on end
+    mode(true)
+    step(1)
+    local n=#calls
+    assert(step(1.01)==damage and #calls==n+2 and calls[n+2][1]==haste and calls[n+2][2]==true
+        and calls[n+1][2]==false,"3.8.25: no queued double song")
+    ally.hp=540
+    assert(step(1)==heal and calls[#calls][1]==damage,"3.8.25: heal first")
+    fight.largo_on_particle({entity=hero,name="largo_amphibian_rhapsody_fightsong_buff"})
+    world.t=world.t+0.60
+    fight.largo_results(false)
+    assert(fight.largo_support(hero,world.t).first,"3.8.25: unconfirmed second song counted as heal")
+    assert(step(0.40)==heal)
+    assert(step(0.21)==nil,"3.8.25: stopped singing during rescue")
+    ally.hp=1000
+    assert(step(0.16)==r,"3.8.25: no exit on solitary boss")
+    mode(false)
+    assert(step(0.4)==w and step(0.4)==r,"3.8.25: boss W return")
+    fight.largo_results(true)
+    local q=ability("largo_dc_catchy_lick",{behavior=B_UNIT,range=750})
+    hero.abilities[0]=q
+    w.cd,e.cd=world.t+30,world.t+30
+    mode(true)
+    step(1)
+    assert(step(3.35)==r,"3.8.25: no exit for Q")
+    mode(false)
+    assert(step(0.4)==q and step(0.4)==r,"3.8.25: Q return")
+    fight.largo_results(true)
+    q.cd,e.cd=world.t+30,0
+    mode(true)
+    step(1)
+    assert(step(3.35)==r,"3.8.25: no exit for E")
+    mode(false)
+    assert(step(0.4)==e and step(0.4)==r,"3.8.25: E return")
+    fight.largo_results(true)
+    play.run.encounter="combat_15_cogliacci"
+    boss.npc.hp,boss.npc.pos=1,Vector(1062,0,128)
+    assert(api.arena.transition_wait(hero,world.t,boss.npc),"3.8.25: distant transition")
+    boss.npc.hp=8000
+    assert(not api.arena.transition_wait(hero,world.t+0.2,boss.npc),"3.8.25: transition stuck")
+    Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget,NPC.IsIllusion=op,ot,on,oi
+    io.stdout:write("3.8.25: team auras, tether, scepter, boss cycle, transition OK\n")
+end
+
 local function regressions3824()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -1779,8 +1884,9 @@ local function regressions3820()
     ally.hp=600
     assert(fight.largo_support(hero,world.t).first.since==world.t,"3.8.20: first heal timer did not restart")
     ally.hp=1000
+    frog.cd=world.t+20
     world.t=world.t+13.3
-    assert(step()=="songmode","3.8.20: stopped singing during boss fight")
+    assert(step()=="songmode","3.8.20: stopped singing with no ready basics")
     GlobalVars.GetFrameCount=frame
     Ability.CastNoTarget,NPC.IsIllusion=cast,old
     io.stdout:write("3.8.20: spire, shield, ranged focus, icicle burst, role, toggle, healing OK\n")
@@ -4651,7 +4757,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end
