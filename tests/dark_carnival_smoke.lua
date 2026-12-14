@@ -2826,6 +2826,56 @@ local function regressions3815()
     party.reset_party_server()
     stale.cb({code=200,response='{"ok":true}'})
     assert(applied==0)
+    local vps, cf = "http://2.26.150.224", "https://dc-party-tg-bot.shukuchhi02.workers.dev"
+    local function send(path, expected, code)
+        local before = #pending
+        party.post_json(path, {}, function(ok) applied = applied + (ok and 1 or 10) end)
+        assert(#pending == before + 1 and pending[#pending].url == expected .. path, "unexpected Telegram endpoint")
+        pending[#pending].cb({code=code, response=code == 200 and '{"ok":true}' or '{"ok":false}'})
+    end
+    local sync, verify = "/api/party/sync", "/api/auth/verify"
+    assert(not party.ui.original_vps:Get())
+    send(verify, cf, 200)
+    assert(applied == 1)
+    party.ui.original_vps:Set(true)
+    send(verify, vps, 503)
+    assert(pending[#pending].url == cf .. verify and applied == 1)
+    pending[#pending].cb({code=200, response='{"ok":true}'})
+    assert(applied == 2, "fallback reply was dropped")
+    send("/api/match/log", cf, 200)
+    send(sync, vps, 401)
+    assert(applied == 13 and pending[#pending].url == vps .. sync, "401 retried")
+    send(sync, vps, 502)
+    assert(pending[#pending].url == cf .. sync)
+    local orphan = pending[#pending]
+    party.ui.original_vps:Set(false)
+    party.ui.original_vps:Set(true)
+    orphan.cb({code=200,response='{"ok":true}'})
+    assert(applied == 13, "reply from old route applied")
+    party.ui.server_url:Set("https://mock.invalid/")
+    send("/api/bugreport", "https://mock.invalid", 500)
+    assert(applied == 23 and pending[#pending].url == "https://mock.invalid/api/bugreport")
+    party.ui.server_url:Set("")
+    send(sync, vps, 502)
+    assert(pending[#pending].url == cf .. sync)
+    pending[#pending].cb({code=200,response='{"ok":true}'})
+    send(sync, cf, 200)
+    send(verify, vps, 200)
+    assert(applied == 26, "party fallback affected auth")
+    local clock = os.clock
+    local future = clock() + 61
+    os.clock = function() return future end
+    send(sync, vps, 200)
+    os.clock = clock
+    assert(applied == 27, "primary server was not retried")
+    party.post_json(verify, {}, function() applied = applied + 1 end)
+    local stale_auth = pending[#pending]
+    local num = #pending
+    party.ui.network:Set(false)
+    stale_auth.cb({code=503})
+    assert(#pending == num and applied == 27, "network opt-out ignored during retry")
+    party.ui.original_vps:Set(false)
+    io.stdout:write("Telegram: original endpoints, opt-in, isolated HTTPS fallback, stale replies OK\n")
     party.ui.network:Set(false)
     HTTP.Request,GC.SendMessage=http,send
     io.stdout:write("3.8.15: Largo orders, positioning, resume, manual dodge, party limits, invites, manifest, stale replies OK\n")

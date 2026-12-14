@@ -14,7 +14,8 @@ local ACH = use("assets.dc_ach")
 
 local CFG = "dc_tg"
 local TG_BOT_URL = "https://t.me/CarnivalScriptbot"
-local DEFAULT_SERVER_URL = "https://dc-party-tg-bot.shukuchhi02.workers.dev"
+local PRIMARY_VPS_URL = "http://2.26.150.224"
+local FALLBACK_CF_URL = "https://dc-party-tg-bot.shukuchhi02.workers.dev"
 
 
 local DUMP_DIR = Engine.GetCheatDirectory():gsub("[\\/]$", "") .. "\\assets\\data\\"
@@ -30,7 +31,7 @@ local TEXT = {
 		key = "TG Key", key_tip = "Get your personal key in @CarnivalScriptbot via /key and paste it here.\nVerifies automatically or via the button below.",
 		open_bot = "Open @CarnivalScriptbot",
 		open_bot_tip = "Opens @CarnivalScriptbot in your browser so you can get your /key and link Telegram.",
-		srv_url = "Custom HTTPS server", srv_url_tip = "Leave empty to use the default Cloudflare endpoint.",
+		srv_url = "Custom HTTPS server", srv_url_tip = "A custom HTTPS URL replaces both original servers. Clear it to use @CarnivalScriptbot.",
 		apply = "Verify Key",
 		logs = "Match Logs to TG", logs_tip = "Sends Win/Loss, duration, damage dealt, healing and difficulty to Telegram after each match.",
 		test = "Send Test Log",
@@ -66,7 +67,7 @@ local TEXT = {
 		key = "ТГ-ключ", key_tip = "Возьмите личный ключ в @CarnivalScriptbot командой /key и вставьте сюда.\nПроверяется автоматически или кнопкой ниже.",
 		open_bot = "Открыть @CarnivalScriptbot",
 		open_bot_tip = "Открывает @CarnivalScriptbot в браузере, чтобы получить ключ командой /key и привязать Telegram.",
-		srv_url = "Свой HTTPS-сервер", srv_url_tip = "По умолчанию используется сервер Cloudflare.",
+		srv_url = "Свой HTTPS-сервер", srv_url_tip = "Свой адрес заменяет оба сервера проекта. Для @CarnivalScriptbot оставьте поле пустым.",
 		apply = "Проверить ключ",
 		logs = "Итоги матчей в ТГ", logs_tip = "Отправляет в Telegram итог игры (Победа/Поражение, время, урон, лечение, сложность).",
 		test = "Отправить тест в ТГ",
@@ -141,6 +142,11 @@ if ui.server_url.Visible then pcall(ui.server_url.Visible, ui.server_url, true) 
 ui.server_url:ForceLocalization(S.srv_url)
 ui.server_url:ToolTip(S.srv_url_tip)
 if saved_srv_url ~= "" and (ui.server_url:Get() or "") == "" then ui.server_url:Set(saved_srv_url) end
+ui.original_vps = key_gear:Find("Original VPS HTTP") or key_gear:Switch("Original VPS HTTP", false)
+ui.original_vps:ForceLocalization(PAGES.is_ru and "Основной сервер оригинала (HTTP без шифрования)" or "Original primary server (unencrypted HTTP)")
+ui.original_vps:ToolTip(PAGES.is_ru
+		and "Отправляет ключ и данные по HTTP, при сбое использует HTTPS. Выключите для работы только через HTTPS. Свой адрес имеет приоритет."
+		or "Sends the key and data over HTTP with HTTPS fallback. Leave off for HTTPS only. A custom URL takes priority.")
 ui.apply = key_gear:Find("Verify Key") or key_gear:Button("Verify Key", function() end)
 ui.apply:Icon("\u{f00c}")
 ui.apply:ForceLocalization(S.apply)
@@ -275,7 +281,9 @@ end
 local function get_server_list()
 	local custom = get_custom_url()
 	if not custom then return {} end
-	return {custom ~= "" and custom or DEFAULT_SERVER_URL}
+	if custom ~= "" then return {custom} end
+	if ui.original_vps:Get() then return {PRIMARY_VPS_URL, FALLBACK_CF_URL} end
+	return {FALLBACK_CF_URL}
 
 
 end
@@ -325,10 +333,12 @@ local function get_steam_info()
 	return sid, aid, name
 end
 
-local srv_state = { active_idx = 1, retry_primary_at = 0, last_logged = "" }
+local srv_state = {}
 
 local party_server = {}
-scope.reset_party_server = function() party_server = {} end
+scope.reset_party_server = function()
+	party_server, srv_state = {}, {}
+end
 scope.language_code, scope.TEXT = language_code, TEXT
 
 local function post_json(path, payload, cb, tag)
@@ -359,8 +369,15 @@ local function post_json(path, payload, cb, tag)
 		if i ~= start_idx then order[#order + 1] = i end
 	end
 
+	-- A reply belongs to the selected configuration, including its fallback.
+	local function current()
+		return ui.network:Get() and route == (is_party and party_server or srv_state)
+			and (not payload.key or payload.key == get_tg_key())
+			and get_base_url() == servers[1]
+			and (not is_party or now_t >= (route.last_success or 0))
+	end
 	local function attempt(pos)
-		if not ui.network:Get() then return false end
+		if not current() then return false end
 		local sidx = order[pos]
 		local base = servers[sidx]
 		-- HTTP header values are strings, as in the Umbrella HTTP example.
@@ -372,12 +389,11 @@ local function post_json(path, payload, cb, tag)
 			data = body,
 			timeout = (pos == 1 and #order > 1) and 6 or 10,
 		}, function(res)
-			if not ui.network:Get() or get_base_url() ~= base then return end
-			if is_party and (route ~= party_server or now_t < (route.last_success or 0)) then return end
+			if not current() then return end
 			local code = tonumber(res and res.code) or 0
 			local data = j_decode(res and res.response)
 			local good_http = code >= 200 and code < 300 and type(data) == "table"
-			local definitive_client_err = (code == 400 or code == 401 or code == 403 or code == 404) and type(data) == "table"
+			local definitive_client_err = code >= 400 and code < 500 and code ~= 408
 			if good_http or definitive_client_err then
 				if now_t >= (route.last_success or 0) then
 					route.last_success = now_t
@@ -399,7 +415,7 @@ local function post_json(path, payload, cb, tag)
 				if cb then cb(false, data, code) end
 			end
 		end, tag or "dc_tg")
-		if not ok or sent == false then
+		if (not ok or sent == false) and current() then
 			if pos < #order then
 				attempt(pos + 1)
 			elseif cb then
@@ -442,7 +458,7 @@ local function render_status()
 			field:Visible(connected)
 		end
 	end
-	local show_open_bot = connected and not auth.verified
+	local show_open_bot = connected and get_custom_url() == ""
 	if show_open_bot ~= auth._vis_open_bot then
 		auth._vis_open_bot = show_open_bot
 		if ui.open_bot and ui.open_bot.Visible then pcall(ui.open_bot.Visible, ui.open_bot, show_open_bot) end
@@ -515,7 +531,6 @@ scope.net = net
 scope.j_encode = j_encode
 scope.set_tg_status = set_tg_status
 scope.S = S
-scope.srv_state = srv_state
 scope.verify_key = verify_key
 scope.save_creds = save_creds
 scope.render_status = render_status

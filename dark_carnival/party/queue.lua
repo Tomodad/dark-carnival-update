@@ -11,7 +11,7 @@ local tick_outgoing_invites = scope.tick_outgoing_invites
 local check_party_access = scope.check_party_access
 local gc_party, ui, auth, get_steam_info = scope.gc_party, scope.ui, scope.auth, scope.get_steam_info
 local aq_state, act_cd, apply_auto_queue, leave_party = scope.aq_state, scope.act_cd, scope.apply_auto_queue, scope.leave_party
-local cached_dash_child, set_tg_status, S, srv_state = scope.cached_dash_child, scope.set_tg_status, scope.S, scope.srv_state
+local cached_dash_child, set_tg_status, S = scope.cached_dash_child, scope.set_tg_status, scope.S
 local verify_key, save_creds, send_bug_report, apply_auto_queue_difficulty = scope.verify_key, scope.save_creds, scope.send_bug_report, scope.apply_auto_queue_difficulty
 local render_status, post_json, get_tg_key, tg = scope.render_status, scope.post_json, scope.get_tg_key, scope.tg
 local protobuf, MIN_CLIENT_VERSION, CFG, j_decode = scope.protobuf, scope.MIN_CLIENT_VERSION, scope.CFG, scope.j_decode
@@ -244,42 +244,37 @@ end
 local next_sync_t = 0
 local init_verified = false
 local key_debounce_t = 0
-ui.network:SetCallback(function()
+local function reset_connection()
 	scope.reset_party_server()
 	invalidate_party_sync()
 	reset_party_search()
 	auth.want_accept_from, gc_party.pending_accept_pid = nil, nil
 	init_verified, auth.verified, auth.remote_search = false, false, false
 	auth.last_key, auth.who, auth.party_txt = "", nil, nil
-	next_sync_t = 0
-	if not ui.network:Get() then
-		gc_party.tick_auto_accept_restore(math.huge)
-		set_tg_status(S.unlinked)
-	else
-		render_status()
-	end
+	auth.was_party_active, auth.ui_override = false, false
+	act_cd.last_leave_seq, key_debounce_t, next_sync_t = 0, 0, 0
+	set_tg_status(S.unlinked)
+end
+ui.network:SetCallback(function()
+	reset_connection()
+	if not ui.network:Get() then gc_party.tick_auto_accept_restore(math.huge) end
 end)
 ui.apply:SetCallback(function()
 	scope.reset_party_server()
 	invalidate_party_sync()
-	srv_state.active_idx = 1
-	srv_state.retry_primary_at = 0
+	init_verified, key_debounce_t = true, 0
 	verify_key(false)
 end)
-if ui.server_url then
-	ui.server_url:SetCallback(function()
-		save_creds()
-		scope.reset_party_server()
-		invalidate_party_sync()
-		srv_state.active_idx = 1
-		srv_state.retry_primary_at = 0
-		srv_state.last_logged = ""
-		next_sync_t = 0
-	end)
-end
-ui.key:SetCallback(function()
-	invalidate_party_sync()
+local function server_changed()
 	save_creds()
+	reset_connection()
+end
+ui.server_url:SetCallback(server_changed)
+ui.original_vps:SetCallback(server_changed)
+ui.key:SetCallback(function()
+	save_creds()
+	reset_connection()
+	init_verified = true
 	key_debounce_t = os.clock() + 0.65
 end)
 if ui.bug_btn then ui.bug_btn:SetCallback(function() send_bug_report("button") end) end
@@ -711,7 +706,7 @@ function tg.OnUpdateEx()
 			verify_key(true)
 		end
 	end
-	if t >= key_poll_t then
+	if key_debounce_t == 0 and t >= key_poll_t then
 		key_poll_t = t + 1.0
 		local cur_k = get_tg_key()
 		if cur_k ~= "" and cur_k ~= auth.last_key and cur_k:match("^DC%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x$") then
@@ -817,7 +812,7 @@ function tg.OnUpdateEx()
 
 	local key = get_tg_key()
 	if key == "" or get_base_url() == "" then return end
-	if not ui.party_on:Get() and not auth.verified then return end
+	if key_debounce_t > 0 or (not ui.party_on:Get() and not auth.verified) then return end
 
 	local sid, aid, pname = get_steam_info()
 	if sid == "" then return end
