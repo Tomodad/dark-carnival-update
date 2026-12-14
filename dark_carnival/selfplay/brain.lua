@@ -2001,9 +2001,55 @@ function ext.resume_after_dodge(t)
 	shared.goal,shared.dodge_until=nil,t
 end
 
+local function release_manual()
+	if not run._manual_dctx then return end
+	if run._dodger and run._dodger.running then run._dodger.reset() end
+	run._manual_dctx,run._obj_hud_next=nil,nil
+	shared.in_airlock,shared.run_stage=false,nil
+end
+
+local function manual_dodge()
+	if not run._manual_dctx and run._dodger and run._dodger.running then
+		run._dodger.reset()
+		run._was_dc_dodge=false
+	end
+	if not in_mode() or combo_held() then release_manual(); return end
+	local hero=Heroes.GetLocal()
+	if not hero or not Entity.IsAlive(hero) then release_manual(); return end
+	local t=os.clock()
+	local ctx=run._manual_dctx
+	if not ctx then ctx={}; run._manual_dctx=ctx end
+	if t>=(ctx.poll or 0) then
+		ctx.poll=t+0.25
+		local ok,state=pcall(GameRules.GetGameState)
+		local active=Enum.GameState and Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS or 5
+		local hud=ok and state==active and scope.hud_panel("DarkCarnivalGameHUD")
+		ctx.encounter=""
+		ctx.in_airlock=not hud or hud:HasClass("Airlock")
+		for _,name in ipairs(hud and hud:GetClassList() or {}) do
+			if name:find("^combat_") or name:find("^bonus_") or name:find("^minigame_") or name:find("^sideshow_") then
+				ctx.encounter=name
+				break
+			end
+		end
+		shared.in_airlock,shared.run_stage=ctx.in_airlock,ctx.encounter
+		ctx.diff=(spot.diff_cfg and spot.diff_cfg().diff) or 3
+	end
+	if ctx.in_airlock or (not ctx.encounter:find("^combat_") and ctx.encounter~="bonus_player_battle") then
+		if run._dodger and run._dodger.running then run._dodger.reset() end
+		return
+	end
+	ctx.items=ui.manual_saves:Get()
+	ctx.attack_range=(NPC.GetAttackRange(hero) or 180)+(NPC.GetAttackRangeBonus(hero) or 0)
+	run._dodger=run._dodger or use("assets.dc_dodger")
+	run._dodger.tick(hero,ctx)
+end
+
 local function selfplay_on_update_body()
 	fight.kunkka_results(false)
-	if run._dodger and run._dodger.running and (not ui.enable:Get() or not run.on or not ui.fight:Get() or combo_held()
+	local manual=not ui.enable:Get() and ui.native_dodge:Get() and ui.manual_dodge:Get()
+	if not manual then release_manual() end
+	if not manual and run._dodger and run._dodger.running and (not ui.enable:Get() or not run.on or not ui.native_dodge:Get() or combo_held()
 		or run.in_airlock or (run.manual_until and now() < run.manual_until)) then
 		run._dodger.reset()
 		run._was_dc_dodge = false
@@ -2014,6 +2060,7 @@ local function selfplay_on_update_body()
 		run.on, run.armed = false, false
 		ext.leave_countdown_at = nil
 		set_task("off")
+		if manual then manual_dodge() end
 		return
 	end
 	run._ui_en = true
@@ -2111,7 +2158,7 @@ local function selfplay_on_update_body()
 			ro.in_airlock = run.in_airlock
 			fight.reactive_defense_tick(hero, TAG, false, ro)
 		end
-		if ui.native_dodge:Get() and not run.minigame and ui.fight:Get() and not run.in_airlock then
+		if ui.native_dodge:Get() and not run.minigame and not run.in_airlock then
 			local dd = run._dodger
 			if not dd then dd = use("assets.dc_dodger"); run._dodger = dd end
 			local dctx = run._dctx
@@ -2173,7 +2220,7 @@ local function selfplay_on_update_body()
 				run._was_dc_dodge = true
 				set_task("dc_dodge", dd.last_reason)
 				-- Cast-While-Stepping: fire instant no-turn items/spells only once moving (never race frame-0 move!)
-				if t >= (run.next_dodge_cast or 0) and NPC.IsRunning(hero) then
+				if ui.fight:Get() and t >= (run.next_dodge_cast or 0) and NPC.IsRunning(hero) then
 					run.next_dodge_cast = t + 0.16
 					dodge_cast(hero)
 				end
@@ -2183,7 +2230,7 @@ local function selfplay_on_update_body()
 				ext.resume_after_dodge(t)
 			end
 		end
-		if run._is_largo and fight.largo_beat_tick then
+		if run._is_largo and ui.fight:Get() and fight.largo_beat_tick then
 			fight.largo_beat_tick(hero, TAG, false)
 		elseif run._is_invoker and fight.invoker_fast_tick then
 			fight.invoker_fast_tick(hero, TAG, false)
@@ -2486,6 +2533,7 @@ function selfplay.OnDraw()
 end
 
 function selfplay.OnGameEnd()
+	release_manual()
 	fight.kunkka_results(true)
 	side.release_globe()
 	scope.routines.summonFocus = nil
@@ -2552,6 +2600,7 @@ function selfplay.OnGameEnd()
 end
 
 function selfplay.OnPreReload()
+	release_manual()
 	side.release_globe()
 	run.breakout,run.phase_retry_at,run.boss_stop_at,run.body_trapped_until,run.body_trapped_pos=nil,nil,nil,nil,nil
 	shared.stage_boss, shared.is_stage_boss, shared.dodge_resume_at, shared.boss_active_name = nil,nil,nil,nil

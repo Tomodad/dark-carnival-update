@@ -1547,6 +1547,7 @@ end
 -- Cache only a real attack. After a short allowance for turning and
 -- latency, the animation or the engine must confirm that it started.
 local function start_swing(hero,target,t,point,units,tide_only)
+	if fight.largo_active(hero) then return false end
 	if fight.ship_pending(hero,TAG) then return false end
 	local pending=shared.dc_dodger_pending
 	if pending and pending.free_window and pending.free_window<face_time(hero,target)+point+0.05 then return false end
@@ -2269,6 +2270,59 @@ end
 -- `anchor`: a softer pull (the exit during a survive stage) that keeps the hunt & kiting leaning toward the door.
 -- `goal_final`: final destination used for A* `walk_to` fallback when local rings can't pass a tight turn.
 -- `exit_rush`: true once backstage gate is OPEN — bias strongly toward entering instead of kiting away forever.
+-- Rhapsody replaces attacks. Stay in song range and leave room for the
+-- next dodge. Never wait for an attack animation that cannot start.
+function spot.largo_position(hero,units,pos,goal,anchor,t,hp)
+	local hx,hy,z=pos.x,pos.y,pos.z
+	local lead=fight.nearest(hx,hy,units)
+	if not lead then return false end
+	local peers={}
+	for _,ally in ipairs(fight.heroes()) do
+		if ally~=hero and Entity.IsAlive(ally) and not Entity.IsDormant(ally) and Entity.IsSameTeam(ally,hero) then
+			local p=Entity.GetAbsOrigin(ally)
+			if (p-pos):Length2D()<1400 then peers[#peers+1]={p=p,weight=hp_frac(ally)<0.65 and 2 or 1} end
+		end
+	end
+	local function score(x,y)
+		local risk=spot.point_hazard(x,y,t)
+		if risk>=0.8 then return math.huge end
+		local cost=risk*1400
+		local closest=1500
+		for _,u in ipairs(units) do
+			local d=fight.dist(x,y,u.x,u.y)
+			closest=math.min(closest,d)
+			local gap=(u.ranged and 235 or math.max(300,math.min(480,(u.reach or 150)+135)))+(hp<0.5 and 90 or 0)
+			cost=cost+math.max(0,gap-d)*1.6
+		end
+		cost=cost+math.max(0,closest-490)*0.9
+		for _,a in ipairs(peers) do
+			cost=cost+math.max(0,fight.dist(x,y,a.p.x,a.p.y)-490)*a.weight*0.55
+		end
+		if goal then cost=cost+fight.dist(x,y,goal.x,goal.y)*1.3 end
+		if anchor then cost=cost+math.max(0,fight.dist(x,y,anchor.x,anchor.y)-320)*1.4 end
+		return cost
+	end
+	local best,at=score(hx,hy)-35,nil
+	local step=hp<0.5 and 270 or 215
+	local angle=math.atan(lead.y-hy,lead.x-hx)
+	for i=0,11 do
+		local a=angle+i*math.pi/6
+		local x,y=hx+step*math.cos(a),hy+step*math.sin(a)
+		local cost=score(x,y)
+		if cost<best and (not spot.active or spot.point_inside(x,y,35))
+			and walkable(x,y,z,hx,hy,t) and clear_line(pos,Vector(x,y,z)) then
+			best,at=cost,Vector(x,y,z)
+		end
+	end
+	if at then
+		set_task(goal and "to_exit" or "kite")
+		move_to(at,false)
+	else
+		set_task("fight")
+	end
+	return true
+end
+
 function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, door_left)
 	local t = now()
 	local pos = Entity.GetAbsOrigin(hero)
@@ -2429,6 +2483,14 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		run.breakout=nil
 	end
 	local trapped=is_rooted or (not exit_rush and not is_tethered and not fight.brawl and boxed)
+	if fight.largo_active(hero) then
+		run.swing,run.anim,run.last_shot=nil,nil,nil
+		if run.last_move and run.last_move.issued_attack then run.last_move=nil end
+		if fight_step(hero,units,false,true,{kiting=exit_rush or close_melee>0,no_dash=true,exit_rush=exit_rush}) then return true end
+		if is_rooted or is_tethered or NPC.IsStunned(hero) then return true end
+		if exit_rush and goal then set_task("to_exit"); walk_to(goal); return true end
+		return spot.largo_position(hero,units,pos,goal,anchor,t,hp)
+	end
 	local spa,point=attack_interval(hero),attack_point(hero)
 	local swinging,ready=attack_clock(hero,t,hx,hy,range,spa)
 	if swinging and hp>0.20 then return true end
@@ -3756,6 +3818,9 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	-- Largo swaps to songs while the Rhapsody is up; basic skills hold their full cast point so movement never cancels them!
 	local largo_state, largo_cp
 	if hero_key(hero):lower():find("largo", 1, true) ~= nil and fight.largo_step then
+		for _,u in ipairs(units) do
+			if u.prio_destroy or (u.attack_only and #ctx.units==0) then ctx.physical_only=true; break end
+		end
 		largo_state, largo_cp = fight.largo_step(hero, ctx)
 		if largo_state == "basic" then
 			run.next_order = now() + math.max(0.28, (largo_cp or 0.25) + 0.14)

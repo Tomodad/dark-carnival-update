@@ -149,6 +149,7 @@ end
 local function keep_attacking(ctx, now, cursor)
 	if now < state.next_attack then return end
 	local hero, player = ctx.hero, ctx.player
+	if fight.largo_active(hero) then state.attack_target=nil; return end
 	local target = ctx.focus
 	if target then
 		if state.attack_target ~= target.npc or not NPC.IsAttacking(hero) then

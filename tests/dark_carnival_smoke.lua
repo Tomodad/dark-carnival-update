@@ -30,6 +30,7 @@ local function inspected_session()
         return function(scope)
             local result = factory(scope)
             if path == "core/settings" then api = result.routines
+            elseif path == "party/queue" then api.party = scope
             elseif path == "selfplay/interactions" then api.play = scope
             elseif path == "shop/final" then api.storefront = scope
             elseif path == "fight/hazards" then api.haz = result
@@ -1277,6 +1278,134 @@ local function run(ru)
     io.stdout:write(string.format("%s: матч 1 — приказов %d, убито %d из 8; матч 2 (время с нуля) — приказов %d; волна из 45 врагов — %.3f мс на кадр\n",
         tag, first_orders, first_killed, second_orders, wave_ms))
     return second_orders
+end
+
+local function regressions3815()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,100
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local hero,play,run,party=world.hero,api.play,api.match,api.party
+    local fight,D=play.fight,play.use("assets.dc_dodger")
+    hero.name,hero.items,hero.attack_range="npc_dota_hero_largo",{ },150
+    play.ui.enable:Set(true)
+    play.ui.items:Set(false)
+    play.ui.formation:Set(false)
+    local ult=ability("largo_amphibian_rhapsody")
+    local heal=ability("largo_song_good_vibrations")
+    local blitz=ability("largo_song_fight_song")
+    local haste=ability("largo_song_double_time")
+    hero.abilities={[2]=heal,[5]=ult}
+    local creep=npc("npc_dota_clown_melee_creep",3,122,0)
+    local O=Enum.UnitOrder
+    assert(fight.largo_active(hero),"missing first note slot")
+    assert(not play.order(O.DOTA_UNIT_ORDER_ATTACK_TARGET,creep))
+    assert(not play.attack_once(hero,creep))
+    assert(play.order(O.DOTA_UNIT_ORDER_ATTACK_MOVE,nil,Vector(-150,0,128)))
+    assert(hero.move_to and not hero.attack,"attack move not downgraded")
+    hero.abilities[0],hero.abilities[1]=blitz,haste
+    hero.move_to=nil
+    local units=fight.enemies(hero,hero.pos,180)
+    assert(#units>0)
+    run.swing={target=creep,t=world.t,in_range=true,ack=world.t+1,release=world.t+1}
+    for _=1,5 do
+        world.t=world.t+0.12
+        play.combat_step(hero,units,nil,nil,nil,nil,false)
+        assert(not run.swing and not hero.attack,"Rhapsody attack lock")
+    end
+    assert(hero.move_to and hero.move_to.x<0,"standing next to creep in Rhapsody")
+    local cast=Ability.CastNoTarget
+    local stopped=false
+    Ability.CastNoTarget=function(a,...) if a==ult then stopped=true;return true end;return cast(a,...) end
+    world.t=world.t+4
+    local ctx=fight.engagement(hero,units,creep,"dc_selfplay")
+    ctx.physical_only=true
+    for _=1,8 do
+        fight.largo_step(hero,ctx)
+        world.t=world.t+0.12
+        if stopped then break end
+    end
+    assert(stopped,"did not exit Rhapsody to break shield")
+    assert(not play.attack_once(hero,creep),"attack before server changed slots")
+    heal.hidden,blitz.hidden,haste.hidden=true,true,true
+    assert(not fight.largo_active(hero) and play.attack_once(hero,creep) and hero.attack==creep,"attack did not resume")
+    Ability.CastNoTarget=cast
+    play.ui.enable:Set(false)
+    local hud=panel("DarkCarnivalGameHUD",{"combat_8_cosmic_tusks"})
+    world.hud=panel("DotaHud",{},{hud})
+    local general=group_of("General/Main/Dodger/Main/General"):Switch("Enable",true)
+    local native=group_of("Miscellaneous/Other/Dark Carnival/Main/Dodger"):Switch("Enable Dodger",false)
+    local tick=D.tick
+    local ticks=0
+    D.tick=function(h,c)
+        assert(h==hero and c.encounter=="combat_8_cosmic_tusks" and not c.items)
+        ticks=ticks+1
+        assert(D.sync_umbrella(true))
+        D.running=true
+    end
+    play.selfplay.OnUpdate()
+    assert(ticks==0)
+    play.ui.manual_dodge:Set(true)
+    play.selfplay.OnUpdate()
+    assert(ticks==1 and not general:Get() and not native:Get(),"manual dodge idle")
+    hud.classes.Airlock=true
+    run._manual_dctx.poll=0
+    play.selfplay.OnUpdate()
+    assert(ticks==1 and general:Get() and not native:Get(),"airlock restore")
+    hud.classes.Airlock=nil
+    run._manual_dctx.poll=0
+    native:Set(true)
+    play.selfplay.OnUpdate()
+    play.ui.native_dodge:Set(false)
+    play.selfplay.OnUpdate()
+    assert(ticks==2 and general:Get() and native:Get() and not D.running,"master off restore")
+    D.tick=tick
+    world.in_game,world.hud=false,nil
+    local gc=party.gc_party
+    local me,other=GC.GetSteamID(),"76561198000000002"
+    local kicks=0
+    gc.kick_member=function() kicks=kicks+1;return true end
+    assert(not party.ui.remove_locked:Get() and not party.ui.network:Get())
+    local http,send=HTTP.Request,GC.SendMessage
+    local pending,sent={},{}
+    HTTP.Request=function(method,url,_,cb) pending[#pending+1]={url=url,cb=cb};return true end
+    GC.SendMessage=function(_,id) sent[id]=(sent[id] or 0)+1;return true end
+    party.get_client_version()
+    assert(#pending==0,"network opt-out ignored")
+    party.ui.network:Set(true)
+    party.ui.party_on:Set(true)
+    party.ui.diff:Set(4)
+    gc.state,gc.party_id,gc.leader_id,gc.members="UI","12",me,{{steam_id=me},{steam_id=other}}
+    party.access.limits[me]=4
+    assert(party.selected_difficulty()==4 and party.ui.diff:Get()==3)
+    party.access.limits[other]=2
+    assert(party.check_party_access(100) and kicks==0,"unexpected removal")
+    party.ui.remove_locked:Set(true)
+    assert(party.check_party_access(101) and kicks==1)
+    gc.outgoing[other],gc.skipped[other]=120,nil
+    party.tick_outgoing_invites(119,false)
+    assert(gc.outgoing[other])
+    party.tick_outgoing_invites(120,false)
+    assert(gc.skipped[other] and not gc.outgoing[other])
+    gc.next_manifest=0
+    party.get_client_version()
+    local req=pending[#pending]
+    assert(req and req.url:find("steam.inf",1,true),"manifest missing")
+    req.cb({code=200,response="appID=570\nServerVersion=7222\nClientVersion=7222\n"})
+    assert(party.get_client_version()==7222)
+    gc.observed_version=7244
+    assert(party.get_client_version()==7244)
+    local applied=0
+    party.post_json("/api/party/sync",{},function() applied=applied+1 end)
+    local stale=pending[#pending]
+    party.reset_party_server()
+    stale.cb({code=200,response='{"ok":true}'})
+    assert(applied==0)
+    party.ui.network:Set(false)
+    HTTP.Request,GC.SendMessage=http,send
+    io.stdout:write("3.8.15: Largo orders, positioning, resume, manual dodge, party limits, invites, manifest, stale replies OK\n")
 end
 
 local function regressions3813()
@@ -3387,7 +3516,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

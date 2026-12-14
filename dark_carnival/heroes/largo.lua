@@ -121,29 +121,27 @@ local function largo_groovin_state(hero)
 	return stacks, die, applied
 end
 
-local function largo_is_singing(hero, ult, blitz, hustle, elixir, t, frog, lick, croak)
-	-- 1) Authoritative check: when Amphibian Rhapsody is ON, song slots (Q/W/E) become unhidden!
-	for _, s in ipairs({blitz, hustle, elixir}) do
-		if s and not Ability.IsHidden(s) then
-			return true
-		end
-	end
-	-- 2) Authoritative check: if the ult toggle state itself is ON
-	if ult then
-		local ok_ts, tv = pcall(Ability.GetToggleState, ult)
-		if ok_ts and tv == true then return true end
-	end
-	-- 3) Authoritative check: if any basic ability (Frogstomp/Lick/Croak) is visible, we are 100% NOT singing!
-	--    (Never trust a passive/tracker modifier containing "amphibian_rhapsody" while basic spells are showing!)
-	for _, b in ipairs({frog, lick, croak}) do
-		if b and not Ability.IsHidden(b) then
-			return false
-		end
-	end
-	if largo_mem.toggled_on_at and (t - largo_mem.toggled_on_at) < 0.35 then
-		return true
-	end
-	return false
+local function performing(ult,blitz,hustle,elixir)
+	-- Slots may be missing while the game swaps the bar, including slot one.
+	if (blitz and not Ability.IsHidden(blitz)) or (hustle and not Ability.IsHidden(hustle))
+		or (elixir and not Ability.IsHidden(elixir)) then return true end
+	if not ult then return false end
+	local ok,on=pcall(Ability.GetToggleState,ult)
+	return ok and on==true
+end
+
+local function largo_is_singing(hero,ult,blitz,hustle,elixir,t)
+	if performing(ult,blitz,hustle,elixir) then return true end
+	local p=largo_mem.pending_toggle
+	return p~=nil and p.hero==hero and p.want and t>=p.at and t-p.at<0.35
+end
+
+function fight.largo_active(hero)
+	if not hero then return false end
+	local name=NPC.GetUnitName(hero)
+	if name~="npc_dota_hero_largo" and name~="npc_dota_hero_largo_dc" then return false end
+	local ult,blitz,hustle,elixir=largo_kit(hero)
+	return largo_is_singing(hero,ult,blitz,hustle,elixir,GameRules.GetGameTime())
 end
 
 local function largo_beat_interval(hero, ult, rmod)
@@ -186,6 +184,7 @@ local function largo_switch_ult(hero, ult, push, tag, want_on, t)
 			end
 		end
 	end
+	if not want_on and (Ability.IsHidden(target_ab) or (Ability.GetCooldown(target_ab) or 0)>0) then return false end
 	local uflags = Ability.GetBehavior(target_ab, false) or Ability.GetBehavior(target_ab, true) or 0
 	if not largo_mem.ult_mode then
 		largo_mem.ult_mode = has(uflags, B_TOGGLE) and "toggle" or "cast"
@@ -197,12 +196,14 @@ local function largo_switch_ult(hero, ult, push, tag, want_on, t)
 	else
 		ok_c, err_c = pcall(Ability.CastNoTarget, target_ab, false, false, true, tag)
 	end
-	if not ok_c then
+	if not ok_c or err_c==false then
 		largo_log("ошибка переключения ульта (%s): %s", mode, tostring(err_c))
+		return false
 	end
 	mark(target_ab)
 	largo_mem.last_toggle = t
-	largo_mem.pending_toggle = {want = want_on, at = t, mode = mode, uflags = uflags, name = Ability.GetName(target_ab) or "?"}
+	largo_mem.pending_toggle = {hero = hero, want = want_on, at = t, mode = mode, uflags = uflags, name = Ability.GetName(target_ab) or "?"}
+	return true
 end
 
 local function largo_note_ready(hero, s)
@@ -462,7 +463,8 @@ local function largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 		pref = {blitz, hustle, elixir}
 	end
 	local note = nil
-	for _, s in ipairs(pref) do
+	for index=1,3 do
+		local s=pref[index]
 		if largo_note_ready(hero, s) then note = s; break end
 	end
 	if not note then
@@ -499,7 +501,8 @@ local function largo_strum_on_beat(hero, ult, blitz, hustle, elixir, ctx, t)
 	local has_scepter = (NPC.HasScepter and NPC.HasScepter(hero))
 		or NPC.HasModifier(hero, "modifier_item_ultimate_scepter_consumed")
 	if has_scepter then
-		for _, s2 in ipairs(pref) do
+		for index=1,3 do
+			local s2=pref[index]
 			if s2 and s2 ~= note and largo_note_ready(hero, s2) then
 				cast_song_ab(s2)
 				break
@@ -528,7 +531,7 @@ function fight.largo_step(hero, ctx)
 	end
 	largo_mem.last_seen = t
 
-	local in_song = largo_is_singing(hero, ult, blitz, hustle, elixir, t, frog, lick, croak)
+	local in_song = largo_is_singing(hero, ult, blitz, hustle, elixir, t)
 	-- Verify whether our last ult toggle/cast actually switched Rhapsody; if not, flip mode (toggle <-> cast)!
 	if largo_mem.pending_toggle and (t - largo_mem.pending_toggle.at) >= 0.45 then
 		if in_song ~= largo_mem.pending_toggle.want then
@@ -541,14 +544,7 @@ function fight.largo_step(hero, ctx)
 		end
 		largo_mem.pending_toggle = nil
 	end
-	local server_singing = false
-	for _, s in ipairs({blitz, hustle, elixir}) do
-		if s and not Ability.IsHidden(s) then server_singing = true; break end
-	end
-	if not server_singing and ult then
-		local ok_ts, tv = pcall(Ability.GetToggleState, ult)
-		if ok_ts and tv == true then server_singing = true end
-	end
+	local server_singing = performing(ult,blitz,hustle,elixir)
 	if server_singing and not largo_mem.on then
 		largo_mem.song_since = t
 		local rmod = largo_rhapsody_mod(hero, t)
@@ -770,9 +766,9 @@ function fight.largo_step(hero, ctx)
 		-- 2) Enter Amphibian Rhapsody after basic skills are on cooldown (or immediately for urgent team healing!)
 		local want_song = ((not ctx.dodge_only and (bossish or hurt_team or (#ctx.units >= 3 and heavy >= 2)))
 			or (ctx.dodge_only and urgent_heal)) and ctx.mana >= 0.15
-		if want_song and has_songs and ult and Ability.GetLevel(ult) > 0 and ready(hero, ult) and fight.cast_window(ult, ctx)
+		if want_song and not ctx.physical_only and has_songs and ult and Ability.GetLevel(ult) > 0 and ready(hero, ult) and fight.cast_window(ult, ctx)
 			and (t - (largo_mem.last_toggle or 0)) >= 1.8 then
-			largo_switch_ult(hero, ult, ctx.push, ctx.tag, true, t)
+			if not largo_switch_ult(hero, ult, ctx.push, ctx.tag, true, t) then return nil end
 			-- Do NOT prematurely lock largo_mem.on / beat_t0 before the server actually enters Rhapsody:
 			-- let frame-accurate largo_beat_tick capture the exact server activation tick & modifier CreationTime!
 			largo_mem.toggled_on_at = t
@@ -784,12 +780,12 @@ function fight.largo_step(hero, ctx)
 	end
 
 	-- Inside Amphibian Rhapsody: check if we should exit song mode (turning a toggle OFF costs 0 mana!)
-	local can_toggle_off = ult and Ability.GetLevel(ult) > 0 and not Ability.IsHidden(ult)
-		and (Ability.GetCooldown(ult) or 0) <= 0 and (t - (largo_mem.last_toggle or 0)) >= 1.8
-	if #ctx.units == 0 and ctx.hp > 0.76 and ahp > 0.76 then
+	local can_toggle_off = ult and Ability.GetLevel(ult) > 0 and not silenced
+		and (Ability.IsHidden(ult) or (Ability.GetCooldown(ult) or 0) <= 0) and (t - (largo_mem.last_toggle or 0)) >= 1.8
+	if not ctx.physical_only and #ctx.units == 0 and ctx.hp > 0.76 and ahp > 0.76 then
 		largo_mem.leave_at = largo_mem.leave_at or t
 		if t - largo_mem.leave_at >= 1.2 and can_toggle_off then
-			largo_switch_ult(hero, ult, ctx.push, ctx.tag, false, t)
+			if not largo_switch_ult(hero, ult, ctx.push, ctx.tag, false, t) then return "songmode" end
 			largo_mem.toggled_on_at = 0
 			largo_mem.leave_at = nil
 			largo_mem.check_hit_at = 0
@@ -819,12 +815,19 @@ function fight.largo_step(hero, ctx)
 	local clean_exit_win = (since_strum >= 0.08 and since_strum <= 0.45) or since_strum > 2.5
 	local cycle_out = basic_back and #ctx.units > 0 and not urgent_heal and clean_exit_win
 		and (t - (largo_mem.song_since or t)) >= 12.0 and ctx.mana >= 0.22
-	if can_toggle_off and (ctx.mana < 0.08 or cycle_out) then
-		largo_switch_ult(hero, ult, ctx.push, ctx.tag, false, t)
+	local physical=ctx.physical_only==true
+	for _,u in ipairs(ctx.units) do
+		if u.prio_destroy or u.attack_only then physical=true; break end
+	end
+	local finish_creep=#ctx.units==1 and not bossish and not hurt_team and clean_exit_win
+		and t-(largo_mem.song_since or t)>=2.0
+	local need_attack=not ctx.dodge_only and not urgent_heal and not silenced and (physical or finish_creep)
+	if can_toggle_off and (ctx.mana < 0.08 or cycle_out or need_attack) then
+		if not largo_switch_ult(hero, ult, ctx.push, ctx.tag, false, t) then return "songmode" end
 		largo_mem.toggled_on_at = 0
 		largo_mem.check_hit_at = 0
 		largo_mem.miss_streak = 0
-		largo_log(ctx.mana < 0.08 and "ноты выключены (мало маны)" or "выход из нот под Frogstomp/Croak")
+		largo_log(ctx.mana < 0.08 and "ноты выключены (мало маны)" or (need_attack and "выход из нот для атаки" or "выход из нот под Frogstomp/Croak"))
 		return "song"
 	end
 	return "songmode"
@@ -842,14 +845,7 @@ function fight.largo_beat_tick(hero, tag, push)
 		largo_mem.phase_off, largo_mem.phase_locked, largo_mem.phase_seq_idx, largo_mem.diag_song = -0.05, false, 1, false
 	end
 	-- Wait for REAL server Rhapsody activation (song slots unhidden or ult toggle ON) — never lock beat_t0 on optimistic toggled_on_at!
-	local in_song = false
-	for _, s in ipairs({blitz, hustle, elixir}) do
-		if s and not Ability.IsHidden(s) then in_song = true; break end
-	end
-	if not in_song and ult then
-		local ok_ts, tv = pcall(Ability.GetToggleState, ult)
-		if ok_ts and tv == true then in_song = true end
-	end
+	local in_song = performing(ult,blitz,hustle,elixir)
 	if in_song and not largo_mem.on then
 		-- Frame-accurate capture (±16ms) of the exact moment Amphibian Rhapsody activates (manual or auto!)
 		largo_mem.on = true
@@ -889,10 +885,10 @@ end
 
 -- Out-of-combat maintenance for Largo: heal injured team if already singing, or cleanly exit Rhapsody between waves
 function fight.largo_idle(hero, tag, push)
-	local ult, blitz, hustle, elixir, frog, lick, croak = largo_kit(hero)
+	local ult, blitz, hustle, elixir = largo_kit(hero)
 	if not ult then return false end
 	local t = GameRules.GetGameTime()
-	if not largo_is_singing(hero, ult, blitz, hustle, elixir, t, frog, lick, croak) then
+	if not largo_is_singing(hero, ult, blitz, hustle, elixir, t) then
 		largo_mem.on = false
 		return false
 	end

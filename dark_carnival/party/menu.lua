@@ -221,6 +221,9 @@ end
 ui.manage_aq = party_gear:Find("Manage Auto Queue") or party_gear:Switch("Manage Auto Queue", true, "\u{f0e7}")
 ui.manage_aq:ForceLocalization(S.manage_aq)
 ui.manage_aq:ToolTip(S.manage_aq_tip)
+ui.remove_locked = party_gear:Find("Replace Locked Members") or party_gear:Switch("Replace Locked Members", false)
+ui.remove_locked:ForceLocalization(language_code=="ru" and "Заменять игроков без доступа" or "Replace players missing difficulty")
+ui.remove_locked:ToolTip(language_code=="ru" and "Лидер исключает участника без доступа к выбранной сложности и ищет замену. Если выключено, поиск приостанавливается." or "As leader, remove players missing this difficulty and find replacements. Otherwise pause the queue.")
 
 do
 	local old = party_gear:Find("Dump Party Menu")
@@ -324,6 +327,10 @@ end
 
 local srv_state = { active_idx = 1, retry_primary_at = 0, last_logged = "" }
 
+local party_server = {}
+scope.reset_party_server = function() party_server = {} end
+scope.language_code, scope.TEXT = language_code, TEXT
+
 local function post_json(path, payload, cb, tag)
 	if not ui.network:Get() then return false end
 	local servers = get_server_list()
@@ -338,9 +345,11 @@ local function post_json(path, payload, cb, tag)
 	end
 
 
+	local is_party = path == "/api/party/sync"
+	local route = is_party and party_server or srv_state
 	local now_t = os.clock()
-	local start_idx = srv_state.active_idx
-	if start_idx > #servers or (start_idx > 1 and now_t >= srv_state.retry_primary_at) then
+	local start_idx = route.active_idx or 1
+	if start_idx > #servers or (start_idx > 1 and now_t >= route.retry_primary_at) then
 		start_idx = 1
 	end
 
@@ -364,18 +373,21 @@ local function post_json(path, payload, cb, tag)
 			timeout = (pos == 1 and #order > 1) and 6 or 10,
 		}, function(res)
 			if not ui.network:Get() or get_base_url() ~= base then return end
+			if is_party and (route ~= party_server or now_t < (route.last_success or 0)) then return end
 			local code = tonumber(res and res.code) or 0
 			local data = j_decode(res and res.response)
 			local good_http = code >= 200 and code < 300 and type(data) == "table"
 			local definitive_client_err = (code == 400 or code == 401 or code == 403 or code == 404) and type(data) == "table"
 			if good_http or definitive_client_err then
-				if srv_state.active_idx ~= sidx or srv_state.last_logged ~= base then
-					srv_state.active_idx = sidx
-					srv_state.last_logged = base
-					if sidx > 1 then
-						srv_state.retry_primary_at = os.clock() + 60.0
+				if now_t >= (route.last_success or 0) then
+					route.last_success = now_t
+					if route.active_idx ~= sidx or route.last_logged ~= base or start_idx == 1 then
+						route.retry_primary_at = sidx > 1 and os.clock() + 60.0 or 0
 					end
-					Log.Write("[DC-TG] Активный сервер: " .. base)
+					if route.last_logged ~= base then
+						Log.Write((is_party and "[DC-Party] Активный сервер: " or "[DC-TG] Активный сервер: ") .. base)
+					end
+					route.active_idx, route.last_logged = sidx, base
 				end
 				if cb then cb(good_http and data ~= nil and data.ok == true, data, code) end
 				return
@@ -440,6 +452,7 @@ local function render_status()
 		auth._vis_party = show_party
 		ui.diff:Visible(show_party)
 		ui.party_size:Visible(show_party)
+		ui.remove_locked:Visible(show_party)
 		if ui.party_status and ui.party_status.Visible then pcall(ui.party_status.Visible, ui.party_status, show_party) end
 	end
 end

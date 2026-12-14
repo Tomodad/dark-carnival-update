@@ -1,5 +1,14 @@
 return function(scope)
 local Config = scope.Config
+local language_code = scope.language_code
+local get_client_version = scope.get_client_version
+local access = scope.access
+local invalidate_party_sync = scope.invalidate_party_sync
+local selected_difficulty = scope.selected_difficulty
+local reset_party_search = scope.reset_party_search
+local update_search_settings = scope.update_search_settings
+local tick_outgoing_invites = scope.tick_outgoing_invites
+local check_party_access = scope.check_party_access
 local gc_party, ui, auth, get_steam_info = scope.gc_party, scope.ui, scope.auth, scope.get_steam_info
 local aq_state, act_cd, apply_auto_queue, leave_party = scope.aq_state, scope.act_cd, scope.apply_auto_queue, scope.leave_party
 local cached_dash_child, set_tg_status, S, srv_state = scope.cached_dash_child, scope.set_tg_status, scope.S, scope.srv_state
@@ -17,6 +26,7 @@ local finalize_boss_stats, reset_match = scope.finalize_boss_stats, scope.reset_
 gc_party.avoid_peers = gc_party.avoid_peers or {}
 
 function gc_party.is_auto_party_active()
+	if not ui.network:Get() then return false end
 	if Engine and Engine.IsInGame and Engine.IsInGame() == true then return false end
 	return (ui.party_on and ui.party_on:Get() == true) or auth.remote_search == true
 end
@@ -24,6 +34,7 @@ end
 function gc_party.is_peer_avoided(sid)
 	local s = tostring(sid or "")
 	if s == "" then return false end
+	if gc_party.skipped[s] then return true end
 	local until_t = gc_party.avoid_peers[s]
 	if not until_t then return false end
 	if os.clock() >= until_t then
@@ -36,10 +47,11 @@ end
 function gc_party.get_avoid_list()
 	local now_t = os.clock()
 	local out = {}
+	for sid in pairs(gc_party.skipped) do out[#out + 1] = sid end
 	for sid, until_t in pairs(gc_party.avoid_peers) do
 		if now_t >= until_t then
 			gc_party.avoid_peers[sid] = nil
-		else
+		elseif not gc_party.skipped[sid] then
 			out[#out + 1] = sid
 		end
 	end
@@ -233,6 +245,10 @@ local next_sync_t = 0
 local init_verified = false
 local key_debounce_t = 0
 ui.network:SetCallback(function()
+	scope.reset_party_server()
+	invalidate_party_sync()
+	reset_party_search()
+	auth.want_accept_from, gc_party.pending_accept_pid = nil, nil
 	init_verified, auth.verified, auth.remote_search = false, false, false
 	auth.last_key, auth.who, auth.party_txt = "", nil, nil
 	next_sync_t = 0
@@ -244,6 +260,8 @@ ui.network:SetCallback(function()
 	end
 end)
 ui.apply:SetCallback(function()
+	scope.reset_party_server()
+	invalidate_party_sync()
 	srv_state.active_idx = 1
 	srv_state.retry_primary_at = 0
 	verify_key(false)
@@ -251,6 +269,8 @@ end)
 if ui.server_url then
 	ui.server_url:SetCallback(function()
 		save_creds()
+		scope.reset_party_server()
+		invalidate_party_sync()
 		srv_state.active_idx = 1
 		srv_state.retry_primary_at = 0
 		srv_state.last_logged = ""
@@ -258,18 +278,22 @@ if ui.server_url then
 	end)
 end
 ui.key:SetCallback(function()
+	invalidate_party_sync()
 	save_creds()
 	key_debounce_t = os.clock() + 0.65
 end)
 if ui.bug_btn then ui.bug_btn:SetCallback(function() send_bug_report("button") end) end
 ui.party_on:SetCallback(function()
 	if not ui.network:Get() then return end
+	invalidate_party_sync()
 	auth.ui_override = true
 	next_sync_t = 0
 	if ui.party_on:Get() then
-		apply_auto_queue_difficulty((ui.diff and ui.diff:Get() or 4) + 1)
+		access.dirty = true
+		apply_auto_queue_difficulty(selected_difficulty())
 	else
 		auth.party_txt = nil
+		reset_party_search()
 		auth.want_accept_from = nil
 		auth.was_party_active = false
 		apply_auto_queue(false, nil, "авто-поиск пати выключен")
@@ -278,11 +302,22 @@ ui.party_on:SetCallback(function()
 end)
 if ui.diff then
 	ui.diff:SetCallback(function()
-		apply_auto_queue_difficulty((ui.diff:Get() or 4) + 1)
+		if not ui.network:Get() then return end
+		if access.setting then return end
+		auth.want_accept_from, gc_party.pending_accept_pid = nil, nil
+		access.dirty, access.editing = true, true
+		local d = selected_difficulty()
+		update_search_settings(d, get_target_size())
+		apply_auto_queue_difficulty(d)
 		next_sync_t = 0
 	end)
 end
-if ui.party_size then ui.party_size:SetCallback(function() next_sync_t = 0; render_status() end) end
+if ui.party_size then ui.party_size:SetCallback(function()
+		if not ui.network:Get() then return end
+	update_search_settings(selected_difficulty(), get_target_size())
+	next_sync_t = 0
+	render_status()
+end) end
 ui.test_log:SetCallback(function()
 	save_creds()
 	local sid = get_steam_info()
@@ -323,8 +358,10 @@ function tg.OnGCMessage(msg)
 			if send_proto then
 				local ok_s, js_s = pcall(protobuf.decodeToJSON, send_proto, msg.binary_buffer_send, msg.size)
 				if ok_s and type(js_s) == "string" then
-					local cv = tonumber(js_s:match('"client_version"%s*:%s*(%d+)'))
-					if cv and cv >= MIN_CLIENT_VERSION and cv <= 99999 then
+					local field = mt == 4006 and "version" or "client_version"
+					local cv = tonumber(js_s:match('"' .. field .. '"%s*:%s*"?(%d+)'))
+					if not gc_party.sending_versioned and cv and cv >= MIN_CLIENT_VERSION and cv <= 99999 then
+						gc_party.observed_version = math.max(gc_party.observed_version or 0, cv)
 						if gc_party.client_version ~= cv then
 							gc_party.client_version = cv
 							pcall(Config.WriteInt, CFG, "client_version", cv)
@@ -338,6 +375,7 @@ function tg.OnGCMessage(msg)
 							Log.Write(string.format("[DC-Party] БЛОК исходящего поиска НЕ ивента (%s)!", tostring(bad_desc)))
 							return false
 						end
+						access.queue = {diff = (ui.diff:Get() or 4) + 1, pid = gc_party.party_id, at = os.clock()}
 					end
 				end
 			end
@@ -737,18 +775,10 @@ function tg.OnUpdateEx()
 			end
 		end
 	end
-	-- Instant accept when an awaited GC party invite just arrived
-	if gc_party.pending_accept_pid then
-		local ppid = gc_party.pending_accept_pid
-		gc_party.pending_accept_pid = nil
-		local in_g = Engine and Engine.IsInGame and Engine.IsInGame() == true
-		if not in_g and ((ui.party_on:Get() == true) or auth.remote_search) then
-			accept_party_invite(ppid)
-		end
-	end
 	local in_game = Engine and Engine.IsInGame and Engine.IsInGame() == true
 	-- Trigger immediate sync on BOTH entering and exiting a match so the hub never matches an in-game player!
 	if was_in_game ~= in_game then
+		invalidate_party_sync()
 		next_sync_t = 0
 		if in_game then
 			auth.want_accept_from = nil
@@ -756,6 +786,25 @@ function tg.OnUpdateEx()
 		end
 	end
 	was_in_game = in_game
+	if in_game then
+		if access.queue or access.report or next(access.limits) or next(access.rejected) then
+			access.limits, access.rejected, access.queue, access.next_refresh = {}, {}, nil, 0
+			access.report, access.badge_at = nil, nil
+		end
+	elseif access.dirty or t >= next_sync_t or gc_party.force_sync or
+		(not access.report and gc_party.is_auto_party_active() and t >= (access.badge_at or 0)) then
+		check_party_access(t)
+		update_search_settings(selected_difficulty(), get_target_size())
+		if aq_state.last_set and gc_party.is_auto_party_active() and gc_party.state ~= "IN_MATCH"
+			and (#gc_party.members < get_target_size() or gc_party.leader_id ~= get_steam_info())
+			and (gc_party.roster or gc_party.force_sync) then
+			apply_auto_queue(false, nil, "изменился состав группы")
+		end
+	end
+	tick_outgoing_invites(t, in_game)
+	if gc_party.pending_accept_pid and (gc_party.pending_accept_pid ~= act_cd.accept_pid or t >= act_cd.accept) then
+		accept_party_invite()
+	end
 	-- Trigger immediate sync when GC party membership changed (e.g. just joined 2/2 or 2/4!)
 	if gc_party.force_sync then
 		gc_party.force_sync = nil
@@ -773,6 +822,7 @@ function tg.OnUpdateEx()
 	local sid, aid, pname = get_steam_info()
 	if sid == "" then return end
 
+	if not in_game and active_search then get_client_version() end
 	local snap = read_party_snapshot()
 	local aq_on = false
 	local aqw = get_aq_widget()
@@ -781,7 +831,9 @@ function tg.OnUpdateEx()
 		if ok_aq then aq_on = (v == true) end
 	end
 
-	local cur_diff = (ui.diff:Get() or 4) + 1
+	local cur_diff = selected_difficulty()
+	local report = not in_game and active_search and access.report or nil
+	if report and report.steam_id ~= sid then report = nil end
 	local cur_tsz = get_target_size()
 	local ui_ov = auth.ui_override
 	auth.ui_override = false
@@ -807,6 +859,8 @@ function tg.OnUpdateEx()
 			gc_party.queue_fail = nil
 		end
 	end
+	gc_party.sync_seq = (gc_party.sync_seq or 0) + 1
+	local seq, revision = gc_party.sync_seq, gc_party.revision
 	post_json("/api/party/sync", {
 		key = key,
 		steam_id = sid,
@@ -817,6 +871,7 @@ function tg.OnUpdateEx()
 		want_search = ui.party_on:Get() == true,
 		ui_override = ui_ov,
 		difficulty = cur_diff,
+		difficulty_access = report,
 		target_size = cur_tsz,
 		auto_queue_on = aq_on,
 		avoid_steam_ids = (#avoid_list > 0) and avoid_list or nil,
@@ -826,6 +881,14 @@ function tg.OnUpdateEx()
 		hero = match.hero,
 	}, function(ok, resp)
 		if not (ok and type(resp) == "table") then return end
+		if revision ~= gc_party.revision or seq <= (gc_party.applied_seq or 0)
+			or os.clock() - t >= 15 or key ~= get_tg_key() then return end
+		gc_party.applied_seq = seq
+		if sid ~= get_steam_info() or cur_tsz ~= get_target_size() or cur_diff ~= selected_difficulty()
+			or (tonumber(resp.difficulty) or cur_diff) ~= cur_diff or (not in_game and active_search and report ~= access.report) then
+			next_sync_t = 0
+			return
+		end
 		if resp.remote_leave_seq and resp.remote_leave_seq > act_cd.last_leave_seq then
 			if act_cd.last_leave_seq > 0 then
 				leave_party()
@@ -839,6 +902,9 @@ function tg.OnUpdateEx()
 		local tag = raw_act
 		if resp.remote_search == 0 and ui.party_on:Get() then
 			tag = S.ptags.tg_stop
+		elseif raw_act == "difficulty_unverified" then
+			tag = string.format(language_code == "ru" and "D%d не подтверждена. Откройте значок сложности в Dota"
+				or "D%d unconfirmed. Open the difficulty badge in Dota", cur_diff)
 		elseif raw_act == "search" or raw_act == "searching" or raw_act == "wait_in_pool" then
 			tag = string.format(S.queue_fmt, S.ptags.search, pool_same, tonumber(resp.difficulty) or cur_diff)
 		elseif raw_act == "wait_more" then
@@ -861,6 +927,7 @@ function tg.OnUpdateEx()
 		auth.remote_search = (resp.remote_search == 1)
 		local party_active = auth.remote_search or (resp.remote_search ~= 0 and ui.party_on:Get() == true)
 		if auth.was_party_active and not party_active then
+			reset_party_search()
 			apply_auto_queue(false, nil, resp.remote_search == 0 and "стоп из ТГ" or "авто-поиск пати выключен")
 		end
 		auth.was_party_active = party_active
@@ -881,7 +948,20 @@ function tg.OnUpdateEx()
 				resp.from_steam_id and (" from=" .. tostring(resp.from_steam_id)) or ""))
 		end
 		if not in_game and party_active then
+			if (Engine and Engine.IsInGame and Engine.IsInGame()) or check_party_access(os.clock())
+				or cur_diff ~= selected_difficulty() then
+				auth.want_accept_from = nil
+				return
+			end
 			if resp.manage_auto_queue then
+				if resp.auto_queue == true then
+					local live = read_party_snapshot()
+					if not live.is_leader or live.size < cur_tsz or tsz ~= cur_tsz then
+						apply_auto_queue(false, nil, "состав не готов")
+						next_sync_t = math.min(next_sync_t, os.clock() + 2.5)
+						return
+					end
+				end
 				apply_auto_queue(resp.auto_queue == true, tonumber(resp.difficulty) or cur_diff)
 			end
 			-- Kick any in-game / blocked member still sitting inside our Dota party if we are the leader
@@ -906,32 +986,15 @@ function tg.OnUpdateEx()
 				end
 			elseif raw_act == "accept_invite" then
 				local from_sid = tostring(resp.from_steam_id or "")
-				if from_sid ~= "" and gc_party.is_peer_avoided and gc_party.is_peer_avoided(from_sid) then
+				if from_sid == "" or from_sid == "0" then
 					auth.want_accept_from = nil
-					gc_party.force_sync = true
+				elseif gc_party.is_peer_avoided(from_sid) then
+					auth.want_accept_from = nil
 				else
-					auth.want_accept_from = from_sid ~= "" and from_sid or nil
+					auth.want_accept_from = from_sid
+					auth.want_accept_party = tostring(resp.from_party_id or "")
 					auth.want_accept_until = os.clock() + 12.0
-					-- Wait until a real GC invite arrived (or already exists), don't spam AcceptInvite before invite arrives!
-					local pid = nil
-					for _, inv in ipairs(gc_party.invites or {}) do
-						if inv.party_id and inv.party_id ~= "" and not (gc_party.is_peer_avoided and gc_party.is_peer_avoided(inv.sender_id))
-							and (from_sid == "" or inv.sender_id == from_sid) then
-							pid = inv.party_id
-							break
-						end
-					end
-					if not pid or pid == "" then
-						for _, inv in ipairs(gc_party.invites or {}) do
-							if inv.party_id and inv.party_id ~= "" and not (gc_party.is_peer_avoided and gc_party.is_peer_avoided(inv.sender_id)) then
-								pid = inv.party_id
-								break
-							end
-						end
-					end
-					if pid and pid ~= "" then
-						accept_party_invite(pid)
-					end
+					accept_party_invite()
 				end
 			else
 				auth.want_accept_from = nil

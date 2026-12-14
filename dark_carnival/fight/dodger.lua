@@ -1787,6 +1787,7 @@ end
 -- Veto sealed paths through pending landings or moving wheels while already safe.
 -- Returns: action ("allow" | "redirect" | "block"), new_pos (Vector?)
 function D.filter_order(hero, kind, target, pos, diff, context)
+	if shared.auto_dodge_v4 and not shared.auto_dodge_v4:Get() then return 'allow',pos end
 	if not check_context(hero, context) then return "allow", pos end
 	if kind ~= ORDER_MOVE and kind ~= ORDER_AMOVE and kind ~= ORDER_ATK then return "allow", pos end
 	local ok_hp, hpos = pcall(Entity.GetAbsOrigin, hero)
@@ -2496,54 +2497,54 @@ end
 -- Only one dodger should issue movement orders. Menu widgets can be rebuilt
 -- after a config reload, so reacquire by ID without searching every frame.
 do
-	local original, blocked, next_check, retry_until = nil, false, 0, 0
-
-	local function update_switch(active)
-		if not (Menu and Menu.Find) then return end
-		local w = find_widget("Miscellaneous", "Other", "Dark Carnival", "Main", "Dodger", "Enable Dodger")
-		if not w then return end
-		local enabled = w:Get()
-		if type(enabled) ~= "boolean" then return end
-		if active then
-			if original == nil then original = enabled end
-			blocked = enabled
-			if enabled then
-				w:Set(false)
-				blocked = w:Get() ~= false
-			end
-		else
+	local controls={
+		{path={"General","Main","Dodger","Main","General","Enable"}},
+		{path={"Miscellaneous","Other","Dark Carnival","Main","Dodger","Enable Dodger"}},
+	}
+	local next_check,blocked,retry_until=0,false,0
+	local function apply(control,active)
+		local w=find_widget(table.unpack(control.path))
+		if not w then return active or not control.changed end
+		local enabled=w:Get()
+		if type(enabled)~="boolean" then return false end
+		if active and enabled then
+			control.changed=true
+			w:Set(false)
+			return w:Get()==false
+		elseif not active and control.changed then
 			if not enabled then w:Set(true) end
-			if enabled or w:Get() == true then original = nil end
+			if not w:Get() then return false end
+			control.changed=nil
 		end
+		return true
 	end
-
+	local function sync(active)
+		local ok=true
+		for _,c in ipairs(controls) do
+			local called,matched=pcall(apply,c,active)
+			if not called or not matched then ok=false end
+		end
+		return ok
+	end
 	function D.sync_umbrella(active)
-		local t = os.clock()
+		local t=os.clock()
 		if active then
-			if D.running and t < next_check then return not blocked end
-			next_check = t + 0.5
-			local was_blocked = blocked
-			pcall(update_switch, true)
-			if blocked and not was_blocked and Log and Log.Write then
-				Log.Write("[DC-Dodger] Umbrella Dodger is still enabled. Waiting for exclusive control.")
-			end
+			if D.running and t<next_check then return not blocked end
+			next_check=t+0.25
+			local was=blocked
+			blocked=not sync(true)
+			if blocked and not was then Log.Write("[DC-Dodger] Waiting for exclusive control of movement.") end
 			return not blocked
-		else
-			blocked, next_check = false, 0
-			if not original then original = nil; return end
-			retry_until = t + 5
-			pcall(update_switch, false)
 		end
+		blocked,next_check=false,0
+		retry_until=sync(false) and 0 or t+5
 	end
-
-	-- A temporary missing widget on pause should not leave Umbrella disabled.
 	function D.retry_umbrella_restore()
-		if not original or D.running then return end
-		local t = os.clock()
-		if t > retry_until then original = nil; return end
-		if t < next_check then return end
-		next_check = t + 0.5
-		pcall(update_switch, false)
+		if D.running or retry_until==0 then return end
+		local t=os.clock()
+		if t<next_check then return end
+		next_check=t+0.25
+		if sync(false) or t>retry_until then retry_until=0 end
 	end
 end
 

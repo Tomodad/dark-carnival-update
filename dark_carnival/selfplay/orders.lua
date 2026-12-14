@@ -38,6 +38,12 @@ end
 local function order(kind, target, pos, ability, skip_clip)
 	local hero, player = hero_and_player()
 	if not hero or not player then return false end
+	if (kind==ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET or kind==ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE)
+		and scope.fight.largo_active(hero) then
+		run.swing,run.anim,run.last_shot=nil,nil,nil
+		if kind==ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET then return false,nil,false,"song" end
+		kind=ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION
+	end
 	local t = now()
 	local cb = true
 	local walk = kind == ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION or kind == ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE
@@ -117,6 +123,7 @@ end
 -- A redirected attack is a move. Never cache it as an attack, or wait
 -- several seconds for a swing that the game will never begin.
 local function attack_once(hero,target)
+	if scope.fight.largo_active(hero) then return false end
 	local last,t=run.last_move,now()
 	if last and last.issued_attack and last.attack_target==target and t<last.until_t
 		and (NPC.IsRunning(hero) or NPC.IsAttacking(hero) or t<last.sent_t+0.18) then return true end
