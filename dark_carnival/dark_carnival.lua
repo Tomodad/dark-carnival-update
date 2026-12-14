@@ -22706,6 +22706,7 @@ end
 -- Veto sealed paths through pending landings or moving wheels while already safe.
 -- Returns: action ("allow" | "redirect" | "block"), new_pos (Vector?)
 function D.filter_order(hero, kind, target, pos, diff, context)
+	if shared.auto_dodge_v4 and not shared.auto_dodge_v4:Get() then return "allow", pos end
 	if not check_context(hero, context) then return "allow", pos end
 	if kind ~= ORDER_MOVE and kind ~= ORDER_AMOVE and kind ~= ORDER_ATK then return "allow", pos end
 	local ok_hp, hpos = pcall(Entity.GetAbsOrigin, hero)
@@ -22840,7 +22841,7 @@ end
 -- Returns: took_control (bool) — true ONLY when v4 actively moved/escaped in combat.
 function D.tick(hero, ctx)
 	D.issued_step = false
-	shared.dc_dodger_native_active = D.sync_umbrella(true)
+	shared.dc_dodger_native_active = D.sync_umbrella(not D.running)
 	D.running = true -- includes waiting for the platform switch to turn off
 	D.active = false
 	D.pending = nil
@@ -23378,7 +23379,7 @@ function D.reset()
 	D.issued_step = false
 	D.running = false
 	shared.dc_dodger_native_active = false
-	D.sync_umbrella(false)
+	D.sync_umbrella(true)
 	detour_side, detour_until = 0, 0
 	D.state = "idle"
 	D.active = false
@@ -23401,57 +23402,39 @@ function D.reset()
 end
 --#endregion
 --#region Native control
--- Only one dodger should issue movement orders. Menu widgets can be rebuilt
--- after a config reload, so reacquire by ID without searching every frame.
+-- The v4 toggle owns both settings even when movement is paused or idle.
 do
-	local original, blocked, next_check, retry_until = nil, false, 0, 0
+	local general = {"General", "Main", "Dodger", "Main", "General", "Enable"}
+	local carnival = {"Miscellaneous", "Other", "Dark Carnival", "Main", "Dodger", "Enable Dodger"}
+	local blocked, next_check, last_enabled = false, 0, nil
 
-	local function update_switch(active)
-		if not (Menu and Menu.Find) then return end
-		local w = Menu.Find("Miscellaneous", "Other", "Dark Carnival", "Main", "Dodger", "Enable Dodger")
-		if not w then return end
-		local enabled = w:Get()
-		if type(enabled) ~= "boolean" then return end
-		if active then
-			if original == nil then original = enabled end
-			blocked = enabled
-			if enabled then
-				w:Set(false)
-				blocked = w:Get() ~= false
-			end
-		else
-			if not enabled then w:Set(true) end
-			if enabled or w:Get() == true then original = nil end
-		end
+	local function apply(path, wanted)
+		local w = Menu and Menu.Find and Menu.Find(table.unpack(path))
+		if not w then return true end -- optional or still loading
+		local value = w:Get()
+		if type(value) ~= "boolean" then return false end
+		if value == wanted then return true end
+		w:Set(wanted)
+		return w:Get() == wanted
 	end
 
-	function D.sync_umbrella(active)
+	function D.sync_umbrella(force)
+		local auto = shared.auto_dodge_v4
+		local enabled = not auto or auto:Get()
 		local t = os.clock()
-		if active then
-			if D.running and t < next_check then return not blocked end
-			next_check = t + 0.5
-			local was_blocked = blocked
-			pcall(update_switch, true)
-			if blocked and not was_blocked and Log and Log.Write then
-				Log.Write("[DC-Dodger] Umbrella Dodger is still enabled. Waiting for exclusive control.")
-			end
-			return not blocked
-		else
-			blocked, next_check = false, 0
-			if not original then original = nil; return end
-			retry_until = t + 5
-			pcall(update_switch, false)
+		if not force and last_enabled == enabled and t < next_check then
+			return enabled and not blocked
 		end
-	end
-
-	-- A temporary missing widget on pause should not leave Umbrella disabled.
-	function D.retry_umbrella_restore()
-		if not original or D.running then return end
-		local t = os.clock()
-		if t > retry_until then original = nil; return end
-		if t < next_check then return end
-		next_check = t + 0.5
-		pcall(update_switch, false)
+		last_enabled, next_check = enabled, t + 0.25
+		-- Reacquire both switches after menu or profile reloads, independently.
+		local ok_g, off = pcall(apply, general, false)
+		local ok_dc, matched = pcall(apply, carnival, not enabled)
+		local was_blocked = blocked
+		blocked = enabled and not (ok_g and off and ok_dc and matched)
+		if blocked and not was_blocked and Log and Log.Write then
+			Log.Write("[DC-Dodger] Waiting for exclusive control of movement.")
+		end
+		return enabled and not blocked
 	end
 end
 
@@ -23542,6 +23525,22 @@ local is_ru = PAGES.is_ru == true
 local grp = PAGES.group(PAGES.autoplay, "Dodger v4")
 grp:ForceLocalization(is_ru and "Доджер v4" or "Dodger v4")
 
+local ui_auto = grp:Find("Auto Dodge") or grp:Switch("Auto Dodge", true, "\u{f3ed}")
+ui_auto:ForceLocalization(is_ru and "Автододж v4" or "Auto Dodge v4")
+ui_auto:ToolTip(is_ru
+	and "Включает уклонения v4 для бота и ручной игры. Для ручной игры выключите автоигру. Клавиша паузы бота приостанавливает и v4. При включении оба доджера Umbrella выключены. При выключении работает только доджер Dark Carnival."
+	or "Use v4 with the bot or turn off Self-Play for manual play. Pausing the bot also pauses v4. Both Umbrella dodgers stay off while v4 is on. Turning v4 off enables only the Dark Carnival dodger.")
+__require("assets.dc_shared").auto_dodge_v4 = ui_auto
+local function sync_dodgers()
+	if not ui_auto:Get() and DODGER.running then
+		DODGER.reset()
+	else
+		DODGER.sync_umbrella(true)
+	end
+end
+ui_auto:SetCallback(sync_dodgers)
+sync_dodgers()
+
 local ui_overlay = grp:Find("Show Hazard Hitboxes") or grp:Switch("Show Hazard Hitboxes", DC_DEV_BUILD == true, "\u{f06e}")
 ui_overlay:ForceLocalization(is_ru and "Показать хитбоксы и стрелку v4" or "Show Hitboxes & v4 Arrow")
 ui_overlay:ToolTip(is_ru
@@ -23580,8 +23579,12 @@ end
 
 local M = {}
 
+function M.OnUpdateEx()
+	DODGER.sync_umbrella()
+end
+
 function M.OnUpdate()
-	DODGER.retry_umbrella_restore()
+	DODGER.sync_umbrella()
 	if not in_carnival() then return end
 	DODGER.set_preview(ui_overlay:Get() == true)
 	HAZ.enable_bus(true)
@@ -41581,17 +41584,67 @@ function ext.resume_after_dodge(t)
 	shared.goal,shared.dodge_until=nil,t
 end
 
-local function selfplay_on_update_body()
-	if run._dodger and run._dodger.running and (not ui.enable:Get() or not run.on or not ui.fight:Get() or combo_held()
-		or run.in_airlock or (run.manual_until and now() < run.manual_until)) then
-		run._dodger.reset()
-		run._was_dc_dodge = false
+local function release_dodge()
+	local dd = run._dodger
+	if dd and dd.running then dd.reset() end
+	if run._was_dc_dodge then
+		ext.resume_after_dodge(now())
+		shared.dodge_resume_at = nil
 	end
-	if not ui.enable:Get() then
+end
+
+-- Manual mode uses the same solver, but never enters the bot's decision,
+-- attack, auto-buy or movement loops. Read just the room flags from the HUD.
+local function manual_dodge()
+	if not in_mode() then release_dodge(); return end
+	local hero = Heroes.GetLocal()
+	if not hero or not Entity.IsAlive(hero) then release_dodge(); return end
+	local ctx = run._manual_dctx
+	if not ctx then ctx = {}; run._manual_dctx = ctx end
+	local tc = os.clock()
+	if tc >= (ctx.poll or 0) then
+		ctx.poll = tc + 0.25
+		local ok, state = pcall(GameRules.GetGameState)
+		local active = (Enum.GameState and Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS) or 5
+		ctx.playing = ok and state == active
+		local hud = ctx.playing and hud_panel("DarkCarnivalGameHUD")
+		ctx.in_airlock = hud and hud:HasClass("Airlock") or false
+		ctx.encounter = ""
+		for _, name in ipairs(hud and hud:GetClassList() or {}) do
+			if name:find("^combat_") or name:find("^bonus_") or name:find("^sideshow_") or name:find("^minigame_") then
+				ctx.encounter = name
+				break
+			end
+		end
+		shared.in_airlock, shared.run_stage = ctx.in_airlock, ctx.encounter
+		ctx.diff = (spot.diff_cfg and spot.diff_cfg().diff) or 3
+	end
+	if not ctx.playing or ctx.in_airlock or run.dialog then release_dodge(); return end
+	local dd = run._dodger or __require("assets.dc_dodger")
+	run._dodger = dd
+	ctx.items = ui.items:Get()
+	dd.tick(hero, ctx)
+end
+
+local function selfplay_on_update_body()
+	local auto = shared.auto_dodge_v4
+	local dodge_on = not auto or auto:Get()
+	local enabled = ui.enable:Get()
+	local manual = not enabled and auto and dodge_on
+	if run._manual_dctx and not manual then
+		release_dodge()
+		run._manual_dctx, run._obj_hud_next = nil, nil
+	end
+	if not dodge_on or (not enabled and run.on) or (enabled and (not run.on or combo_held()
+		or run.in_airlock or (run.manual_until and now() < run.manual_until))) then
+		release_dodge()
+	end
+	if not enabled then
 		run._ui_en = false
 		run.on, run.armed = false, false
 		ext.leave_countdown_at = nil
 		set_task("off")
+		if manual then manual_dodge() end
 		return
 	end
 	run._ui_en = true
@@ -41607,12 +41660,12 @@ local function selfplay_on_update_body()
 		end
 	end
 	if not run.on or not in_mode() then
-		if run._dodger and run._dodger.running then run._dodger.reset() end
+		release_dodge()
 		set_task("off")
 		return
 	end
 	local hero = Heroes.GetLocal()
-	if run._dodger and run._dodger.running and (not hero or not Entity.IsAlive(hero)) then run._dodger.reset() end
+	if not hero or not Entity.IsAlive(hero) then release_dodge() end
 	if not hero then return end
 	local t = now()
 	if run.manual_until and t < run.manual_until then set_task("dodge_manual"); return end
@@ -41625,7 +41678,7 @@ local function selfplay_on_update_body()
 	end
 	local gs_in_prog = (Enum.GameState and Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS) or 5
 	if run._gs_val ~= nil and run._gs_val ~= gs_in_prog then
-		if run._dodger and run._dodger.running then run._dodger.reset() end
+		release_dodge()
 		set_task("idle")
 		return
 	end
@@ -41668,7 +41721,7 @@ local function selfplay_on_update_body()
 			ro.in_airlock = run.in_airlock
 			fight.reactive_defense_tick(hero, TAG, false, ro)
 		end
-		if ui.fight:Get() and not run.in_airlock then
+		if dodge_on and not run.in_airlock then
 			local dd = run._dodger
 			if not dd then dd = __require("assets.dc_dodger"); run._dodger = dd end
 			local dctx = run._dctx
@@ -41730,7 +41783,7 @@ local function selfplay_on_update_body()
 				run._was_dc_dodge = true
 				set_task("dc_dodge", dd.last_reason)
 				-- Cast-While-Stepping: fire instant no-turn items/spells only once moving (never race frame-0 move!)
-				if t >= (run.next_dodge_cast or 0) and NPC.IsRunning(hero) then
+				if ui.fight:Get() and t >= (run.next_dodge_cast or 0) and NPC.IsRunning(hero) then
 					run.next_dodge_cast = t + 0.16
 					dodge_cast(hero)
 				end
@@ -42049,6 +42102,7 @@ end
 function selfplay.OnGameEnd()
 	run.breakout,run.phase_retry_at,run.boss_stop_at,run.body_trapped_until,run.body_trapped_pos=nil,nil,nil,nil,nil
 	shared.stage_boss, shared.is_stage_boss, shared.dodge_resume_at, shared.boss_active_name = nil,nil,nil,nil
+	run._manual_dctx = nil
 	run._dctx, run._dodger, run.exit_route, run.light_stop_at = nil, nil, nil, nil
 	side.uni_watch = nil
 	run._in_mode_t, run._is_largo_idx, run._is_largo, run._is_invoker, run._is_bex, run._draw_c = nil, nil, nil, nil, nil, nil
@@ -56096,19 +56150,8 @@ local gc_party = {
 	queue_fail = nil,
 }
 
--- Cached versions survive Dota updates. Prefer the installed client over saved GC traffic.
+-- Lua denies local steam.inf access. Prefer the engine and observed GC version.
 local MIN_CLIENT_VERSION = 7031
-local function installed_client_version()
-	for _, path in ipairs({"../../dota/steam.inf", "dota/steam.inf", "steam.inf", "game/dota/steam.inf"}) do
-		local ok, f = pcall(io.open, path, "rb")
-		if ok and f then
-			local txt = f:read(4096)
-			f:close()
-			local n = tonumber(txt and txt:match("ClientVersion%s*=%s*(%d+)"))
-			if n and n >= MIN_CLIENT_VERSION and n <= 99999 then return n end
-		end
-	end
-end
 
 -- Only the public Dota manifest is requested. Never delay the party sync waiting for it.
 local function probe_version(t)
@@ -56132,21 +56175,14 @@ local function probe_version(t)
 end
 
 local function get_client_version()
-	local t = os.clock()
-	if t >= (gc_party.next_version_check or 0) then
-		gc_party.next_version_check = t + 4
-		local ok, version = pcall(installed_client_version)
-		if ok and version then gc_party.installed_version = version end
-	end
 	local observed = gc_party.observed_version or 0
-	if gc_party.installed_version then return math.max(gc_party.installed_version, observed) end
 	if Engine and Engine.GetBuildVersion then
 		local ok, bv = pcall(Engine.GetBuildVersion)
 		local n = ok and tonumber(bv)
 		if n and n >= MIN_CLIENT_VERSION and n <= 99999 and n % 1 == 0 then return math.max(n, observed) end
 	end
 	if observed >= MIN_CLIENT_VERSION then return observed end
-	probe_version(t)
+	probe_version(os.clock())
 	if gc_party.manifest_version then return gc_party.manifest_version end
 	-- An old config is a last resort, never evidence of the current build.
 	local saved = tonumber(Config.ReadInt(CFG, "client_version", 0)) or 0
