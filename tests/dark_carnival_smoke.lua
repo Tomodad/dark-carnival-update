@@ -1280,6 +1280,125 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3836()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,1100
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,hb,H=api.play,world.hero,api.axe,api.haz
+    local fight=play.fight
+    local ally=npc("npc_dota_hero_shredder",2,550,0,{is_hero=true})
+    local second=npc("npc_dota_hero_mars",2,-530,0,{is_hero=true})
+    local team,cast=fight.heroes,Ability.CastPosition
+    fight.heroes=function() return {hero,ally,second} end
+    local last,where
+    Ability.CastPosition=function(ab,p) last,where=ab,p return true end
+    local function equip(...)
+        world.t=world.t+3
+        last,where,hero.abilities=nil,nil,{}
+        for i,ab in ipairs({...}) do hero.abilities[ab.name],hero.abilities[i-1]=ab,ab end
+    end
+    local function creep(x,y)
+        return {npc=npc("npc_dota_test_creep",3,x,y),x=x,y=y,hull=18,vx=0,vy=0,hp=500,weight=1}
+    end
+    local function context(units) return fight.context(hero,units,nil,"dc_selfplay",false) end
+    hero.name="npc_dota_hero_dawnbreaker"
+    local sg=ability("dawnbreaker_solar_guardian",{behavior=B_POINT,range=0,mana_cost=125,specials={radius=500,max_offset_distance=350}})
+    hero.mods.modifier_item_dark_carnival_relic_pulsar_explosion=true
+    equip(sg)
+    local wave={creep(520,10),creep(560,5)}
+    wave[1].big=true
+    assert(not hb.dawnbreaker(hero,context(wave)) and not last,"Pulsar spent R on two creeps")
+    wave[1].big=false
+    for i=3,6 do wave[i]=creep(600,i*27) end
+    wave[6].decoy=true
+    assert(not hb.dawnbreaker(hero,context(wave)),"counted a decoy")
+    wave[6].decoy=nil
+    wave[3].vx,wave[4].vx=1200,1200
+    assert(not hb.dawnbreaker(hero,context(wave)),"dispersing pack")
+    wave[3].vx,wave[4].vx=0,0
+    assert(hb.dawnbreaker(hero,context(wave)) and last==sg and where.x>0,"six targets near ally")
+    equip(sg)
+    second.hp=165
+    wave[7]=creep(-520,0)
+    assert(hb.dawnbreaker(hero,context(wave)) and where.x<0,"save outranked by damage")
+    equip(sg)
+    local c=context({wave[1]})
+    assert(not hb.dawnbreaker(hero,c),"unthreatened injured ally")
+    c.danger_fn=function() return 1 end
+    assert(not fight.solar_guardian(hero,sg,c,{npc=second,burst=0.25}),"reactive save into hazard")
+    c.danger_fn=nil
+    assert(fight.solar_guardian(hero,sg,c,{npc=second,burst=0.25}) and where.x<0,"burst save")
+    equip(sg)
+    c=context(wave)
+    c.dodge_pending=true
+    assert(not hb.dawnbreaker(hero,c) and not last,"R interrupted dodge")
+    hero.name="npc_dota_hero_crystal_maiden_dc"
+    local shard=ability("crystal_maiden_crystal_clone",{behavior=B_POINT,cast_point=0,mana_cost=150})
+    local nova=ability("crystal_maiden_crystal_nova",{behavior=B_POINT,range=700,mana_cost=135})
+    equip(shard,nova)
+    local scepter=NPC.HasScepter
+    NPC.HasScepter=function() return true end
+    hero.mods.modifier_crystal_maiden_freezing_field_dc=true
+    local landing=Vector(275,0,128)
+    hero.mods.modifier_item_dark_carnival_relic_arctic_coat=true
+    assert(not fight.cm_escape(hero,shard,landing,"dc_dodger",0.30),"hop while steering field")
+    hero.mods.modifier_item_dark_carnival_relic_arctic_coat=nil
+    assert(fight.cm_escape(hero,shard,landing,"dc_dodger",0.30) and hb.cm_clone,"mobile scepter field blocked hop")
+    world.t=world.t+0.50
+    fight.cm_observe(hero,world.t)
+    assert(not hb.cm_clone and not hb.cm_observe,"Nova planned for an unobserved statue")
+    hero.mods.modifier_crystal_maiden_freezing_field_dc=nil
+    NPC.HasScepter=scepter
+    H.reset()
+    play.shared.run_stage="combat_16_cogliacci_transformed"
+    H.tick(hero)
+    for i=1,2 do
+        local id=8390+i
+        H.on_particle_create({index=id,fullName="particles/calldown_marker.vpcf",position=Vector(-130,0,128)})
+        H.on_particle_update({index=id,controlPoint=0,position=Vector(-130,i*8,128)})
+        H.on_particle_update({index=id,controlPoint=1,position=Vector(195,-195,-195)})
+        H.on_particle_update({index=id,controlPoint=2,position=Vector(i==1 and 0.94 or 0.48,0,0)})
+    end
+    H.tick(hero)
+    local q=H.query(0,0,world.t)
+    assert(q.count>=2 and q.primary.bounce and math.abs(q.min_tti-0.48)<0.001,"lost first bounce deadline")
+    local D=play.use("assets.dc_dodger")
+    D.reset()
+    hero.speed=200
+    assert(D.tick(hero,{cm_enabled=play.spell_user_enabled,cm_escape=fight.cm_escape,items=false,diff=5})
+        and last==shard and D.last_reason=="cm_clone_dodge","overlapping volley blocked jump")
+    hero.pos=where
+    world.t=world.t+0.5
+    fight.cm_observe(hero,world.t)
+    assert(not hb.cm_observe and hb.cm_clone,"landed but follow-up missing")
+    D.reset()
+    H.reset()
+    Ability.CastPosition=cast
+    local owner,units,near,attack=Entity.GetOwner,fight.world,fight.enemies,Player.AttackTarget
+    local old=npc("npc_dota_necronomicon_warrior_2",2,2250,0)
+    local fresh=npc("npc_dota_necronomicon_archer_2",2,2260,15)
+    local other=npc("npc_dota_necronomicon_archer_2",2,2260,20)
+    local group={old}
+    Entity.GetOwner=function(e) if e==other then return ally end return hero end
+    fight.world=function() return group end
+    local before=fight.book_units(hero)
+    group={old,fresh,other}
+    local _,count=fight.book_units(hero,before)
+    assert(count==1,"book included existing or allied summons")
+    local enemy=creep(2340,35)
+    fight.enemies=function() return {enemy} end
+    local targets={}
+    Player.AttackTarget=function(_,unit,target) targets[unit]=target return true end
+    fight.micro_summons(hero,context({wave[1]}))
+    assert(targets[fresh]==enemy.npc and targets[old]==enemy.npc and not targets[other],"summons chased distant hero target")
+    Entity.GetOwner,fight.world,fight.enemies,Player.AttackTarget=owner,units,near,attack
+    fight.heroes=team
+    io.stdout:write("3.8.36: Dawnbreaker rescue, waves, overlapping landings, mobile field and book units OK\n")
+end
+
 local function regressions3835()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -5920,7 +6039,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

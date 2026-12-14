@@ -4141,7 +4141,24 @@ end
 
 -- A second order in the same frame can cancel a summon before the server sees it.
 function scope.ext.book_order(name)
-	run.book_order={name=name,at=now()}
+	local hero=Heroes.GetLocal()
+	local t=now()
+	run.book_order={name=name,at=t}
+	if hero and not run.book_watch then
+		run.book_watch={before=fight.book_units(hero),at=t,name=name}
+	end
+end
+
+function scope.ext.book_probe(hero,t)
+	local watch=run.book_watch
+	if not watch then return end
+	local age=t-watch.at
+	if age<0 or age>2 or not Entity.IsAlive(hero) then run.book_watch=nil return end
+	if age<0.55 then return end
+	local _,count=fight.book_units(hero,watch.before)
+	if count==0 and age<1 then return end
+	log("book units observed",watch.name,count)
+	run.book_watch=nil
 end
 
 function scope.ext.book_pending(hero,t)
@@ -4179,6 +4196,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	ctx.caster = is_caster
 	ctx.kiting = opts.kiting == true or on_the_move == true
 	ctx.trapped = opts.trapped == true
+	ctx.skip_solar=opts.exit_rush or opts.breakout
 	ctx.max_cast_point = opts.max_cp
 	ctx.snap_in_range,ctx.snap_shot,ctx.snap_volley=opts.snap_in_range,opts.snap_shot,opts.snap_volley
 	ctx.dodge_pending = shared.dc_dodger_pending and true or false

@@ -1819,7 +1819,7 @@ local function on_pt_cp(data)
 				nr = nr + 18
 			elseif hz.label == "calldown_marker" and in_cogliacci() then
 				if nr >= 174 and nr <= 201 then
-					hz.bounce = true
+					hz.bounce,hz.cc,hz.t = true,true,TIER_LETHAL
 					hz.ability_name = "dark_carnival_cogliacci_bounce_attack"
 					nr = nr + 32
 				else
@@ -3312,7 +3312,11 @@ function H.query(px, py, t_eval, filter_fn, extra_pad)
 		if hit then
 			-- Keep the arc and the marker independent. Select by impact time,
 			-- never by the iteration order of overlapping particles.
-			if hz.pie_size and hz.eta then tti=math.max(0,hz.eta-t) end
+			-- CP2 carries the remaining flight for the marked landing. Compare each
+			-- ball separately, even in an overlapping volley. Keep untimed markers urgent.
+			if (hz.pie_size or (hz.bounce and hz.landing=="marker")) and hz.eta then
+				tti=math.max(0,hz.eta-t)
+			end
 			if (not filter_fn) or filter_fn(hz, tti) then
 				count = count + 1
 				if hz.wheel and hz.sh == "capsule" then wheel_count = wheel_count+1 end

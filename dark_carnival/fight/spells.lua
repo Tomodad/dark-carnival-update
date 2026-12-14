@@ -393,11 +393,7 @@ function fight.cast_spell(ability, ctx)
 			return false
 		elseif has(beh, B_POINT) and not has(beh, B_UNIT) then
 			if ab_nm:find("solar_guardian", 1, true) then
-				if au and ahp <= 0.42 then
-					local ap = Entity.GetAbsOrigin(au)
-					return cast_point(ability, ap.x, ap.y, ctx)
-				end
-				return false
+				return fight.solar_guardian(hero,ability,ctx)
 			end
 			if ctx.hp <= 0.58 and near_d <= 950 then
 				return cast_point(ability, hx, hy, ctx)

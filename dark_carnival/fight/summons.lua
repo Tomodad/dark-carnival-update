@@ -21,7 +21,7 @@ function hb.pick_summon_focus(sx, sy, units, pref_focus, mode)
 	local best, best_sc = nil, -1e9
 	for i = 1, #units do
 		local u = units[i]
-		if u and u.npc and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) then
+		if u and u.npc and not u.decoy and u.visible~=false and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) then
 			local d = dist(sx, sy, u.x, u.y)
 			local sc = (u.prio_destroy and 6000 or 0)
 				+ (u.big and 2500 or 0)
@@ -74,6 +74,21 @@ end
 -- Parallel controllable summon & clone micro (runs every combat tick without blocking main hero!):
 -- handles Arc Warden Tempest Double (full spells + items + runes + attack + kiting) AND generic controllable
 -- summons (Chaotic Sacrifice Golem, Riftshadow Crystal clone, Dark Seer Pocket Mirror illusions, Manta, Warlock Golems).
+function fight.book_units(hero,previous)
+	local player=Players.GetLocal()
+	local pid=player and Player.GetPlayerID and Player.GetPlayerID(player)
+	local ids,count={},0
+	for _,npc in ipairs(fight.world()) do
+		if npc~=hero and (NPC.GetUnitName(npc) or ""):find("necronomicon",1,true)
+			and hb.is_my_summon(hero,npc,pid) then
+			local id=Entity.GetIndex(npc)
+			ids[id]=true
+			if not previous or not previous[id] then count=count+1 end
+		end
+	end
+	return ids,count
+end
+
 function fight.micro_summons(hero, ctx)
 	if not hero or not ctx then return false end
 	local hname = (NPC.GetUnitName(hero) or ""):lower()
@@ -101,14 +116,22 @@ function fight.micro_summons(hero, ctx)
 				s_units = fight.enemies(hero, Entity.GetAbsOrigin(npc), 1600)
 			end
 			local tgt = hb.pick_summon_focus(sx, sy, s_units, base_focus, mode)
+			local nearby_book
+			-- A retreating hero can see a different group from the book warriors.
+			if #base_units>0 and (not tgt or dist(sx,sy,tgt.x,tgt.y)>1250)
+				and (NPC.GetUnitName(npc) or ""):find("necronomicon",1,true) and mode~=2 then
+				local nearby=fight.enemies(hero,Entity.GetAbsOrigin(npc),1000)
+				nearby_book=hb.pick_summon_focus(sx,sy,nearby,nil,mode)
+				tgt=nearby_book or tgt
+			end
 			if tgt and tgt.npc then
 				local nidx = Entity.GetIndex(npc)
 				local tidx = Entity.GetIndex(tgt.npc)
 				local prev = hb.summon_target[nidx]
 				-- Retarget immediately if idle OR if a higher-priority target (Ice Spire / Boss) appeared!
-				if (not NPC.IsAttacking(npc)) or (prev ~= tidx and (mode ~= 0 or tgt.prio_destroy or tgt.big)) then
-					hb.summon_target[nidx] = tidx
-					pcall(Player.AttackTarget, player, npc, tgt.npc, false, false, true, ctx.tag)
+				if (not NPC.IsAttacking(npc)) or (prev ~= tidx and (mode ~= 0 or nearby_book or tgt.prio_destroy or tgt.big)) then
+					local ok,sent=pcall(Player.AttackTarget, player, npc, tgt.npc, false, false, true, ctx.tag)
+					if ok and sent~=false then hb.summon_target[nidx]=tidx end
 				end
 			end
 		end

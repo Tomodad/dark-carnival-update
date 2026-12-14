@@ -138,9 +138,14 @@ function fight.cm_field_active(hero)
 			and GameRules.GetGameTime()-hb.cm_field.started < 11)
 end
 
+function fight.cm_field_locks(hero)
+	return fight.cm_field_active(hero) and (NPC.IsChannellingAbility(hero) or not NPC.HasScepter(hero)
+		or NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_arctic_coat")
+		or (hb.cm_field and hb.cm_field.arctic==true))
+end
+
 function fight.cm_cancel(hero,tag,push)
-	if not fight.cm_field_active(hero) then return false end
-	if NPC.HasScepter(hero) and not NPC.IsChannellingAbility(hero) and not (hb.cm_field and hb.cm_field.arctic) then return false end
+	if not fight.cm_field_locks(hero) then return false end
 	local t = GameRules.GetGameTime()
 	if t >= hb.chan_stop_t and t-hb.chan_stop_t < 0.12 then return true end
 	local stop = NPC.GetAbility(hero,"crystal_maiden_freezing_field_stop_dc")
@@ -217,6 +222,34 @@ end
 
 -- Crystal Clone lands in the chosen direction. Reserve Nova's mana and
 -- remember where the statue was left, not where the hero finishes the hop.
+-- A successful API call is not proof of movement. Observe the first frame after landing.
+local function watch_clone(hero,ab,p,dest,delay,defensive)
+	hb.cm_observe={owner=Entity.GetIndex(hero),name=Ability.GetName(ab),x=p.x,y=p.y,tx=dest.x,ty=dest.y,
+		at=GameRules.GetGameTime()+delay,defensive=defensive}
+end
+
+function fight.cm_observe(hero,t)
+	local job=hb.cm_observe
+	if not job then return end
+	if t<job.at-1 or t>job.at+1 or job.owner~=Entity.GetIndex(hero) or not Entity.IsAlive(hero) then
+		hb.cm_observe,hb.cm_clone=nil,nil
+		return
+	end
+	if t<job.at then return end
+	local ab=NPC.GetAbility(hero,job.name)
+	local cd=ab and (Ability.GetCooldown(ab) or 0)>0
+	local x,y=origin(hero)
+	local moved=dist(x,y,job.x,job.y)
+	local err=dist(x,y,job.tx,job.ty)
+	if not cd and moved<125 and t-job.at<0.16 then return end
+	hb.cm_observe=nil
+	if not cd and moved<125 then hb.cm_clone=nil end
+	if Log and Log.Write then
+		Log.Write(string.format("[DC-CM] Clone %s t=%.2f cooldown=%d moved=%.0f offset=%.0f",
+			job.defensive and "dodge" or "combo",t,cd and 1 or 0,moved,err))
+	end
+end
+
 local function clone_start(hero,ctx,allow_fn)
 	if ctx.no_dash or ctx.dodge_only or ctx.dodge_pending or hb.cm_clone then return false end
 	local shard=hb.find_ab(hero,{"crystal_maiden_crystal_clone","crystal_maiden_crystal_clone_dc"},allow_fn)
@@ -252,6 +285,7 @@ local function clone_start(hero,ctx,allow_fn)
 	local fired,cp,inst=hb.cast_pos(shard,best.x,best.y,ctx)
 	if fired then
 		local t=GameRules.GetGameTime()
+		watch_clone(hero,shard,p,best,flight,false)
 		hb.cm_clone={x=p.x,y=p.y,at=t+flight,expires=t+math.min(1.6,value(shard,{"clone_duration"},5)),radius=radius}
 	end
 	return fired,cp,inst
@@ -260,11 +294,12 @@ end
 -- A defensive hop never requires Nova. Use the statue opportunistically
 -- only if Nova is available and the dodge has already finished.
 function fight.cm_escape(hero,ab,pt,tag,hold,allow_fn)
-	if not scope.ready(hero,ab) or fight.cm_field_active(hero) then return false end
+	if not scope.ready(hero,ab) or fight.cm_field_locks(hero) then return false end
 	local p=Entity.GetAbsOrigin(hero)
 	local ok,sent=pcall(Ability.CastPosition,ab,pt,false,false,true,tag)
 	if not ok or sent==false then return false end
 	scope.mark(ab)
+	watch_clone(hero,ab,p,pt,hold,true)
 	hb.cm_clone=nil
 	local nova=hb.find_ab(hero,{"crystal_maiden_crystal_nova_dc","crystal_maiden_crystal_nova"},allow_fn)
 	if nova and scope.ready(hero,nova) and NPC.GetMana(hero)>=(Ability.GetManaCost(ab) or 0)+(Ability.GetManaCost(nova) or 0) then
@@ -275,9 +310,10 @@ function fight.cm_escape(hero,ab,pt,tag,hold,allow_fn)
 end
 
 function fight.cm_follow(hero,ctx,allow_fn)
-	local c=hb.cm_clone
-	if not c then return false end
 	local t=GameRules.GetGameTime()
+	fight.cm_observe(hero,t)
+	local c=hb.cm_clone
+	if not c or hb.cm_observe then return false end
 	if t>c.expires or t<c.at-1 or not Entity.IsAlive(hero) then hb.cm_clone=nil return false end
 	if t<c.at or ctx.dodge_only or ctx.dodge_pending then return false end
 	local q=hb.find_ab(hero,{"crystal_maiden_crystal_nova_dc","crystal_maiden_crystal_nova"},allow_fn)

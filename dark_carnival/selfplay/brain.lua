@@ -2142,6 +2142,10 @@ local function selfplay_on_update_body()
 	end
 	-- Repeated dodge steps return before think(). Keep the gate and room
 	-- state fresh even during a continuous barrage.
+	if run._is_cm then fight.cm_observe(hero,t) end
+	-- Sample during dodges too. The brief lock only affects ordinary follow-up orders.
+	local book_lock=ext.book_pending(hero,t)
+	ext.book_probe(hero,t)
 	local polled=false
 	if run._was_dc_dodge and os.clock()>=(run._obj_hud_next or 0) then
 		read_hud()
@@ -2187,6 +2191,7 @@ local function selfplay_on_update_body()
 			if not ro then ro = {}; run._rd_opts = ro end
 			ro.items = run._ui_items and not run.minigame
 			ro.in_airlock = run.in_airlock
+				ro.enabled,ro.minigame=scope.spell_user_enabled,run.minigame
 			fight.reactive_defense_tick(hero, TAG, false, ro)
 		end
 		if ui.native_dodge:Get() and not run.minigame and not run.in_airlock then
@@ -2286,8 +2291,7 @@ local function selfplay_on_update_body()
 			or NPC.HasModifier(hero, "modifier_crystal_maiden_freezing_field")
 			or NPC.HasModifier(hero, "modifier_crystal_maiden_freezing_field_dc")) then
 			fight.check_channel_stop(hero, TAG, false, shared.danger_at)
-			if run._is_cm and fight.cm_field_active(hero) and (not NPC.HasScepter(hero)
-				or NPC.IsChannellingAbility(hero) or NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_arctic_coat")) then return end
+			if run._is_cm and fight.cm_field_locks(hero) then return end
 		elseif run._is_cm and fight.cm_clear_field then
 			fight.cm_clear_field(t)
 		end
@@ -2358,7 +2362,7 @@ local function selfplay_on_update_body()
 			log("objectives", key)
 		end
 	end
-	if ext.book_pending(hero,t) or t < run.next_order then return end
+	if book_lock or t < run.next_order then return end
 	-- An ally can need a dispel even with no enemy in Legion's attack radius.
 	if run._is_largo and not in_combat_tick and ui.fight:Get() and not fight.largo_between_rounds(run)
 		and not run.minigame and not run.dialog and not run.interaction and not run.swing
@@ -2651,7 +2655,7 @@ function selfplay.OnGameEnd()
 	run.plate_unmet_since, run.shop_click_at = nil, nil
 	run.explore_steps, run.plate_settled, run.plate_recheck, run.plate_ready_cnt = 0, nil, nil, 0
 	run.revive_cast, run.revive_step, run.revive_at, run.revive_done_at = nil, 0, nil, nil
-	run.book_order=nil
+	run.book_order,run.book_watch=nil,nil
 	run.next_order, run.next_pickup_scan, run.hazard_hold = 0, 0, nil
 	run.next_think, run.next_ground, run.focus, run.last_shot, run.err_seen = 0, 0, nil, nil, nil
 	run.box_anchor, run.body_trapped_until, run.body_trapped_pos = nil, nil, nil
