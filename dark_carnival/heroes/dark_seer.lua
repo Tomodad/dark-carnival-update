@@ -13,7 +13,8 @@ function hb.dark_seer(hero, ctx, allow_fn)
 	if wall and hb.ready_ok(hero, wall, ctx) and precious_ok(ctx) then
 		local rng = hb.ab_range(hero, wall, 1000)
 		local wx, wy
-		if hb.vac_x and (t - hb.vac_t) <= 1.8 and dist(hx, hy, hb.vac_x, hb.vac_y) <= rng then
+		if hb.vac_x and (t - hb.vac_t) <= 1.8 and dist(hx, hy, hb.vac_x, hb.vac_y) <= rng
+			and hb.enemies_in(units,hb.vac_x,hb.vac_y,360)>0 then
 			wx, wy = hb.vac_x, hb.vac_y
 		else
 			local x, y, sc, hits = fight.best_circle(hx, hy, units, 320, rng, 0.3, ctx.focus)
@@ -35,8 +36,7 @@ function hb.dark_seer(hero, ctx, allow_fn)
 		if rad <= 0 then rad = 450 end
 		local x, y, sc, hits = fight.best_circle(hx, hy, units, rad, rng, 0.25, ctx.focus)
 		if x and (hits >= 3 or sc >= 3.0) then
-			hb.vac_x, hb.vac_y, hb.vac_t = x, y, t
-			return hb.cast_pos(vac, x, y, ctx)
+			return hb.place("vac",vac, x, y, ctx)
 		end
 	end
 

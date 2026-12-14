@@ -971,7 +971,12 @@ function fight.best_line(hx, hy, units, width, length, speed, delay, focus)
 			local d2 = ux * ux + uy * uy
 			if d2 <= max_u_r2 then
 				local t = base_d
-				if has_spd then t = t + math.sqrt(d2) / speed end
+				if has_spd then
+					-- Refine the time of flight once for advancing or retreating targets.
+					local t0 = math.min(1.2, base_d + math.sqrt(d2)/speed)
+					local px, py = ux+u.vx*t0, uy+u.vy*t0
+					t = base_d + math.sqrt(px*px+py*py)/speed
+				end
 				if t > 1.2 then t = 1.2 end
 				m = m + 1
 				pxs[m] = u.x + u.vx * t
@@ -1013,7 +1018,10 @@ function fight.best_line(hx, hy, units, width, length, speed, delay, focus)
 				if eff_focus and not hit_focus then
 					score = score * fmul
 				end
-				if score > best then best, tx, ty, bhits = score, ax, ay, hits end
+				if hits>0 and score>best then
+					local reach = math.min(d,length)
+					best,tx,ty,bhits = score,hx+dx*reach,hy+dy*reach,hits
+				end
 			end
 		end
 	end

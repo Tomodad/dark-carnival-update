@@ -84,7 +84,7 @@ function hb.find_ab(hero, names, allow_fn)
 end
 
 function hb.ready_ok(hero, ab, ctx)
-	if not ab or not ready(hero, ab) then return false end
+	if not ab or not ready(hero, ab) or fight.hold_damage(ab,ctx) then return false end
 	local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
 	if ctx and ctx.max_cast_point and cp > ctx.max_cast_point then return false end
 	return true, cp

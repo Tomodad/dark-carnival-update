@@ -10,7 +10,8 @@ function hb.muerta(hero, ctx, allow_fn)
 	-- 1) Pierce the Veil (physical immunity + massive magic attacks!)
 	local ult = hb.find_ab(hero, {"muerta_pierce_the_veil"}, allow_fn)
 	if ult and hb.ready_ok(hero, ult, ctx) and (precious_ok(ctx) or ctx.hp < 0.42) then
-		if hb.enemies_in(units, hx, hy, 900) >= 2 or ctx.big or ctx.hp < 0.42 then
+		local n,score = hb.enemies_in(units,hx,hy,fighting_range(ctx)-130)
+		if (not ctx.kiting and (n>=2 or score>=2.8)) or (ctx.hp<0.42 and n>0) then
 			return hb.cast_nt(ult, ctx)
 		end
 	end
@@ -105,8 +106,7 @@ function hb.hoodwink(hero, ctx, allow_fn)
 		local rng = hb.ab_range(hero, ac, 900)
 		local x, y, sc, hits = fight.best_circle(hx, hy, units, 300, rng, 0.2, ctx.focus)
 		if x and (hits >= 2 or sc >= 2.0 or ctx.mana >= 0.30) then
-			hb.acorn_x, hb.acorn_y, hb.acorn_t = x, y, t
-			return hb.cast_pos(ac, x, y, ctx)
+			return hb.place("acorn",ac, x, y, ctx)
 		end
 	end
 
@@ -129,7 +129,7 @@ function hb.hoodwink(hero, ctx, allow_fn)
 	local ss = hb.find_ab(hero, {"hoodwink_sharpshooter"}, allow_fn)
 	local sscope = hb.has_mod(hero, "modifier_item_dark_carnival_relic_squirrel_scope")
 	if ss and hb.ready_ok(hero, ss, ctx) and not ctx.kiting and ctx.hp >= 0.48 and (precious_ok(ctx) or sscope) then
-		if hb.enemies_in(units, hx, hy, 440) == 0 then
+		if hb.can_channel(ctx,440) then
 			local u = fight.best_unit(hx, hy, units, 2400, 0, ctx.focus, true)
 			if u and (u.big or u.hero or #units >= (sscope and 2 or 4)) then
 				return hb.cast_pos(ss, u.x, u.y, ctx)
@@ -150,7 +150,7 @@ function hb.snapfire(hero, ctx, allow_fn)
 	-- 1) Lil' Shredder (shreds boss armor + huge Spread Shooter AoE!)
 	local shred = hb.find_ab(hero, {"snapfire_lil_shredder"}, allow_fn)
 	if shred and hb.ready_ok(hero, shred, ctx) then
-		if hb.enemies_in(units, hx, hy, fighting_range(ctx) + 250) >= 1 then
+		if not ctx.kiting and hb.enemies_in(units, hx, hy, fighting_range(ctx)-100) >= 1 then
 			return hb.cast_nt(shred, ctx)
 		end
 	end
@@ -172,7 +172,8 @@ function hb.snapfire(hero, ctx, allow_fn)
 		local sugar = hb.has_mod(hero, "modifier_item_dark_carnival_relic_sugarsnaps")
 		if sugar and ctx.hp < 0.58 then
 			local fx, fy = hb.hero_forward(hero)
-			if fx and hb.enemies_in(units, hx + fx * 420, hy + fy * 420, 280) <= 1 then
+			if fx and hb.enemies_in(units, hx + fx * 420, hy + fy * 420, 280) <= 1
+				and fight.safe_dash(ctx,hx+fx*420,hy+fy*420,true) then
 				return hb.cast_tgt(cook, hero, ctx)
 			end
 		end
@@ -189,7 +190,7 @@ function hb.snapfire(hero, ctx, allow_fn)
 	local ult = hb.find_ab(hero, {"snapfire_mortimer_kisses"}, allow_fn)
 	local autocan = hb.has_mod(hero, "modifier_item_dark_carnival_relic_autocannon")
 	if ult and hb.ready_ok(hero, ult, ctx) and not ctx.kiting and ctx.hp >= 0.48 and (precious_ok(ctx) or autocan) then
-		if hb.enemies_in(units, hx, hy, 460) == 0 then
+		if hb.can_channel(ctx,460) then
 			local rng = hb.ab_range(hero, ult, 2400)
 			local x, y, sc, hits = fight.best_circle(hx, hy, units, 320, rng, 0.8, ctx.focus)
 			if x and dist(hx, hy, x, y) >= 560 and (hits >= 3 or sc >= (autocan and 2.4 or 3.2)) then
@@ -294,8 +295,7 @@ function hb.techies(hero, ctx, allow_fn)
 		if x and hits >= 1 then
 			local too_close = hb.mine_x and (t - hb.mine_t) < 6.0 and dist(x, y, hb.mine_x, hb.mine_y) < 355
 			if not too_close then
-				hb.mine_x, hb.mine_y, hb.mine_t = x, y, t
-				return hb.cast_pos(lm, x, y, ctx)
+				return hb.place("mine",lm, x, y, ctx)
 			end
 		end
 	end

@@ -34,7 +34,7 @@ function hb.kez(hero, ctx, allow_fn)
 	end
 
 	local gclaw = hb.find_ab(hero, {"kez_grappling_claw"}, allow_fn)
-	if gclaw and hb.ready_ok(hero, gclaw, ctx) and ctx.hp >= 0.40 then
+	if gclaw and hb.ready_ok(hero, gclaw, ctx) and ctx.hp >= 0.40 and not ctx.kiting then
 		local rng = hb.ab_range(hero, gclaw, 800)
 		local kraw = hb.has_mod(hero, "modifier_item_dark_carnival_relic_kraws_old_faithful")
 		local u = fight.best_unit(hx, hy, units, rng, 0, ctx.focus, false)
@@ -140,7 +140,7 @@ function hb.marci(hero, ctx, allow_fn)
 	-- 3) Unleash on boss or pack
 	local ult = hb.find_ab(hero, {"marci_unleash"}, allow_fn)
 	if ult and hb.ready_ok(hero, ult, ctx) and precious_ok(ctx) then
-		if hb.enemies_in(units, hx, hy, 550) >= 2 or ctx.big then
+		if not ctx.kiting and (hb.enemies_in(units, hx, hy, 550) >= 2 or ctx.big) then
 			return hb.cast_nt(ult, ctx)
 		end
 	end
@@ -232,6 +232,10 @@ function hb.void_spirit(hero, ctx, allow_fn)
 	local as = hb.find_ab(hero, {"void_spirit_astral_step"}, allow_fn)
 	if as and hb.ready_ok(hero, as, ctx) and ctx.hp >= 0.44 then
 		local rng = hb.ab_range(hero, as, 900)
+		if ctx.hp<0.65 and Ability.GetCurrentCharges then
+			local ok, charges = pcall(Ability.GetCurrentCharges, as)
+			if ok and charges==1 then return false end
+		end
 		local eager_step = hb.has_mod(hero, "modifier_item_dark_carnival_relic_dimensional_blade")
 			or hb.has_mod(hero, "modifier_item_dark_carnival_relic_aether_echoes")
 		local x, y, sc, hits = fight.best_line(hx, hy, units, 200, rng, 0, 0.15, ctx.focus)
@@ -288,13 +292,19 @@ function hb.slark(hero, ctx, allow_fn)
 
 	-- 4) Pounce (only when facing focus within leap range!)
 	local pnc = hb.find_ab(hero, {"darkcarnival_slark_pounce", "slark_pounce"}, allow_fn)
-	if pnc and hb.ready_ok(hero, pnc, ctx) and ctx.hp >= 0.36 and ctx.focus then
+	if pnc and hb.ready_ok(hero, pnc, ctx) and ctx.hp >= 0.36 and ctx.focus and not ctx.kiting then
 		local fd = dist(hx, hy, ctx.focus.x, ctx.focus.y)
 		if fd >= 110 and fd <= 620 then
 			local fx, fy = hb.hero_forward(hero)
 			if fx then
-				local dot = ((ctx.focus.x - hx) * fx + (ctx.focus.y - hy) * fy) / fd
-				if dot >= 0.80 and fight.safe_dash(ctx, hx+fx*620, hy+fy*620) then
+				local lead=math.min(0.55,fd/1100)
+				local dx=ctx.focus.x-hx+(ctx.focus.vx or 0)*lead
+				local dy=ctx.focus.y-hy+(ctx.focus.vy or 0)*lead
+				local along=dx*fx+dy*fy
+				local width=scope.special(pnc,{"pounce_radius","radius"})
+				if width<=0 or width>300 then width=110 end
+				if along>=0 and along<=620 and math.abs(dx*fy-dy*fx)<=width
+					and fight.safe_dash(ctx, hx+fx*620, hy+fy*620) then
 					return hb.cast_nt(pnc, ctx)
 				end
 			end
@@ -332,7 +342,7 @@ function hb.ursa(hero, ctx, allow_fn)
 	-- 3) Overpower (keep permanently active in melee/approach; refreshes on kill with Sharp Shredders!)
 	local op = hb.find_ab(hero, {"ursa_overpower"}, allow_fn)
 	if op and hb.ready_ok(hero, op, ctx) and not hb.has_mod(hero, "modifier_ursa_overpower") then
-		if hb.enemies_in(units, hx, hy, 650) >= 1 then
+		if not ctx.kiting and hb.enemies_in(units, hx, hy, 650) >= 1 then
 			return hb.cast_nt(op, ctx)
 		end
 	end

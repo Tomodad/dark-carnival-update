@@ -37,9 +37,19 @@ function fight.engagement(hero, units, intended, tag)
 		end
 	end
 	local ctx = fight.context(hero, valid, focus, tag, false)
+	ctx.hero_key = key
 	ctx.attack_units = units
 	ctx.big = major or near >= 4
 	ctx.near_count = near
+	-- Hold expendable damage when an ordinary enemy is already in reach of
+	-- a conservative last hit. Never suppress a rescue, a chase or an escape.
+	if #valid==1 and focus and ctx.hp>=0.55 and not focus.prio_destroy and not fight.elite(focus)
+		and (focus.hp or math.huge)<=scope.attack_damage(hero)*0.65 then
+		local reach_now=NPC.GetAttackRange(hero)+(NPC.GetAttackRangeBonus(hero) or 0)
+		local state=Enum.ModifierState.MODIFIER_STATE_DISARMED
+		ctx.last_hit=not (state and NPC.HasState(hero,state)) and dist(hx,hy,focus.x,focus.y)<=reach_now
+			and dist(hx,hy,focus.x+(focus.vx or 0)*0.3,focus.y+(focus.vy or 0)*0.3)<=reach_now
+	end
 	return ctx
 end
 
@@ -61,9 +71,24 @@ function fight.safe_dash(ctx, x, y, escape)
 	return true
 end
 
--- Managed movement and commitment spells must not bypass the hero's safety check
--- via the generic combo or an instant cast during dodge.
+local hold_damage = {
+	lina_dragon_slave=true, lina_light_strike_array=true, kunkka_torrent=true, kez_echo_slash=true,
+	ursa_earthshock=true, void_spirit_resonant_pulse=true, troll_warlord_whirling_axes_melee=true,
+	troll_warlord_whirling_axes_ranged=true, gyrocopter_homing_missile=true, mirana_starfall=true,
+	snapfire_scatterblast=true, hoodwink_acorn_shot=true, techies_sticky_bomb=true,
+	sniper_headshot=true, arc_warden_spark_wraith=true, windrunner_shackleshot=true,
+	lich_frost_nova=true, zuus_arc_lightning=true, skywrath_mage_arcane_bolt=true, disruptor_thunder_strike=true,
+}
+function fight.hold_damage(ab,ctx)
+	if not (ctx and ctx.last_hit) or ctx.kiting or ctx.trapped or ctx.dodge_only then return false end
+	return hold_damage[(Ability.GetName(ab) or ""):gsub("_dc$","")] == true
+end
+
+-- Keep generic casts from bypassing a hero-specific safety check.
 local managed = {
+	lina_laguna_blade=true, mirana_arrow=true, windrunner_powershot=true, keeper_of_the_light_illuminate=true,
+	techies_land_mines=true, dark_seer_wall_of_replica=true, snapfire_lil_shredder=true,
+	sniper_shrapnel=true, snapfire_firesnap_cookie=true,
 	marci_companion_run=true, axe_culling_blade=true, axe_berserkers_call=true, kez_grappling_claw=true,
 	ursa_enrage=true, ursa_overpower=true, troll_warlord_battle_trance=true,
 	sniper_take_aim=true, gyrocopter_flak_cannon=true, windrunner_focusfire=true,

@@ -40,7 +40,8 @@ function hb.lina(hero, ctx, allow_fn)
 		local rng = hb.ab_range(hero, lag, 600)
 		local has_splint = hb.has_mod(hero, "modifier_item_dark_carnival_relic_splintered_bolt")
 		local u = fight.best_unit(hx, hy, units, rng, has_splint and 350 or 0, ctx.focus, true)
-		if u and (u.big or u.hero or (has_splint and #units >= 3) or (u.hp or 0) >= attack_damage(hero) * 3.0) then
+		if u and (u.big or u.hero or (has_splint and hb.enemies_in(units,u.x,u.y,350)>=3)
+			or (u.hp or 0) >= attack_damage(hero) * 3.0) then
 			return hb.cast_tgt(lag, u.npc, ctx)
 		end
 	end
@@ -109,7 +110,7 @@ function hb.windrunner(hero, ctx, allow_fn)
 
 	-- 5) Powershot (channeled line; Behemoth's Sinew permanently adds +8 dmg when killing Elite/Captain/Boss within 3s!)
 	local ps = hb.find_ab(hero, {"windrunner_powershot_dc", "windrunner_powershot"}, allow_fn)
-	if ps and hb.ready_ok(hero, ps, ctx) and not ctx.kiting and ctx.hp >= 0.48 and hb.enemies_in(units, hx, hy, 320) == 0 then
+	if ps and hb.ready_ok(hero, ps, ctx) and ctx.hp >= 0.48 and hb.can_channel(ctx,320) then
 		local sinew = hb.has_mod(hero, "modifier_item_dark_carnival_relic_behemoths_sinew")
 		if sinew then
 			local best_b, best_hp = nil, math.huge
@@ -174,9 +175,13 @@ function hb.mirana(hero, ctx, allow_fn)
 	-- 3) Sacred Arrow
 	local arr = hb.find_ab(hero, {"mirana_arrow"}, allow_fn)
 	if arr and hb.ready_ok(hero, arr, ctx) then
-		local x, y, sc, hits = fight.best_line(hx, hy, units, 140, 1500, 950, 0.25, ctx.focus)
-		if x and (sc >= 2.0 or ctx.big or ctx.mana >= 0.35) then
-			return hb.cast_pos(arr, x, y, ctx)
+		local x,y = fight.best_line(hx,hy,units,140,1500,950,0.25,ctx.focus)
+		if x then
+			local _,first = hb.line_hits(ctx,x,y,70,0.25,950)
+			if first and not first.immune and (fight.elite(first) or
+				(ctx.mana>=0.35 and not ctx.big and first.hp>attack_damage(hero))) then
+				return hb.cast_pos(arr,x,y,ctx)
+			end
 		end
 	end
 

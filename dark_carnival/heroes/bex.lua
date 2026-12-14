@@ -281,7 +281,7 @@ function fight.bex_step(hero, ctx, allow_fn)
 		else
 			-- Don't root ourselves in a 4s channel if HP is low or critically low while kiting
 			local my_hp = ctx.hp or 1
-			if my_hp > 0.28 and (my_hp > 0.36 or not ctx.kiting) then
+			if my_hp > 0.28 and not ctx.dodge_pending and (my_hp > 0.36 or not ctx.kiting) then
 				local sr = math.min(math.max(Ability.GetCastRange(shriek) or 800, 750) + bonus, 860)
 				local eff_len = sr - 60
 				local half_w = 140

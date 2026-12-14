@@ -19,7 +19,7 @@ function hb.sniper(hero, ctx, allow_fn)
 	-- Give Training Scope first pick after emergency peel. Do not let a creep
 	-- selected for right clicks hide a captain or a wounded target in range.
 	local ass = hb.find_ab(hero, {"sniper_assassinate_dc", "sniper_assassinate"}, allow_fn)
-	if ass and hb.ready_ok(hero, ass, ctx) then
+	if ass and hb.ready_ok(hero, ass, ctx) and not ctx.dodge_pending then
 		local scope = hb.has_mod(hero, "modifier_item_dark_carnival_relic_training_scope")
 			or hb.has_mod(hero, "modifier_dark_carnival_relic_training_scope")
 			or NPC.GetItem(hero, "item_dark_carnival_relic_training_scope", true) ~= nil
@@ -66,8 +66,7 @@ function hb.sniper(hero, ctx, allow_fn)
 		if x and (hits >= 2 or sc >= 2.2) then
 			local same_spot = hb.shrap_x and (t - hb.shrap_t) < 4.5 and dist(x, y, hb.shrap_x, hb.shrap_y) < 340
 			if not same_spot then
-				hb.shrap_x, hb.shrap_y, hb.shrap_t = x, y, t
-				return hb.cast_pos(sh, x, y, ctx)
+				return hb.place("shrap",sh, x, y, ctx)
 			end
 		end
 	end

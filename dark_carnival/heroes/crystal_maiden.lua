@@ -92,7 +92,7 @@ function hb.cm(hero, ctx, allow_fn)
 		local safe = ctx.hp >= (has_arctic and 0.42 or 0.50) or NPC.HasState(hero, MAGIC_IMMUNE)
 			or hb.has_mod(hero, "modifier_item_glimmer_cape_fade") or hb.has_mod(hero, "modifier_item_crimson_guard_extra")
 		local standing_haz = ctx.danger_fn and (ctx.danger_fn(hx, hy) or 0) > 0.25
-		if safe and (not ctx.kiting or (ctx.formation and NPC.HasScepter(hero))) and not standing_haz then
+		if safe and not ctx.dodge_pending and (not ctx.kiting or (ctx.formation and NPC.HasScepter(hero))) and not standing_haz then
 			local boss_u, boss_sc = nil, -1
 			for i = 1, #units do
 				local u = units[i]

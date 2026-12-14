@@ -115,10 +115,12 @@ function hb.spirit_breaker(hero, ctx, allow_fn)
 		for i = 1, #units do
 			local u = units[i]
 			local d = dist(hx, hy, u.x, u.y)
-			local score = (u.weight or 1) - d/1800
-			if d > 420 and d <= 1600 and (u.big or u.hero or #units >= 3)
-				and score > best_score and fight.safe_dash(ctx, u.x, u.y) then
-				best_score, best_u = score, u
+			if d>420 and d<=1600 and not u.immune and (u.big or u.hero or #units>=3) then
+				local n = hb.line_hits(ctx,u.x,u.y,135,0.1,900)
+				local score = (u.weight or 1)+math.min(4,n)*0.7-d/1800
+				if (u.big or u.hero or n>=2) and score>best_score and fight.safe_dash(ctx,u.x,u.y) then
+					best_score,best_u=score,u
+				end
 			end
 		end
 		if best_u then

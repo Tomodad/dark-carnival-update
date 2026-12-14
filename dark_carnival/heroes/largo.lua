@@ -579,12 +579,12 @@ function fight.largo_step(hero, ctx)
 	local hx, hy = origin(hero)
 	local close_p = false
 	for _, u in ipairs(ctx.units) do
-		if u.big or u.hero then
-			bossish = true
-		elseif (u.hits_to_kill or 99) > 1.4 then
-			heavy = heavy + 1
+		local d=dist(hx,hy,u.x,u.y)
+		if d<=fight.engage_radius.largo then
+			if u.big or u.hero then bossish=true
+			elseif (u.hits_to_kill or 99)>1.4 then heavy=heavy+1 end
 		end
-		if dist(hx, hy, u.x, u.y) <= 360 then close_p = true end
+		if d<=360 then close_p=true end
 	end
 	largo_mem.last_kiting = ctx.kiting == true
 	largo_mem.last_close_press = close_p

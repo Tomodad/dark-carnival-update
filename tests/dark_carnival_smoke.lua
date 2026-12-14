@@ -1275,6 +1275,187 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions387()
+    language_ru = false
+    widgets, orders, commands, config, requests = {}, {}, {}, {}, {}
+    world.in_game, world.level, world.hud, world.t = true, "camp", nil, 100
+    world.state = Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local fight,hb,hero=api.play.fight,api.axe,assert(world.hero)
+    local function enemy(x,y,big)
+        return {npc=npc("enemy",3,x,y), x=x,y=y,vx=0,vy=0,hp=600,hull=24,visible=true,weight=big and 3 or 1,big=big}
+    end
+    local function equip(key,name,flags)
+        hero.name="npc_dota_hero_"..key.."_dc"
+        local ab=ability(key.."_"..name,{behavior=flags,range=900})
+        hero.abilities={[ab.name]=ab,[0]=ab}
+        return ab
+    end
+    local function context(units)
+        return fight.engagement(hero,units,nil,"dc_selfplay")
+    end
+    local last, refused = {},false
+    local pos,nt,tgt,toggle=Ability.CastPosition,Ability.CastNoTarget,Ability.CastTarget,Ability.Toggle
+    local function record(ab,arg)
+        if refused then return false end
+        last.ab,last.arg=ab,arg
+        return true
+    end
+    Ability.CastPosition,Ability.CastNoTarget,Ability.CastTarget,Ability.Toggle=record,record,record,record
+    local function act(ctx,allow,delta)
+        last.ab,last.arg=nil,nil
+        world.t=world.t+(delta or 1)
+        local fired=fight.hero_brain_step(hero,ctx,allow)
+        assert((last.ab~=nil)==fired,"cast result mismatch")
+        if fired then assert(last.ab and ctx.cast_name==last.ab.name) end
+        return fired
+    end
+    local big=enemy(340,0,true)
+    local one=enemy(380,0)
+    local pack={big,one,enemy(350,25),enemy(390,-25)}
+    local examples={
+        {"lich","chain_frost",B_UNIT,pack},
+        {"zuus","arc_lightning",B_UNIT,pack},
+        {"witch_doctor","maledict",B_POINT,pack},
+        {"ogre_magi","fireblast",B_UNIT,pack},
+        {"disruptor","kinetic_field",B_POINT,pack},
+        {"skywrath_mage","mystic_flare",B_POINT,{big}},
+        {"juggernaut","omni_slash",B_UNIT,{big}},
+        {"sven","gods_strength",B_NO_TARGET,pack},
+        {"phantom_assassin","phantom_strike",B_UNIT,{big}},
+        {"bristleback","quill_spray",B_NO_TARGET,pack},
+        {"weaver","the_swarm",B_POINT,pack},
+        {"medusa","mystic_snake",B_UNIT,pack},
+    }
+    for i,ex in ipairs(examples) do
+        local ab=equip(ex[1],ex[2],ex[3])
+        if i%2==0 then
+            hero.abilities[ab.name]=nil
+            ab.name=ab.name.."_dc"
+            hero.abilities[ab.name]=ab
+        end
+        local ctx=context(ex[4])
+        assert(hb.DISPATCH[ex[1]] and fight.profile_managed(ab,ctx),ex[1])
+        assert(not act(ctx,function() return false end),ex[1].." disabled")
+        ctx.max_cast_point=0.1
+        assert(not act(ctx),ex[1].." cast window")
+        ctx.max_cast_point=nil
+        assert(not fight.cast_spell(ab,ctx),ex[1].." fallback")
+        assert(act(ctx) and last.ab==ab,ex[1].." primary")
+        ab.behavior=B_PASSIVE
+        assert(not fight.profile_managed(ab,ctx),ex[1].." passive")
+    end
+    equip("lich","chain_frost",B_UNIT)
+    assert(not act(context({big})),"Chain Frost on isolated unit")
+    local immune=enemy(345,0)
+    immune.immune=true
+    assert(not act(context({immune,big})),"immune bounce")
+    equip("zuus","thundergods_wrath",B_NO_TARGET)
+    assert(not act(context(pack)),"Wrath against creeps")
+    equip("witch_doctor","death_ward",B_POINT)
+    local runner=enemy(535,0,true)
+    runner.vx=-420
+    assert(not act(context({runner})),"approaching enemy during channel")
+    runner.vx=0
+    assert(act(context({runner})),"safe channel")
+    equip("skywrath_mage","mystic_flare",B_POINT)
+    assert(not act(context(pack)),"split Flare")
+    runner.vy=350
+    assert(not act(context({runner})),"outrunning Flare")
+    equip("sven","gods_strength",B_NO_TARGET)
+    assert(not act(context({enemy(1300,0,true)})),"distant strength")
+    equip("phantom_assassin","phantom_strike",B_UNIT)
+    local hazard=context({big})
+    hazard.danger_fn=function(x) return x>130 and 1 or 0 end
+    assert(not act(hazard),"unsafe jump")
+    equip("juggernaut","omni_slash",B_UNIT)
+    assert(not act(context(pack)),"diluted slash")
+    equip("bristleback","quill_spray",B_NO_TARGET)
+    local fleeing=enemy(660,0,true)
+    fleeing.vx=420
+    assert(not act(context({fleeing})),"contact expired")
+    equip("medusa","split_shot",512)
+    assert(not act(context({one})) and act(context(pack)),"split toggle")
+    equip("weaver","time_lapse",B_NO_TARGET)
+    hero.hp=400
+    assert(not act(context({big}),nil,2),"unknown past")
+    hero.hp=hero.max_hp
+    for _=1,12 do assert(not act(context({big}),nil,0.5)) end
+    hero.hp=400
+    local bad=context({big})
+    bad.danger_fn=function() return 1 end
+    assert(not act(bad,nil,0.5),"dangerous past")
+    assert(act(context({big}),nil,0.5),"safe Time Lapse")
+    hero.hp=hero.max_hp
+    local vac=equip("dark_seer","vacuum_dc",B_POINT)
+    refused=true
+    assert(not act(context(pack)) and not hb.vac_x,"phantom vacuum")
+    refused=false
+    assert(act(context(pack)) and last.ab==vac and hb.vac_x,"vacuum not saved")
+    equip("mirana","arrow",B_POINT)
+    local blocker=enemy(160,0)
+    assert(not act(context({blocker,big})),"arrow blocked")
+    assert(act(context({big})),"clear arrow")
+    equip("spirit_breaker","charge_of_darkness_dc",B_UNIT)
+    local corridor=enemy(0,800,true)
+    assert(act(context({enemy(600,0,true),corridor,enemy(0,280),enemy(0,500)}))
+        and last.arg==corridor.npc,"charge line")
+    equip("slark","pounce",B_NO_TARGET)
+     local crossing=enemy(450,0,true)
+     crossing.vy=500
+     assert(not act(context({crossing})),"Pounce misses moving target")
+     crossing.vy=0
+     assert(act(context({crossing})),"Pounce clear")
+     local other={
+         {"lich","frost_shield",B_UNIT},{"lich","frost_nova",B_UNIT},
+        {"zuus","lightning_bolt",B_UNIT},{"witch_doctor","paralyzing_cask",B_UNIT},
+        {"ogre_magi","bloodlust",B_UNIT},{"ogre_magi","ignite",B_UNIT},
+        {"disruptor","static_storm",B_POINT},{"disruptor","thunder_strike",B_UNIT},
+        {"skywrath_mage","ancient_seal",B_UNIT},{"skywrath_mage","arcane_bolt",B_UNIT},
+        {"juggernaut","blade_fury",B_NO_TARGET},{"juggernaut","healing_ward",B_POINT},
+        {"sven","warcry",B_NO_TARGET},{"sven","storm_bolt",B_UNIT},
+        {"phantom_assassin","stifling_dagger",B_UNIT},{"phantom_assassin","blur",B_NO_TARGET},
+        {"bristleback","viscous_nasal_goo",B_UNIT},{"weaver","shukuchi",B_NO_TARGET},
+        {"medusa","stone_gaze",B_NO_TARGET}
+    }
+    hero.hp=800
+    local closepack={enemy(130,0,true),enemy(160,0),enemy(185,0)}
+    for _,ex in ipairs(other) do
+        local ab=equip(ex[1],ex[2],ex[3])
+        assert(act(context(closepack)) and last.ab==ab,ex[2])
+    end
+    hero.hp=hero.max_hp
+    equip("zuus","thundergods_wrath",B_NO_TARGET)
+    local pvp={enemy(300,0,true),enemy(600,0,true)}
+    pvp[1].hero,pvp[2].hero=true,true
+    assert(act(context(pvp)),"Wrath against two heroes")
+    local cheap=enemy(110,0)
+    cheap.hp=10
+    local slave=equip("lina","dragon_slave_dc",B_POINT)
+    local finish=context({cheap})
+    assert(finish.last_hit and not act(finish) and not fight.cast_spell(slave,finish),"spell on one-hit creep")
+    cheap.vx=2400
+    assert(not context({cheap}).last_hit,"out of range next swing")
+    equip("muerta","pierce_the_veil",B_NO_TARGET)
+    local retreat=context(pack)
+    retreat.kiting=true
+    assert(not act(retreat),"offensive ult during withdrawal")
+    equip("mars","gods_rebuke_dc",B_POINT)
+    hero.mods.modifier_item_dark_carnival_relic_total_rebuke=true
+    local lava=context(closepack)
+    lava.danger_fn=function() return 1 end
+    assert(not act(lava),"rebuke into hazard")
+    hero.mods.modifier_item_dark_carnival_relic_total_rebuke=nil
+    equip("sniper","shrapnel",B_POINT)
+    refused=true
+    assert(not act(context(pack)) and not hb.shrap_x,"phantom Shrapnel")
+    refused=false
+    assert(act(context(pack)) and not act(context(pack)),"duplicate Shrapnel")
+    Ability.CastPosition,Ability.CastNoTarget,Ability.CastTarget,Ability.Toggle=pos,nt,tgt,toggle
+    io.stdout:write("3.8.7: 12 profiles, fallback, toggles, Time Lapse, placement, arrow, charge OK\n")
+end
+
 local function regressions386()
     language_ru = false
     widgets, orders, commands, config, requests = {}, {}, {}, {}, {}
@@ -2539,7 +2720,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions387(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

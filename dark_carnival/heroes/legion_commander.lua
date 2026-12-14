@@ -41,7 +41,8 @@ function fight.legion_rescue(hero, ctx, allow_fn)
 		local hp = Entity.GetHealth(mate) / math.max(1, Entity.GetMaxHealth(mate))
 		local cc = control(mate)
 		if cc == 0 and (hp > 0.65 or hb.has_mod(mate, "modifier_legion_commander_press_the_attack")) then return end
-		local rank = cc * 2 + (hp <= 0.25 and 3 or 0) + 1 - hp
+		local pressure = ctx.units and hb.enemies_in(ctx.units,x,y,420) or 0
+		local rank = cc * 2 + (hp <= 0.25 and 3 or 0) + 1 - hp + math.min(pressure,3)*0.04
 		if not best or rank > score then best, score, urgent = mate, rank, cc > 0 or hp <= 0.25 end
 	end
 	consider(hero)

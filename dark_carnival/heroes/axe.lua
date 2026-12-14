@@ -80,15 +80,10 @@ function hb.axe(hero, ctx, allow_fn)
 			local rotor = hb.has_mod(hero, "modifier_item_dark_carnival_relic_raging_rotor")
 			local h_rad = special(helix, {"radius", "helix_radius", "aoe_radius"})
 			if h_rad < 200 or h_rad > 420 then h_rad = 275 end
-			local n_hx, sc_hx = hb.enemies_in(units, hx, hy, h_rad)
+			local n_hx, _, contacts = fight.contact_targets(helix, units, hx, hy, h_rad)
 			local boss_in = false
-			for i = 1, #units do
-				local u = units[i]
-				if (u.big or u.hero) and u.visible ~= false and not u.decoy and not u.attack_only
-					and dist(hx, hy, u.x, u.y) <= h_rad + (u.hull or 24) then
-					boss_in = true
-					break
-				end
+			for _,u in ipairs(contacts) do
+				if u.big or u.hero then boss_in=true; break end
 			end
 			local mana_ok = (ctx.mana or 0) >= ((ctx.trapped or ctx.hp < 0.45) and 0.16 or 0.30)
 			local crowd_ok = (n_hx >= 5)

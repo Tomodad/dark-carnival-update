@@ -758,7 +758,7 @@ function hb.arc_warden_micro_clone(hero, ctx)
 					else
 						local u = (c_focus and c_focus.npc and not c_focus.attack_only and not c_focus.immune and dist(cx, cy, c_focus.x, c_focus.y) <= rng + 20) and c_focus
 							or fight.best_unit(cx, cy, c_units, rng, 0, c_focus, true)
-						if u then
+						if u and (u.big or u.hero or not hb.has_mod(u.npc,"modifier_arc_warden_flux")) then
 							cast_acted = hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET, u.npc, nil, flx, ctx)
 						end
 					end
@@ -1245,7 +1245,7 @@ function hb.arc_warden(hero, ctx, allow_fn)
 		if not u then
 			u = fight.best_unit(hx, hy, units, rng, 0, ctx.focus, true)
 		end
-		if u then
+		if u and (u.big or u.hero or not hb.has_mod(u.npc,"modifier_arc_warden_flux")) then
 			return hb.cast_tgt(flx, u.npc, ctx)
 		end
 	end

@@ -84,9 +84,11 @@ function hb.mars(hero, ctx, allow_fn)
 							sc, n = sc + (v.weight or 1), n + 1
 						end
 					end
-					if not best or sc > best then best, hits, aim = sc, n, u end
+					if (not best or sc > best) and (not total_r or fight.safe_dash(ctx,u.x,u.y)) then
+						best, hits, aim = sc, n, u
+					end
 				end
-				if hits >= 2 or best >= 2.0 or ctx.mana >= 0.25 then
+				if aim and (hits >= 2 or best >= 2.0 or ctx.mana >= 0.25) then
 					return hb.cast_pos(reb, aim.x, aim.y, ctx)
 				end
 			end

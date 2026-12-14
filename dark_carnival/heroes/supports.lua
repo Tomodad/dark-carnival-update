@@ -248,7 +248,7 @@ function hb.kotl(hero, ctx, allow_fn)
 	local ill = ill_sf or hb.find_ab(hero, {"keeper_of_the_light_illuminate"}, allow_fn)
 	if ill and hb.ready_ok(hero, ill, ctx) then
 		local is_sf = (ill == ill_sf) or hb.has_mod(hero, "modifier_keeper_of_the_light_spirit_form")
-		if is_sf or (not ctx.kiting and ctx.hp >= 0.48 and hb.enemies_in(units, hx, hy, 320) == 0) then
+		if is_sf or (ctx.hp >= 0.48 and hb.can_channel(ctx,320)) then
 			local x, y, sc, hits = fight.best_line(hx, hy, units, 375, 1550, 900, 0.65, ctx.focus)
 			if x and (hits >= 2 or sc >= 2.0) then
 				return hb.cast_pos(ill, x, y, ctx)

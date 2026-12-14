@@ -729,7 +729,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		if ab then ok_r, cr = pcall(Ability.GetCastRange, ab) end
 		local range = math.max((ok_r and cr) or 1000, 950) + bonus
 		local u = fight.best_unit(hx, hy, units, range, 0, ctx.focus, true)
-		if not u or (not u.big and not u.hero and u.hp < attack_damage(hero) * 1.2) then return false, 0 end
+		if not u or u.immune or NPC.HasModifier(u.npc, "modifier_invoker_cold_snap") or (not u.big and not u.hero and u.hp < attack_damage(hero) * 1.2) then return false, 0 end
 		if do_cast and ab then
 			if inv_safe_cast_target(hero, ab, u.npc, push, ctx.tag) then
 				pcall(mark, ab)
