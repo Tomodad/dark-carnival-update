@@ -468,6 +468,7 @@ local PARTICLE_RULES = {
 	{pat = "whoopee_cloud",                                sh = "zone",      t = TIER_HEAVY,  dt = "magic", r = 450, ttl = 16.0, dmax = 1050, cp_rad = 1, ability = "dark_carnival_cogliacci_unicycle_move"},
 	-- Transformed Bounce Burn zone: KV burn_dps=700..950 (475/0.5s, 3.5s = 3325 total!) -> TIER_HEAVY/dmax=1200 so we ALWAYS step out
 	-- of deadly fire, while TIER_LETHAL 2500-dmg balls/whips/wheels still outrank fire if forced to choose!
+	{pat = "dragon_slave_trail", sh = "zone", t = TIER_HEAVY, dt = "magic", r = 250, ttl = 3, dmax = 1050, enemy_only = true, ally_hero = "lina", ability = "dark_carnival_morphling_automaton_lina_dragon_slave"},
 	{pat = "cogliacci_bounce_burn",                        sh = "zone",      t = TIER_HEAVY,  dt = "magic", r = 215, ttl = 3.8, dmax = 1200, cp_rad = 1, ability = "dark_carnival_cogliacci_bounce_attack"},
 
 	-- ===== 02-08. Automatons (particle signals) =====
@@ -967,10 +968,31 @@ local function refine_waveform(h,data)
 	h.range=linear_range(data.distance) or linear_range(data.max_dist) or rule.d
 end
 
+-- Retain only the part of each hostile wave already crossed. Each patch has
+-- its own deadline, independent of the projectile handle and destruction time.
+function H.burn_lane(h,t)
+	if not h or h.layer~="lin" or h.ability_name~=MORPH.."lina_dragon_slave" or not h.ox then return end
+	local distance=math.min(h.range, math.max(0,(h.x-h.ox)*h.ux+(h.y-h.oy)*h.uy+(t-h.t0)*h.spd))
+	local step=125
+	local start=math.max(h.next_fire or 0, math.floor((distance-h.spd*3)/step)*step)
+	for d=start,distance,step do
+		local born=t-(distance-d)/h.spd
+		if born+3>t then
+			local id="burn:"..h.id..":"..tostring(h.launch)..":"..tostring(d)
+			active[id]={id=id,layer="ground",sh="zone",t=TIER_HEAVY,dt="magic",dmax=1050,
+				x=h.ox+h.ux*d,y=h.oy+h.uy*d,z=h.z,r=250,t0=born,t_hit=0,t_exp=born+3,
+				label="dragon_slave_trail",source_idx=h.source_idx,ability_name=h.ability_name}
+		end
+		h.next_fire=d+step
+	end
+end
+
 local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, name, previous)
 	local low = name:lower()
 	local rule = match_rule(LINEAR_RULES, low)
 	local pending_wave
+	if rule and rule.pat=="dragon_slave" and not data.source and not low:find("morphling",1,true)
+		and not tostring(shared.boss_active_name or ""):find("morphling",1,true) then rule=nil end
 	if rule and rule.pat=="waveform" then
 		local form=waveform_form(data,low,true)
 		if form then rule=match_rule(LINEAR_RULES,form) else pending_wave=true end
@@ -1046,6 +1068,7 @@ end
 function H.on_linear_destroy(data)
 	if not (data and data.handle) then return end
 	local id = "lin:"..tostring(data.handle)
+	H.burn_lane(active[id],gt_now())
 	active[id], ignored_linear[id] = nil, nil
 end
 
@@ -1361,7 +1384,7 @@ function H.on_particle_create(data)
 		return
 	end
 	if low:match("undead_bone_ball$") then low = low .. ".vpcf" end
-	if pt_ignored(low) then return end
+	if pt_ignored(low) and not low:find("dragon_slave_trail",1,true) then return end
 	local rule = match_rule(PARTICLE_RULES, low)
 	if not rule then return end
 	if rule.pat=="calldown_marker" and low:find("calldown_marker_ring",1,true)
@@ -1415,6 +1438,10 @@ function H.on_particle_create(data)
 	local is_cog_marker = (rule.pat == "calldown_marker" and in_cogliacci() ~= nil)
 	if is_cog_marker or rule.pat == "cogliacci_bounce_burn" then
 		x,y,ent = nil,nil,nil -- wait for CP0, never follow the airborne owner
+	elseif rule.pat=="dragon_slave_trail" and safe_uname(ent)~="npc_dota_thinker" then
+		local p=data.position
+		x,y,ent=nil,nil,nil
+		if p and (p.x~=0 or p.y~=0) then x,y,z=p.x,p.y,p.z end
 	end
 	active[id] = {
 		id = id, pt_idx = tostring(data.index), layer = "pt", sh = rule.sh,
@@ -2113,6 +2140,27 @@ local function cast_spec(anm, ab)
 	end
 end
 
+local BACKSTROKE="dark_carnival_tidehunter_automaton_backstroke"
+
+-- The boss moves with the wave. Keep the last telegraphed direction until
+-- displacement confirms the line, then use distance travelled, never facing.
+function H.track_slide(h,t)
+	local npc=h.src_ent
+	if not Entity.IsEntity(npc) or not Entity.IsAlive(npc) then active[h.id]=nil return end
+	if t<h.launch-0.1 or Entity.IsDormant(npc) then return end
+	local p=Entity.GetAbsOrigin(npc)
+	local dx,dy=p.x-h.ox,p.y-h.oy
+	local d=math.sqrt(dx*dx+dy*dy)
+	if d>=36 and d<=h.range+100 and d>(h.moved or 0)+4 then
+		h.ux,h.uy=dx/d,dy/d
+		h.x,h.y,h.t0,h.moved=p.x,p.y,t,d
+		h.dist=math.max(0,h.range-d)
+		h.t_exp=t+h.dist/h.spd+0.12
+	elseif d>h.range+100 or t-h.t0>0.24 then
+		active[h.id]=nil
+	end
+end
+
 local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 	if not (kv and kv.sh ~= "buff" and kv.sh ~= "passive" and kv.sh ~= "summon") then return false end
 	local ck = tostring(idx) .. ":" .. anm
@@ -2173,6 +2221,20 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 	elseif sh == "capsule" then
 		-- Aim can rotate during the windup. Keep a fixed launch time while
 		-- refreshing the origin/axis. A later cast must get its own clock.
+		if anm==BACKSTROKE then
+			local fx,fy,known=ent_forward(npc)
+			if not known then return false end
+			local key="slide:"..tostring(idx)
+			local old=active[key]
+			if old and old.moved then return true end
+			local launch=old and old.launch or t+cp
+			active[key]={id=key,layer="slide",sh="capsule",slide=true,src_ent=npc,
+				x=np.x,y=np.y,z=np.z,ox=np.x,oy=np.y,ux=fx,uy=fy,dist=kv.d,range=kv.d,
+				w=kv.w,spd=kv.spd,t=kv.t,dt=kv.dt,dmax=kv.dmax,launch=launch,t0=launch,
+				t_hit=launch,t_exp=launch+kv.d/kv.spd+0.12,exact_tti=true,
+				label="backstroke",ability_name=anm,source_idx=idx}
+			return true
+		end
 		if anm==WHOOPIE then
 			if t-(cast_seen["shot:"..tostring(idx)] or -99)<0.35 then return false end
 			local prev=active[id]
@@ -2319,6 +2381,8 @@ function H.on_unit_animation_end(data)
 	local ok_i, idx = pcall(Entity.GetIndex, u)
 	if not (ok_i and idx) then return end
 	local exact_id = "cast:" .. tostring(idx)
+	local slide=active["slide:"..tostring(idx)]
+	if slide and not slide.moved and gt_now()<slide.launch-0.1 then active[slide.id]=nil end
 	local pref = exact_id .. ":"
 	for id, hz in pairs(active) do
 		if hz.layer == "cast" and (id == exact_id or id:sub(1, #pref) == pref) then
@@ -2361,7 +2425,8 @@ local function scan_casts_and_units(hero, t)
 	if not (hero and Entity.IsEntity(hero)) then return end
 	local ok_hp, hpos = pcall(Entity.GetAbsOrigin, hero)
 	if not (ok_hp and hpos) then return end
-	local scan_range = tostring(shared.boss_active_name or ""):find("morphling",1,true) and 3200 or 1850
+	local boss=tostring(shared.boss_active_name or "")
+	local scan_range = (boss:find("morphling",1,true) or boss:find("tidehunter",1,true)) and 3300 or 1850
 	local ok_n, npcs = pcall(NPCs.InRadius, hpos, scan_range, hero_team or 2, Enum.TeamType.TEAM_ENEMY)
 	if not (ok_n and type(npcs)=="table") then npcs={} end
 	if #npcs > 0 then scanned_live = true end
@@ -2782,6 +2847,14 @@ function H.tick(hero)
 
 	-- Live engine linear projectile reconciliation (exact position, velocity, acceleration & instant stale cleanup)
 	sync_linear_projectiles(t)
+	local burning
+	for _,wave in pairs(active) do
+		if wave.layer=="lin" and wave.ability_name==MORPH.."lina_dragon_slave" then
+			burning=burning or {}
+			burning[#burning+1]=wave
+		end
+	end
+	if burning then for _,wave in ipairs(burning) do H.burn_lane(wave,t) end end
 
 	-- Spotlight thinker discovery fallback (survives hot-reload mid-spotlight & tracks live thinker velocity!)
 	if #safe_zones == 0 or safe_zones[1].layer == "think" then
@@ -2793,7 +2866,8 @@ function H.tick(hero)
 
 	-- Only genuinely entity-attached effects follow their owner (never drag static ground zones like Whoopee Cloud onto the boss!).
 	for id, hz in pairs(active) do
-		if hz.layer=="song" then
+		if hz.slide then H.track_slide(hz,t)
+		elseif hz.layer=="song" then
 			if Entity.IsEntity(hz.src_ent) and Entity.IsAlive(hz.src_ent) and not Entity.IsDormant(hz.src_ent) then
 				local p=Entity.GetAbsOrigin(hz.src_ent)
 				if p then hz.x,hz.y,hz.z=p.x,p.y,p.z end
@@ -2908,7 +2982,7 @@ end
 -- Returns: inside (bool), tti (seconds, 0 = active now), d_out (min distance to exit hitbox)
 local function eval_one(hz, px, py, t_eval, hull)
 	local hx, hy = hz.x, hz.y
-	if not hx or not hy then return false, 99, 0 end
+	if not hx or not hy or (hz.sh=="zone" and hz.t_exp and t_eval>=hz.t_exp) then return false, 99, 0 end
 	local sh = hz.sh
 
 	if sh == "circle" or sh == "zone" or sh == "wheel_proj" then
@@ -2960,7 +3034,7 @@ local function eval_one(hz, px, py, t_eval, hull)
 			local chord = math.sqrt(math.max(0, half_w * half_w - perp * perp))
 			if proj < -(chord + back_lag) or proj > rem + chord then return false, 99, 0 end
 			tti = math.max(0, (proj - chord) / math.max(1, spd))
-			if hz.whoopie and hz.layer=="cast" then
+			if hz.slide or (hz.whoopie and hz.layer=="cast") then
 				tti=tti+math.max(0,hz.launch-t_eval)
 				-- Do not interrupt a distant fight for the full cast + 2s flight.
 				if tti>1.35 then return false,99,0 end
@@ -3190,7 +3264,7 @@ local function moving_contact(h, x, y, dx, dy, t, turn, walk, hull, lag)
 	if h.depth then settle=2.0 end
 	-- The blast cannot hit before launch. Clip off the part of the hero's
 	-- turn/walk that has already finished by the first projectile frame.
-	if h.whoopie and h.layer=="cast" and t<h.launch then
+	if (h.slide or (h.whoopie and h.layer=="cast")) and t<h.launch then
 		local delay=h.launch-t
 		local walked=math.min(walk,math.max(0,delay-turn))
 		local f=walk>0 and walked/walk or 0

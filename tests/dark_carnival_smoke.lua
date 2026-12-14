@@ -1277,6 +1277,78 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions389()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,100
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local H,hero=api.haz,assert(world.hero)
+    H.reset()
+    H.tick(hero)
+    local wave={handle=310,name="morphling_dragon_slave",origin=Vector(-600,0,128),
+        velocity=Vector(300,0,0),distance=1500,source=world.allies[1]}
+    H.on_linear_create(wave)
+    H.tick(hero)
+    assert(not H.query(-600,0,world.t).primary,"friendly fire trail")
+    wave.source=npc("npc_dota_dark_carnival_morphling_automaton",3,-600,0)
+    H.on_linear_create(wave)
+    H.tick(hero)
+    world.t=world.t+2
+    H.on_linear_destroy(wave)
+    H.tick(hero)
+    local fire=H.query(-300,0,world.t).primary
+    assert(fire and fire.sh=="zone","fire lost on projectile destroy")
+    assert(not H.query(-300,400,world.t).primary,"fire width")
+    assert(not H.query(450,0,world.t).primary,"untravelled fire")
+    assert(H.eval_segment(-300,-330,-300,330,world.t,600).imminent_mid,"path through fire")
+    world.t=world.t+3.1
+    H.tick(hero)
+    assert(not H.query(-300,0,world.t).primary,"expired fire")
+    H.reset()
+    H.tick(hero)
+     H.on_particle_create({index=812,fullName="particles/dragon_slave_trail.vpcf",entity=wave.source,position=Vector(0,0,128)})
+     H.tick(hero)
+     assert(not H.query(-600,0,world.t).primary,"fire following caster")
+     H.on_particle_destroy({index=812})
+     H.on_particle_create({index=813,fullName="particles/dragon_slave_trail.vpcf",entity=wave.source,position=Vector(110,40,128)})
+     H.tick(hero)
+     assert(H.query(110,40,world.t).primary,"particle fire ignored")
+     H.on_particle_destroy({index=813})
+     H.reset()
+     local tide=npc("npc_dota_tidehunter_automaton",3,-1000,0)
+    local slide=ability("dark_carnival_tidehunter_automaton_backstroke",{phase=true})
+    tide.abilities[0]=slide
+    H.tick(hero)
+    assert(H.query(-800,0,world.t).primary,"no slide warning")
+    H.on_unit_animation_end({unit=tide})
+    slide.phase=false
+    world.t=world.t+0.12
+    H.tick(hero)
+    assert(not H.query(-800,0,world.t).primary,"cancelled slide")
+    slide.phase=true
+    world.t=world.t+0.07
+    H.tick(hero)
+    slide.phase=false
+    world.t=world.t+1.10
+    tide.pos=Vector(-1000,68,128)
+    H.on_unit_animation_end({unit=tide})
+    H.tick(hero)
+    assert(H.query(-1000,570,world.t).primary and not H.query(-430,0,world.t).primary,"slide direction")
+    for i=1,16 do
+        world.t=world.t+0.15
+        tide.pos=Vector(-1000,68+i*101,128)
+        H.tick(hero)
+    end
+    assert(H.query(-1000,2200,world.t).primary,"slide truncated at 1800")
+    assert(not H.query(-1000,950,world.t).primary,"slide danger behind")
+    world.t=world.t+0.4
+    H.tick(hero)
+    assert(not H.query(-1000,2200,world.t).primary,"slide stopped")
+    io.stdout:write("3.8.9: fire and slide OK\n")
+end
+
 local function regressions388()
     language_ru = false
     widgets, orders, commands, config, requests = {}, {}, {}, {}, {}
@@ -2684,7 +2756,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end
