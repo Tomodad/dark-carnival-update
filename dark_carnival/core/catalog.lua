@@ -58,6 +58,7 @@ return {
 			"selfplay/combat",
 			"selfplay/objectives",
 			"selfplay/sideshows",
+			"selfplay/status",
 			"selfplay/brain",
 		},
 		["lobby"] = {

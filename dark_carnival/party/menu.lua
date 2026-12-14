@@ -423,14 +423,23 @@ local function render_status()
 		auth.shown_party = ptxt
 		pcall(function() ui.party_status:ForceLocalization(ptxt) end)
 	end
-	local show_open_bot = not auth.verified
+	local connected = ui.network:Get()
+	if connected ~= auth._vis_network then
+		auth._vis_network = connected
+		for _, field in ipairs({ui.key, ui.status, ui.log_matches, ui.bug_key, ui.party_on}) do
+			field:Visible(connected)
+		end
+	end
+	local show_open_bot = connected and not auth.verified
 	if show_open_bot ~= auth._vis_open_bot then
 		auth._vis_open_bot = show_open_bot
 		if ui.open_bot and ui.open_bot.Visible then pcall(ui.open_bot.Visible, ui.open_bot, show_open_bot) end
 	end
-	local show_party = (ui.party_on and ui.party_on:Get() == true) or auth.remote_search == true
+	local show_party = connected and (ui.party_on:Get() or auth.remote_search == true)
 	if show_party ~= auth._vis_party then
 		auth._vis_party = show_party
+		ui.diff:Visible(show_party)
+		ui.party_size:Visible(show_party)
 		if ui.party_status and ui.party_status.Visible then pcall(ui.party_status.Visible, ui.party_status, show_party) end
 	end
 end

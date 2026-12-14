@@ -1,9 +1,5 @@
 return function(scope)
-local use, find_widget, UPDATE_REPO = scope.use, scope.find_widget, scope.UPDATE_REPO
-
--- Optional upstream check and download. The active profile stays intact.
-
-
+local use, UPDATE_REPO = scope.use, scope.UPDATE_REPO
 local updater = {}
 local UPD = use("assets.dc_updater")
 local PAGES = use("assets.dc_menu")
@@ -13,24 +9,22 @@ local TEXT = {
 	ru = {group="Обновления", auto="Автообновление", auto_tip="Проверять int3re/dark-carnival-update при запуске и раз в час. Применять обновление только вне матча. При отключённых версиях int3re только сохранять файл.", check="Проверить", status="Статус"},
 }
 
-local language_setting = find_widget("SettingsHidden", "", "", "", "Main", "Language")
-local language_name = language_setting and language_setting:List()[language_setting:Get() + 1]
-local language_code = language_name and language_name:match("%a+")
-local S = TEXT[language_code] or TEXT.en
-
-local function group(name, title)
-	local g = PAGES.group(PAGES.shop, name)
-	g:ForceLocalization(title)
-	return g
-end
-
-local upd_group = group("Updates", S.group)
-upd_group:Label(UPDATE_REPO)
+local S = PAGES.is_ru and TEXT.ru or TEXT.en
+local upd_group = PAGES.group("Dark Carnival", "Updates")
+upd_group:ForceLocalization(S.group)
 local ui = {}
-ui.auto = upd_group:Find("Auto-Update int3re") or upd_group:Switch("Auto-Update int3re", true, "\u{f033}")
+-- Keep the old per-profile preference as the backing value for 3.8.0 rollback.
+local old = PAGES.group(PAGES.shop, "Updates")
+local id = "Auto-Update int3re"
+local saved = old:Find(id) or old:Switch(id, true)
+old:Visible(false)
+ui.auto = upd_group:Find(id) or upd_group:Switch(id, saved:Get(), "\u{f021}")
+ui.auto:SetCallback(function()
+	if saved:Get() ~= ui.auto:Get() then saved:Set(ui.auto:Get()) end
+end)
 ui.auto:ForceLocalization(S.auto)
-ui.auto:ToolTip(S.auto_tip)
-ui.status = upd_group:Find("Status") or upd_group:Label(S.status)
+ui.auto:ToolTip(S.auto_tip .. "\nGitHub  ·  " .. UPDATE_REPO)
+ui.status = upd_group:Find("Status") or upd_group:Label("Status")
 pcall(function() ui.status:ForceLocalization(S.status) end)
 ui.button = upd_group:Find("Check") or upd_group:Button("Check", function() end)
 ui.button:SetCallback(function() UPD.act(UPD.action()) end)

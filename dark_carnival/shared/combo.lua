@@ -37,8 +37,8 @@ local S = TEXT[language_code] or TEXT.en
 --#region Menu
 local CONFIG = "dc_combo"
 local menu = PAGES.group(PAGES.fight, "Combo")
-menu:ForceLocalization(language_code == "ru" and "1. Комбо по клавише" or "1. Manual Combo")
-pcall(menu.Label, menu, language_code == "ru" and "Зажмите клавишу в бою (ставит автоигру на паузу)" or "Hold key in fight (pauses Self-Play while held)", "\u{f05a}")
+menu:ForceLocalization(language_code == "ru" and "Ручное комбо" or "Manual combo")
+pcall(menu.Label, menu, language_code == "ru" and "Удержание клавиши приостанавливает бота" or "Hold key in fight (pauses Self-Play while held)", "\u{f05a}")
 
 local ui = {}
 ui.enable = menu:Find("Enable") or menu:Switch("Enable", true, "\u{f0e7}")
@@ -62,6 +62,7 @@ end
 ui.items = menu:Find("Combo Items") or menu:MultiSelect("Combo Items", item_list, false)
 ui.items:ForceLocalization(S.items)
 ui.items:ToolTip(S.items_tip)
+PAGES.reveal(ui.enable, ui.key, ui.abilities, ui.items)
 --#endregion
 
 --#region Abilities list

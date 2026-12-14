@@ -55,19 +55,19 @@ local TEXT = {
 		group = "Помощник сборки", enable = "Включить",
 		enable_tip = "Показывает винрейты, гайд, сувениры и подсказки в лавке.\nНужен для авто-закупа бота.",
 		profile = "Лог таймингов", profile_tip = "Пишет в консоль время разбора лавки и отрисовки каждые 5с.",
-		survivability = "Упор в выживаемость",
+		survivability = "Приоритет защиты",
 		survivability_tip = "Приоритет на HP, броню, резист и вампиризм при авто-закупе.",
-		max_lives = "Держать жизни (слайдер)",
+		max_lives = "Пополнять запас жизней",
 	max_lives_tip = "На обычных раундах держит жизни до значения «Жизней на раундах» (шестерёнка).\nПеред боссами докупает до «Жизней перед боссом» (максимум 4).\nВыключи, чтобы экономить золото на билд (или покупать жизни только перед боссом).",
 	target_lives = "Жизней на обычных раундах",
 	target_lives_tip = "Сколько сердец держать между обычными раундами (0–4; 0 = на раундах не покупать).",
 	target_lives_boss = "Жизней перед боссом",
 	target_lives_boss_tip = "Сколько сердец иметь перед каждым боссом и в финальной лавке (0–4, максимум 4).",
 		boss_lives = "Жизни только перед боссом",
-	boss_lives_tip = "Если «Держать жизни» выключено: на обычных этапах жизни не покупаются (экономия на билд), а перед каждым боссом докупаются до «Жизней перед боссом».",
-		auto_reroll = "Авто-реролл",
+	boss_lives_tip = "Если «Пополнять запас жизней» выключено: на обычных этапах жизни не покупаются (экономия на билд), а перед каждым боссом докупаются до «Жизней перед боссом».",
+		auto_reroll = "Обновлять ассортимент",
 		auto_reroll_tip = "Обновляет лавку при хорошем запасе золота и слабых слотах.",
-		auto_pin = "Авто-закреп",
+		auto_pin = "Закреплять предметы",
 		auto_pin_tip = "Закрепляет нужные и начатые предметы перед рероллом.",
 		pinned_badge = "ЗАКРЕП",
 		save_for = "Копить на", life = "Жизнь", advice = "Помощник сборки", nothing = "Ничего лучше ваших предметов",
@@ -100,7 +100,7 @@ local S = TEXT[language_code] or TEXT.en
 
 --#region Menu
 local menu = PAGES.group(PAGES.shop, "Build Helper")
-menu:ForceLocalization(language_code == "ru" and "Подсказки" or "Overlay")
+menu:ForceLocalization(language_code == "ru" and "Помощник сборки" or "Build helper")
 local ui = {}
 do
 	ui.enable = menu:Find("Enable") or menu:Switch("Enable", true, "\u{f0ad}")
@@ -125,7 +125,7 @@ do
 		or "Re-download latest replay stats and item builds.")
 
 	local ab_menu = PAGES.group(PAGES.shop, "Auto-Buy")
-	ab_menu:ForceLocalization(language_code == "ru" and "Авто-закуп" or "Auto-Buy")
+	ab_menu:ForceLocalization(language_code == "ru" and "Автозакупка" or "Auto-buy")
 	-- Hide legacy widgets moved into Overlay Settings gear on hot-reload
 	do
 		local old_g = ab_menu:Find("Custom RU Guide Panel")
@@ -168,12 +168,12 @@ do
 	ui.auto_reroll:ForceLocalization(S.auto_reroll)
 	ui.auto_reroll:ToolTip(S.auto_reroll_tip)
 	ui.protect = ab_menu:Find("Protect Components") or ab_menu:Switch("Protect Components", true, "\u{f023}")
-	ui.protect:ForceLocalization(language_code == "ru" and "Защитить компоненты от автосборки" or "Protect Components from Auto-Combine")
+	ui.protect:ForceLocalization(language_code == "ru" and "Защита от автосборки" or "Protect Components from Auto-Combine")
 	ui.protect:ToolTip(language_code == "ru" and "Временно блокировать конфликтующую сборку Kaya, Yasha и Sange. Ручные блокировки сохраняются."
 		or "Prevent unintended Kaya, Yasha and Sange combinations. Manual locks are preserved.")
 	ui.protect:SetCallback(function() if not ui.protect:Get() then routines.unlock_parts(true) end end)
 	ui.sell_weak = ab_menu:Find("Sell a Weak Item for a Strong One") or ab_menu:Switch("Sell a Weak Item for a Strong One", true, "\u{f155}")
-	ui.sell_weak:ForceLocalization(language_code == "ru" and "Продавать слабый предмет ради сильного" or "Sell a Weak Item for a Strong One")
+	ui.sell_weak:ForceLocalization(language_code == "ru" and "Продавать слабые предметы" or "Sell a Weak Item for a Strong One")
 	ui.sell_weak:ToolTip(language_code == "ru" and "При заполненных слотах освобождает место для более сильной покупки."
 		or "Make room for a stronger purchase when the inventory is full.")
 	routines.build = ui

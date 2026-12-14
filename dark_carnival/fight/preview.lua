@@ -8,10 +8,10 @@ local DODGER = use("assets.dc_dodger")
 
 local is_ru = PAGES.is_ru == true
 local grp = PAGES.group(PAGES.autoplay, "Dodger v4")
-grp:ForceLocalization(is_ru and "Доджер v4" or "Dodger v4")
+grp:ForceLocalization(is_ru and "Карта угроз" or "Threat map")
 
 local ui_overlay = grp:Find("Show Hazard Hitboxes") or grp:Switch("Show Hazard Hitboxes", DC_DEV_BUILD == true, "\u{f06e}")
-ui_overlay:ForceLocalization(is_ru and "Показать хитбоксы и стрелку v4" or "Show Hitboxes & v4 Arrow")
+ui_overlay:ForceLocalization(is_ru and "Зоны атак и путь уклонения" or "Hitboxes and escape route")
 ui_overlay:ToolTip(is_ru
 	and "Рисует контуры угроз (красный=LETHAL, оранжевый=HEAVY, жёлтый=CHIP, голубой=прожектор), TTI в мс, зелёную стрелку шага v4 и Coverage."
 	or "Draws threat hitboxes, TTI in ms, green v4 escape preview arrow, and Coverage pill.")

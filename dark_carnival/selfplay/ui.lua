@@ -25,14 +25,14 @@ end
 --#region Text
 local TEXT = {
 	en = {
-		group = "General", tasks = "Behavior",
-		leave_grp = "Disconnect & Leavers", compat_grp = "Control & Misc",
-		enable = "Enable", enable_tip = "Runs the full match automatically.\nPause anytime with the key below or while holding Combo.",
+		group = "Autoplay", tasks = "Combat and objectives",
+		leave_grp = "End of match", compat_grp = "Controls and dodging",
+		enable = "Enable autoplay", enable_tip = "Runs the full match automatically.\nPause anytime with the key below or while holding Combo.",
 		key = "Pause Key", key_tip = "Toggle pause during a match.",
 		lock_camera = "Lock Camera", lock_camera_tip = "Follows your hero. Hold middle mouse to look around.",
 		auto_dc_end = "Fast Leave After Match", auto_dc_end_tip = "Disconnects on the post-game screen so Auto-Search queues faster.",
 		auto_dc_delay = "Leave Delay", auto_dc_delay_tip = "Seconds to wait after victory or defeat before disconnecting.",
-		fight = "Combat & Hero Brains", fight_tip = "Runs dedicated 32-hero combat brains, souvenir logic, 60 Hz saves, and debuff-first combos.",
+		fight = "Hero abilities", fight_tip = "Runs dedicated 32-hero combat brains, souvenir logic, 60 Hz saves, and debuff-first combos.",
 		level = "Auto-Level Spells", level_tip = "Levels ultimate first, then priority spells for your hero.",
 		objectives = "Quests & Shop", objectives_tip = "Talks to NPCs, opens chests, buys items, steps on ready plates.",
 		optional = "Bonus Tasks", optional_tip = "Cages, outposts, buttons, capture rings, crystals and VIP escort.",
@@ -40,8 +40,8 @@ local TEXT = {
 		sideshows = "Minigames", sideshows_tip = "Walks into bonus stages and steps on start buttons.\nSelf-Play does not play: Globe, Tightrope, Cannonball, Unicycle and Mystery Boxes are all played by Umbrella's built-in auto-play; the bot only walks in and waits out the round. Brawl is fought automatically.",
 	spotlight = "Boss Spotlight", spotlight_tip = "Moves into Puppet King's safe ring when it spawns far away.",
 		boss_coins = "Boss Coins", boss_coins_tip = "Collects coins dropped during boss phases and after the kill.",
-		items = "Items & 60 Hz Saves", items_tip = "Activates offensive, heal, and 60 Hz reactive save items (BKB, Manta, Satanic, Ghost, Force Boots, Shukuchi).",
-		status = "Status Pill", status_tip = "Shows current bot action at the top of the screen.",
+		items = "Combat items", items_tip = "Activates offensive, heal, and 60 Hz reactive save items (BKB, Manta, Satanic, Ghost, Force Boots, Shukuchi).",
+		status = "Match panel", status_tip = "Shows current bot action at the top of the screen.",
 		yield_manual = "Manual Override",
 		yield_manual_tip = "Briefly pauses bot movement when you right-click.",
 		safe_leave = "Auto Safe Leave",
@@ -67,35 +67,35 @@ local TEXT = {
 		leave_abandon = "Confirm in Menu",
 		leave_abandon_tip = "Clicks Safe Leave in the main menu after disconnecting (never Abandon).",
 		debug = "Console Log", debug_tip = "Prints verbose low-level debug lines to the Umbrella console.",
-		trace = "Brain Trace (Console)", trace_tip = "Explains every bot decision in console (where it goes, why it kites/orbits/casts/saves/buys) without spam — ideal for bugfixing.",
+		trace = "Decision log", trace_tip = "Explains every bot decision in console (where it goes, why it kites/orbits/casts/saves/buys) without spam — ideal for bugfixing.",
 		state = {
 			off = "paused", idle = "waiting", barrier = "waiting at barrier", fight = "fighting", approach = "closing in", hunt = "roaming", talk = "NPC: %s",
 			shop = "shopping", plate = "ready", plate_go = "to plate", backstage = "to backstage", explore = "advancing",
 			leaving = "leaving in %ds",
-			chest = "opening chest", dead = "dead", pickup = "looting", paused = "paused (combo)", optional = "task: %s", sideshow = "minigame: %s", retreat = "retreating", hold = "holding", reposition = "positioning", spotlight = "to spotlight", spotlight_in = "in spotlight", dodge = "dodging", dc_dodge = "v4 dodge: %s", dodge_manual = "manual", to_exit = "to exit", pull = "pulling", cornered = "fighting out", kite = "kiting", breakout = "breaking out", evade = "evading",
+			chest = "opening chest", dead = "dead", pickup = "looting", paused = "paused (combo)", optional = "task: %s", sideshow = "minigame: %s", retreat = "retreating", hold = "holding", reposition = "positioning", spotlight = "to spotlight", spotlight_in = "in spotlight", dodge = "dodging", dc_dodge = "dodge · %s", dodge_ext = "external dodge", dodge_manual = "manual", to_exit = "to exit", pull = "pulling", cornered = "fighting out", kite = "kiting", breakout = "breaking out", evade = "evading",
 		},
 	},
 	ru = {
-		group = "Основное", tasks = "Поведение",
-		leave_grp = "Выход и ливеры", compat_grp = "Управление",
-		enable = "Включить", enable_tip = "Полностью играет матч за вас.\nПауза по кнопке ниже или пока зажато комбо.",
+		group = "Автоигра", tasks = "Бой и задания",
+		leave_grp = "Завершение матча", compat_grp = "Управление и уклонение",
+		enable = "Включить бота", enable_tip = "Полностью играет матч за вас.\nПауза по кнопке ниже или пока зажато комбо.",
 		key = "Пауза", key_tip = "Временно поставить бота на паузу или продолжить.",
 		lock_camera = "Камера на герое", lock_camera_tip = "Держит героя в центре экрана. Зажмите СКМ, чтобы осмотреться.",
 		auto_dc_end = "Быстрый выход в конце", auto_dc_end_tip = "Сразу делает disconnect после матча, чтобы быстрее искать новый.",
 		auto_dc_delay = "Задержка выхода", auto_dc_delay_tip = "Пауза на экране итогов перед выходом.",
-		fight = "Бой и скиллы (32 героя)", fight_tip = "Запускает выделенные боевые мозги для всех 32 героев, сувениры, 60 Гц сейвы и комбо Дебафф -> Нюк.",
-		level = "Прокачка скиллов", level_tip = "Автоматически качает ульту и приоритетные навыки героя.",
-		objectives = "Квесты и лавка", objectives_tip = "NPC, сундуки, автозакуп в лавке, плиты готовности и выход за кулисы.",
+		fight = "Способности героя", fight_tip = "Подбирает способности и их порядок для каждого героя. В настройках можно изменить командную тактику и прокачку.",
+		level = "Прокачка способностей", level_tip = "Автоматически качает ульту и приоритетные навыки героя.",
+		objectives = "Задания и лавка", objectives_tip = "NPC, сундуки, автозакуп в лавке, плиты готовности и выход за кулисы.",
 		optional = "Доп. задания", optional_tip = "Клетка, аванпосты, кнопки, захват точек, кристаллы и VIP.",
 		party_roles = "Роли в пати", party_roles_tip = "Распределяет команду по целям: по 1 на кнопку, 2 захват / 2 охрана на точках.\nПри низком HP или толпе захватывающий отходит и отбивается.",
 		sideshows = "Мини-игры", sideshows_tip = "Заходит на мини-игры и встаёт на стартовые кнопки.\nСам не играет: шары, канат, пушка, велик и шкатулки — встроенная автоигра Umbrella, бот только подходит и ждёт конца. Арену держит сам.",
 	spotlight = "Прожектор босса", spotlight_tip = "Заводит героя в безопасный круг Короля кукол, если он далеко.",
 		boss_coins = "Монеты с босса", boss_coins_tip = "Собирает монеты на фазах босса и сразу после его убийства.",
-		items = "Предметы и 60 Гц сейвы", items_tip = "Нажимает боевые, хил и экстренные 60 Гц сейв-предметы (BKB, Manta, Satanic, Ghost, Force Boots, Shukuchi).",
-		status = "Статус на экране", status_tip = "Компактная строка с текущим действием бота сверху экрана.",
+		items = "Боевые предметы", items_tip = "Использует предметы для атаки, лечения и защиты (BKB, Manta, Satanic, Ghost, Force Boots, Shukuchi).",
+		status = "Панель в матче", status_tip = "Действие бота вверху экрана. Номер этапа и таймер можно убрать в настройках панели.",
 		yield_manual = "Ручной перехват",
 		yield_manual_tip = "Короткая пауза бота при ваших кликах мышью.",
-		safe_leave = "Авто Safe Leave",
+		safe_leave = "Безопасный выход",
 		safe_leave_tip = "Сам выходит, когда игру можно покинуть без штрафа.\nНикогда не жмёт Abandon — если кнопки нет, вернётся в матч.",
 		auto_reconnect = "Авто-реконнект",
 		auto_reconnect_tip = "Возвращает в игру после случайного разрыва связи.",
@@ -106,24 +106,24 @@ local TEXT = {
 			waiting_safe = "Ждём выход (%dс)", reconnecting = "Переподключение...",
 			reconnect_try = "Реконнект #%d", dc_off = "Отключён",
 		},
-		auto_leave = "Если тима ливнула",
-		auto_leave_tip = "Выходит из матча при ливе союзников.\nОтмена — клавиша паузы во время отсчёта.",
-		auto_leave_modes = {"Выкл", "Остался один (3)", "Вышли 2+", "Вышел любой"},
+		auto_leave = "Выход вслед за командой",
+		auto_leave_tip = "Выходит из матча после ухода союзников.\nОтмена — клавиша паузы во время отсчёта.",
+		auto_leave_modes = {"Выкл", "Остался один", "Вышли 2+", "Вышел один"},
 		leave_dc_wait = "Ждать дисконнект",
 		leave_dc_wait_tip = "Через сколько секунд считать вылетевшего игрока ливером.",
-	surrender = "Сливаться, если безнадёжно соло",
+	surrender = "Выйти при затяжном соло-бое",
 	surrender_tip = "Если ты остался последним живым (тиммейты мертвы 20с+ = жизней нет) и босса при текущем ДПС убивать дольше лимита — выходит из матча, чтобы не тянуть время.",
 	surrender_time = "Макс. время убийства босса",
 	surrender_time_tip = "Расчётное время убийства босса при текущем ДПС (сек). Дольше — слив.",
 		leave_abandon = "Подтверждать в меню",
 		leave_abandon_tip = "После disconnect жмёт безопасный выход в меню (без Abandon).",
 		debug = "Лог в консоль", debug_tip = "Подробный технический лог бота в консоль Umbrella.",
-		trace = "Логи мышления (консоль)", trace_tip = "Понятно пишет в консоль всё, что думает бот: куда и зачем пошёл, почему кайтит/кружит босса, что и почему нажал/купил (без спама, для багфиксов).",
+		trace = "Журнал решений", trace_tip = "Записывает в консоль смену задачи, маршрут, покупки и решения в бою.",
 		state = {
 			off = "пауза", idle = "ждёт", barrier = "ждёт у барьера", fight = "бой", approach = "сближается", hunt = "ищет мобов", talk = "NPC: %s",
 			shop = "в лавке", plate = "готов", plate_go = "к плите", backstage = "за кулисы", explore = "проходит вперёд",
 			leaving = "выход через %dс",
-			chest = "сундук", dead = "мёртв", pickup = "лутает", paused = "пауза (комбо)", optional = "задание: %s", sideshow = "мини-игра: %s", retreat = "отходит", hold = "держит точку", reposition = "позиция", spotlight = "в прожектор", spotlight_in = "в прожекторе", dodge = "уклонение", dc_dodge = "v4 додж: %s", dodge_manual = "вручную", to_exit = "к выходу", pull = "кайт пачки", cornered = "отбивается", kite = "кайтит", breakout = "выходит из толпы", evade = "отбегает",
+			chest = "сундук", dead = "мёртв", pickup = "лутает", paused = "пауза (комбо)", optional = "задание: %s", sideshow = "мини-игра: %s", retreat = "отходит", hold = "держит точку", reposition = "позиция", spotlight = "в прожектор", spotlight_in = "в прожекторе", dodge = "уклонение", dc_dodge = "уклонение · %s", dodge_ext = "внешнее уклонение", dodge_manual = "вручную", to_exit = "к выходу", pull = "кайт пачки", cornered = "отбивается", kite = "кайтит", breakout = "выходит из толпы", evade = "отбегает",
 		},
 	},
 }
@@ -155,6 +155,13 @@ do
 	ui.key:ToolTip(S.key_tip)
 	ui.lock_camera = switch(main, "Lock Camera on Hero", true, "\u{f030}", S.lock_camera, S.lock_camera_tip)
 	ui.status = switch(main, "Show Status", true, "\u{f108}", S.status, S.status_tip)
+	local display = ui.status:Gear("Status Settings")
+	ui.show_round = switch(display, "Show Round", true, "\u{f024}",
+		PAGES.is_ru and "Номер этапа" or "Round number",
+		PAGES.is_ru and "Показывать текущий этап слева от действия." or "Show the current round beside the action.")
+	ui.show_timer = switch(display, "Show Timer", true, "\u{f017}",
+		PAGES.is_ru and "Таймер этапа" or "Phase timer",
+		PAGES.is_ru and "Выделять последние 10 секунд цветом." or "Highlight the last 10 seconds.")
 
 	local function hide_old(grp, names)
 		for _, wn in ipairs(names) do
@@ -175,6 +182,11 @@ do
 
 	ui.items = switch(tasks, "Use Items", true, "\u{f290}", S.items, S.items_tip)
 
+	local ru = PAGES.is_ru
+	ui.pt_abuse = switch(tasks, "Power Treads Abuse", true, "\u{f362}",
+		ru and "Переключать Power Treads" or "Switch Power Treads",
+		ru and "При подготовке заклинания переключает ботинки на интеллект, затем возвращает основной атрибут."
+			or "Switch to Intelligence during a cast and restore the primary attribute afterwards.")
 	ui.objectives = switch(tasks, "Objectives", true, "\u{f0ae}", S.objectives, S.objectives_tip)
 	local obj_gear = ui.objectives:Gear("Objective Settings")
 	ui.optional = switch(obj_gear, "Optional Objectives", true, "\u{f005}", S.optional, S.optional_tip)
@@ -217,7 +229,7 @@ do
 	ui.surrender_time:ForceLocalization(S.surrender_time)
 	ui.surrender_time:ToolTip(S.surrender_time_tip)
 
-	ui.leave_status = leave_g:Find("Session Status") or leave_g:Label(S.session_lbl .. S.sess.idle)
+	ui.leave_status = leave_g:Find("Session Status") or leave_g:Label("Session Status")
 	pcall(function() ui.leave_status:ForceLocalization(S.session_lbl .. S.sess.idle) end)
 
 	local compat_g = PAGES.group(PAGES.autoplay, "Compatibility")
@@ -225,20 +237,15 @@ do
 	hide_old(compat_g, {"Debug Log"})
 
 	ui.yield_manual = switch(compat_g, "Yield to Manual Clicks", true, "\u{f245}", S.yield_manual, S.yield_manual_tip)
-	local ru = PAGES.is_ru
-	ui.pt_abuse = switch(tasks, "Power Treads Abuse", true, "\u{f362}",
-		ru and "Переключать Power Treads" or "Switch Power Treads",
-		ru and "При подготовке заклинания переключает ботинки на интеллект, затем возвращает основной атрибут."
-			or "Switch to Intelligence during a cast and restore the primary attribute afterwards.")
-	ui.dodge_yield = compat_g:Find("Dodge Yield") or compat_g:Slider("Dodge Yield", 200, 1500, 550, "%dms")
-	ui.dodge_yield:Icon("\u{f252}")
-	ui.dodge_yield:ForceLocalization(ru and "Пауза после уклонения" or "Dodger pause")
-	ui.dodge_yield:ToolTip(ru and "Сколько ждать после внешней команды уклонения." or "How long to wait after an external dodge order.")
 	ui.native_dodge = switch(compat_g, "Native Dodger", true, "\u{f3ed}",
 		ru and "Встроенное уклонение v4" or "Native Dodger v4",
 		ru and "Отключите для управления уклонением через Umbrella. Задержка задаёт время ожидания после внешнего приказа."
 			or "Turn off to let Umbrella dodge. Dodge Yield controls how long to wait after an external order.")
 
+	ui.dodge_yield = compat_g:Find("Dodge Yield") or compat_g:Slider("Dodge Yield", 200, 1500, 550, "%dms")
+	ui.dodge_yield:Icon("\u{f252}")
+	ui.dodge_yield:ForceLocalization(ru and "Пауза после уклонения" or "Dodger pause")
+	ui.dodge_yield:ToolTip(ru and "Сколько ждать после внешней команды уклонения." or "How long to wait after an external dodge order.")
 	ui.trace = switch(compat_g, "Brain Trace Logs", true, "\u{f5dc}", S.trace, S.trace_tip)
 	local log_gear = ui.trace:Gear("Log Settings")
 	ui.debug = switch(log_gear, "Debug Log", false, "\u{f188}", S.debug, S.debug_tip)

@@ -239,6 +239,8 @@ ui.network:SetCallback(function()
 	if not ui.network:Get() then
 		gc_party.tick_auto_accept_restore(math.huge)
 		set_tg_status(S.unlinked)
+	else
+		render_status()
 	end
 end)
 ui.apply:SetCallback(function()

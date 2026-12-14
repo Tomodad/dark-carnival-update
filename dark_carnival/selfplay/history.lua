@@ -9,19 +9,25 @@ enabled:ToolTip(ru and "Последние пять забегов автоиг�
 	or "Last five autoplay runs. The last hit before death may not have caused it.")
 local section = "dc_int3re_runs"
 local rows = {}
-local function row(index, text)
-	rows[index]:ForceLocalization(index .. ". " .. (text ~= "" and text or "—"))
-end
-local function restore()
-	for i = 1, 5 do row(i, Config.ReadString(section, "run" .. i, "")) end
-end
 for i = 1, 5 do
 	local label = "Run " .. i
 	rows[i] = group:Find(label) or group:Label(label)
 end
-restore()
 local clear = group:Find("Clear history") or group:Button("Clear history", function() end)
 clear:ForceLocalization(ru and "Очистить историю" or "Clear history")
+
+local function restore()
+	local any = false
+	for i, label in ipairs(rows) do
+		local text = Config.ReadString(section, "run" .. i, "")
+		local used = text ~= ""
+		if used then label:ForceLocalization(i .. "  ·  " .. text) end
+		label:Visible(used)
+		any = any or used
+	end
+	clear:Visible(any)
+end
+restore()
 
 local history = {}
 local run, hit, next_sample = nil, nil, nil

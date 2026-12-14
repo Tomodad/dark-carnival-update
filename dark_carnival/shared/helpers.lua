@@ -48,7 +48,7 @@ end
 
 local ui = {}
 
-local boxes_group = group("Mystery Shuffle", language_code == "ru" and "1. Шкатулки (Mystery Shuffle)" or "1. Mystery Shuffle")
+local boxes_group = group("Mystery Shuffle", language_code == "ru" and "Шкатулки" or "Mystery Shuffle")
 ui.esp = boxes_group:Find("Show Prizes") or boxes_group:Switch("Show Prizes", true, "\u{f06e}")
 ui.esp:ForceLocalization(S.esp)
 ui.unknown = boxes_group:Find("Show Unknown Boxes") or boxes_group:Switch("Show Unknown Boxes", false, "\u{f128}")
@@ -63,7 +63,10 @@ ui.open_unknown = boxes_group:Find("Open Unknown Boxes") or boxes_group:Switch("
 ui.open_unknown:ForceLocalization(S.open_unknown)
 ui.open_unknown:ToolTip(S.unknown_tip)
 
-local visuals_group = group("Visuals", language_code == "ru" and "2. Визуал и метки (ESP)" or "2. Visuals & ESP")
+PAGES.reveal(ui.esp, ui.unknown)
+PAGES.reveal(ui.auto, ui.life, ui.open_unknown)
+
+local visuals_group = group("Visuals", language_code == "ru" and "Метки на карте" or "Map markers")
 ui.roshan = visuals_group:Find("R'shan Danger Zone") or visuals_group:Switch("R'shan Danger Zone", true, "\u{f714}")
 ui.roshan:ForceLocalization(S.roshan)
 ui.roshan:ToolTip(S.roshan_tip)

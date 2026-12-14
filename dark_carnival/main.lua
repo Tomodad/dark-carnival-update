@@ -35,6 +35,7 @@ return function(import)
 
 		local installed = start(profile, "core/version")
 		if installed then return installed end
+		profile.use("assets.dc_menu").prepare()
 		start(profile, "shop/locks")
 		start(profile, "modern/channel")
 		add(profile, "hazard_field", "fight/preview")

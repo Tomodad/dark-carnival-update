@@ -15,7 +15,7 @@ local TEXT = {
 		enable_tip = "As Sniper, Assassinate fires on a captain in range once the\nshot (attack damage plus the spell's bonus, after armor) is\nenough to kill it. Each captain killed this way gives +3\nagility, +50 Assassinate damage and 5% shorter aim (up to 50%).",
 	},
 	ru = {
-		group = "Снайпер", enable = "Ульта по капитанам",
+		group = "Снайпер", enable = "Применять по капитанам",
 		enable_tip = "За Снайпера Assassinate стреляет в капитана в радиусе, когда\nвыстрела (урон атаки плюс бонус способности, с учётом брони)\nхватает, чтобы его добить. Каждый такой капитан даёт +3\nловкости, +50 урона Assassinate и на 5% быстрее прицеливание (до 50%).",
 	},
 }
@@ -26,7 +26,7 @@ local S = TEXT[language_code] or TEXT.en
 
 --#region Menu
 local menu = PAGES.group(PAGES.fight, "Sniper")
-menu:ForceLocalization(language_code == "ru" and "2. Снайпер (авто-ульта)" or "2. Sniper Auto-Ult")
+menu:ForceLocalization(language_code == "ru" and "Sniper  ·  Assassinate" or "Sniper  ·  Assassinate")
 local ui = {}
 ui.enable = menu:Find("Assassinate Captains") or menu:Switch("Assassinate Captains", true, "\u{f05b}")
 ui.enable:ForceLocalization(S.enable)

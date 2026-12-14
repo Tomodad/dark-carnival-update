@@ -13,6 +13,8 @@ local modes = ru and {"Автоматически", "Сначала капита
 local focus_mode = group:Find("Focus") or group:Combo("Focus", modes, 0)
 focus_mode:ForceLocalization(ru and "Приоритет цели" or "Target priority")
 
+pages.reveal(enabled, focus_mode)
+
 -- Pick highest-value attack target for clones & controllable summons:
 -- prio_destroy (Ice Spire / Nether Ward / Tombstone / Vessel) > boss > focus > nearest enemy.
 function hb.pick_summon_focus(sx, sy, units, pref_focus, mode)

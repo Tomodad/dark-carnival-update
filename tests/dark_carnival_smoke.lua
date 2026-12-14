@@ -31,6 +31,7 @@ local function inspected_session()
             local result = factory(scope)
             if path == "core/settings" then api = result.routines
             elseif path == "selfplay/history" then api.history = result
+            elseif path == "selfplay/status" then api.draw_status, api.display = scope.draw_status, scope.ui
             elseif path == "selfplay/treads" then api.treads = scope.ext
             elseif path == "heroes/axe" then api.axe = scope.hb
             elseif path == "selfplay/tactics" then api.arena, api.match = scope.spot, scope.run
@@ -232,6 +233,8 @@ function WidgetMT:Visible(v) if v ~= nil then self.visible = v end return self.v
 local GroupMT = {}
 GroupMT.__index = GroupMT
 local function group_of(path) return setmetatable({ path = path }, GroupMT) end
+ function GroupMT:Open() world.opened = self.path end
+ function GroupMT:Visible(on) self.visible = on end
 function WidgetMT:Gear(name) return group_of(self.path .. "/" .. name) end
 function GroupMT:ForceLocalization(text) assert(type(text) == "string") end
 function GroupMT:Find(name) return widgets[self.path .. "/" .. name] end
@@ -946,7 +949,7 @@ local function run(ru)
     assert(n > 40, "меню не создано")
     local page = ru and "Бот" or "Autoplay"
     local debug_path = "/Compatibility/Brain Trace Logs/Log Settings/Debug Log"
-    set_switch((ru and "Лавка" or "Shop") .. "/Updates/Auto-Update int3re", false)
+    set_switch("Dark Carnival/Updates/Auto-Update int3re", false)
     assert(widgets["Miscellaneous/Other/Dark Carnival/" .. page .. "/Self-Play/Enable"], "нет главного тумблера автоигры")
 
     -- 1. главное меню: игры нет
@@ -1290,6 +1293,42 @@ local function features_current(ru)
     GC.SendMessage = function(_, id) sent[id] = (sent[id] or 0) + 1; return true end
     Player.GetTeamData = function() return {selected_hero_id=0} end
     local suite, api = inspected_session()
+     do
+         local state, display = api.match, api.display
+         local saved_gm, saved_task, saved_detail, saved_on = state.gamemode, state.task, state.detail, state.on
+         state.gamemode, state.task, state.on = world.gamemode, "fight", true
+         local fields = world.gamemode.fields
+         local prior = fields.m_nPhaseTimeLeft
+         fields.m_nPhaseTimeLeft = 45
+         api.draw_status(1)
+         local panel = state._draw_c
+         assert(panel.tag == (ru and "ЭТАП 03" or "ROUND 03") and panel.clock == "00:45", "HUD: номер этапа или время")
+         api.draw_status(1.25)
+         assert(panel == state._draw_c, "HUD: неизменная панель перестроена")
+         fields.m_nPhaseTimeLeft = 8
+         api.draw_status(1.5)
+         assert(state._draw_c.clock == "00:08" and state._draw_c.time_fg ~= panel.time_fg, "HUD: последние секунды")
+         state.on = false
+         api.draw_status(1.51)
+         assert(state._draw_c.title == (ru and "пауза" or "paused"), "HUD: пауза")
+         display.show_timer:Set(false)
+         display.show_round:Set(false)
+         api.draw_status(2)
+         assert(not state._draw_c.clock and not state._draw_c.tag, "HUD: скрытие деталей")
+         display.show_timer:Set(true)
+         display.show_round:Set(true)
+         fields.m_nPhaseTimeLeft = -1
+         state.on, state.task, state.detail = true, "talk", string.rep("герой", 50)
+         local screen = Render.ScreenSize
+         Render.ScreenSize = function() return Vec2(640, 480) end
+         api.draw_status(3)
+         Render.ScreenSize = screen
+         local short = state._draw_c
+         assert(not short.clock and short.title:sub(-3) == "…" and utf8.len(short.title), "HUD: длинный текст")
+         assert(short.start.x >= 0 and short.stop.x <= 640, "HUD: выход за границы экрана")
+         fields.m_nPhaseTimeLeft = prior
+         state.gamemode, state.task, state.detail, state.on, state._draw_c = saved_gm, saved_task, saved_detail, saved_on, nil
+     end
     local open_file = io.open
     local fs = {stage="working"}
     rawset(io,"open",function(path,mode)
@@ -1499,9 +1538,43 @@ local function run_update(ru)
     end
     assert(not get("Dark Carnival/Version/Apply Umbrella preset"):Get())
     local releases = get("Dark Carnival/Version/Use int3re releases")
-    local auto = get(shop .. "/Updates/Auto-Update int3re")
+    local auto = get("Dark Carnival/Updates/Auto-Update int3re")
     assert(releases:Get() and auto:Get())
     auto:Set(false)
+     assert(not get(shop .. "/Updates/Auto-Update int3re"):Get(), "сохранение настройки 3.8.0")
+     do
+         for button, group in pairs({
+             bot = page .. "/Self-Play", lobby = lobby .. "/Hero Select", shop = shop .. "/Build Helper",
+             combat = (ru and "Бой (вручную)" or "Combat") .. "/Combo",
+             helpers = (ru and "Помощники и ESP" or "Helpers & ESP") .. "/Visuals",
+         }) do
+             get("Dark Carnival/Navigation/Go to " .. button):Set(true)
+             assert(world.opened == root .. group, "переход в " .. group)
+         end
+         local tg = lobby .. "/Telegram & Party/"
+         assert(not get(tg .. "TG Key"):Visible() and not get(tg .. "Party Target Size"):Visible())
+         get(tg .. "Telegram Network"):Set(true)
+         assert(get(tg .. "TG Key"):Visible() and not get(tg .. "Party Target Size"):Visible())
+         get(tg .. "Auto Party Finder"):Set(true)
+         assert(get(tg .. "Party Target Size"):Visible())
+         get(tg .. "Auto Party Finder"):Set(false)
+         get(tg .. "Telegram Network"):Set(false)
+         assert(not get(tg .. "TG Key"):Visible())
+         local summons = get(page .. "/Summons/Units & Illusions")
+         local focus = get(page .. "/Summons/Focus")
+         local pref = focus:Get()
+         summons:Set(false)
+         assert(not focus:Visible())
+         summons:Set(true)
+         assert(focus:Visible() and focus:Get() == pref)
+         local boxes = (ru and "Помощники и ESP" or "Helpers & ESP") .. "/Mystery Shuffle/"
+         assert(not get(boxes .. "Extra Life"):Visible())
+         get(boxes .. "Auto Open"):Set(true)
+         assert(get(boxes .. "Extra Life"):Visible())
+         get(boxes .. "Auto Open"):Set(false)
+         assert(not get(page .. "/Run History/Run 1"):Visible())
+         assert(not get(page .. "/Run History/Clear history"):Visible())
+     end
     assert(not get(lobby .. "/Telegram & Party/Telegram Network"):Get())
     get(lobby .. "/Achievements/Farm Souvenirs")
     get(page .. "/Dodger v4/Show Hazard Hitboxes"):Set(true)
@@ -1600,7 +1673,7 @@ local function run_update(ru)
     frames(40)
     assert(#requests == count, "после отключения Telegram остался активен")
     requests = {}
-    get(shop .. "/Updates/Check"):Set(true)
+    get("Dark Carnival/Updates/Check"):Set(true)
     local base = "https://raw.githubusercontent.com/int3re/dark-carnival-update/"
     local pointer = base .. "main/latest.txt"
     assert(#requests == 1 and requests[1].method == "GET" and requests[1].url == pointer)
@@ -1730,7 +1803,7 @@ local function run_update(ru)
             assert(reloads == 1)
         else
             world.in_game = true
-            get(shop .. "/Updates/Check"):Set(true)
+            get("Dark Carnival/Updates/Check"):Set(true)
             assert(not written, "Установка во время матча")
             world.in_game = false
             tick(1)

@@ -9,7 +9,7 @@ do
 	local previous_switch = settings:Find("Classic 2.1")
 	if previous_switch then previous_switch:Visible(false) end
 	local ru = use("assets.dc_menu").language == "ru"
-	preset_switch:ForceLocalization(ru and "Применить настройки Umbrella" or "Apply Umbrella preset")
+	preset_switch:ForceLocalization(ru and "Применить пресет Umbrella" or "Apply Umbrella preset")
 	preset_switch:ToolTip(ru and "Один раз включить режим разработчика, автопринятие матчей без задержки и помощников мини-игр." or "Enable developer mode, instant match acceptance and minigame helpers once.")
 	preset_switch:Visible(true)
 	releases:Visible(true)
@@ -40,6 +40,6 @@ do
 			Config.WriteString(UPDATE_CONFIG, "previous", "")
 		end
 	end
-	settings:Label((ru and "Активная версия " or "Active version ") .. DC_VERSION)
+	settings:ForceLocalization((ru and "Система  ·  " or "System  ·  ") .. DC_VERSION)
 end
 end

@@ -19,11 +19,48 @@ local M = {
 	shop = ru and "Лавка" or "Shop",
 }
 
----@param page string one of the tab names above
----@param name string group id
+-- Create the groups in reading order. Controllers still start in dependency order.
+local groups = {}
+---@param page string
+---@param name string
 ---@return CMenuGroup
 function M.group(page, name)
-	return Menu.Create("Miscellaneous", "Other", "Dark Carnival", page, name)
+	local section = groups[page]
+	if not section then section = {}; groups[page] = section end
+	if not section[name] then section[name] = Menu.Create("Miscellaneous", "Other", "Dark Carnival", page, name) end
+	return section[name]
+end
+
+function M.prepare()
+	local quick = M.group("Dark Carnival", "Navigation")
+	quick:ForceLocalization(ru and "Быстрый доступ" or "Quick access")
+	M.group("Dark Carnival", "Updates")
+	local function tab(page, id, icon, names)
+		for _, name in ipairs(names) do M.group(page, name) end
+		local target = M.group(page, names[1])
+		local button = quick:Find(id) or quick:Button(id, function() end)
+		button:Icon(icon)
+		button:ForceLocalization(page)
+		button:SetCallback(function() target:Open() end)
+	end
+	tab(M.autoplay, "Go to bot", "\u{f544}", {
+		"Self-Play", "What It Does", "Compatibility", "Dodger v4", "Summons", "Auto-Leave", "Run History",
+	})
+	tab(M.pick, "Go to lobby", "\u{f007}", {"Hero Select", "Upgrades", "Achievements", "Telegram & Party"})
+	tab(M.shop, "Go to shop", "\u{f290}", {"Build Helper", "Auto-Buy"})
+	tab(M.fight, "Go to combat", "\u{f05b}", {"Combo", "Sniper"})
+	tab(M.helpers, "Go to helpers", "\u{f06e}", {"Visuals", "Mystery Shuffle"})
+end
+
+-- Keep saved values when a dependent field is folded away.
+function M.reveal(toggle, ...)
+	local children = {...}
+	local function refresh()
+		local on = toggle:Get()
+		for _, child in ipairs(children) do child:Visible(on) end
+	end
+	toggle:SetCallback(refresh)
+	refresh()
 end
 
 ---@param page string

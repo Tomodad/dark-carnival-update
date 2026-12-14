@@ -16,8 +16,8 @@ local attack_once, RING, closed_cost, ext = scope.attack_once, scope.RING, scope
 local level_up, handle_dialog, ROPE_WALKING, ROPE_READY = scope.level_up, scope.handle_dialog, scope.ROPE_WALKING, scope.ROPE_READY
 local hero_key, selfplay, hero_restricted, walkable = scope.hero_key, scope.selfplay, scope.hero_restricted, scope.walkable
 local in_mode, read_hud, use, dodge_cast = scope.in_mode, scope.read_hud, scope.use, scope.dodge_cast
-local survey_optional, crowd_weight, mark_ground, S = scope.survey_optional, scope.crowd_weight, scope.mark_ground, scope.S
-local DC_VERSION, font, __reset_pchan, TEAM = scope.DC_VERSION, scope.font, scope.__reset_pchan, scope.TEAM
+local survey_optional, crowd_weight, mark_ground = scope.survey_optional, scope.crowd_weight, scope.mark_ground
+local __reset_pchan, TEAM = scope.__reset_pchan, scope.TEAM
 
 --#region Brain
 local function airlock_step(hero)
@@ -2641,43 +2641,7 @@ function selfplay.OnDraw()
 		ext.update_camera(in_m and Heroes.GetLocal() or nil)
 	end
 	if not in_m or not ui.enable:Get() or not ui.status:Get() then return end
-	local dc = run._draw_c
-	local tone = not run.on and 0 or ((run.task == "leaving") and 2 or 1)
-	if not dc or dc.task ~= run.task or dc.detail ~= run.detail or dc.on ~= run.on or tc >= dc.style_t then
-		local state = S.state[run.task] or run.task
-		if run.detail then
-			local ok_f, fmt = pcall(string.format, state, run.detail)
-			if ok_f and fmt then state = fmt end
-		end
-		local text = DC_VERSION .. " · " .. (run.on and state or S.state.off)
-		local size = Render.TextSize(font, 13, text)
-		local screen = Render.ScreenSize()
-		local dot_w, pad_x, pad_y = 13, 11, 5
-		local box_w = size.x + dot_w + pad_x * 2
-		local bx = math.floor(screen.x * 0.5 - box_w * 0.5)
-		local by = 90
-		local bg = Menu.Style("additional_background")
-		local accent = Menu.Style("primary")
-		local col = tone == 0 and Color(155, 160, 170, 235)
-			or (tone == 2 and Color(255, 185, 70, 255) or Color(235, 238, 245, 245))
-		local dot_col = tone == 0 and Color(120, 125, 135, 220)
-			or (tone == 2 and Color(255, 185, 70, 255) or accent)
-		dc = {
-			task = run.task, detail = run.detail, on = run.on, style_t = tc + 0.5,
-			text = text,
-			p0 = Vec2(bx, by), p1 = Vec2(bx + box_w, by + size.y + pad_y * 2),
-			dot_p = Vec2(bx + pad_x + 3.5, by + pad_y + size.y * 0.5),
-			txt_p = Vec2(bx + pad_x + dot_w, by + pad_y - 0.5),
-			bg_col = Color(bg.r, bg.g, bg.b, 210),
-			br_col = Color(dot_col.r, dot_col.g, dot_col.b, 95),
-			dot_col = dot_col, col = col,
-		}
-		run._draw_c = dc
-	end
-	Render.FilledRect(dc.p0, dc.p1, dc.bg_col, 6, Enum.DrawFlags.RoundCornersAll)
-	Render.Rect(dc.p0, dc.p1, dc.br_col, 6, Enum.DrawFlags.RoundCornersAll, 1.0)
-	Render.FilledCircle(dc.dot_p, 3.2, dc.dot_col)
-	Render.Text(font, 13, dc.text, dc.txt_p, dc.col)
+	scope.draw_status(tc)
 end
 
 function selfplay.OnGameEnd()
