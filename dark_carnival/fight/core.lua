@@ -795,12 +795,12 @@ local function lead(u, fx, fy, delay, speed)
 	return u.x + u.vx * t, u.y + u.vy * t
 end
 
-local function circle_score(units, cx, cy, radius, delay)
+local function circle_score(units, cx, cy, radius, delay, magic)
 	local score, hits = 0, 0
 	local t_lead = delay and (delay > 1.2 and 1.2 or delay) or 0
 	for i = 1, #units do
 		local u = units[i]
-		if u.visible ~= false and not u.decoy and not u.attack_only then
+		if u.visible ~= false and not u.decoy and not u.attack_only and not (magic and u.immune) then
 			local px = u.x + u.vx * t_lead
 			local py = u.y + u.vy * t_lead
 			local dx, dy = px - cx, py - cy
@@ -916,7 +916,8 @@ function fight.best_circle(hx, hy, units, radius, range, delay, focus, most_hits
 	local range2 = range * range
 	local fr2 = radius * radius
 	local fmul = eff_focus and (eff_focus.hero and 0.55 or (eff_focus.big and 0.78 or 0.94)) or 1
-	local fx, fy = eff_focus and eff_focus.x or 0, eff_focus and eff_focus.y or 0
+	local fx = eff_focus and eff_focus.x + (eff_focus.vx or 0) * t_lead or 0
+	local fy = eff_focus and eff_focus.y + (eff_focus.vy or 0) * t_lead or 0
 	for k = 1, nc do
 		local cx, cy = cxs[k], cys[k]
 		local hdx, hdy = cx - hx, cy - hy
@@ -946,6 +947,7 @@ function fight.best_circle(hx, hy, units, radius, range, delay, focus, most_hits
 			best, bx, by, bhits = score, cx, cy, hits
 		end
 	end
+	if bhits == 0 then return nil, nil, -1, 0 end
 	return bx, by, best, bhits
 end
 
@@ -1030,29 +1032,21 @@ function fight.nearest(x, y, units)
 	return pick
 end
 
--- Who a single-target spell should go on: the focus if it's in reach, otherwise whoever has
--- the most company (for bounces and splashes) or matters most.
+-- Only rank reachable targets. A bounce can gain more from a cluster than from
+-- the current target. Keep a preference for a focused boss on close scores.
 function fight.best_unit(hx, hy, units, range, radius, focus, magic)
-	local reach = range + 150
-	local reach2 = reach * reach
-	if focus and focus.visible ~= false and not focus.decoy and not focus.attack_only and not (magic and focus.immune) then
-		local fdx, fdy = hx - focus.x, hy - focus.y
-		if fdx * fdx + fdy * fdy <= reach2 then return focus end
-	end
-	local best, pick = -1, nil
-	local has_rad = radius and radius > 0
-	for i = 1, #units do
-		local u = units[i]
-		if not (magic and u.immune) and not u.decoy and not u.attack_only and u.visible ~= false then
-			local dx, dy = hx - u.x, hy - u.y
-			local d2 = dx * dx + dy * dy
-			local d = math.sqrt(d2)
-			local score = has_rad and circle_score(units, u.x, u.y, radius, 0) or u.weight
-			if d2 > reach2 then score = score * 0.3 end
-			-- Only pay C++ disabled() check when this candidate can still beat current best
-			if score - d * 0.0002 > best then
-				if disabled(u.npc) then score = score * 0.7 end
-				score = score - d * 0.0002
+	local best, pick = -math.huge, nil
+	local splash = radius and radius > 0
+	for _, u in ipairs(units) do
+		if u.visible ~= false and not u.decoy and not u.attack_only and (u.hp or 1) > 0 and not (magic and u.immune) then
+			local d = dist(hx,hy,u.x,u.y)
+			if d <= range + math.min(40, u.hull or 0) then
+				local preferred = u == focus or (focus and focus.npc and u.npc == focus.npc)
+				local score = (u.weight or 1) + (preferred and 0.6 or 0) - d*0.0002
+				if splash then
+					local group = circle_score(units, u.x, u.y, radius, 0, magic)
+					score = score + math.max(0, group - (u.weight or 1))*0.85
+				end
 				if score > best then best, pick = score, u end
 			end
 		end

@@ -129,7 +129,7 @@ function hb.axe(hero, ctx, allow_fn)
 			local radius = special(cull, {"radius", "aoe_radius"})
 			if radius <= 0 then radius = 240 end
 			local target = hb.cull_target(units, hx, hy, stationary and radius or rng, radius, stationary)
-			if not target then return false end
+			if not target or (not stationary and not fight.safe_dash(ctx,target.x,target.y)) then return false end
 			if has(flags, B_UNIT) then return hb.cast_tgt(cull, target.npc, ctx) end
 			if stationary then return hb.cast_nt(cull, ctx) end
 			return hb.cast_pos(cull, target.x, target.y, ctx)
@@ -140,7 +140,7 @@ function hb.axe(hero, ctx, allow_fn)
 		for i = 1, #units do
 			local u = units[i]
 			if (u.big or u.hero) and u.hp <= thresh * 1.15 and dist(hx, hy, u.x, u.y) <= rng then
-				return hb.cast_pos(cull, u.x, u.y, ctx)
+				if fight.safe_dash(ctx,u.x,u.y) then return hb.cast_pos(cull, u.x, u.y, ctx) end
 			end
 		end
 		if whet and not ctx.kiting then
@@ -153,7 +153,7 @@ function hb.axe(hero, ctx, allow_fn)
 						local o = units[j]
 						if o.hp <= thresh * 1.10 and dist(u.x, u.y, o.x, o.y) <= 230 then k = k + 1 end
 					end
-					if k > best_k then best_k, best_x, best_y = k, u.x, u.y end
+					if k > best_k and fight.safe_dash(ctx,u.x,u.y) then best_k, best_x, best_y = k, u.x, u.y end
 				end
 			end
 			if best_x and best_k >= 2 then
@@ -162,7 +162,7 @@ function hb.axe(hero, ctx, allow_fn)
 		end
 		if not ctx.kiting then
 			local x, y, sc, hits = fight.best_circle(hx, hy, units, 240, rng, 0.25, ctx.focus)
-			if x and (hits >= 3 or (ctx.big and sc >= 3.0)) then
+			if x and (hits >= 3 or (ctx.big and sc >= 3.0)) and fight.safe_dash(ctx,x,y) then
 				return hb.cast_pos(cull, x, y, ctx)
 			end
 		end

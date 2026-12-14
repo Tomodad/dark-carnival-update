@@ -39,7 +39,7 @@ function hb.troll_warlord(hero, ctx, allow_fn)
 	local rage = hb.find_ab(hero, {"troll_warlord_berserkers_rage", "troll_warlord_switch_stance"}, allow_fn)
 	if rage and hb.ready_ok(hero, rage, ctx) and (t - (hb.stance_t or -99)) >= 1.2 then
 		local is_melee = Ability.GetToggleState(rage) or (NPC.GetAttackRange(hero) or 150) < 260
-		local near = fight.nearest(hx, hy, units)
+		local near = ctx.focus or fight.nearest(hx, hy, units)
 		local nd = near and dist(hx, hy, near.x, near.y) or 9999
 		local want_melee = (not ctx.kiting) and nd <= 270 and ctx.hp >= 0.40
 		local want_ranged = ctx.kiting or nd > 380 or ctx.hp < 0.34

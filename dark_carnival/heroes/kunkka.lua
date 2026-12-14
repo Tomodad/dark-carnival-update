@@ -39,7 +39,7 @@ function hb.kunkka(hero, ctx, allow_fn)
 	local ship = hb.find_ab(hero, {"kunkka_ghostship"}, allow_fn)
 	if ship and hb.ready_ok(hero, ship, ctx) and precious_ok(ctx) then
 		local x, y, sc, hits = fight.best_line(hx, hy, units, 425, 1300, 650, 0.5, ctx.focus)
-		if x and (hits >= 3 or sc >= 3.2) then
+		if x and (hits >= 3 or sc >= 3.0) then
 			return hb.cast_pos(ship, x, y, ctx)
 		end
 	end

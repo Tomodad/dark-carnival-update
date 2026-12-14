@@ -8,6 +8,28 @@ local precious_ok, has, B_POINT, B_UNIT = scope.precious_ok, scope.has, scope.B_
 -- ORACLE: False Promise -> Purifying Flames heal-spam -> FRIENDLY Fate's Edict (+ Fatespinner) ->
 --         Rain of Destiny -> Fortune's End (+ Wheel of Fortune)
 -- =============================================================================
+-- Rank both the caster and allies. Do not spend two emergency saves on the same unit.
+local function urgent_save(hero, ctx, rng)
+	local hx,hy = origin(hero)
+	local pick, best
+	local function consider(a)
+		if not Entity.IsAlive(a) or Entity.IsDormant(a) or NPC.IsIllusion(a)
+			or Entity.GetTeamNum(a) ~= Entity.GetTeamNum(hero)
+			or NPC.HasState(a, Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then return end
+		local hp = Entity.GetHealth(a) / math.max(1,Entity.GetMaxHealth(a))
+		if hp >= 0.34 or hb.has_mod(a,"modifier_dazzle_shallow_grave")
+			or hb.has_mod(a,"modifier_oracle_false_promise") or hb.has_mod(a,"modifier_oracle_false_promise_timer") then return end
+		local x,y = origin(a)
+		if dist(hx,hy,x,y) > rng then return end
+		local pressure = hb.enemies_in(ctx.units,x,y,480)
+		local score = 1-hp + math.min(3,pressure)*0.04 + (NPC.IsStunned(a) and 0.10 or 0)
+		if not best or score > best then best,pick = score,a end
+	end
+	consider(hero)
+	for _,a in ipairs(fight.heroes()) do if a ~= hero then consider(a) end end
+	return pick
+end
+
 function hb.oracle(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
 	local units = ctx.units
@@ -17,12 +39,9 @@ function hb.oracle(hero, ctx, allow_fn)
 	if fp and hb.ready_ok(hero, fp, ctx) then
 		local rng = hb.ab_range(hero, fp, 850)
 		local ms = hb.has_mod(hero, "modifier_item_dark_carnival_relic_false_prophets_manuscripts")
-		local ally = hb.best_ally(hero, rng, "hurt", units)
-		local ahp = ally and (Entity.GetHealth(ally) / math.max(1, Entity.GetMaxHealth(ally))) or 1
-		if ally and ahp < 0.34 then
-			return hb.cast_tgt(fp, ally, ctx)
-		elseif ctx.hp < 0.32 and hb.enemies_in(units, hx, hy, 900) >= 1 then
-			return hb.cast_tgt(fp, hero, ctx)
+		local target = urgent_save(hero, ctx, rng)
+		if target then
+			return hb.cast_tgt(fp, target, ctx)
 		elseif ms and hb.enemies_in(units, hx, hy, 1100) >= 1 then
 			-- False Prophet's Manuscripts gives 1.5x stronger permanent MS + dmg amp on Oracle (or frontline ally)!
 			return hb.cast_tgt(fp, hero, ctx)
@@ -104,12 +123,9 @@ function hb.dazzle(hero, ctx, allow_fn)
 	local sg = hb.find_ab(hero, {"dazzle_shallow_grave"}, allow_fn)
 	if sg and hb.ready_ok(hero, sg, ctx) then
 		local rng = hb.ab_range(hero, sg, 900)
-		local ally = hb.best_ally(hero, rng, "hurt", units)
-		local ahp = ally and (Entity.GetHealth(ally) / math.max(1, Entity.GetMaxHealth(ally))) or 1
-		if ally and ahp < 0.34 then
-			return hb.cast_tgt(sg, ally, ctx)
-		elseif ctx.hp < 0.32 and hb.enemies_in(units, hx, hy, 900) >= 1 then
-			return hb.cast_tgt(sg, hero, ctx)
+		local target = urgent_save(hero, ctx, rng)
+		if target then
+			return hb.cast_tgt(sg, target, ctx)
 		end
 	end
 

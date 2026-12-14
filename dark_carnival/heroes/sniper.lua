@@ -38,7 +38,10 @@ function hb.sniper(hero, ctx, allow_fn)
 			if pick then
 				local flags = hb.ab_beh(ass)
 				if has(flags, B_POINT) and not has(flags, B_UNIT) then
-					return hb.cast_pos(ass, pick.x, pick.y, ctx)
+					local lead = math.min(1.2, Ability.GetCastPoint(ass,false) or 0)
+					local x,y = pick.x+pick.vx*lead, pick.y+pick.vy*lead
+					if dist(hx,hy,x,y) <= range then return hb.cast_pos(ass,x,y,ctx) end
+					return false
 				end
 				return hb.cast_tgt(ass, pick.npc, ctx)
 			end

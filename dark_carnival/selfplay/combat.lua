@@ -2419,7 +2419,8 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush)
 	end
 	-- Damage spells cannot break a hit-count shield. Keep sustain and the
 	-- native dodge path above this choice, including the normal wind-up guard.
-	if not shield and fight_step(hero, units, kiting_now, true, {kiting=kiting_now, max_cp=cast_max_cp, trapped=trapped, boss_uptime=solo_boss}) then return true end
+	if not shield and fight_step(hero, units, kiting_now, true, {kiting=kiting_now, max_cp=cast_max_cp, trapped=trapped, boss_uptime=solo_boss,
+		no_dash=is_tethered or is_rooted or exit_rush, chain_escape=kiting_now and not spot.active}) then return true end
 	if is_rooted then
 		if ready and target then start_swing(hero,target.npc,t,point,units) end
 		return true
@@ -3638,28 +3639,26 @@ end
 scope.spell_user_enabled = spell_user_enabled
 
 function fight_step(hero, units, on_the_move, no_attack, opts)
-	local hx, hy = fight.origin(hero)
 	local plan_entry = HERO_PLAN[hero_key(hero)]
 	local is_caster = not (plan_entry and plan_entry.attacker)
 	opts = opts or {}
-	-- focus: heroes first (FFA), then whatever is closest
-	local focus
-	for _, u in ipairs(units) do
-		if u.hero and (not focus or fight.dist(hx, hy, u.x, u.y) < fight.dist(hx, hy, focus.x, focus.y)) then focus = u end
-	end
 	local intended = run.focus or (run.last_move and run.last_move.attack_target)
-	if not focus and intended then
-		for _, u in ipairs(units) do
-			if u.npc == intended then focus = u end
+	local ctx = fight.engagement(hero, units, intended, TAG)
+	local focus = ctx.focus
+	for _, u in ipairs(units) do
+		if u.visible ~= false and not u.decoy and (u.hp or 1) > 0 then
+			if intended and u.npc == intended then focus = u; break end
+			if not focus then focus = u end
 		end
 	end
-	focus = focus or fight.nearest(hx, hy, units)
-	local ctx = fight.context(hero, units, focus, TAG, false)
 	ctx.formation = ui.formation:Get() and not fight.brawl
 	ctx.caster = is_caster
 	ctx.kiting = opts.kiting == true or on_the_move == true
 	ctx.trapped = opts.trapped == true
 	ctx.max_cast_point = opts.max_cp
+	ctx.dodge_pending = shared.dc_dodger_pending and true or false
+	ctx.no_dash = opts.no_dash
+	ctx.chain_escape = opts.chain_escape and not ctx.no_dash and not ctx.dodge_pending
 	-- Lazy Dodge window: never start a long cast/channel that exceeds the remaining free window before stepping!
 	local dpend = shared.dc_dodger_pending
 	if dpend and dpend.free_window and dpend.free_window > 0 then
@@ -3761,9 +3760,9 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 		if hb_fired then
 			scope.ext.pt_on_cast(hero, hb_cp or 0)
 			log("brain", hkl, "units", #units, opts.kiting and "(kite)" or "")
-			think_log("BRAIN", "hb:" .. hkl,
-				string.format("Мозг героя %s сработал (врагов=%d, hp=%d%%, кайт=%s)",
-					hkl, #units, math.floor(ctx.hp * 100), tostring(opts.kiting == true)), 1.8)
+			think_log("BRAIN", "hb:" .. hkl .. ":" .. (ctx.cast_name or ""),
+				string.format("%s применил %s (целей=%d, рядом=%d, hp=%d%%, кайт=%s)",
+					hkl, ctx.cast_name or "комбо", #ctx.units, ctx.near_count, math.floor(ctx.hp * 100), tostring(opts.kiting == true)), 1.8)
 			if hb_inst and (on_the_move or opts.kiting or opts.boss_uptime) then
 				return false
 			end
@@ -3854,12 +3853,9 @@ function dodge_cast(hero)
 	if recalled then log("recall chakram", name, why, "while dodging"); return end
 	local units = fight.enemies(hero, pos, 1200)
 	if #units == 0 then return end
-	local t = now()
-	local hx, hy = pos.x, pos.y
-	local hp = hp_frac(hero)
 	local plan_entry = HERO_PLAN[hero_key(hero)]
 	local is_caster = not (plan_entry and plan_entry.attacker)
-	local ctx = fight.context(hero, units, fight.nearest(hx, hy, units), TAG, false)
+	local ctx = fight.engagement(hero, units, nil, TAG)
 	ctx.caster = is_caster
 	ctx.kiting = true
 	ctx.dodge_only = true

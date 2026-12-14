@@ -632,9 +632,9 @@ function fight.largo_step(hero, ctx)
 	if not in_song then
 		-- 1) ALWAYS unload basic skills (Croak of Genius -> Frogstomp -> Catchy Lick) BEFORE entering Rhapsody!
 		--    Return "basic" + cast_point so fight_step holds long enough for the cast animation to finish!
-		if not ctx.dodge_only and not silenced and #ctx.units > 0 and not (urgent_heal and has_songs and ult and ready(hero, ult)) then
+		if not ctx.dodge_only and not silenced and #ctx.units > 0 and not (urgent_heal and has_songs and ult and ready(hero, ult) and fight.cast_window(ult, ctx)) then
 			-- 1a) Croak of Genius: friendly buff (mana cost reduction + bonus spell echo damage) or enemy cast if reworked
-			if croak and ready(hero, croak) then
+			if croak and ready(hero, croak) and fight.cast_window(croak, ctx) then
 				local cflags = Ability.GetBehavior(croak, false) or Ability.GetBehavior(croak, true) or 0
 				local cteam = Ability.GetTargetTeam(croak, false) or Ability.GetTargetTeam(croak, true) or 0
 				local cp = Ability.GetCastPoint(croak, false) or Ability.GetCastPoint(croak, true) or 0.2
@@ -683,7 +683,7 @@ function fight.largo_step(hero, ctx)
 			end
 
 			-- 1b) Frogstomp: primary AoE clear + mini-stun zone
-			if frog and ready(hero, frog) then
+			if frog and ready(hero, frog) and fight.cast_window(frog, ctx) then
 				local fflags = Ability.GetBehavior(frog, false) or Ability.GetBehavior(frog, true) or 0
 				local cp = Ability.GetCastPoint(frog, false) or Ability.GetCastPoint(frog, true) or 0.25
 				local radius = special(frog, RADIUS_KEYS) or 0
@@ -724,7 +724,7 @@ function fight.largo_step(hero, ctx)
 			end
 
 			-- 1c) Catchy Lick: long-range rune lick (RUNE_TARGET!) -> Bottomless Gullet finisher -> best in-range enemy
-			if lick and ready(hero, lick) then
+			if lick and ready(hero, lick) and fight.cast_window(lick, ctx) then
 				local lflags = Ability.GetBehavior(lick, false) or Ability.GetBehavior(lick, true) or 0
 				local cp = Ability.GetCastPoint(lick, false) or Ability.GetCastPoint(lick, true) or 0.25
 				local lrng = spell_range(lick, 750)
@@ -775,7 +775,7 @@ function fight.largo_step(hero, ctx)
 		-- 2) Enter Amphibian Rhapsody after basic skills are on cooldown (or immediately for urgent team healing!)
 		local want_song = ((not ctx.dodge_only and (bossish or hurt_team or (#ctx.units >= 3 and heavy >= 2)))
 			or (ctx.dodge_only and urgent_heal)) and ctx.mana >= 0.15
-		if want_song and has_songs and ult and Ability.GetLevel(ult) > 0 and ready(hero, ult)
+		if want_song and has_songs and ult and Ability.GetLevel(ult) > 0 and ready(hero, ult) and fight.cast_window(ult, ctx)
 			and (t - (largo_mem.last_toggle or 0)) >= 1.8 then
 			largo_switch_ult(hero, ult, ctx.push, ctx.tag, true, t)
 			-- Do NOT prematurely lock largo_mem.on / beat_t0 before the server actually enters Rhapsody:

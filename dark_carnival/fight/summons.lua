@@ -88,7 +88,7 @@ function fight.micro_summons(hero, ctx)
 	local player = ctx.player or Players.GetLocal()
 	if not player then return false end
 	local pid = Player.GetPlayerID and Player.GetPlayerID(player) or nil
-	local base_units = ctx.units or {}
+	local base_units = ctx.attack_units or ctx.units or {}
 	local base_focus = ctx.focus
 	local mode = focus_mode:Get()
 	local focus = scope.routines.summonFocus

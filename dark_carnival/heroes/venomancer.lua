@@ -149,7 +149,7 @@ function hb.gyro(hero, ctx, allow_fn)
 	local flak = hb.find_ab(hero, {"gyrocopter_flak_cannon"}, allow_fn)
 	if flak and hb.ready_ok(hero, flak, ctx) then
 		local n_flak = hb.enemies_in(units, hx, hy, 1100)
-		if n_flak >= 2 or ctx.big then
+		if (n_flak >= 2 or ctx.big) and hb.enemies_in(units,hx,hy,(NPC.GetAttackRange(hero) or 365)+120) > 0 then
 			if ctx.hp < 0.72 and not NPC.HasState(hero, MUTED) then
 				local sat = NPC.GetItem(hero, "item_satanic", true)
 				if sat and ready(hero, sat) then

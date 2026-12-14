@@ -68,7 +68,7 @@ function M.get_tree_cache()
 	end
 	if not run._map_tree_chunks and Trees and Trees.GetAll then
 		local chunks = {}
-		for _, tr in ipairs(Trees.GetAll()) do
+		for _, tr in ipairs(Trees.GetAll() or {}) do
 			if tr and Entity.IsEntity(tr) then
 				local o = Entity.GetAbsOrigin(tr)
 				if o then

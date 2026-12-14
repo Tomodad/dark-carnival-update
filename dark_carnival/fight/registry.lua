@@ -126,13 +126,15 @@ function hb.best_ally(hero, rng, mode, units)
 	for i = 1, #all_h do
 		local a = all_h[i]
 		if a ~= hero and Entity.IsAlive(a) and not Entity.IsDormant(a) and not NPC.IsIllusion(a)
-			and Entity.GetTeamNum(a) == team then
+			and Entity.GetTeamNum(a) == team and not NPC.HasState(a, Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then
 			local ax, ay = origin(a)
 			local d = dist(hx, hy, ax, ay)
-			if rng <= 0 or d <= rng + 40 then
+			if rng <= 0 or d <= rng then
 				local ahp = Entity.GetHealth(a) / math.max(1, Entity.GetMaxHealth(a))
 				if mode == "hurt" then
-					local sc = (1.0 - ahp) * 100 - d * 0.01
+					local pressure = units and hb.enemies_in(units, ax, ay, 420) or 0
+					local sc = (1.0 - ahp)*100 - d*0.003 + math.min(pressure,3)*2
+					if ahp <= 0.30 then sc = sc+15 end
 					if sc > best_v then best_v, best = sc, a end
 				elseif mode == "mana" then
 					local mxm = NPC.GetMaxMana(a) or 0
@@ -165,28 +167,32 @@ end
 function hb.cast_nt(ab, ctx)
 	local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
 	local flags = hb.ab_beh(ab)
-	Ability.CastNoTarget(ab, false, ctx.push == true, true, ctx.tag)
+	if Ability.CastNoTarget(ab, false, ctx.push == true, true, ctx.tag) == false then return false end
 	mark(ab)
-	return true, cp, (cp <= 0.03 and has(flags, B_NO_TARGET))
+	ctx.cast_name = Ability.GetName(ab)
+	return true, cp, (cp <= 0.03 and has(flags, B_NO_TARGET) and not has(flags, 128))
 end
 
 function hb.cast_tgt(ab, tgt, ctx)
 	local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
 	if not cast_route_ok(ctx.tag, ab, Entity.GetAbsOrigin(tgt)) then return false end
-	Ability.CastTarget(ab, tgt, false, ctx.push == true, true, ctx.tag)
+	if Ability.CastTarget(ab, tgt, false, ctx.push == true, true, ctx.tag) == false then return false end
 	mark(ab)
+	ctx.cast_name = Ability.GetName(ab)
 	return true, cp, false
 end
 
 function hb.cast_pos(ab, x, y, ctx)
 	local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
 	if not cast_point(ab, x, y, ctx) then return false end
+	ctx.cast_name = Ability.GetName(ab)
 	return true, cp, false
 end
 
 function hb.cast_vec(ab, sx, sy, ex, ey, ctx)
 	local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
 	if cast_vector(ab, sx, sy, ex, ey, ctx) then
+		ctx.cast_name = Ability.GetName(ab)
 		return true, cp, false
 	end
 	return false
@@ -207,6 +213,7 @@ function hb.cast_vec_tgt(ab, tgt, ex, ey, ctx)
 	Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET, tgt, Vector(0, 0, 0), ab,
 		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, ctx.hero, false, false, push, true, ctx.tag)
 	mark(ab)
+	ctx.cast_name = Ability.GetName(ab)
 	return true, cp, false
 end
 

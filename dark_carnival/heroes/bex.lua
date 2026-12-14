@@ -169,7 +169,7 @@ function fight.bex_step(hero, ctx, allow_fn)
 
 	-- 1) Eldritch Grasp: anchor on self or ally surrounded by the most enemies (exact grab radius 425/475/525/575)
 	local grasp = bex_get_ab(hero, "bex_eldritch_grasp")
-	if grasp and bex_allowed(grasp, "bex_eldritch_grasp", allow_fn) and ready(hero, grasp) then
+	if grasp and bex_allowed(grasp, "bex_eldritch_grasp", allow_fn) and ready(hero, grasp) and fight.cast_window(grasp, ctx) then
 		local glvl = math.max(1, math.min(4, Ability.GetLevel(grasp) or 1))
 		local grab_r = ({425, 475, 525, 575})[glvl] or 575
 		local cr = math.max(Ability.GetCastRange(grasp) or 700, 700) + bonus
@@ -198,7 +198,7 @@ function fight.bex_step(hero, ctx, allow_fn)
 
 	-- 2) Tendril from Beyond (Aghanim's Scepter): dynamically handles POINT / UNIT / NO_TARGET
 	local tendril = bex_get_ab(hero, "bex_tendril")
-	if tendril and bex_allowed(tendril, "bex_tendril", allow_fn) and ready(hero, tendril) then
+	if tendril and bex_allowed(tendril, "bex_tendril", allow_fn) and ready(hero, tendril) and fight.cast_window(tendril, ctx) then
 		local tr = math.max(Ability.GetCastRange(tendril) or 900, 900) + bonus
 		local u = fight.best_unit(hx, hy, units, tr, 0, ctx.focus, true)
 		if u and dist(hx, hy, u.x, u.y) <= tr + 40 then
@@ -219,7 +219,7 @@ function fight.bex_step(hero, ctx, allow_fn)
 
 	-- 3) Cosmic Horrors (275u cluster root + horror spawns)
 	local horrors = bex_get_ab(hero, "bex_cosmic_horrors")
-	if horrors and bex_allowed(horrors, "bex_cosmic_horrors", allow_fn) and ready(hero, horrors) then
+	if horrors and bex_allowed(horrors, "bex_cosmic_horrors", allow_fn) and ready(hero, horrors) and fight.cast_window(horrors, ctx) then
 		local hr = math.max(Ability.GetCastRange(horrors) or 800, 750) + bonus
 		local x, y, sc, hits = fight.best_circle(hx, hy, units, 275, hr, Ability.GetCastPoint(horrors, false) or 0.2, ctx.focus)
 		if x and (hits >= 2 or sc >= 2.2 or (hits >= 1 and (ctx.big or ctx.mana >= 0.35))) then
@@ -233,7 +233,7 @@ function fight.bex_step(hero, ctx, allow_fn)
 	-- 4) The Howling Mass (Ultimate transformation — fires on bosses, enemy heroes, or 3+ mobs within 650u)
 	if not mass then
 		local ult = bex_get_ab(hero, "bex_howling_mass")
-		if ult and bex_allowed(ult, "bex_howling_mass", allow_fn) and ready(hero, ult) then
+		if ult and bex_allowed(ult, "bex_howling_mass", allow_fn) and ready(hero, ult) and fight.cast_window(ult, ctx) then
 			local n_ult, sc_ult = count_in(hx, hy, 650)
 			if (n_ult >= 3 or (n_ult >= 1 and (ctx.heroes or 0) >= 1) or (n_ult >= 1 and sc_ult >= 3.0)) and precious_ok(ctx) then
 				Ability.CastNoTarget(ult, false, push, true, ctx.tag)
@@ -246,7 +246,7 @@ function fight.bex_step(hero, ctx, allow_fn)
 	-- 5) Shriek of Shuggoth: NO_TARGET inside Howling Mass (540u AoE), directional 4s channel POINT outside (~800u beam)
 	-- Never waste Shriek on 1-2 lonely normal creeps or dying trash; require a real pack, elite+pack, or actual boss/hero IN the Shriek area.
 	local shriek = bex_get_ab(hero, "bex_shriek")
-	if shriek and bex_allowed(shriek, "bex_shriek", allow_fn) and ready(hero, shriek) then
+	if shriek and bex_allowed(shriek, "bex_shriek", allow_fn) and ready(hero, shriek) and fight.cast_window(shriek, ctx) then
 		local b = Ability.GetBehavior(shriek, false) or Ability.GetBehavior(shriek) or 0
 		if mass or (has(b, B_NO_TARGET) and not has(b, B_POINT)) then
 			local cnt, solid, bosses, elites, max_elite_hp = 0, 0, 0, 0, 0
@@ -383,7 +383,7 @@ function fight.bex_step(hero, ctx, allow_fn)
 	-- 6) Engorge (only inside Howling Mass, 360u radius; never swallow a solo low-HP <= 20% target since it turns invulnerable!)
 	if mass then
 		local eng = bex_get_ab(hero, "bex_engorge")
-		if eng and bex_allowed(eng, "bex_engorge", allow_fn) and ready(hero, eng) then
+		if eng and bex_allowed(eng, "bex_engorge", allow_fn) and ready(hero, eng) and fight.cast_window(eng, ctx) then
 			local near_e = {}
 			for i = 1, #units do
 				if dist(hx, hy, units[i].x, units[i].y) <= 360 then
@@ -692,7 +692,9 @@ function fight.manual_chakram(ability)
 end
 
 local function recall_reason(hero, saw, t)
-	if NPC.GetMana(hero) < NPC.GetMaxMana(hero) * 0.15 then return "mana" end
+	local chain = NPC.GetAbility(hero, "shredder_timber_chain_dc") or NPC.GetAbility(hero, "shredder_timber_chain")
+	local reserve = chain and Ability.GetLevel(chain) > 0 and (Ability.GetManaCost(chain) or 0) or 0
+	if NPC.GetMana(hero) <= math.max(NPC.GetMaxMana(hero)*0.15, reserve) then return "mana" end
 	local hx, hy = origin(hero)
 	local pos = saw.pos
 	if dist(hx, hy, pos.x, pos.y) > 1100 then return "range" end

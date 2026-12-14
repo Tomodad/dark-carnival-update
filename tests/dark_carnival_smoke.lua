@@ -1275,6 +1275,191 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions386()
+    language_ru = false
+    widgets, orders, commands, config, requests = {}, {}, {}, {}, {}
+    world.in_game, world.level, world.hud, world.t = true, "camp", nil, 100
+    world.state = Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _, api = inspected_session()
+    local fight, hero = api.play.fight, assert(world.hero)
+    local function unit(x,y,big)
+        return {npc=npc("enemy",3,x,y), x=x,y=y,vx=0,vy=0,hp=600,hull=24,
+            visible=true, weight=big and 3 or 1, big=big}
+    end
+    local function combat(units, intended)
+        return fight.engagement(hero,units,intended,"dc_selfplay")
+    end
+    local far, close = unit(1750,0,true), unit(110,0)
+    local fog, ward, decoy, dead = unit(80,0,true),unit(20,0),unit(75,0),unit(60,0)
+    fog.visible, ward.attack_only, decoy.decoy, dead.hp = false,true,true,0
+    local roster = [[legion_commander hoodwink muerta techies kez venomancer largo snapfire mirana
+        lina crystal_maiden sniper shredder gyrocopter troll_warlord kunkka dark_seer axe void_spirit
+        invoker marci arc_warden dazzle spirit_breaker ursa oracle keeper_of_the_light windrunner mars dawnbreaker bex]]
+    local count = 0
+    hero.abilities = {}
+    local boss = unit(210,0,true)
+    for key in roster:gmatch("%S+") do
+        count = count+1
+        hero.name = "npc_dota_hero_"..key.."_dc"
+        assert(fight.engage_radius[key],key)
+        local ctx = combat({fog,ward,decoy,dead,far,close},fog.npc)
+        assert(ctx.focus==close and #ctx.units==2 and #ctx.attack_units==6 and not ctx.big, key)
+        assert(combat({boss,close},close.npc).focus==boss and combat({boss}).big,key)
+        assert(combat({close,unit(120,20),unit(130,20),unit(140,20)}).big,key)
+        if key=="largo" then fight.largo_step(hero,ctx)
+        elseif key=="invoker" then fight.invoker_step(hero,ctx)
+        elseif key=="bex" then fight.bex_step(hero,ctx)
+        else
+            assert(api.axe.DISPATCH[key],key)
+            assert(not fight.hero_brain_step(hero,ctx),key)
+        end
+    end
+    assert(count==31)
+    local group = {close, unit(400,0),unit(420,0),unit(450,0)}
+    assert(fight.best_unit(0,0,group,550,100,close,true)~=close)
+    group[3].immune, group[4].immune = true,true
+    assert(fight.best_unit(0,0,group,550,100,close,true)==close)
+    assert(not fight.best_unit(0,0,{far},600,0,far,true))
+    local moving = unit(500,0,true)
+    moving.vx=280
+    assert(not fight.best_circle(0,0,{moving},100,620,1,moving))
+    local orig_pos,orig_nt,orig_tgt = Ability.CastPosition,Ability.CastNoTarget,Ability.CastTarget
+    local original_radius = rawget(Trees,"InRadius")
+    local orig_trees, orig_active = rawget(Trees,"GetAll"),rawget(Tree,"IsActive")
+    local captured, trees = {}, {}
+    local function record(ab, arg)
+        captured={ab=ab,arg=arg}
+        return true
+    end
+    Ability.CastPosition,Ability.CastNoTarget,Ability.CastTarget = record,record,record
+    Trees.InRadius = function(_,rng,active) assert(rng==1050 and active); return trees end
+    Trees.GetAll = function() error("unnecessary global tree scan") end
+    Tree.IsActive = function(tree) return tree.alive end
+    local function equip(name, opts)
+        local ab = ability(name,opts)
+        hero.abilities[name] = ab
+        return ab
+    end
+    local function act(units,danger,window,allow)
+        world.t = world.t+1
+        captured={}
+        local ctx = combat(units)
+        ctx.danger_fn,ctx.max_cast_point=danger,window
+        local fired = fight.hero_brain_step(hero,ctx,allow)
+        if fired then assert(captured.ab and ctx.cast_name==captured.ab.name) end
+        return fired
+    end
+    hero.name="npc_dota_hero_shredder_dc"
+    local chain = equip("shredder_timber_chain_dc",{behavior=B_POINT,range=1050,mana_cost=90})
+    local whirl = equip("shredder_whirling_death_dc",{cast_point=0,mana_cost=100})
+    local saw = equip("shredder_chakram",{behavior=B_POINT,range=1200,cast_point=0.1,mana_cost=150,
+        specials={speed=900,radius=200}})
+    local function hazard(x,y) return (x>300 and x<550 and math.abs(y)<100) and 1 or 0 end
+    trees = {npc("unsafe",0,980,0),npc("safe",0,0,800)}
+    hero.hp = 500
+    assert(act({close,boss},hazard) and captured.ab==chain and captured.arg.y==800,"chain before damage")
+    local kite=combat({boss,close})
+     kite.max_cast_point,kite.kiting,kite.danger_fn=0.28,true,hazard
+     world.t=world.t+1
+     assert(fight.hero_brain_step(hero,kite) and captured.ab==whirl,"hard dodge cap")
+     kite.chain_escape=true
+     world.t=world.t+1
+     assert(fight.hero_brain_step(hero,kite) and captured.ab==chain,"escape during ordinary kite")
+     kite.no_dash=true
+     world.t=world.t+1
+     assert(fight.hero_brain_step(hero,kite) and captured.ab==whirl,"root blocks chain")
+     trees[3] = npc("short",0,0,140)
+    assert(act({close,boss},hazard) and captured.ab==whirl,"blocked tree")
+    assert(not fight.cast_spell(chain,combat({boss})),"chain fallback")
+    hero.hp = hero.max_hp
+    trees={}
+    close.hp=40
+    assert(not act({close}),"single last hit")
+    assert(act({boss}) and captured.ab==whirl,"boss Q")
+    assert(not act({boss},nil,nil,function() return false end),"disabled spells")
+    local runner = unit(810,0,true)
+    runner.vy=220
+    assert(act({runner}) and captured.ab==saw and captured.arg.y>200,"saw flight prediction")
+    assert(not act({runner},nil,0.04),"dodge window")
+    hero.mana=220
+    assert(not act({runner}),"saw drains escape mana")
+    hero.mana=90
+    local back=equip("shredder_return_chakram",{mana_cost=0,cast_point=0})
+    local recalled,_,reason=fight.recall_chakram(hero,"dc_selfplay",false)
+    assert(recalled and reason=="mana" and captured.ab==back,"recall reserve")
+    hero.mana=hero.max_mana
+    hero.abilities={}
+    local flame=equip("shredder_flamethrower",{cast_point=0})
+    assert(not act({unit(-200,0,true)}) and act({boss}) and captured.ab==flame,"flame direction")
+    hero.abilities={}
+    hero.name="npc_dota_hero_marci"
+    equip("marci_unleash")
+    assert(not act({close,far}) and act({boss}),"unleash proximity")
+    hero.name="npc_dota_hero_spirit_breaker"
+    hero.abilities={}
+    equip("spirit_breaker_charge_of_darkness_dc",{behavior=B_UNIT})
+    local safe = unit(0,700,true)
+    assert(act({runner,safe},hazard) and captured.arg==safe.npc,"charge safety")
+    local mate=world.allies[1]
+    mate.pos,mate.hp = Vector(90,0,128),80
+    for _,pair in ipairs({{"oracle","oracle_false_promise_dc"},{"dazzle","dazzle_shallow_grave"}}) do
+        hero.name,hero.abilities="npc_dota_hero_"..pair[1],{}
+        equip(pair[2],{behavior=B_UNIT})
+        assert(act({boss}) and captured.arg==mate,pair[1])
+        mate.mods.modifier_dazzle_shallow_grave=true
+        assert(not act({boss}),"double save")
+        mate.mods.modifier_dazzle_shallow_grave=nil
+    end
+    local pack = {boss,unit(180,20),unit(200,20),unit(220,20)}
+    local examples = {
+        {"axe","axe_berserkers_call_dc"}, {"legion_commander","legion_commander_overwhelming_odds_dc"},
+        {"mars","mars_spear_dc",B_POINT}, {"kunkka","kunkka_ghostship",B_POINT},
+        {"dawnbreaker","dawnbreaker_celestial_hammer",B_POINT},
+        {"dark_seer","dark_seer_vacuum_dc",B_POINT}, {"crystal_maiden","crystal_maiden_frostbite_dc",B_UNIT},
+        {"keeper_of_the_light","keeper_of_the_light_spirit_form"},
+        {"venomancer","venomancer_venomous_gale",B_POINT}, {"gyrocopter","gyrocopter_flak_cannon"},
+        {"sniper","sniper_shrapnel",B_POINT}, {"lina","lina_light_strike_array",B_POINT},
+        {"windrunner","windrunner_shackleshot_dc",B_UNIT}, {"mirana","mirana_solar_flare"},
+        {"kez","kez_raptor_dance"}, {"void_spirit","void_spirit_resonant_pulse_dc"},
+        {"ursa","ursa_overpower"}, {"troll_warlord","troll_warlord_battle_trance"},
+        {"muerta","muerta_pierce_the_veil"}, {"hoodwink","hoodwink_hunters_boomerang",B_POINT},
+        {"snapfire","snapfire_scatterblast",B_POINT}, {"techies","techies_sticky_bomb",B_POINT},
+        {"arc_warden","arc_warden_flux_dc",B_UNIT}
+    }
+    assert(#examples+8==count)
+    for _,ex in ipairs(examples) do
+        hero.name,hero.abilities="npc_dota_hero_"..ex[1].."_dc",{}
+        hero.hp = ex[1]=="troll_warlord" and 650 or hero.max_hp
+        local ab = equip(ex[2],{behavior=ex[3] or B_NO_TARGET,cast_point=0.3})
+        assert(not act(pack,nil,0.05),ex[1].." ignored dodge")
+        assert(act(pack) and captured.ab==ab,ex[1].." missed pack")
+    end
+    for _,ex in ipairs({
+        {"largo","largo_croak_of_genius",fight.largo_step,B_NO_TARGET},
+        {"bex","bex_eldritch_grasp",fight.bex_step,B_UNIT},
+        {"invoker","invoker_cold_snap",fight.invoker_step,B_UNIT},
+    }) do
+        hero.name,hero.abilities="npc_dota_hero_"..ex[1].."_dc",{}
+        if ex[1]=="invoker" then hero.abilities[0]=equip("invoker_quas",{cast_point=0}) end
+        local ab=equip(ex[2],{behavior=ex[4],cast_point=0.3})
+        hero.abilities[3]=ab
+        local ctx=combat(pack)
+        ctx.max_cast_point=0.04
+        world.t=world.t+1
+        captured={}
+        ex[3](hero,ctx)
+        assert(not captured.ab or (captured.ab.name=="invoker_quas" and captured.ab.cast_point==0),ex[1].." missed dodge window")
+        world.t=world.t+1
+        ctx.max_cast_point=nil
+        ex[3](hero,ctx)
+        assert(captured.ab==ab,ex[1].." missed cast")
+    end
+    Ability.CastPosition,Ability.CastNoTarget,Ability.CastTarget=orig_pos,orig_nt,orig_tgt
+    Trees.InRadius,Trees.GetAll,Tree.IsActive=original_radius,orig_trees,orig_active
+    io.stdout:write("3.8.6: 31 heroes, targeting, chain, saw, flame, buffs, movement, saves OK\n")
+end
+
 local function regressions382()
     language_ru = false
     widgets, orders, commands, config, requests = {}, {}, {}, {}, {}
@@ -2354,7 +2539,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

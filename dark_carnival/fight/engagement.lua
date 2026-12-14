@@ -1,0 +1,86 @@
+return function(scope)
+local fight, origin, dist = scope.fight, scope.origin, scope.dist
+
+-- Distance at which a fight justifies local buffs. Long-range spells still see all targets.
+fight.engage_radius = {
+	axe=420, legion_commander=500, mars=550, dawnbreaker=500, spirit_breaker=800, kunkka=750,
+	oracle=850, dazzle=800, keeper_of_the_light=1050, crystal_maiden=700, dark_seer=600,
+	venomancer=850, gyrocopter=800, sniper=1100, lina=850, windrunner=850, mirana=1050,
+	kez=450, marci=550, void_spirit=500, slark=450, ursa=400, troll_warlord=450,
+	shredder=520, muerta=900, hoodwink=900, snapfire=900, techies=600,
+	arc_warden=850, invoker=1100, largo=800, bex=750,
+	lich=800, zuus=850, witch_doctor=850, ogre_magi=600, disruptor=900, skywrath_mage=900,
+	juggernaut=400, sven=450, phantom_assassin=500, bristleback=550, weaver=750, medusa=800,
+}
+
+function fight.engagement(hero, units, intended, tag)
+	local key = (NPC.GetUnitName(hero) or ""):lower():gsub("^npc_dota_hero_", ""):gsub("_dc$", "")
+	local reach = fight.engage_radius[key] or 700
+	local hx, hy = origin(hero)
+	local valid, near, major = {}, 0, false
+	local focus, best = nil, -math.huge
+	for _, u in ipairs(units) do
+		if u.visible ~= false and not u.decoy and not u.attack_only and (u.hp or 1) > 0 then
+			valid[#valid+1] = u
+			local dx, dy = u.x-hx, u.y-hy
+			local d = math.sqrt(dx*dx+dy*dy)
+			local px, py = dx+(u.vx or 0)*0.25, dy+(u.vy or 0)*0.25
+			local close = d <= reach and px*px + py*py <= (reach+60)^2
+			if close then
+				near = near + 1
+				if u.big or u.hero then major = true end
+			end
+			-- Stick to the attack order on ties. A distant boss cannot steal a melee cast.
+			local score = (u.weight or 1) + (u.hero and 2 or 0) + (close and 3 or 0)
+				+ (intended and u.npc == intended and 0.65 or 0) - d / reach
+			if score > best then best, focus = score, u end
+		end
+	end
+	local ctx = fight.context(hero, valid, focus, tag, false)
+	ctx.attack_units = units
+	ctx.big = major or near >= 4
+	ctx.near_count = near
+	return ctx
+end
+
+-- Check the landing and the route. An escape may leave a danger zone it starts inside.
+function fight.safe_dash(ctx, x, y, escape)
+	if ctx.no_dash then return false end
+	local danger = ctx.danger_fn
+	if not danger then return true end
+	if (danger(x,y) or 0) > 0.25 then return false end
+	local hx, hy = origin(ctx.hero)
+	local steps = math.ceil(dist(hx,hy,x,y)/100)
+	local leaving = escape and (danger(hx,hy) or 0) > 0.25
+	for i=1,steps-1 do
+		local f = i/steps
+		local unsafe = (danger(hx+(x-hx)*f, hy+(y-hy)*f) or 0) > 0.25
+		if unsafe and not leaving then return false end
+		if not unsafe then leaving = false end
+	end
+	return true
+end
+
+-- Managed movement and commitment spells must not bypass the hero's safety check
+-- via the generic combo or an instant cast during dodge.
+local managed = {
+	marci_companion_run=true, axe_culling_blade=true, axe_berserkers_call=true, kez_grappling_claw=true,
+	ursa_enrage=true, ursa_overpower=true, troll_warlord_battle_trance=true,
+	sniper_take_aim=true, gyrocopter_flak_cannon=true, windrunner_focusfire=true,
+	venomancer_noxious_plague=true, dawnbreaker_solar_guardian=true,
+	shredder_timber_chain=true, shredder_reactive_armor=true, shredder_flamethrower=true,
+	void_spirit_astral_step=true, spirit_breaker_charge_of_darkness=true,
+	mirana_leap=true, slark_pounce=true, darkcarnival_slark_pounce=true, techies_suicide=true,
+	marci_unleash=true, kez_raptor_dance=true, snapfire_mortimer_kisses=true,
+	hoodwink_sharpshooter=true, muerta_pierce_the_veil=true,
+}
+
+function fight.cast_window(ab, ctx)
+	if not ctx.max_cast_point then return true end
+	return (Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0) <= ctx.max_cast_point
+end
+
+function fight.managed_spell(name)
+	return managed[(name:gsub("_dc$", ""))] == true
+end
+end

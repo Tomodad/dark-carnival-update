@@ -24,7 +24,7 @@ function hb.dawnbreaker(hero, ctx, allow_fn)
 			local ahp = Entity.GetHealth(ally_hurt) / math.max(1, Entity.GetMaxHealth(ally_hurt))
 			if ahp < 0.45 then
 				local ax, ay = origin(ally_hurt)
-				return hb.cast_pos(sg, ax, ay, ctx)
+				if not ctx.danger_fn or (ctx.danger_fn(ax,ay) or 0) <= 0.25 then return hb.cast_pos(sg, ax, ay, ctx) end
 			end
 		end
 		if precious_ok(ctx) or pulsar then
@@ -33,7 +33,7 @@ function hb.dawnbreaker(hero, ctx, allow_fn)
 				local ax, ay = origin(ally_fl)
 				local an, asc = hb.enemies_in(units, ax, ay, 520)
 				if an >= (pulsar and 2 or 3) or (pulsar and asc >= 2.5) then
-					return hb.cast_pos(sg, ax, ay, ctx)
+					if not ctx.danger_fn or (ctx.danger_fn(ax,ay) or 0) <= 0.25 then return hb.cast_pos(sg, ax, ay, ctx) end
 				end
 			elseif pulsar and ctx.big and hb.enemies_in(units, hx, hy, 500) >= 1 then
 				return hb.cast_pos(sg, hx, hy, ctx)
@@ -111,12 +111,14 @@ function hb.spirit_breaker(hero, ctx, allow_fn)
 	local chg = hb.find_ab(hero, {"spirit_breaker_charge_of_darkness_dc", "spirit_breaker_charge_of_darkness"}, allow_fn)
 	if chg and hb.ready_ok(hero, chg, ctx) and ctx.hp >= 0.46
 		and not hb.has_mod(hero, "modifier_spirit_breaker_charge_of_darkness") then
-		local best_u, best_d = nil, 420
+		local best_u, best_score = nil, -math.huge
 		for i = 1, #units do
 			local u = units[i]
 			local d = dist(hx, hy, u.x, u.y)
-			if d > best_d and d <= 1600 and (u.big or u.hero or #units >= 3) then
-				best_d, best_u = d, u
+			local score = (u.weight or 1) - d/1800
+			if d > 420 and d <= 1600 and (u.big or u.hero or #units >= 3)
+				and score > best_score and fight.safe_dash(ctx, u.x, u.y) then
+				best_score, best_u = score, u
 			end
 		end
 		if best_u then

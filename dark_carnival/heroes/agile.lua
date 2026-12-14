@@ -38,7 +38,7 @@ function hb.kez(hero, ctx, allow_fn)
 		local rng = hb.ab_range(hero, gclaw, 800)
 		local kraw = hb.has_mod(hero, "modifier_item_dark_carnival_relic_kraws_old_faithful")
 		local u = fight.best_unit(hx, hy, units, rng, 0, ctx.focus, false)
-		if u and dist(hx, hy, u.x, u.y) >= (kraw and 155 or 220) then
+		if u and dist(hx, hy, u.x, u.y) >= (kraw and 155 or 220) and fight.safe_dash(ctx,u.x,u.y) then
 			return hb.cast_tgt(gclaw, u.npc, ctx)
 		end
 	end
@@ -147,7 +147,8 @@ function hb.marci(hero, ctx, allow_fn)
 
 	-- 3b) Springstep Boots souvenir: landing from Rebound (marci_companion_run) grants a full Unleash Fury combo
 	--     or extends active Unleash by +3s! Bounce off a safe ally (or focus if allowed) onto the enemy cluster!
-	if hb.has_mod(hero, "modifier_item_dark_carnival_relic_springstep_boots") and ctx.hp >= 0.46 and not ctx.kiting then
+	local spring = hb.has_mod(hero, "modifier_item_dark_carnival_relic_springstep_boots")
+	if ctx.hp >= 0.46 and not ctx.kiting then
 		local reb = hb.find_ab(hero, {"marci_companion_run_dc", "marci_companion_run"}, allow_fn)
 		if reb and hb.ready_ok(hero, reb, ctx) then
 			local rng = hb.ab_range(hero, reb, 800)
@@ -159,7 +160,8 @@ function hb.marci(hero, ctx, allow_fn)
 			if anchor then
 				local ax, ay = origin(anchor)
 				local x, y, sc, hits = fight.best_circle(ax, ay, units, 320, 680, 0.25, ctx.focus)
-				if x and (hits >= 1 or sc >= 1.5) and hb.enemies_in(units, x, y, 280) <= 5 then
+				if x and (hits >= (spring and 1 or 2) or sc >= 2.5) and hb.enemies_in(units, x, y, 280) <= 5
+					and fight.safe_dash(ctx, ax, ay) and fight.safe_dash(ctx, x, y) then
 					return hb.cast_vec_tgt(reb, anchor, x, y, ctx)
 				end
 			end
@@ -238,7 +240,7 @@ function hb.void_spirit(hero, ctx, allow_fn)
 			local dl = math.max(1, math.sqrt(dx * dx + dy * dy))
 			local step_d = math.min(rng - 40, math.max(300, dl + 140))
 			local lx, ly = hx + dx / dl * step_d, hy + dy / dl * step_d
-			if hb.enemies_in(units, lx, ly, 260) <= 3 then
+			if hb.enemies_in(units, lx, ly, 260) <= 3 and fight.safe_dash(ctx, lx, ly) then
 				return hb.cast_pos(as, lx, ly, ctx)
 			end
 		end
@@ -292,7 +294,7 @@ function hb.slark(hero, ctx, allow_fn)
 			local fx, fy = hb.hero_forward(hero)
 			if fx then
 				local dot = ((ctx.focus.x - hx) * fx + (ctx.focus.y - hy) * fy) / fd
-				if dot >= 0.80 then
+				if dot >= 0.80 and fight.safe_dash(ctx, hx+fx*620, hy+fy*620) then
 					return hb.cast_nt(pnc, ctx)
 				end
 			end

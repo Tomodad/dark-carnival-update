@@ -305,9 +305,10 @@ function hb.techies(hero, ctx, allow_fn)
 	if bo and hb.ready_ok(hero, bo, ctx) and not ctx.kiting and ctx.hp >= 0.56 then
 		local rng = hb.ab_range(hero, bo, 1000)
 		local x, y, sc, hits = fight.best_circle(hx, hy, units, 400, rng, 0.75, ctx.focus)
-		if x and (hits >= 3 or sc >= 3.5) then
-			hb.medic_windup_t = t
-			return hb.cast_pos(bo, x, y, ctx)
+		if x and (hits >= 3 or sc >= 3.5) and fight.safe_dash(ctx, x, y) then
+			local fired, cp, instant = hb.cast_pos(bo, x, y, ctx)
+			if fired then hb.medic_windup_t = t end
+			return fired, cp, instant
 		end
 	end
 	return false

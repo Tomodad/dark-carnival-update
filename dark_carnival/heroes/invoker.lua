@@ -1006,7 +1006,7 @@ function fight.invoker_step(hero, ctx, allow_fn)
 						can_use = false
 					end
 				end
-				if can_use then
+				if can_use and ab and fight.cast_window(ab, ctx) then
 					local ok_eval, sc = inv_eval_cast(hero, canon, ab, ctx, false)
 					if ok_eval and sc > 0 then
 						-- Strongly prefer firing a ready spell already in D/F before invoking a new one!

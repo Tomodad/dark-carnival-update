@@ -95,7 +95,7 @@ function hb.windrunner(hero, ctx, allow_fn)
 	if ff and hb.ready_ok(hero, ff, ctx) and precious_ok(ctx) then
 		local tteam = Ability.GetTargetTeam(ff) or 0
 		local can_whirl = has(tteam, TEAM_FRIENDLY_BIT) or hb.has_mod(hero, "modifier_item_dark_carnival_relic_scattering_prism")
-		if can_whirl and #units >= 3 and not (ctx.focus and ctx.focus.big and #units <= 2) then
+		if can_whirl and #units >= 3 and not (ctx.focus and ctx.focus.big and not ctx.focus.immune) then
 			if hb.enemies_in(units, hx, hy, fighting_range(ctx) + 150) >= 2 then
 				return hb.cast_tgt(ff, hero, ctx)
 			end
@@ -189,7 +189,7 @@ function hb.mirana(hero, ctx, allow_fn)
 			local land_n = hb.enemies_in(units, lx, ly, 300)
 			local close_n = hb.enemies_in(units, hx, hy, 320)
 			local moon = hb.has_mod(hero, "modifier_item_dark_carnival_relic_moonstrider_saddle")
-			if land_n == 0 and ((close_n >= 2 and ctx.hp < 0.55) or (moon and ctx.big and close_n >= 1)) then
+			if land_n == 0 and fight.safe_dash(ctx, lx, ly, true) and ((close_n >= 2 and ctx.hp < 0.55) or (moon and ctx.big and close_n >= 1)) then
 				return hb.cast_nt(leap, ctx)
 			end
 		end
