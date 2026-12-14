@@ -1915,8 +1915,8 @@ local function think(hero)
 	end
 	if run.in_airlock then
 		run.safe, run.hold = nil, nil
-		if hero_key(hero):lower():find("largo", 1, true) ~= nil and fight.largo_idle then
-			fight.largo_idle(hero, TAG, false)
+		if run._is_largo and ui.fight:Get() then
+			fight.largo_rest(hero,TAG)
 		end
 		if not airlock_step(hero) then set_task("idle") end
 	else
@@ -2151,6 +2151,7 @@ local function selfplay_on_update_body()
 			fight.micro_summons_tick(hero, TAG, false, shared.danger_at)
 		end
 	end
+	local largo_paused=run._is_largo and fight.largo_between_rounds(run)
 	if Entity.IsAlive(hero) and not combo_held() then
 		-- 60 Hz Reactive Defense: runs BEFORE 0.1s think throttle and even while Dodger owns movement.
 		if run._ui_fight and fight.reactive_defense_tick then
@@ -2221,7 +2222,7 @@ local function selfplay_on_update_body()
 				end
 				run._was_dc_dodge = true
 				set_task("dc_dodge", dd.last_reason)
-				if run._is_largo and ui.fight:Get() and not dd.issued_step and not fight.busy(hero)
+				if run._is_largo and ui.fight:Get() and not largo_paused and not dd.issued_step and not fight.busy(hero)
 					and fight.largo_beat_tick(hero,TAG,false,true,run.task=="backstage") then return end
 				-- Cast-While-Stepping: fire instant no-turn items/spells only once moving (never race frame-0 move!)
 				if ui.fight:Get() and t >= (run.next_dodge_cast or 0) and NPC.IsRunning(hero) then
@@ -2234,7 +2235,7 @@ local function selfplay_on_update_body()
 				ext.resume_after_dodge(t)
 			end
 		end
-		if run._is_largo and ui.fight:Get() and not run.in_airlock and not run.dialog
+		if run._is_largo and ui.fight:Get() and not largo_paused and not run.dialog
 			and (not run.minigame or run.encounter=="bonus_player_battle") then
 			if not fight.busy(hero) then fight.largo_beat_tick(hero,TAG,false,false,run.task=="backstage") end
 			if fight.largo_hold(hero,t) then return end

@@ -3978,7 +3978,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	if not opts.breakout and fight.micro_summons then fight.micro_summons(hero, ctx) end
 	-- Largo swaps to songs while the Rhapsody is up; basic skills hold their full cast point so movement never cancels them!
 	local largo_state, largo_cp
-	if hero_key(hero):lower():find("largo", 1, true) ~= nil and fight.largo_step then
+	if hero_key(hero):lower():find("largo", 1, true) ~= nil and fight.largo_step and not fight.largo_between_rounds(run) then
 		for _,u in ipairs(units) do
 			if ((u.prio_destroy or u.attack_only) and (u.npc==intended or #ctx.units==0)) then ctx.physical_only=true; break end
 		end
@@ -4187,7 +4187,7 @@ function dodge_cast(hero)
 	end
 
 	-- Let Largo keep strumming instant Rhapsody songs (heal/speed/dmg) while dodging!
-	if hero_key(hero):lower():find("largo", 1, true) ~= nil and fight.largo_step then
+	if hero_key(hero):lower():find("largo", 1, true) ~= nil and fight.largo_step and not fight.largo_between_rounds(run) then
 		ctx.enabled,ctx.max_cast_point=spell_user_enabled,0.03
 		local ls = fight.largo_step(hero, ctx)
 		if ls == "song" then return end
@@ -4237,7 +4237,8 @@ end
 function sustain(hero)
 	local hkl = hero_key(hero):lower()
 	if hkl:find("largo", 1, true) ~= nil and fight.largo_idle then
-		if fight.largo_idle(hero,TAG,false,ui.fight:Get() and not run.in_airlock and not run.minigame and not run.dialog) then
+		if not fight.largo_between_rounds(run) and not run.dialog and (not run.minigame or run.encounter=="bonus_player_battle")
+			and ui.fight:Get() and fight.largo_idle(hero,TAG,false,true) then
 			run.next_order = now() + 0.08
 			return true
 		end

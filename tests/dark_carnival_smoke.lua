@@ -1280,6 +1280,114 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3821()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,300
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero=api.play,world.hero
+    local fight=play.fight
+    hero.name,hero.items,hero.pos="npc_dota_hero_largo",{},Vector(0,0,128)
+    hero.hp,hero.max_hp,hero.mana,hero.max_mana=1000,1000,600,600
+    local ally=npc("npc_dota_hero_ursa",2,330,0,{is_hero=true,hp=1000,max_hp=1000})
+    local boss={npc=npc("npc_dota_lich_automaton",3,470,0),x=470,y=0,vx=0,vy=0,hp=8000,hull=44,visible=true,big=true,weight=4}
+    local e=ability("largo_croak_of_genius",{behavior=B_UNIT,target_team=Enum.TargetTeam.DOTA_UNIT_TARGET_TEAM_FRIENDLY})
+    local w=ability("largo_frogstomp",{behavior=B_POINT,range=780,specials={radius=220}})
+    local r=ability("largo_amphibian_rhapsody",{cast_point=0,mana_cost=0})
+    local heal=ability("largo_song_good_vibrations",{cast_point=0,hidden=true})
+    local damage=ability("largo_song_fight_song",{cast_point=0,hidden=true})
+    hero.abilities={[1]=w,[2]=e,[5]=r,[6]=heal,[7]=damage}
+    local op,ot,on,oi=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget,NPC.IsIllusion
+    NPC.IsIllusion=function() return false end
+    local calls={}
+    local function record(ab,target) calls[#calls+1]={ab,target}; return true end
+    Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=record,record,record
+    local function step(dt,opts)
+        world.t=world.t+dt
+        local ctx=fight.engagement(hero,{boss},boss.npc,"dc_selfplay")
+        for k,v in pairs(opts or {}) do ctx[k]=v end
+        local n=#calls
+        local state=fight.largo_step(hero,ctx)
+        assert(#calls<=n+1,"3.8.21: overlapping orders")
+        return calls[n+1] and calls[n+1][1],state
+    end
+    assert(not fight.largo_between_rounds({task="backstage"}),"3.8.21: still approaching gate")
+    for _,task in ipairs({"cross","wait"}) do
+        assert(fight.largo_between_rounds({task="backstage",detail=task}),"3.8.21: ignored gate phase")
+    end
+    assert(fight.largo_between_rounds({task="shop"}) and fight.largo_between_rounds({task="plate"}))
+    assert(fight.largo_between_rounds({in_airlock=true,task="explore"}))
+    -- Both abilities stay castable in this fixture, as with extra charges.
+    hero.mod_list={{name="modifier_item_dark_carnival_affix_largo_croak_of_genius_level",made=299}}
+    assert(step(1)==e and calls[1][2]==hero,"3.8.21: E must target Largo")
+    assert(not step(0.10),"3.8.21: E interrupted")
+    assert(step(0.4)==w and calls[2][2].x>0,"3.8.21: W on enemy")
+    assert(step(0.5)==r,"3.8.21: R after E and W")
+    heal.hidden,damage.hidden=false,false
+    step(0.1)
+    ally.hp=730
+    assert(step(1)==heal,"3.8.21: first healing beat")
+    fight.largo_on_particle({entity=hero,name="largo_amphibian_rhapsody_heal"})
+    world.t=world.t+0.4
+    fight.largo_results(false)
+    local n=#calls
+    for _=1,60 do
+        world.t=world.t+1
+        fight.largo_rest(hero,"dc_selfplay")
+    end
+    assert(#calls==n+1 and calls[#calls][1]==r,"3.8.21: idle song loop at shop or plate")
+    heal.hidden,damage.hidden=true,true
+    ally.hp=1000
+    hero.mod_list={{name="modifier_largo_croak_of_genius"}}
+    assert(step(3)==w and step(0.5)==r,"3.8.21: duplicate E on active buff")
+    fight.largo_results(true)
+    hero.mod_list={}
+    assert(step(4)==e)
+    ally.hp=310
+    assert(step(0.5)==r,"3.8.21: W delayed urgent rescue")
+    fight.largo_results(true)
+    ally.hp=1000
+    hero.mana=110
+    assert(step(4)==r,"3.8.21: setup spent note reserve")
+    fight.largo_results(true)
+    hero.mana=600
+    assert(step(4,{enabled=function(ab) return ab~=e end})==w,"3.8.21: disabled E")
+    assert(step(0.5)==r,"3.8.21: no E after W")
+    fight.largo_results(true)
+    boss.immune=true
+    assert(step(4)==e and step(0.5)==r,"3.8.21: W wasted on immune target")
+    fight.largo_results(true)
+    boss.immune=false
+    assert(step(4,{dodge_pending=true})==r,"3.8.21: delayed dodge")
+    fight.largo_results(true)
+    assert(step(4)==e)
+    assert(not step(0.5,{exit_rush=true}),"3.8.21: stale combo on exit")
+    assert(step(3)==e,"3.8.21: stale combo progress")
+    fight.largo_results(true)
+    heal.hidden,damage.hidden=false,false
+    ally.hp=780
+    boss.big=false
+    world.t=world.t+2
+    local pack={boss,boss,boss}
+    local function cycle()
+        return fight.largo_step(hero,fight.engagement(hero,pack,boss.npc,"dc_selfplay"))
+    end
+    cycle()
+    world.t=world.t+13.3
+    assert(cycle()=="songmode","3.8.21: left songs near wounded ally")
+    ally.hp=1000
+    world.t=world.t+1
+    assert(cycle()=="song" and calls[#calls][1]==r,"3.8.21: never returned to basics")
+    heal.hidden,damage.hidden=true,true
+    ally.hp=330
+    assert(step(0.7)==r,"3.8.21: late emergency return after confirmed exit")
+    fight.largo_results(true)
+    Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget,NPC.IsIllusion=op,ot,on,oi
+    io.stdout:write("3.8.21: Largo E/self, W, R, emergency, charges, mana, immunity, shop, exit OK\n")
+end
+
 local function regressions3820()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -1315,6 +1423,17 @@ local function regressions3820()
     assert(pulse.spire and pulse.sh=="moving_unit" and not can_target(),"3.8.20: dangerous melee spire focus")
     local ctx={diff=5,encounter="combat_9_lich_automaton"}
     assert(D.tick(hero,ctx) and D.commit and D.commit.x<0 and (D.commit.x-54)^2+D.commit.y^2>454^2,"3.8.20: no escape from spire")
+    for i=0,7 do
+        D.reset()
+        H.reset()
+        world.t=world.t+1
+        local angle=i*math.pi/4
+        spire.pos=Vector(54*math.cos(angle),54*math.sin(angle),128)
+        H.tick(hero)
+        assert(D.tick(hero,ctx) and D.commit,"3.8.21: no Lich escape at angle "..i)
+        local d=(D.commit.x-spire.pos.x)^2+(D.commit.y-spire.pos.y)^2
+        assert(d>454^2,"3.8.21: destination inside spire at angle "..i)
+    end
     D.reset()
     world.t=world.t+1
     hero.attack_range=650
@@ -4260,7 +4379,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end
