@@ -5451,7 +5451,10 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	end
 	ctx.danger_fn = shared.danger_at
 	-- Parallel summon/clone micro (Arc Warden Tempest Double + controllable clones/golems) — never blocks main hero!
-	if not (opts.breakout or opts.local_defense) and fight.micro_summons then fight.micro_summons(hero, ctx) end
+	if not (opts.breakout or opts.local_defense) and fight.micro_summons then
+		ctx.items_enabled=ui.items:Get() and not (run.minigame or run.in_airlock or run.in_vestibule)
+		fight.micro_summons(hero,ctx)
+	end
 	-- Largo swaps to songs while the Rhapsody is up; basic skills hold their full cast point so movement never cancels them!
 	local largo_state, largo_cp
 	if hero_key(hero):lower():find("largo", 1, true) ~= nil and fight.largo_step and not fight.largo_between_rounds(run) then
@@ -5532,9 +5535,10 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	-- WITHOUT returning true (zero 0.08s stalls before Tempest Double / Magnetic Field / auto-attacks!)
 	-- and chains Bloodthorn/Orchid/Hex/Nullifier/Veil cleanly with Tempest Double.
 	if is_arc and ui.items:Get() and fight.arc_warden_burst_items then
+		ctx.exit_rush,ctx.spotlight=opts.exit_rush,spot.active or shared.dc_spotlight_active
 		local aw_fired, aw_iname = fight.arc_warden_burst_items(hero, ctx, allowed_item)
 		if aw_fired and aw_fired > 0 and aw_iname then
-			log("item", aw_iname)
+			log("item", aw_iname, ctx.static_target or "")
 			think_log("ITEM", "aw:" .. tostring(aw_iname),
 				string.format("Арк бурст x%d (%s, врагов=%d, hp=%d%%)",
 					aw_fired, tostring(aw_iname):gsub("^item_", ""), #units, math.floor(ctx.hp * 100)), 1.5)

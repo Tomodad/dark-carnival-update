@@ -3972,30 +3972,75 @@ do
 	}
 	local next_check,blocked,retry_until=0,false,0
     local setup_active,verified=false,0
-	local function apply(control,active)
-		local w=find_widget(table.unpack(control.path))
-		if not w then return active or not control.changed end
-		local enabled=w:Get()
-		if type(enabled)~="boolean" then return false end
-        if active then verified=verified+1 end
-		if active and enabled then
-			control.changed=true
-			w:Set(false)
-			return w:Get()==false
-		elseif not active and control.changed then
-			if not enabled then w:Set(true) end
-			if not w:Get() then return false end
-			control.changed=nil
-		end
-		return true
-	end
+    -- Only switches actually found ON and confirmed OFF belong to this session.
+    -- Keep that small receipt across a reload while the native menu is rebuilding.
+    local pref=scope.Config
+    local saved=0
+    if pref and pref.ReadInt then
+        local ok,value=pcall(pref.ReadInt,"dc_dodger","restore_mask",0)
+        if ok and (value==1 or value==2 or value==3) then
+            saved=value
+            for i,c in ipairs(controls) do
+                if saved==3 or saved==i then c.changed,c.held=true,true end
+            end
+            retry_until=os.clock()+5
+        end
+    end
+    local function publish(active,ok,replaced)
+        local mask=(controls[1].held and 1 or 0)+(controls[2].held and 2 or 0)
+        if mask~=saved and pref and pref.WriteInt then
+            local wrote,accepted=pcall(pref.WriteInt,"dc_dodger","restore_mask",mask)
+            if wrote and accepted~=false then saved=mask end
+        end
+        local prev=D.umbrella_notice
+        if not prev and mask==0 then return end
+        local phase=mask==0 and "restored" or not active and "restoring" or ok and "held" or "waiting"
+        -- Reopening a native switch is a real change too. Remind the player
+        -- if the previous notice has already expired, never once per poll.
+        if prev and prev.mask==mask and prev.phase==phase and (not replaced or os.clock()-prev.at<10) then return end
+        local ev={mask=mask,phase=phase,at=os.clock()}
+        D.umbrella_notice=ev
+        if D.on_umbrella_notice then pcall(D.on_umbrella_notice,ev) end
+        if Log and Log.Write then
+            Log.Write("[DC-Dodger] Umbrella "..phase.." ("..({[0]="released","global","carnival","both"})[mask]..")")
+        end
+    end
+    if saved>0 then publish(false,false) end
+    local function apply(control,active)
+        if not active and not control.changed then return true end
+        local w=find_widget(table.unpack(control.path))
+        if not w then return active or not control.changed end
+        local enabled=w:Get()
+        if type(enabled)~="boolean" then return false end
+        if active then
+            verified=verified+1
+            if enabled then
+                -- If Set or the readback throws, retain the duty to restore.
+                control.changed=true
+                w:Set(false)
+                local after=w:Get()
+                if after==true then control.changed,control.held=nil,nil end
+                if after~=false then return false end
+                control.held=true
+                return true,true
+            end
+            if control.changed then control.held=true end
+        else
+            if not enabled then w:Set(true) end
+            if w:Get()~=true then return false end
+            control.held,control.changed=nil,nil
+        end
+        return true
+    end
 	local function sync(active)
         verified=0
-        local ok=true
+        local ok,replaced=true,false
 		for _,c in ipairs(controls) do
-			local called,matched=pcall(apply,c,active)
+			local called,matched,toggled=pcall(apply,c,active)
+            if toggled then replaced=true end
 			if not called or not matched then ok=false end
 		end
+        publish(active,ok,replaced)
 		return ok
 	end
 	function D.sync_umbrella(active)
@@ -4030,17 +4075,17 @@ do
 		if D.running or setup_active or retry_until==0 then return end
 		local t=os.clock()
 		if t<next_check then return end
-		next_check=t+0.25
-		if sync(false) or t>retry_until then retry_until=0 end
-	end
+        next_check=t+(t>retry_until and 2 or 0.25)
+        if sync(false) then retry_until=0 end
+    end
+    function D.release()
+        setup_active=false
+        D.reset()
+    end
 end
 
 function D.set_preview(on)
 	cfg.show_preview = on == true
-end
-
-function D.release()
-	D.reset()
 end
 
 -- A cast outside effective range silently creates an engine move order.

@@ -1281,6 +1281,387 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3891()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local oldName,oldItems,oldMods=hero.name,hero.items,hero.mods
+        local oldMana,oldHp=hero.mana,hero.hp
+        local oldList,oldOrder,oldCast,oldNt=f.heroes,Player.PrepareUnitOrders,Ability.CastTarget,Ability.CastNoTarget
+        hero.name,hero.mods,hero.mana,hero.hp="npc_dota_hero_arc_warden",{},1600,1000
+        local clone=npc("npc_dota_hero_arc_warden",2,550,0,{max_hp=1400,hp=1400})
+        clone.mana,clone.items,clone.mods=1600,{}, {modifier_arc_warden_tempest_double_dc=true}
+        local front=npc("npc_dota_hero_mars",2,430,0,{max_hp=4000,hp=4000})
+        local second=npc("npc_dota_hero_axe",2,1040,0,{max_hp=3200,hp=3200})
+        f.heroes=function() return {hero,clone,front,second} end
+        local function equip(u,id,slot,beh)
+            local it=ability(id,{cast_point=0,range=800,behavior=beh,charges=2,specials={static_duration=12,sprint_duration=4}})
+            u.items[slot],u.items[id]=it,it
+            return it
+        end
+        local base=equip(hero,"item_mjollnir",1,B_UNIT)
+        local double=equip(clone,"item_dc_mjollnir",1,B_UNIT)
+        local first=unit("melee",338,900)
+        first.npc.attack=front
+        local other=unit("melee",995,900)
+        other.npc.attack=second
+        local pack={first,other}
+        local ctx=f.context(hero,pack,first,"dc_selfplay",false)
+        local count,pick,it,issuer,sent_by=0
+        Player.PrepareUnitOrders=function(plr,ord,target,pos,ab,owner,who)
+            count,pick,it,issuer,sent_by=count+1,target,ab,owner,who
+            return true
+        end
+        local function act()
+            return hb.aw_clone_use_items({},clone,hero,true,pack,first,ctx,false)
+        end
+        Ability.CastTarget=function(ab,target) it,pick=ab,target;return true end
+        local calls=0
+        local function allow(name,spec)
+            assert(type(name)=="string" and f.ITEMS[name]==spec,"hero item filter received a handle")
+            calls=calls+1
+            return true
+        end
+        local function burst() return f.arc_warden_burst_items(hero,ctx,allow) end
+        assert(f.arc_warden_burst_items(hero,ctx,function() return false end)==0,"item filter ignored")
+        local fired,id=burst()
+        assert(fired==1 and id==base.name and it==base and pick==front and calls==1,"main skipped attacked ally")
+        assert(ctx.static_target==front.name,"wrong shield recipient in log")
+        assert(act()==1 and count==1 and it==double and pick==second and sent_by==clone,"double lost second ally or used the wrong caster")
+        assert(issuer==Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY,"clone order affected other units")
+        base.charges,double.charges=1,1
+        world.t=world.t+0.9
+        assert(act()==0 and burst()==0,"early duplicate shield from a different owner")
+        world.t=world.t+13
+        pack[2]=nil
+        clone.items={}
+        double=equip(clone,"item_mjollnir",1,B_UNIT)
+        ctx.items_enabled=false
+        assert(act()==0 and count==1,"disabled active items used by clone")
+        ctx.items_enabled=true
+        assert(act()==1 and pick==front and sent_by==clone,"clone shielded idle main hero instead of front line")
+        assert(burst()==0,"same-frame double shield on one unit")
+        world.t=world.t+13
+        Player.PrepareUnitOrders=function() return false end
+        assert(act()==0 and burst()==1 and pick==front,"rejected clone order reserved an ally")
+        local boots=equip(clone,"item_dc_slippers_of_the_abyss",0,B_NO_TARGET)
+        local kicks=0
+        Player.PrepareUnitOrders=function(plr,ord,target,pos,ab,owner,who)
+            assert(ab==boots and not target and who==clone and ord==Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET,"bad clone sprint")
+            kicks=kicks+1
+            return true
+        end
+        pack[1]=nil
+        clone.move_to=Vector(800,0,128)
+        assert(act()==1 and kicks==1,"clone boots while moving")
+        boots.charges=1
+        world.t=world.t+1.5
+        assert(act()==0,"double sprint charge")
+        world.t=world.t+2.6
+        assert(act()==1 and kicks==2,"clone sprint cooldown")
+        hero.name,hero.items,hero.mods=oldName,oldItems,oldMods
+        hero.hp,hero.mana=oldHp,oldMana
+        f.heroes,Player.PrepareUnitOrders,Ability.CastTarget,Ability.CastNoTarget=oldList,oldOrder,oldCast,oldNt
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local orig,orignt,origpos,order=Ability.CastTarget,Ability.CastNoTarget,Ability.CastPosition,Player.PrepareUnitOrders
+        local oldName,oldItems,oldMods=hero.name,hero.items,hero.mods
+        local oldHp,oldMana,oldAb,oldR=hero.hp,hero.mana,hero.abilities,hero.attack_range
+        hero.name,hero.mods,hero.mana,hero.hp,hero.abilities,hero.attack_range="npc_dota_hero_arc_warden",{},2000,hero.max_hp,{},780
+        local clone=npc("npc_dota_hero_arc_warden",2,550,0,{max_hp=1400,hp=1400,mana=1500})
+        local orchid=ability("item_orchid",{cast_point=0,range=900,behavior=B_UNIT})
+        local thorn=ability("item_bloodthorn",{cast_point=0,range=900,behavior=B_UNIT})
+        local enemy=unit("captain",657,2900)
+        enemy.big=true
+        local backup=unit("second",620,2800)
+        backup.big=true
+        local burst=f.arc_warden_burst_items
+        local ctx=f.context(hero,{enemy},enemy,"dc_selfplay",false)
+        local ab,pick,caster
+        Ability.CastTarget=function(it,v) ab,pick,caster=it,v,hero;return true end
+        Player.PrepareUnitOrders=function(plr,ord,target,pos,it,owner,who)
+            ab,pick,caster=it,target,who
+            return true
+        end
+        Ability.CastNoTarget=function(it) ab=it;return true end
+        Ability.CastPosition=function(it,p) ab=it;return true end
+        hero.items,clone.items={[0]=orchid},{[0]=thorn}
+        local function allow(name,spec) return f.ITEMS[name] and f.ITEMS[name]==spec end
+        local function double()
+            return hb.aw_clone_use_items({},clone,hero,true,ctx.units,ctx.focus,ctx,false)
+        end
+        ctx.dodge_pending=true
+        assert(burst(hero,ctx,allow)==0,"items superseded dodge")
+        ctx.dodge_pending=nil
+        assert(double()==1 and ab==thorn and pick==enemy.npc and caster==clone,"clone Bloodthorn")
+        assert(burst(hero,ctx,allow)==0,"hero immediately duplicated clone silence")
+        ctx.units={enemy,backup}
+        assert(burst(hero,ctx,allow)==1 and ab==orchid and pick==backup.npc and caster==hero,"hero skipped second available target")
+        world.t=world.t+0.9
+        enemy.npc.mods.modifier_bloodthorn_debuff=true
+        backup.npc.alive=false
+        assert(burst(hero,ctx,allow)==0,"dead or still silenced target")
+        enemy.npc.mods={}
+        ctx.units={enemy}
+        assert(burst(hero,ctx,allow)==1 and caster==hero,"silence never released")
+        assert(double()==0,"double immediately duplicated hero silence")
+        local mask=ability("item_mask_of_madness",{cast_point=0})
+        local td=ability("arc_warden_tempest_double_dc",{cast_point=0})
+        hero.items={[0]=mask}
+        hero.abilities={[0]=td,[td.name]=td}
+        world.t=world.t+1
+        assert(burst(hero,ctx,allow)==0,"Mask before Tempest Double")
+        td.cd=world.t+18
+        assert(burst(hero,ctx,allow)==1 and ab==mask,"Mask window after spells")
+        local refresh=ability("item_refresher",{cast_point=0})
+        hero.items={[0]=refresh}
+        assert(burst(hero,ctx,allow)==1 and ab==refresh,"Refresher with double on cooldown")
+        world.t=world.t+18
+        assert(burst(hero,ctx,allow)==0,"Refresher wasted with double ready")
+        local veil=ability("item_veil_of_discord",{cast_point=0,range=850,behavior=B_POINT})
+        hero.items={[0]=veil}
+        assert(burst(hero,ctx,allow)==1 and ab==veil,"Veil on captain")
+        hero.name,hero.items,hero.mods=oldName,oldItems,oldMods
+        hero.hp,hero.mana,hero.abilities,hero.attack_range=oldHp,oldMana,oldAb,oldR
+        Ability.CastTarget,Ability.CastNoTarget,Ability.CastPosition,Player.PrepareUnitOrders=orig,orignt,origpos,order
+    end
+    do
+        H.reset()
+        H.tick(hero)
+        local f=play.fight
+        local allies,cast,check=f.heroes,Ability.CastTarget,Entity.IsHero
+        local oldHp,oldMana,oldItems,oldMods=hero.hp,hero.mana,hero.items,hero.mods
+        hero.hp,hero.mana,hero.mods=hero.max_hp,1400,{}
+        local item=ability("item_mjollnir",{cast_point=0,range=800,behavior=B_UNIT,charges=2})
+        hero.items={[1]=item,[item.name]=item}
+        local near=npc("npc_dota_hero_mars",2,550,0,{max_hp=1400,hp=1400})
+        local back=npc("npc_dota_hero_lina",2,650,0,{max_hp=1100,hp=610})
+        f.heroes=function() return {hero,back,near} end
+        Entity.IsHero=function(u) return u==hero or u==near or u==back end
+        local attack=unit("archer",475,1600)
+        attack.npc.attack,attack.reach=near,600
+        local pick
+        Ability.CastTarget=function(ab,target) assert(ab==item);pick=target;return true end
+        local function shield(pack)
+            pick=nil
+            if f.use_item(item,f.context(hero,pack,pack[1],"dc_selfplay",false)) then return pick end
+        end
+        assert(shield({attack})==near,"one swing preferred the hero behind its target")
+        world.t=world.t+0.65
+        near.mods.modifier_item_mjollnir_static=true
+        assert(not shield({attack}),"second charge in the same lane")
+        H.on_projectile({source=attack.npc,target=back,isAttack=true})
+        assert(shield({attack})==back,"projectile target did not override facing")
+        back.mods.modifier_item_mjollnir_static_charge=true
+        near.mods={}
+        world.t=world.t+0.65
+        assert(not shield({attack}),"projectile also counted as a second melee attack")
+        world.t=world.t+0.42
+        assert(shield({attack})==near,"old projectile stole the next target")
+        world.t=world.t+15
+        back.mods={}
+        local far=npc("npc_dota_hero_tusk",2,900,0)
+        f.heroes=function() return {hero,near,back,far} end
+        Entity.IsHero=function(u) return u==hero or u==near or u==back or u==far end
+        assert(not shield({}),"no pressure during idle period")
+        H.on_projectile({source=attack.npc,target=far,isAttack=true})
+        assert(not shield({attack}),"chased out-of-range ally or wasted shield on bystander")
+        local shot1,shot2=unit("archer2",500,600),unit("archer3",530,600)
+        H.on_projectile({source=attack.npc,target=back,isAttack=true})
+        H.on_projectile({source=shot1.npc,target=near,isAttack=true})
+        H.on_projectile({source=shot2.npc,target=near,isAttack=true})
+        assert(shield({shot1,shot2,attack})==near,"ignored volley from multiple sources")
+        hero.hp,hero.mana,hero.items,hero.mods=oldHp,oldMana,oldItems,oldMods
+        f.heroes,Ability.CastTarget,Entity.IsHero=allies,cast,check
+        H.reset()
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local name,units,all,order=hero.name,f.enemies,f.heroes,Player.PrepareUnitOrders
+        local clones,rune=hb.aw_find_clones,hb.aw_clone_nearby_rune
+        hero.name="npc_dota_hero_arc_warden"
+        local clone=npc(hero.name,2,2400,0,{attack_range=650,ranged=true})
+        local ally=npc("npc_dota_hero_mars",2,2860,0)
+        local hammer=ability("item_mjollnir",{cast_point=0,range=800,behavior=B_UNIT})
+        clone.items={[0]=hammer,[hammer.name]=hammer}
+        local main=unit("near_main",-450,900)
+        local creep=unit("near_double",2760,950)
+        creep.npc.attack=ally
+        hb.aw_find_clones=function() return {clone} end
+        hb.aw_clone_nearby_rune=function() return nil end
+        f.heroes=function() return {hero,clone,ally} end
+        f.enemies=function(_,pos) return pos.x>2000 and {creep} or {main} end
+        local casts=0
+        Player.PrepareUnitOrders=function(plr,ord,target,pos,ab,owner,who)
+            if ab==hammer then
+                assert(target==ally and who==clone and owner==Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY,"remote shield issued by wrong unit")
+                casts=casts+1
+            end
+            return true
+        end
+        world.t=world.t+1
+        f.micro_summons_tick(hero,"dc_selfplay",false,nil,false)
+        assert(casts==0,"micro tick ignored disabled items")
+        world.t=world.t+0.25
+        f.micro_summons_tick(hero,"dc_selfplay",false,nil,true)
+        assert(casts==1,"double used the main hero's enemies instead of nearby allies")
+        hb.aw_find_clones,hb.aw_clone_nearby_rune=clones,rune
+        hero.name,f.enemies,f.heroes,Player.PrepareUnitOrders=name,units,all,order
+    end
+    do
+        local D=play.use("assets.dc_dodger")
+        local pv
+        for _,m in ipairs(play.modules) do if m[1]=="hazard_field" then pv=m[2] end end
+        local main=group_of("General/Main/Dodger/Main/General"):Switch("Enable",false)
+        local dc=group_of("Miscellaneous/Other/Dark Carnival/Main/Dodger"):Switch("Enable Dodger",false)
+        local folder=play.ui.native_dodge.path:match("(.+/)")
+        local status=assert(widgets[folder.."Umbrella dodger status"])
+        local back=assert(widgets[folder.."Restore Umbrella dodger"])
+        local clock,draw,scr=os.clock,Render.Text,Render.ScreenSize
+        local t=500
+        os.clock=function() return t end
+        local function screen()
+            local lines={}
+            Render.Text=function(font,size,line,where,tint)
+                draw(font,size,line,where,tint)
+                assert(where.x>=0 and where.y>0 and where.y<Render.ScreenSize().y)
+                lines[#lines+1]=line
+            end
+            pv.OnDraw()
+            Render.Text=draw
+            return table.concat(lines,"\n")
+        end
+        local function step(dt) t=t+dt end
+        local function mask() return Config.ReadInt("dc_dodger","restore_mask",0) end
+        for name,w in pairs(widgets) do
+            if name:find("Show Hazard Hitboxes",1,true) then w:Set(false) end
+        end
+        play.ui.native_dodge:Set(true)
+        assert(D.sync_umbrella(true))
+        assert(not D.umbrella_notice and screen()=="" and not status:Visible() and not back:Visible() and mask()==0)
+        main:Set(true)
+        step(1)
+        assert(D.setup_umbrella(true,true))
+        assert(not main:Get() and not dc:Get() and mask()==1,"only the enabled global switch is ours")
+        assert(D.umbrella_notice.mask==1 and D.umbrella_notice.phase=="held" and status:Visible() and back:Visible())
+        local first=D.umbrella_notice
+        local msg=screen()
+        assert(msg:find("global dodger",1,true) and msg:find("Restore Umbrella",1,true) and not msg:find("both",1,true),msg)
+        Render.ScreenSize=function() return Vec2(1280,720) end
+        assert(screen()==msg)
+        for i=1,42 do step(0.25); D.setup_umbrella(true,false); assert(D.umbrella_notice==first) end
+        assert(screen()=="" and back:Visible(),"notice must time out but leave the undo action")
+        main:Set(true)
+        step(1)
+        D.setup_umbrella(true,false)
+        assert(not main:Get() and D.umbrella_notice~=first and screen()==msg)
+        back.callbacks[#back.callbacks](back)
+        assert(play.ui.enable:Get() and not play.ui.native_dodge:Get())
+        assert(main:Get() and not dc:Get() and mask()==0 and not status:Visible() and not back:Visible())
+        assert(screen():find("restored",1,true));step(4);assert(screen()=="")
+        -- During manual play the two native switches must be restored independently.
+        play.ui.native_dodge:Set(true)
+        play.ui.enable:Set(false)
+        play.ui.manual_dodge:Set(true)
+        main:Set(false);dc:Set(true)
+        step(1)
+        D.running=true
+        assert(D.sync_umbrella(true) and mask()==2 and not dc:Get())
+        assert(screen():find("Umbrella’s Dark Carnival dodger",1,true))
+        play.ui.native_dodge:Set(false)
+        assert(not D.running and not main:Get() and dc:Get() and mask()==0)
+        play.ui.manual_dodge:Set(false)
+        play.ui.enable:Set(true)
+        play.ui.native_dodge:Set(true)
+        main:Set(true)
+        step(1)
+        D.setup_umbrella(true,true)
+        assert(mask()==3 and screen():find("both Umbrella dodgers",1,true))
+        widgets[main.path]=nil
+        pv.OnPreReload()
+        assert(dc:Get() and mask()==1 and D.umbrella_notice.phase=="restoring")
+        assert(screen():find("Restoring Umbrella",1,true) and not back:Visible() and status:Visible())
+        step(6)
+        pv.OnUpdate()
+        assert(not main:Get() and mask()==1)
+        widgets[main.path]=main
+        step(3)
+        pv.OnUpdate()
+        assert(main:Get() and mask()==0 and not status:Visible())
+        -- A refused write must not be announced or reversed later.
+        local old=main.Set
+        main.Set=function() return false end
+        dc:Set(false)
+        step(5)
+        assert(not D.setup_umbrella(true,true) and mask()==0 and not back:Visible())
+        assert(main:Get())
+        main.Set=old
+        main:Set(false)
+        D.release()
+        assert(not main:Get() and not dc:Get() and mask()==0)
+        Render.ScreenSize,Render.Text,os.clock=scr,draw,clock
+    end
+    do
+        -- Simulate a reload with an unreturned mode switch and no runnable autoplay.
+        language_ru=true
+        widgets={}
+        Config.WriteInt("dc_dodger","restore_mask",2)
+        local _,api2=inspected_session()
+        local play2=api2.play
+        local D=play2.use("assets.dc_dodger")
+        local pv
+        for _,m in ipairs(play2.modules) do if m[1]=="hazard_field" then pv=m[2] end end
+        local global=group_of("General/Main/Dodger/Main/General"):Switch("Enable",false)
+        local mode=group_of("Miscellaneous/Other/Dark Carnival/Main/Dodger"):Switch("Enable Dodger",false)
+        local folder=play2.ui.native_dodge.path:match("(.+/)")
+        local back=widgets[folder.."Restore Umbrella dodger"]
+        assert(back.text=="Вернуть Umbrella")
+        assert(D.umbrella_notice.mask==2)
+        pv.OnUpdate()
+        assert(not global:Get() and mode:Get() and Config.ReadInt("dc_dodger","restore_mask",-1)==0)
+        global:Set(true)
+        assert(D.setup_umbrella(true,true))
+        local draw,seen=Render.Text,{}
+        Render.Text=function(_,_,line) seen[#seen+1]=line end
+        pv.OnDraw()
+        Render.Text=draw
+        assert(table.concat(seen," "):find("оба доджера Umbrella",1,true))
+        assert(table.concat(seen," "):find("Бот → Управление и уклонение → Вернуть Umbrella",1,true))
+        assert(back:Visible())
+        pv.OnGameEnd()
+        assert(global:Get() and mode:Get() and not back:Visible())
+        language_ru=false
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.91: Umbrella status, Arc Warden and shared shields OK\n")
+end
+
 local function regressions3890()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -16494,7 +16875,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3890(); regressions3889(); regressions3888(); regressions3887(); regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3891(); regressions3890(); regressions3889(); regressions3888(); regressions3887(); regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

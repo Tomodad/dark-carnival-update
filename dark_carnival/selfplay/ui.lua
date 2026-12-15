@@ -248,13 +248,40 @@ do
 	ui.yield_manual = switch(compat_g, "Yield to Manual Clicks", true, "\u{f245}", S.yield_manual, S.yield_manual_tip)
 	ui.native_dodge = switch(compat_g, "Native Dodger", true, "\u{f3ed}",
 		ru and "Доджер" or "Dodger",
-		ru and "Отключите для управления уклонением через Umbrella. Задержка задаёт время ожидания после внешнего приказа."
-			or "Turn off to let Umbrella dodge. Dodge Yield controls how long to wait after an external order.")
+        ru and "Во время работы наш доджер временно выключает общий доджер Umbrella и встроенный доджер Dark Carnival, даже без автонастройки. Выключите здесь, чтобы вернуть прежние настройки."
+            or "While active, our dodger temporarily disables Umbrella’s global and Dark Carnival dodgers, even without automatic setup. Turn this off to restore your previous settings.")
 
-	shared.auto_dodge_v4=ui.native_dodge
+    shared.auto_dodge_v4=ui.native_dodge
+    do
+        local dodger=use("assets.dc_dodger")
+        local status=compat_g:Find("Umbrella dodger status") or compat_g:Label("Umbrella dodger status")
+        local back=compat_g:Find("Restore Umbrella dodger") or compat_g:Button("Restore Umbrella dodger",function() end)
+        back:ForceLocalization(ru and "Вернуть Umbrella" or "Restore Umbrella")
+        back:ToolTip(ru and "Отключить наш доджер для автоигры и ручной игры. Вернуть только те доджеры Umbrella, которые выключил скрипт. Остальные функции продолжат работать."
+            or "Turn off our dodger for both autoplay and manual play. Restore only Umbrella dodgers disabled by the script. Other features stay on.")
+        ui.native_dodge:SetCallback(function()
+            if not ui.native_dodge:Get() then dodger.release() end
+        end)
+        back:SetCallback(function()
+            ui.native_dodge:Set(false)
+            if dodger.umbrella_notice and dodger.umbrella_notice.mask>0 then dodger.release() end
+        end)
+        local labels=ru and {"Umbrella · общий выключен","Umbrella · в режиме выключен","Umbrella · оба выключены"}
+            or {"Umbrella · global disabled","Umbrella · mode disabled","Umbrella · both disabled"}
+        dodger.on_umbrella_notice=function(ev)
+            local visible=ev~=nil and ev.mask>0
+            local pending=visible and ev.phase=="restoring"
+            if visible then
+                status:ForceLocalization(pending and (ru and "Возвращаю доджер Umbrella" or "Restoring Umbrella") or labels[ev.mask])
+            end
+            status:Visible(visible)
+            back:Visible(visible and not pending)
+        end
+        dodger.on_umbrella_notice(dodger.umbrella_notice)
+    end
 	ui.manual_dodge=switch(compat_g, "Dodge Without Autoplay", false, "\u{f3ed}",
 		ru and "Уклонение при ручной игре" or "Dodge without autoplay",
-		ru and "При выключенной автоигре работает только доджер. Включите «Доджер» выше." or "Keep dodging while autoplay is off. Requires Dodger above.")
+		ru and "При ручной игре наш «Доджер» также временно выключает встроенные доджеры Umbrella." or "Using our Dodger during manual play also temporarily disables Umbrella’s built-in dodgers.")
 	ui.manual_saves=switch(compat_g, "Manual Dodge Items", false, "\u{f132}",
 		ru and "Защитные предметы при ручной игре" or "Defensive items in manual play",
 		ru and "Разрешить доджеру использовать защитные предметы при ручной игре." or "Allow the manual dodger to use defensive items.")

@@ -224,6 +224,10 @@ end
 -- Keep a short receipt for active items with extra charges. A failed
 -- order must never lock an item for its full buff duration.
 local function receipt_id(it,target)
+    -- Both copies of Mjollnir share the same buff on a recipient. Reserve
+    -- that unit across casters while waiting for the server to apply it.
+    local name=Ability.GetName(it)
+    if name=="item_mjollnir" or name=="item_dc_mjollnir" then return -1-Entity.GetIndex(target) end
     return Entity.GetIndex(it)*65536+Entity.GetIndex(target)
 end
 
@@ -243,11 +247,16 @@ end
 local function reserved(item,target)
     local idx=receipt_id(item,target)
     local row=receipts[idx]
-    if not row or row.item~=item or row.unit~=target then return false end
+    if not row or row.unit~=target or (idx>=0 and row.item~=item) then return false end
     local dt=GameRules.GetGameTime()-row.at
     if dt<0 or dt>=row.duration then receipts[idx]=nil return false end
     if row.spent then return true end
-    if (Ability.GetCooldown(item) or 0)>row.cooldown+0.05 or charges(item)<row.count then
+    if not Entity.IsEntity(row.item) then
+        if dt<0.7 then return true end
+        receipts[idx]=nil
+        return false
+    end
+    if (Ability.GetCooldown(row.item) or 0)>row.cooldown+0.05 or charges(row.item)<row.count then
         row.spent=true
         return true
     end
@@ -260,7 +269,7 @@ local function active_on(unit,item)
     if fight.item_buff_active(unit,item) then
         -- A confirmed modifier is authoritative, including early dispels.
         local row=receipts[receipt_id(item,unit)]
-        if row and row.item==item then receipts[receipt_id(item,unit)]=nil end
+        if row and row.unit==unit then receipts[receipt_id(item,unit)]=nil end
         return true
     end
     return reserved(item,unit)
@@ -275,7 +284,9 @@ local function sprint(item,beh,ctx)
         or active_on(hero,item) or fight.busy(hero) then return false end
     local duration=special(item,{"sprint_duration","duration","active_duration"})
     local row=receipt(item,hero,duration>0 and duration or 4)
-    if Ability.CastNoTarget(item,false,ctx.push==true,true,ctx.tag)==false then return false end
+    if ctx.double_order then
+        if not ctx.double_order(item) then return false end
+    elseif Ability.CastNoTarget(item,false,ctx.push==true,true,ctx.tag)==false then return false end
     receipts[receipt_id(item,hero)]=row
     mark(item)
     return true
@@ -303,7 +314,7 @@ local function static_charge(item,beh,ctx)
     local range=Ability.GetCastRange(item) or 0
     range=(range>0 and range or 800)+(NPC.GetCastRangeBonus(hero) or 0)
     local team=Entity.GetTeamNum(hero)
-    local candidates={}
+    local candidates,recipients={},{}
     local flags=Enum.ModifierState
     local shared=scope.use("assets.dc_shared")
     local function consider(a)
@@ -311,18 +322,32 @@ local function static_charge(item,beh,ctx)
             or Entity.GetTeamNum(a)~=team or (NPC.IsIllusion and NPC.IsIllusion(a))
             or (flags.MODIFIER_STATE_INVULNERABLE and NPC.HasState(a,flags.MODIFIER_STATE_INVULNERABLE))
             or (flags.MODIFIER_STATE_OUT_OF_GAME and NPC.HasState(a,flags.MODIFIER_STATE_OUT_OF_GAME)) then return end
+        local id=Entity.GetIndex(a)
+        if recipients[id] then return end
         local x,y=origin(a)
-        if dist(hx,hy,x,y)>range or active_on(a,item) then return end
-        local hit=shared.static_hits and shared.static_hits[Entity.GetIndex(a)]
-        local fresh=hit and hit.unit==a and t>=hit.at and t-hit.at<=0.9
-        candidates[#candidates+1]={npc=a,x=x,y=y,score=fresh and 13 or 0,contact=fresh and 1 or 0}
+        local blocked=dist(hx,hy,x,y)>range or active_on(a,item)
+        local target={npc=a,x=x,y=y,blocked=blocked,score=0}
+        candidates[#candidates+1]=target
+        recipients[id]=target
     end
     consider(hero)
     for _,a in ipairs(fight.heroes()) do if a~=hero then consider(a) end end
     if #candidates==0 then return false end
+    local confirmed=shared.static_hits
+    if confirmed then
+        for id,hit in pairs(confirmed) do
+            if t<hit.at or t-hit.at>0.9 then confirmed[id]=nil
+            else
+                local a=recipients[hit.target_id]
+                if a and a.npc==hit.unit then a.score=a.score+13 end
+            end
+        end
+    end
     for _,u in ipairs(ctx.units) do
         local e=u.npc
-        if e and Entity.IsEntity(e) and Entity.IsAlive(e) and not Entity.IsDormant(e)
+        local valid=e and Entity.IsEntity(e)
+        local hit=valid and confirmed and confirmed[Entity.GetIndex(e)]
+        if valid and not (hit and hit.source==e) and Entity.IsAlive(e) and not Entity.IsDormant(e)
             and Entity.GetTeamNum(e)~=team and u.x and u.y then
             local attacking=NPC.IsAttacking(e)
             local reach=math.min(1200,math.max(145,u.reach or NPC.GetAttackRange(e) or 0))+72
@@ -331,21 +356,29 @@ local function static_charge(item,beh,ctx)
                 local rot=Entity.GetRotation(e)
                 if rot and rot.GetForward then fwd=rot:GetForward() end
             end
-            local scale=(u.big or u.caster_boss or u.hero) and 1.65 or 1
+            -- One swing has one recipient. Include shielded and distant allies in
+            -- this estimate so the same swing cannot spend a second charge.
+            local victim,confidence,value
             for _,a in ipairs(candidates) do
                 local dx,dy=a.x-u.x,a.y-u.y
                 local d=math.sqrt(dx*dx+dy*dy)
-                if d<=reach+125 then
-                    local facing=not fwd or d<5 or dx*fwd.x+dy*fwd.y>=0.76*d
+                if d<=reach+80 then
+                    local dot=(not fwd or d<5) and 1 or (dx*fwd.x+dy*fwd.y)/d
                     local closing=(u.vx or 0)*dx+(u.vy or 0)*dy>65*d
-                    if attacking and d<=reach and facing then
-                        a.score=a.score+10*scale
-                        a.contact=a.contact+1
-                    elseif d<=math.min(335,reach) or (closing and d<=reach+80) then
-                        a.score=a.score+(attacking and not facing and 0.6 or 2.8)*scale
-                        a.contact=a.contact+1
+                    local strength
+                    if attacking and d<=reach and dot>=0.76 then strength=10
+                    elseif not attacking and (d<=math.min(335,reach) or closing) then strength=2.8 end
+                    if strength then
+                        local weight=strength+dot*3-d/reach+(closing and 0.3 or 0)
+                        if not confidence or weight>confidence then
+                            victim,confidence,value=a,weight,strength
+                        end
                     end
                 end
+            end
+            if victim then
+                local scale=(u.big or u.caster_boss or u.hero) and 1.65 or 1
+                victim.score=victim.score+value*scale
             end
         end
     end
@@ -353,13 +386,15 @@ local function static_charge(item,beh,ctx)
     for _,a in ipairs(candidates) do
         local frac=Entity.GetHealth(a.npc)/math.max(1,Entity.GetMaxHealth(a.npc))
         local score=a.score+math.max(0,1-frac)*1.5
-        if a.contact>0 and a.score>=2.5 and (not high or score>high)
-            and cast_route_ok(ctx.tag,item,Entity.GetAbsOrigin(a.npc)) then pick,high=a.npc,score end
+        if not a.blocked and a.score>=2.5 and (not high or score>high)
+            and cast_route_ok(ctx.tag,item,Entity.GetAbsOrigin(a.npc),hero) then pick,high=a.npc,score end
     end
     if not pick then return false end
     local duration=special(item,{"static_duration","static_charge_duration","duration"})
     local row=receipt(item,pick,duration>0 and duration or 12)
-    if Ability.CastTarget(item,pick,false,ctx.push==true,true,ctx.tag)==false then return false end
+    if ctx.double_order then
+        if not ctx.double_order(item,pick) then return false end
+    elseif Ability.CastTarget(item,pick,false,ctx.push==true,true,ctx.tag)==false then return false end
     receipts[receipt_id(item,pick)]=row
     ctx.static_target=NPC.GetUnitName(pick)
     mark(item)

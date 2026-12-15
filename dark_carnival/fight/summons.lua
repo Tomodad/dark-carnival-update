@@ -171,7 +171,7 @@ end
 -- Independent high-frequency summon/clone tick called from selfplay_on_update_body():
 -- ensures Arc Warden's Tempest Double & controllable summons are ALWAYS commanded even while
 -- the main hero is dodging, swinging, moving between packs, channeling, or DEAD!
-function fight.micro_summons_tick(hero, tag, push, danger_fn)
+function fight.micro_summons_tick(hero, tag, push, danger_fn, items_enabled)
 	if not hero then return false end
 	local t = GameRules.GetGameTime()
 	local hname = (NPC.GetUnitName(hero) or ""):lower()
@@ -196,6 +196,7 @@ function fight.micro_summons_tick(hero, tag, push, danger_fn)
 		hp = Entity.IsAlive(hero) and (Entity.GetHealth(hero) / math.max(1, Entity.GetMaxHealth(hero))) or 0,
 		mana = Entity.IsAlive(hero) and (NPC.GetMana(hero) / math.max(1, NPC.GetMaxMana(hero))) or 0,
 		tag = tag or "dc_micro",
+		items_enabled = items_enabled,
 		push = push == true,
 		danger_fn = danger_fn,
 	}

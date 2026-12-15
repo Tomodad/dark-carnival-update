@@ -59,8 +59,70 @@ function M.OnUpdate()
 	HAZ.shadow_tick(hero)
 end
 
+-- This is a settings change, so show it even when the status HUD, hazard
+-- overlay and autoplay are off. No chat, console command or team message.
+local notice_font,card
+local function notice_lines(ev)
+    if ev.phase=="restored" then
+        return {is_ru and "Dark Carnival вернул настройки доджера Umbrella" or "Dark Carnival restored your Umbrella dodger settings"}
+    end
+    if ev.phase=="restoring" then
+        return is_ru and {"Возвращаю настройки доджера Umbrella","Повторю попытку, как только меню станет доступно."}
+            or {"Restoring Umbrella dodger settings","Will retry as soon as the menu is available."}
+    end
+    local name=is_ru and ({"общий доджер Umbrella","доджер режима в Umbrella","оба доджера Umbrella"})[ev.mask]
+        or ({"Umbrella’s global dodger","Umbrella’s Dark Carnival dodger","both Umbrella dodgers"})[ev.mask]
+    return is_ru and {
+        "Dark Carnival временно отключил "..name,
+        ev.phase=="waiting" and "Проверяю второй переключатель Umbrella." or "Уклонением управляет скрипт, чтобы команды не конфликтовали.",
+        "Бот → Управление и уклонение → Вернуть Umbrella",
+    } or {
+        "Dark Carnival temporarily disabled "..name,
+        ev.phase=="waiting" and "Checking the other Umbrella switch." or "The script handles dodging to avoid conflicting commands.",
+        "Autoplay → Controls and dodging → Restore Umbrella",
+    }
+end
+
+local function draw_notice()
+    local ev=DODGER.umbrella_notice
+    if not ev or not Render or (not card and ev.mask==0) then return end
+    local now=os.clock()
+    if not card or card.ev~=ev then
+        card={ev=ev,lines=notice_lines(ev),until_t=now+(ev.mask==0 and 3 or 10)}
+    end
+    if now>=card.until_t then return end
+    notice_font=notice_font or Render.LoadFont("Inter",Enum.FontCreate.FONTFLAG_ANTIALIAS,600)
+    if not notice_font then return end
+    local screen=Render.ScreenSize()
+    if not screen or screen.x<1 or screen.y<1 then return end
+    if card.sw~=screen.x or card.sh~=screen.y then
+        local size=math.max(13,math.min(19,math.floor(screen.y/72)))
+        local width=0
+        for i,line in ipairs(card.lines) do
+            width=math.max(width,Render.TextSize(notice_font,i==1 and size or size-1,line).x)
+        end
+        local x=math.floor(screen.x-width-52)
+        local y=math.max(76,math.floor(screen.y*0.14))
+        local h=18+#card.lines*(size+7)
+        card.sw,card.sh=screen.x,screen.y
+        card.a,card.b=Vec2(x,y),Vec2(screen.x-18,y+h)
+        card.bar_a,card.bar_b=Vec2(x+6,y+9),Vec2(x+9,y+h-9)
+        card.tint=ev.mask==0 and Color(111,232,177,255) or Color(255,199,102,255)
+        card.bg,card.text,card.hint=Color(14,22,34,244),Color(241,245,251,255),Color(183,214,250,255)
+        card.size,card.pos=size,{}
+        for i in ipairs(card.lines) do card.pos[i]=Vec2(x+18,y+9+(i-1)*(size+7)) end
+    end
+    Render.FilledRect(card.a,card.b,card.bg,8,Enum.DrawFlags.RoundCornersAll)
+    Render.FilledRect(card.bar_a,card.bar_b,card.tint,1,Enum.DrawFlags.RoundCornersAll)
+    for i,line in ipairs(card.lines) do
+        Render.Text(notice_font,i==1 and card.size or card.size-1,line,card.pos[i],
+            i==1 and card.tint or i==2 and card.text or card.hint)
+    end
+end
+
 function M.OnDraw()
 	if not active_ok() then return end
+    draw_notice()
 	if ui_overlay:Get() ~= true then return end
 	HAZ.draw(true)
 	DODGER.draw_preview()
@@ -178,6 +240,7 @@ function M.OnGameEnd()
 	HAZ.reset()
 	HAZ.enable_bus(false)
 	DODGER.release()
+    card=nil
 	in_mode_v, in_mode_t = false, 0
 end
 

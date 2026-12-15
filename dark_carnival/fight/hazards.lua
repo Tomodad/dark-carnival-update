@@ -1379,7 +1379,7 @@ local function on_track_proj(data)
             if a and Entity.IsEntity(a) and Entity.IsHero(a) and is_ally_npc(a)
                 and data.source and Entity.IsEntity(data.source) and not is_ally_npc(data.source) then
                 shared.static_hits=shared.static_hits or {}
-                shared.static_hits[Entity.GetIndex(a)]={unit=a,at=gt_now()}
+                shared.static_hits[Entity.GetIndex(data.source)]={unit=a,target_id=Entity.GetIndex(a),source=data.source,at=gt_now()}
             end
         end
         return

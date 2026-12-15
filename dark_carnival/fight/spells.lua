@@ -130,9 +130,9 @@ local CHAKRAMS = {
 }
 local chakram_spot = {}
 
-local function cast_route_ok(tag, ab, pos)
+local function cast_route_ok(tag, ab, pos, caster)
 	if tag ~= "dc_selfplay" then return true end
-	local hero = Heroes.GetLocal()
+	local hero = caster or Heroes.GetLocal()
 	return hero and use("assets.dc_dodger").can_cast_at(hero, ab, pos)
 end
 

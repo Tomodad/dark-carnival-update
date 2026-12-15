@@ -17,8 +17,8 @@ local settings,ru=scope.settings,PAGES.is_ru
 local dodger=use("assets.dc_dodger")
 local auto=settings:Find("Automatic setup") or settings:Switch("Automatic setup",true)
 auto:ForceLocalization(ru and "Автонастройка" or "Automatic setup")
-auto:ToolTip(ru and "На время автоигры отключает встроенное комбо текущего героя и оба доджера Umbrella, если включён наш доджер. При паузе или выходе возвращает прежние настройки."
-    or "While autoplay runs, suspend the current hero's Umbrella combo and both Umbrella dodgers when our dodger is enabled. Restore previous settings on pause or exit.")
+auto:ToolTip(ru and "В автоигре отключает встроенное комбо текущего героя. Наш доджер сам временно выключает оба доджера Umbrella даже без автонастройки. Вернуть их можно в разделе «Бот» → «Управление и уклонение»."
+    or "Disables the current hero’s built-in combo during autoplay. Our dodger temporarily disables both Umbrella dodgers even when automatic setup is off. Restore them in Autoplay → Controls and dodging.")
 local apply=settings:Find("Apply combat setup") or settings:Button("Apply combat setup",function() end)
 apply:ForceLocalization(ru and "Настроить сейчас" or "Apply now")
 apply:ToolTip(ru and "Включить автонастройку и наш доджер. Вне матча настройки применятся при запуске бота. Не включает автоигру, поиск или автопринятие."

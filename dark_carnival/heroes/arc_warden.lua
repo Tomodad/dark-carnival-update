@@ -265,8 +265,9 @@ end
 
 function hb.aw_clone_order(player, clone, ord, target, pos, ab, ctx)
 	local push = ctx.push == true
-	local ok = pcall(Player.PrepareUnitOrders, player, ord, target, pos or Vector(0, 0, 0), ab,
+	local ok,accepted = pcall(Player.PrepareUnitOrders, player, ord, target, pos or Vector(0, 0, 0), ab,
 		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, clone, false, false, push, true, ctx.tag)
+	ok=ok and accepted~=false
 	if ok and ab then mark(ab) end
 	return ok
 end
@@ -302,6 +303,7 @@ hb.AW_DEBUFF_MODS = {
 -- Items whose exact timing/chaining is exclusively orchestrated by fight.arc_warden_burst_items
 -- (prevents generic fight.use_item from self-silencing with MoM before spells or double-stacking clone debuffs!)
 hb.AW_MANAGED_ITEMS = {
+	item_mjollnir = true, item_dc_mjollnir = true,
 	item_mask_of_madness = true,
 	item_refresher = true,
 	item_bloodthorn = true,
@@ -352,29 +354,45 @@ function hb.aw_debuff_rem(npc, mods, t)
 end
 
 -- Pick best target for a debuff item (chains onto focus when rem <= 0.6s, else picks 2nd best un-debuffed enemy!)
-function hb.aw_pick_debuff_target(cx, cy, units, rng, focus, mods, t)
-	if focus and focus.npc and dist(cx, cy, focus.x, focus.y) <= rng + 20 then
-		if (not mods) or hb.aw_debuff_rem(focus.npc, mods, t) <= 0.60 then
-			return focus
-		end
-	end
-	local best, best_sc = nil, -1e9
-	for i = 1, #units do
-		local u = units[i]
-		if u and u.npc and dist(cx, cy, u.x, u.y) <= rng + 20 then
-			local rem = mods and hb.aw_debuff_rem(u.npc, mods, t) or 0
-			if rem <= 0.60 then
-				local sc = (u.big and 500 or 0) + (u.hero and 400 or 0) + (u.weight or 1) * 40 + (u.hp or 0) * 0.02 - dist(cx, cy, u.x, u.y) * 0.1
-				if sc > best_sc then best_sc, best = sc, u end
+-- Prevent a double cast while the server is still applying the first copy.
+local pending_debuffs=setmetatable({},{__mode="k"})
+function hb.aw_debuff_sent(name,npc,t)
+	local mods=hb.AW_DEBUFF_MODS[name]
+	if not mods then return end
+	local row=pending_debuffs[npc] or {}
+	pending_debuffs[npc]=row
+	for _,mod in ipairs(mods) do row[mod]=t end
+end
+
+function hb.aw_pick_debuff_target(cx,cy,units,rng,focus,mods,t)
+	local function eligible(u)
+		if not (u and u.npc and u.x and u.y and u.visible~=false and not u.decoy and not u.attack_only)
+			or u.immune or (u.hp or 1)<=0 or not Entity.IsEntity(u.npc) or not Entity.IsAlive(u.npc)
+			or Entity.IsDormant(u.npc) or dist(cx,cy,u.x,u.y)>rng then return false end
+		if not mods then return true end
+		local row=pending_debuffs[u.npc]
+		if row then
+			for _,mod in ipairs(mods) do
+				local prev=row[mod]
+				if prev and t>=prev and t-prev<0.6 then return false end
 			end
+		end
+		return hb.aw_debuff_rem(u.npc,mods,t)<=0.60
+	end
+	if eligible(focus) then return focus end
+	local best,best_sc=nil,-1e9
+	for _,u in ipairs(units) do
+		if u~=focus and eligible(u) then
+			local sc=(u.big and 500 or 0)+(u.hero and 400 or 0)+(u.weight or 1)*40
+				+(u.hp or 0)*0.02-dist(cx,cy,u.x,u.y)*0.1
+			if sc>best_sc then best_sc,best=sc,u end
 		end
 	end
 	return best
 end
 
--- Fire up to 3 instant zero-cast-point items per tick on Tempest Double (shields + buffs + debuffs/burst)
 function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ctx, spells_ready_any)
-	if NPC.HasState(clone, MUTED) then return 0 end
+	if ctx.items_enabled==false or NPC.HasState(clone, MUTED) then return 0 end
 	local t = GameRules.GetGameTime()
 	local cx, cy = origin(clone)
 	local cz = Entity.GetAbsOrigin(clone).z
@@ -397,6 +415,21 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 	local fired = 0
 	local max_fire = 3
 
+	-- Use the same target, charge and effect checks as the main hero.
+	-- The order must go to the double even if the hero has died.
+	local shield=inv.item_mjollnir or inv.item_dc_mjollnir
+	local boots=inv.item_slippers_of_the_abyss or inv.item_dc_slippers_of_the_abyss
+	if shield or boots then
+		local item_ctx={hero=clone,units=units,tag=ctx.tag,push=ctx.push,
+			double_order=function(it,tgt)
+				local ord=tgt and Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET or Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET
+				return hb.aw_clone_order(player,clone,ord,tgt,nil,it,ctx)
+			end}
+		if shield and #units>0 and fight.use_item(shield,item_ctx) then fired=fired+1 end
+		if boots and fight.use_item(boots,item_ctx) then fired=fired+1 end
+	end
+	if #units==0 then return fired end
+
 	-- 0) Clone free DPS toggles (Armlet / Berserker's Sabatons / Revenant's Brooch)
 	for i = 1, #hb.AW_CLONE_TOGGLE_ITEMS do
 		if fired >= max_fire then break end
@@ -410,14 +443,13 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 		end
 	end
 
-	-- 1) Mjollnir / Solar Crest / Lotus / Pavise / Glimmer / Disperser on main hero (if alive & close) or clone
-	for _, sname in ipairs({"item_mjollnir", "item_solar_crest", "item_lotus_orb", "item_pavise", "item_glimmer_cape", "item_disperser"}) do
+	-- 1) Solar Crest / Lotus / Pavise / Glimmer / Disperser on main hero (if alive & close) or clone
+	for _, sname in ipairs({"item_solar_crest", "item_lotus_orb", "item_pavise", "item_glimmer_cape", "item_disperser"}) do
 		if fired >= max_fire then break end
 		local it = inv[sname]
 		if it and hb.aw_item_ready(clone, it, cmana, t) then
 			local rng = hb.ab_range(clone, it, 800)
-			local mod = (sname == "item_mjollnir" and "modifier_item_mjollnir_static")
-				or (sname == "item_lotus_orb" and "modifier_item_lotus_orb_active")
+			local mod = (sname == "item_lotus_orb" and "modifier_item_lotus_orb_active")
 				or (sname == "item_pavise" and "modifier_item_pavise_shield")
 				or (sname == "item_glimmer_cape" and "modifier_item_glimmer_cape_fade")
 				or (sname == "item_disperser" and "modifier_item_disperser_movespeed_buff")
@@ -512,6 +544,7 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 			local u = hb.aw_pick_debuff_target(cx, cy, units, rng, focus, dmods, t)
 			if u and (u.big or u.hero or #units >= 2 or nm:find("dagon", 1, true) or nm == "item_ethereal_blade") then
 				if hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET, u.npc, nil, it, ctx) then
+					hb.aw_debuff_sent(nm,u.npc,t)
 					fired = fired + 1
 				end
 			end
@@ -644,11 +677,14 @@ function hb.arc_warden_micro_clone(hero, ctx)
 			local cpos = Entity.GetAbsOrigin(clone)
 			local cx, cy, cz = cpos.x, cpos.y, cpos.z
 			local cmana = NPC.GetMana(clone) or 0
-			local c_units = (ctx.units and #ctx.units > 0) and ctx.units or fight.enemies(clone, cpos, 1800)
-			if #c_units == 0 then
-				c_units = fight.enemies(clone, cpos, 2200)
+			-- A distant double can fight a different wave. Use its own position
+			-- and reuse the owner's world scan when both share one team.
+			local remote=not hero_alive or (hx-cx)^2+(hy-cy)^2>500^2
+			local c_units=ctx.units
+			if remote or not c_units or #c_units==0 then
+				c_units=fight.enemies(fight.brawl and clone or hero,cpos,2200)
 			end
-			local targets = ctx.attack_units and #ctx.attack_units > 0 and ctx.attack_units or c_units
+			local targets=not remote and ctx.attack_units and #ctx.attack_units>0 and ctx.attack_units or c_units
 			local c_focus = hb.pick_summon_focus(cx, cy, targets, ctx.focus)
 			local active_f = hb.aw_active_field(cx, cy, t)
 			local cast_acted = false
@@ -672,7 +708,7 @@ function hb.arc_warden_micro_clone(hero, ctx)
 			)
 
 			-- 1) Clone instant items (fires up to 3 instant buffs/shields/debuffs WITHOUT blocking spell cast on the same tick!)
-			if not cast_acted and #c_units > 0 then
+			if not cast_acted and ctx.items_enabled~=false and (#c_units>0 or NPC.IsRunning(clone)) then
 				hb.aw_clone_use_items(player, clone, hero, hero_alive, c_units, c_focus, ctx, spells_ready_any)
 			end
 
@@ -902,243 +938,84 @@ function hb.aw_best_spark_pos(cx, cy, units, rng, focus, mana_frac, is_clone)
 	return nil, nil, 0
 end
 
--- Main Arc Warden instant multi-item burst (fires up to 3 zero-cast-point items on the SAME tick WITHOUT
--- returning true / stalling Tempest Double, Magnetic Field, or auto-attacks, with full main+clone debuff chaining!)
-function fight.arc_warden_burst_items(hero, ctx, allowed_item)
-	if not (hero and Entity.IsAlive(hero)) or NPC.HasState(hero, MUTED) then return 0, nil end
-	local units = ctx and ctx.units
-	if not (units and #units > 0) then return 0, nil end
-	local t = GameRules.GetGameTime()
-	local hpos = Entity.GetAbsOrigin(hero)
-	local hx, hy, hz = hpos.x, hpos.y, hpos.z
-	local near = fight.nearest(hx, hy, units)
-	if not near then return 0, nil end
-	local near_d = dist(hx, hy, near.x, near.y)
-	local hp = ctx.hp or (Entity.GetHealth(hero) / math.max(1, Entity.GetMaxHealth(hero)))
-	local mana = NPC.GetMana(hero) or 0
-	local mana_frac = ctx.mana or (mana / math.max(1, NPC.GetMaxMana(hero)))
-	local push = ctx.push == true
-	local focus = ctx.focus
-	local frng = fighting_range(ctx)
-	local tight_kite = (ctx.kiting == true) and near_d < 350 and hp < 0.55
-
-	local inv = {}
-	for slot = 0, 5 do
-		local it = NPC.GetItemByIndex(hero, slot)
-		if it and hb.valid_ab(it) and ((not allowed_item) or allowed_item(it)) then
-			local ok_n, nm = pcall(Ability.GetName, it)
-			if ok_n and nm and nm ~= "" then inv[nm] = it end
+-- Only items with Arc-specific timing are handled here. Normal buffs and
+-- consumables stay in the shared item rotation with their regular guards.
+function fight.arc_warden_burst_items(hero,ctx,allowed_item)
+	if not (hero and Entity.IsAlive(hero) and ctx and ctx.units and #ctx.units>0)
+		or ctx.items_enabled==false or ctx.dodge_pending or ctx.dodge_only or ctx.exit_rush
+		or ctx.spotlight or ctx.breakout or NPC.HasState(hero,MUTED) or NPC.IsStunned(hero)
+		or fight.busy(hero) then return 0 end
+	local inv={}
+	local function add(it)
+		if not (it and hb.valid_ab(it)) then return end
+		local name=Ability.GetName(it)
+		local spec=fight.ITEMS[name]
+		if spec and fight.aw_item_managed(name) and (not allowed_item or allowed_item(name,spec)) then
+			inv[name]=it
 		end
 	end
-	local neut = NPC.GetItemByIndex(hero, 16)
-	if neut and hb.valid_ab(neut) and ((not allowed_item) or allowed_item(neut)) then
-		local ok_n, nm = pcall(Ability.GetName, neut)
-		if ok_n and nm and nm ~= "" then inv[nm] = neut end
+	for slot=0,5 do add(NPC.GetItemByIndex(hero,slot)) end
+	add(NPC.GetItemByIndex(hero,16))
+	if not next(inv) then return 0 end
+	local units,t,mana=ctx.units,GameRules.GetGameTime(),NPC.GetMana(hero) or 0
+	local hp=ctx.hp or (Entity.GetHealth(hero)/math.max(1,Entity.GetMaxHealth(hero)))
+	local pos=Entity.GetAbsOrigin(hero)
+	local hx,hy=pos.x,pos.y
+	local near=fight.nearest(hx,hy,units)
+	if not near then return 0 end
+	local d=dist(hx,hy,near.x,near.y)
+	local fired,first=0
+	local function note(it)
+		fired=fired+1
+		first=first or Ability.GetName(it)
+		mark(it)
 	end
-
-	-- Check if main hero has key spells ready so Mask of Madness never self-silences before Double/Bubble/Runes/Flux!
-	local td = hb.find_ab(hero, {"arc_warden_tempest_double_dc", "arc_warden_tempest_double"})
-	local mf = hb.find_ab(hero, {"arc_warden_magnetic_field_dc", "arc_warden_magnetic_field"})
-	local sr = hb.find_ab(hero, {"arc_warden_summon_runes_dc"})
-	local flx = hb.find_ab(hero, {"arc_warden_flux_dc", "arc_warden_flux"})
-	local silenced = NPC.HasState(hero, SILENCED)
-	local spells_ready_any = (not silenced) and (
-		(td and ready(hero, td))
-		or (mf and ready(hero, mf))
-		or (sr and (not tight_kite) and hp >= 0.42 and ready(hero, sr))
-		or (flx and ready(hero, flx))
-	)
-
-	local clones = hb.aw_find_clones(hero)
-	local clone1 = clones[1]
-	local fired, first_nm = 0, nil
-	local max_fire = 3
-	local function note(nm)
-		fired = fired + 1
-		if not first_nm then first_nm = nm end
+	local function available(it)
+		return it and fired<3 and hb.aw_item_ready(hero,it,mana,t)
 	end
+	-- An existing shield on Arc does not prevent him protecting someone else.
+	local shield=inv.item_mjollnir or inv.item_dc_mjollnir
+	if shield and fight.use_item(shield,ctx) then note(shield) end
+	if ctx.kiting and d<350 and hp<0.55 then return fired,first end
 
-	-- 0) Instant DPS toggles (Armlet / Berserker's Sabatons respecting external Armlet Abuse, Revenant's Brooch)
-	for i = 1, #hb.AW_CLONE_TOGGLE_ITEMS do
-		if fired >= max_fire then break end
-		local nm = hb.AW_CLONE_TOGGLE_ITEMS[i]
-		local it = inv[nm]
-		if it and hb.aw_item_ready(hero, it, mana, t) and Ability.GetToggleState and not Ability.GetToggleState(it) then
-			local ok_t = true
-			if nm == "item_armlet" or nm == "item_berserkers_sabatons" then
-				if (fight.ext_armlet_active and fight.ext_armlet_active(nm)) or hp < 0.24 or near_d > math.max(frng, 780) then
-					ok_t = false
-				end
-			elseif nm == "item_revenants_brooch" then
-				ok_t = mana_frac >= 0.24 and near_d <= math.max(frng + 120, 780)
-			end
-			if ok_t then
-				Ability.Toggle(it, false, push, true, ctx.tag)
-				mark(it)
-				note(nm)
+	local focus=ctx.focus
+	local veil=inv.item_veil_of_discord
+	if available(veil) and not (focus and focus.npc and #units<=2
+		and hb.aw_debuff_rem(focus.npc,hb.AW_DEBUFF_MODS.item_veil_of_discord,t)>0.70) then
+		local rng=hb.ab_range(hero,veil,950)
+		local x,y,sc,hits=fight.best_circle(hx,hy,units,420,rng,0.2,focus)
+		if x and hits>=1 and (ctx.big or hits>=2 or sc>=1.8) and dist(hx,hy,x,y)<=rng
+			and Ability.CastPosition(veil,Vector(x,y,pos.z),false,ctx.push==true,true,ctx.tag)~=false then
+			note(veil)
+		end
+	end
+	for _,name in ipairs(hb.AW_CLONE_TARGET_ITEMS) do
+		local it=inv[name]
+		if available(it) then
+			local rng=hb.ab_range(hero,it,850)
+			local u=hb.aw_pick_debuff_target(hx,hy,units,rng,focus,hb.AW_DEBUFF_MODS[name],t)
+			if u and (u.big or u.hero or #units>=2)
+				and Ability.CastTarget(it,u.npc,false,ctx.push==true,true,ctx.tag)~=false then
+				note(it)
+				hb.aw_debuff_sent(name,u.npc,t)
 			end
 		end
 	end
-
-	-- 1) Ally/self shields & buffs (Mjollnir / Solar Crest / Lotus / Pavise / Glimmer / Disperser — buffs clone too!)
-	if near_d <= math.max(frng + 320, 1050) then
-		for _, sname in ipairs({"item_mjollnir", "item_solar_crest", "item_lotus_orb", "item_pavise", "item_glimmer_cape", "item_disperser"}) do
-			if fired >= max_fire then break end
-			local it = inv[sname]
-			if it and hb.aw_item_ready(hero, it, mana, t) then
-				local rng = hb.ab_range(hero, it, 800)
-				local mod = (sname == "item_mjollnir" and "modifier_item_mjollnir_static")
-					or (sname == "item_lotus_orb" and "modifier_item_lotus_orb_active")
-					or (sname == "item_pavise" and "modifier_item_pavise_shield")
-					or (sname == "item_glimmer_cape" and "modifier_item_glimmer_cape_fade")
-					or (sname == "item_disperser" and "modifier_item_disperser_movespeed_buff")
-					or "modifier_item_solar_crest_armor_addition"
-				local need_save_only = (sname == "item_glimmer_cape")
-				local tgt = nil
-				if not NPC.HasModifier(hero, mod) and ((not need_save_only) or hp < 0.42) then
-					tgt = hero
-				elseif clone1 and Entity.IsAlive(clone1) and not NPC.HasModifier(clone1, mod) and not need_save_only then
-					local cx, cy = origin(clone1)
-					if dist(hx, hy, cx, cy) <= rng then tgt = clone1 end
-				end
-				if tgt then
-					Ability.CastTarget(it, tgt, false, push, true, ctx.tag)
-					mark(it)
-					note(sname)
-				end
-			end
+	local mom,ref=inv.item_mask_of_madness,inv.item_refresher
+	if fired<3 and (mom or ref) then
+		local function find(key)
+			return hb.find_ab(hero,{"arc_warden_"..key.."_dc","arc_warden_"..key})
 		end
+		local td,mf=find("tempest_double"),find("magnetic_field")
+		local function primed(ab) return ab and ready(hero,ab) end
+		if ctx.big and hp>=0.30 and available(ref) and td and (Ability.GetCooldown(td) or 0)>10
+			and not primed(mf) and Ability.CastNoTarget(ref,false,ctx.push==true,true,ctx.tag)~=false then
+			note(ref)
+		elseif mom and d<=fighting_range(ctx)+140 and not (primed(td) or primed(mf)
+			or primed(find("summon_runes")) or primed(find("flux")) or primed(find("spark_wraith")))
+			and fight.use_item(mom,ctx) then note(mom) end
 	end
-
-	-- 2) Instant no-target self/team/AoE buffs (never interrupt movement or attack windup!)
-	if near_d <= math.max(frng + 350, 1100) then
-		for i = 1, #hb.AW_CLONE_SELF_ITEMS do
-			if fired >= max_fire then break end
-			local nm = hb.AW_CLONE_SELF_ITEMS[i]
-			if nm ~= "item_guardian_greaves" and nm ~= "item_mekansm" then
-				local it = inv[nm]
-				if it and hb.aw_item_ready(hero, it, mana, t) then
-					local ok_use = true
-					if nm == "item_satanic" then ok_use = ctx.tag~="dc_selfplay" and hp < 0.68 and near_d <= frng + 120
-					elseif nm == "item_black_king_bar" then ok_use = hp < 0.62 or (ctx.big and near_d <= 850) or hb.enemies_in(units, hx, hy, 520) >= 3
-					elseif nm == "item_shivas_guard" then ok_use = hb.enemies_in(units, hx, hy, 850) >= 1 or ctx.big
-					elseif nm == "item_blade_mail" or nm == "item_dc_havoc_hammer" or nm == "item_havoc_hammer" then
-						ok_use = hb.enemies_in(units, hx, hy, 420) >= 1
-					elseif nm == "item_dark_carnival_relic_shukuchi" then
-						ok_use = hp < 0.65 or hb.enemies_in(units, hx, hy, 400) >= 2
-					elseif nm == "item_bloodstone" then
-						ok_use = fight.need_bloodstone(hero,units)
-					elseif nm == "item_silver_edge" or nm == "item_invis_sword" then
-						ok_use = (ctx.big or near_d <= frng + 180) and not tight_kite
-					end
-					if ok_use then
-						Ability.CastNoTarget(it, false, push, true, ctx.tag)
-						mark(it)
-						note(nm)
-					end
-				end
-			end
-		end
-	end
-
-	-- 3) Mask of Madness: ONLY after Tempest Double / Magnetic Field / Runes / Flux are on CD!
-	if fired < max_fire and not spells_ready_any and near_d <= frng + 140 then
-		local mom = inv["item_mask_of_madness"]
-		if mom and hb.aw_item_ready(hero, mom, mana, t) then
-			Ability.CastNoTarget(mom, false, push, true, ctx.tag)
-			mark(mom)
-			note("item_mask_of_madness")
-		end
-	end
-
-	-- 4) Hurricane Pike instant peel + 4-hit uncapped burst when a melee enemy dives onto main hero
-	if fired < max_fire then
-		local pike = inv["item_hurricane_pike"]
-		if pike and hb.aw_item_ready(hero, pike, mana, t) and not near.ranged and near_d <= 260 and (hp < 0.72 or near.big) then
-			Ability.CastTarget(pike, near.npc, false, push, true, ctx.tag)
-			mark(pike)
-			note("item_hurricane_pike")
-		end
-	end
-
-	-- 5) Point AoE items (Gleipnir / Veil with chaining / Crella / Fallen Sky)
-	if not tight_kite then
-		for i = 1, #hb.AW_CLONE_POINT_ITEMS do
-			if fired >= max_fire then break end
-			local nm = hb.AW_CLONE_POINT_ITEMS[i]
-			local it = inv[nm]
-			if it and hb.aw_item_ready(hero, it, mana, t) then
-				local rng = hb.ab_range(hero, it, 950)
-				local skip_veil = (nm == "item_veil_of_discord" and focus and focus.npc
-					and hb.aw_debuff_rem(focus.npc, hb.AW_DEBUFF_MODS.item_veil_of_discord, t) > 0.70 and #units <= 2)
-				if not skip_veil then
-					local x, y, sc, hits = fight.best_circle(hx, hy, units, 420, rng, 0.2, focus)
-					if x and (hits >= 1 and (ctx.big or hits >= 2 or sc >= 1.8)) then
-						Ability.CastPosition(it, Vector(x, y, hz), false, push, true, ctx.tag)
-						mark(it)
-						note(nm)
-					end
-				end
-			end
-		end
-	end
-
-	-- 6) Unit-target debuffs & nukes (Bloodthorn / Orchid / Hex / Nullifier / Dagon / Ethereal) chained with Tempest Double!
-	if not tight_kite then
-		for i = 1, #hb.AW_CLONE_TARGET_ITEMS do
-			if fired >= max_fire then break end
-			local nm = hb.AW_CLONE_TARGET_ITEMS[i]
-			if nm ~= "item_disperser" then
-				local it = inv[nm]
-				if it and hb.aw_item_ready(hero, it, mana, t) then
-					local rng = hb.ab_range(hero, it, 850)
-					local dmods = hb.AW_DEBUFF_MODS[nm]
-					local u = hb.aw_pick_debuff_target(hx, hy, units, rng, focus, dmods, t)
-					if u and (u.big or u.hero or #units >= 2 or nm:find("dagon", 1, true) or nm == "item_ethereal_blade") then
-						Ability.CastTarget(it, u.npc, false, push, true, ctx.tag)
-						mark(it)
-						note(nm)
-					end
-				end
-			end
-		end
-	end
-
-	-- 7) Hand of Midas on highest-HP non-boss creep
-	if fired < max_fire and not tight_kite then
-		local midas = inv["item_hand_of_midas"]
-		if midas and hb.aw_item_ready(hero, midas, mana, t) then
-			local rng = hb.ab_range(hero, midas, 600) + 120
-			local best_m, best_hp = nil, -1
-			for i = 1, #units do
-				local u = units[i]
-				if not u.big and not u.hero and not u.prio_destroy and not u.immune and dist(hx, hy, u.x, u.y) <= rng and (u.hp or 0) > best_hp then
-					best_m, best_hp = u, (u.hp or 0)
-				end
-			end
-			if best_m then
-				Ability.CastTarget(midas, best_m.npc, false, push, true, ctx.tag)
-				mark(midas)
-				note("item_hand_of_midas")
-			end
-		end
-	end
-
-	-- 8) Refresher Orb on boss/big fights once Tempest Double AND Magnetic Field are spent (2x clone + 2x bubble + full item reset!)
-	if fired < max_fire and ctx.big and hp >= 0.30 then
-		local ref = inv["item_refresher"]
-		if ref and hb.aw_item_ready(hero, ref, mana, t) then
-			local td_cd = td and Ability.GetCooldown(td) or 0
-			local mf_ready = mf and ready(hero, mf)
-			if td_cd > 10 and not mf_ready then
-				Ability.CastNoTarget(ref, false, push, true, ctx.tag)
-				mark(ref)
-				note("item_refresher")
-			end
-		end
-	end
-
-	return fired, first_nm
+	return fired,first
 end
 
 -- Main Arc Warden Max-DPS combat brain (fully owns all Arc Warden spells)
