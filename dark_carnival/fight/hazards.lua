@@ -4322,9 +4322,29 @@ end
 -- Query combined threat field at (px, py) at time t_eval.
 -- Optional filter_fn(hz, tti) -> bool applies EHP/BKB Damage-Trade filtering.
 -- Optional extra_pad inflates hitboxes for Exit Hysteresis (so hero steps cleanly past the edge!).
-function H.query(px, py, t_eval, filter_fn, extra_pad)
+-- Count only independently aimed shots that actually cross this unit.
+-- A brief overlap of the cast and the spawned projectile is one attack.
+function H.clown_volley(px,py,t,hull)
+    local times,owners={},{}
+    for i=1,#active_list do
+        local h=active_list[i]
+        if h.ranged_shot then
+            local hit,tti=eval_one(h,px,py,t,hull or 24)
+            if hit and tti<=1.35 then
+                local id=h.source_idx or h.caster_idx or h
+                for j,dt in ipairs(times) do
+                    if owners[j]~=id and math.abs(dt-tti)<=0.50 then return true end
+                end
+                times[#times+1],owners[#owners+1]=tti,id
+            end
+        end
+    end
+    return false
+end
+
+function H.query(px, py, t_eval, filter_fn, extra_pad, unit_hull)
 	local t = t_eval or gt_now()
-	local hull = (hero_hull or 24) + (extra_pad or 0)
+	local hull = (unit_hull or hero_hull or 24) + (extra_pad or 0)
 	local danger, max_tier, min_tti, max_dout = 0, 0, 99, 0
 	local primary, has_cc, count, wheel_count = nil, false, 0, 0
 	local tracking_soon,escape,precautions,stomp = nil,nil,0,nil
@@ -4692,7 +4712,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 	local arrive = turn + walk
 	local lag = wheels and wheels.lag or 0
 	local steps = math.max(2, math.min(32, math.ceil(dist/40)))
-	local hull = hero_hull or 24
+	local hull = (wheels and wheels.hull) or hero_hull or 24
 	local seg = {max_danger=0, end_danger=0, end_tti=99, imminent_mid=false,
 		max_tier=0, min_tti=99, outside_safe=false, exposure=0}
 	if #safe_zones > 0 then

@@ -189,8 +189,8 @@ do
 	local ru = PAGES.is_ru
 	ui.pt_abuse = switch(tasks, "Power Treads Abuse", true, "\u{f362}",
 		ru and "Переключать Power Treads" or "Switch Power Treads",
-		ru and "При подготовке заклинания переключает ботинки на интеллект, затем возвращает основной атрибут."
-			or "Switch to Intelligence during a cast and restore the primary attribute afterwards.")
+		ru and "Поддерживает основной атрибут героя. На время подготовки заклинания переключает на интеллект. Отключите для ручного управления или переключения через Umbrella."
+			or "Keep the primary attribute and briefly switch to Intelligence during casts. Turn off to manage treads manually or through Umbrella.")
 	ui.objectives = switch(tasks, "Objectives", true, "\u{f0ae}", S.objectives, S.objectives_tip)
 	local obj_gear = ui.objectives:Gear("Objective Settings")
 	ui.optional = switch(obj_gear, "Optional Objectives", true, "\u{f005}", S.optional, S.optional_tip)

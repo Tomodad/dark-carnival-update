@@ -13,7 +13,16 @@ local modes = ru and {"Автоматически", "Сначала капита
 local focus_mode = group:Find("Focus") or group:Combo("Focus", modes, 0)
 focus_mode:ForceLocalization(ru and "Приоритет цели" or "Target priority")
 
-pages.reveal(enabled, focus_mode)
+local golem=hb.golem
+golem.enabled=group:Find("Chaotic Sacrifice") or group:Switch("Chaotic Sacrifice",true)
+golem.enabled:ForceLocalization(ru and "Вести голема в бой" or "Lead the golem into battle")
+golem.enabled:ToolTip(ru and "Голем Chaotic Sacrifice атакует рядом с героем и догоняет его на переходах. После смерти героя помогает живым союзникам."
+    or "Chaotic Sacrifice golems fight near their owner and follow between packs. When the owner dies, they help surviving allies.")
+golem.dodge=group:Find("Golem dodge") or group:Switch("Golem dodge",true)
+golem.dodge:ForceLocalization(ru and "Уклонение голема" or "Golem dodging")
+golem.dodge:ToolTip(ru and "Голем выбирает безопасный путь со своей позиции. Требуется включить «Доджер» и управление големом."
+    or "The golem dodges from its own position. Requires Dodger and golem control.")
+pages.reveal(enabled, focus_mode, golem.enabled, golem.dodge)
 
 -- Pick highest-value attack target for clones & controllable summons:
 -- prio_destroy (Ice Spire / Nether Ward / Tombstone / Vessel) > boss > focus > nearest enemy.
@@ -51,6 +60,7 @@ function hb.is_my_summon(hero, npc, pid)
 		or un:find("dummy", 1, true) or un:find("thinker", 1, true) then
 		return false
 	end
+	if golem.is(un) then return golem.owned(hero,npc,pid) end
 	local is_mine = (Entity.GetOwner(npc) == hero)
 	if not is_mine and Entity.OwnedBy then
 		local ok_o, ob = pcall(Entity.OwnedBy, npc, hero)
@@ -120,7 +130,7 @@ function fight.micro_summons(hero, ctx)
 	if hname:find("arc_warden", 1, true) and hb.arc_warden_micro_clone then
 		hb.arc_warden_micro_clone(hero, ctx)
 	end
-	if not enabled:Get() then return false end
+	if not enabled:Get() then golem.reset();return false end
 	local t = GameRules.GetGameTime()
 	if t < hb.summon_micro_t then hb.summon_micro_t = -99 end
 	if t - hb.summon_micro_t < 0.35 then return false end
@@ -134,9 +144,15 @@ function fight.micro_summons(hero, ctx)
 	local spear=mode==0 and spear_victim(hero,t,base_units)
 	local focus = scope.routines.summonFocus
 	if mode == 2 and focus and t >= focus.time and t - focus.time <= 4 then base_focus = focus end
-	for _, npc in ipairs(fight.world()) do
-		if hb.is_my_summon(hero, npc, pid) then
-			local sx, sy = origin(npc)
+	local roster
+    for _, npc in ipairs(fight.world()) do
+        if hb.is_my_summon(hero, npc, pid) then
+            if golem.is(NPC.GetUnitName(npc)) then
+                roster=roster or {}
+                roster[#roster+1]=npc
+                goto next_summon
+            end
+            local sx, sy = origin(npc)
 			local s_units = base_units
 			if #s_units == 0 then
 				s_units = fight.enemies(hero, Entity.GetAbsOrigin(npc), 1600)
@@ -164,22 +180,30 @@ function fight.micro_summons(hero, ctx)
 				end
 			end
 		end
+        ::next_summon::
 	end
+    golem.refresh(hero,ctx,t,player,roster,mode,base_focus,base_units)
 	return false
 end
 
 -- Independent high-frequency summon/clone tick called from selfplay_on_update_body():
 -- ensures Arc Warden's Tempest Double & controllable summons are ALWAYS commanded even while
 -- the main hero is dodging, swinging, moving between packs, channeling, or DEAD!
-function fight.micro_summons_tick(hero, tag, push, danger_fn, items_enabled)
+function fight.micro_summons_tick(hero, tag, push, danger_fn, items_enabled, run)
 	if not hero then return false end
 	local t = GameRules.GetGameTime()
 	local hname = (NPC.GetUnitName(hero) or ""):lower()
 	local is_aw = hname:find("arc_warden", 1, true) ~= nil
-	if not is_aw and not enabled:Get() then return false end
+	if not enabled:Get() then
+        if golem.units then golem.reset() end
+        if not is_aw then return false end
+    end
 	local min_dt = is_aw and 0.06 or 0.35
 	if t < (hb._tick_micro_t or -99) then hb._tick_micro_t = -99 end
-	if t - (hb._tick_micro_t or -99) < min_dt then return false end
+	if golem.units and (t-(hb._tick_micro_t or -99)<min_dt or t-hb.summon_micro_t<0.35) then
+        golem.pulse(hero,t,run)
+    end
+    if t - (hb._tick_micro_t or -99) < min_dt then return false end
 	hb._tick_micro_t = t
 	local pos = Entity.GetAbsOrigin(hero)
 	local units = pos and fight.enemies(hero, pos, 1800) or {}
@@ -197,6 +221,7 @@ function fight.micro_summons_tick(hero, tag, push, danger_fn, items_enabled)
 		mana = Entity.IsAlive(hero) and (NPC.GetMana(hero) / math.max(1, NPC.GetMaxMana(hero))) or 0,
 		tag = tag or "dc_micro",
 		items_enabled = items_enabled,
+        golem_run = run,
 		push = push == true,
 		danger_fn = danger_fn,
 	}

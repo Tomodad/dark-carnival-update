@@ -2518,7 +2518,7 @@ local function selfplay_on_update_body()
 		-- Continuous parallel summon & clone controller (Arc Warden Tempest Double, Dark Seer illusions, Golems):
 		-- runs BEFORE 0.1s think throttle, even while main hero dodges, orb-walks, channels, or is DEAD!
 		if run._ui_fight and not run.in_airlock and fight.micro_summons_tick then
-			fight.micro_summons_tick(hero, TAG, false, shared.danger_at, run._ui_items and not run.minigame and not run.in_vestibule)
+			fight.micro_summons_tick(hero, TAG, false, shared.danger_at, run._ui_items and not run.minigame and not run.in_vestibule, run)
 		end
 	end
 	local largo_paused=run._is_largo and fight.largo_between_rounds(run)
@@ -3046,6 +3046,7 @@ function selfplay.OnGameEnd()
 	run.sb_exit_cast,run.sb_check,run.hit_at,run.peel,run.peel_retry=nil,nil,nil,nil,nil
 	run.final_transition,run.boss_path = nil,nil
 	run.minigame, run.external_until, run.pt_cycle, run.pt_next = false, nil, nil, 0
+    run.pt_press,run.pt_scan=nil,nil
 	run.breakout,run.phase_retry_at,run.boss_stop_at,run.body_trapped_until,run.body_trapped_pos=nil,nil,nil,nil,nil
 	shared.stage_boss, shared.is_stage_boss, shared.dodge_resume_at, shared.boss_active_name = nil,nil,nil,nil
 	run._dctx, run._dodger, run.exit_route, run.light_stop_at = nil, nil, nil, nil

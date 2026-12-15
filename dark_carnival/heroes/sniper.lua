@@ -230,6 +230,99 @@ end
 
 -- Only count enemies likely to survive until the first damage tick. Keep
 -- covered enemies out of the cluster search, including during the delay.
+-- Flak Bombs only triggers when the victim dies under Shrapnel. A weak
+-- creep is useful if it lives until impact and can stun its neighbours.
+local function blast_radius(hero)
+    local relic=NPC.GetItem(hero,"item_dark_carnival_relic_flak_bombs",true)
+    local r=relic and scope.special(relic,{"radius"}) or 0
+    return r>0 and r or 325
+end
+
+local function physical_hit(u,base)
+    local armor=NPC.GetPhysicalArmorValue and NPC.GetPhysicalArmorValue(u.npc,false)
+    if type(armor)~="number" then return base end
+    return base*(1-0.06*armor/(1+0.06*math.abs(armor)))
+end
+
+local function splash(points,p,radius,dt)
+    local n=0
+    local x,y=p.x+p.vx*dt,p.y+p.vy*dt
+    for _,v in ipairs(points) do
+        if p~=v and v.left>v.loss*dt and
+            (x-v.x-v.vx*dt)^2+(y-v.y-v.vy*dt)^2<=radius^2 then
+            n=n+1
+        end
+    end
+    return n
+end
+
+local function explosion_plan(points,hero,hx,hy)
+    local radius=blast_radius(hero)
+    local reach=(NPC.GetAttackRange(hero) or 550)+(NPC.GetAttackRangeBonus(hero) or 0)
+    local result={}
+    for _,p in ipairs(points) do
+        local u=p.unit
+        local follow=(p.x-hx)^2+(p.y-hy)^2<=(reach+(u.hull or 0))^2
+        -- Price the first three damage ticks only. The hero can finish a
+        -- target already in range, but avoid assuming a chase or a crit.
+        local need=p.left-(follow and p.hit or 0)
+        local ticks=1
+        while ticks<3 and need>ticks*p.tick+(ticks-1)*p.loss do ticks=ticks+1 end
+        local n=0
+        if need<=ticks*p.tick+(ticks-1)*p.loss then
+            n=splash(points,p,radius,(ticks-1)*0.82)
+        end
+        if p.durable or n>=2 then
+            -- Each death stuns neighbours for one second and returns 50%
+            -- of the Shrapnel damage received. Cap the bonus in dense waves.
+            local blast=0.5*math.min(p.left,ticks*p.tick)
+            local bonus=math.min(n,5)*(0.88+math.min(0.65,blast/math.max(1,p.hit)))/(1+(ticks-1)*0.26)
+            result[#result+1]={npc=u.npc,x=u.x,y=u.y,vx=p.vx,vy=p.vy,hull=u.hull or 24,
+                weight=(p.durable and math.min(2,u.weight or 1) or 0.6)+bonus,collateral=n}
+        end
+    end
+    return result,radius
+end
+
+function fight.sniper_flak_target(hero,units,hx,hy,range,point)
+    if #units<2 or not fight.has_relic(hero,"flak_bombs") then return end
+    local t=GameRules.GetGameTime()
+    local zones=hb.active_zones("shrap",hero,t)
+    local speed=NPC.GetAttackProjectileSpeed and NPC.GetAttackProjectileSpeed(hero) or 0
+    if speed<=0 then speed=3000 end
+    local dmg=math.max(1,scope.attack_damage(hero))
+    local radius=blast_radius(hero)
+    local best,value
+    for _,u in ipairs(units) do
+        local d=dist(u.x,u.y,hx,hy)
+        if d<=range+(u.hull or 24) and u.hp and u.hp>0 and fight.volley_target(u,true)
+            and not u.immune and not Entity.IsDormant(u.npc) and not fight.spire_shield(u.npc) then
+            local dt=math.max(0,point or 0.25)+d/speed
+            local x,y=u.x+(u.vx or 0)*dt,u.y+(u.vy or 0)*dt
+            local inside=false
+            for _,zone in ipairs(zones) do
+                if zone.lands and t>=zone.lands and t+dt<zone.expires and
+                    (x-zone.x)^2+(y-zone.y)^2<=zone.radius^2 then inside=true;break end
+            end
+            if inside or (#zones==0 and NPC.HasModifier(u.npc,"modifier_sniper_shrapnel_slow")) then
+                local left=fight.expected_health(u,math.min(Entity.GetHealth(u.npc),u.hp),t,dt)
+                local hit=physical_hit(u,dmg)
+                if left>0 and left<=hit then
+                    local count=0
+                    for _,v in ipairs(units) do
+                        if u.npc~=v.npc and fight.volley_target(v) and not Entity.IsDormant(v.npc)
+                            and (x-v.x-(v.vx or 0)*dt)^2+(y-v.y-(v.vy or 0)*dt)^2<=radius^2
+                            and fight.expected_health(v,v.hp or Entity.GetHealth(v.npc),t,dt)>0 then count=count+1 end
+                    end
+                    local score=count-dt*0.2
+                    if count>0 and (not value or score>value) then best,value=u,score end
+                end
+            end
+        end
+    end
+    return best
+end
+
 local function shrapnel(hero,ctx,ab,hx,hy)
     local t=GameRules.GetGameTime()
     local radius=hb.radius(ab,400)
@@ -253,6 +346,7 @@ local function shrapnel(hero,ctx,ab,hx,hy)
     local raw=scope.special(ab,{"shrapnel_damage"})
     if raw<=0 then raw=15+15*Ability.GetLevel(ab) end
     local healthy,major,focus={},{}
+    local points,blast=flak and {} or nil,nil
     local fragile,covered=0,0
     local dmg=math.max(1,scope.attack_damage(hero))
     for _,u in ipairs(ctx.units) do
@@ -263,13 +357,14 @@ local function shrapnel(hero,ctx,ab,hx,hy)
             elseif (x-hx)^2+(y-hy)^2<=(range+radius)^2 then
                 local hp=math.min(Entity.GetHealth(u.npc),u.hp or math.huge)
                 local left=fight.expected_health(u,hp,t,delay+0.2)
-                local armor=NPC.GetPhysicalArmorValue and NPC.GetPhysicalArmorValue(u.npc,false)
-                local hit=dmg
-                if type(armor)=="number" then hit=dmg*(1-0.06*armor/(1+0.06*math.abs(armor))) end
+                local hit=physical_hit(u,dmg)
                 local tick=hb.magic_hit(hero,u,raw)
-                -- Flak Bombs still needs a living target at impact. Its
-                -- splash is useful if another healthy enemy can be hit.
-                if left>math.max(hit,tick) or (flak and left>tick and left>hit*0.7) then
+                local durable=left>math.max(hit,tick)
+                if points and left>0 and tick>0 then
+                    points[#points+1]={unit=u,x=x,y=y,vx=u.vx or 0,vy=u.vy or 0,hit=hit,tick=tick,
+                        durable=durable,left=left,loss=math.max(0,hp-left)/(delay+0.2)}
+                end
+                if durable then
                     healthy[#healthy+1]=u
                     if fight.elite(u) and left>=math.max(hit*2.5,tick*3) then major[#major+1]=u end
                     if ctx.focus==u then focus=u end
@@ -279,6 +374,7 @@ local function shrapnel(hero,ctx,ab,hx,hy)
             end
         end
     end
+    if points then healthy,blast=explosion_plan(points,hero,hx,hy) end
     local need=last and not ctx.trapped and 3 or 2
     if #healthy<need and #major==0 then return false end
     local function accept(x,y,hits)
@@ -289,11 +385,23 @@ local function shrapnel(hero,ctx,ab,hx,hy)
         end
         return false
     end
-    local x,y,_,hits=fight.best_circle(hx,hy,healthy,radius,range,delay,focus,flak,delay,accept)
+    local x,y,_,hits=fight.best_circle(hx,hy,healthy,radius,range,delay,not flak and focus or nil,false,delay,accept)
     if not x then return false end
     ctx.aim_log=string.format(" shrapnel=(%.0f,%.0f) r=%.0f eta=%.2f live=%d weak=%d covered=%d charges=%s%s",
         x,y,radius,delay,hits,fragile,covered,tostring(charges or "?"),flak and " flak" or "")
-    return hb.place("shrap",ab,x,y,ctx,delay+duration,radius)
+    local ok,cp,inst=hb.place("shrap",ab,x,y,ctx,delay+duration,radius)
+    if ok and flak then
+        local list=hb.active_zones("shrap",hero,t)
+        if list[#list] then list[#list].lands=landing end
+        local best=0
+        for _,u in ipairs(healthy) do
+            if (u.x+u.vx*delay-x)^2+(u.y+u.vy*delay-y)^2<=radius^2 then
+                best=math.max(best,u.collateral)
+            end
+        end
+        ctx.aim_log=ctx.aim_log..string.format(" splash=%d r=%.0f",best,blast)
+    end
+    return ok,cp,inst
 end
 
 function hb.sniper(hero,ctx,allow)

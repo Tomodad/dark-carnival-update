@@ -1281,6 +1281,308 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3892()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local D=play.use("assets.dc_dodger")
+        local armor=NPC.GetPhysicalArmorValue
+        local hp,max_hp,ms=hero.hp,hero.max_hp,hero.speed
+        hero.hp,hero.max_hp,hero.speed=752,752,334
+        local ctx={diff=1,items=false,exit_lane=true,exit_x=670,exit_y=0,encounter="combat_2_ranged_clowns"}
+        local function replay(res,y,expect)
+            NPC.GetPhysicalArmorValue=function() return res end
+            D.reset(); H.reset();world.t=world.t+3
+            local mobs={}
+            for i=1,(y and 2 or 1) do
+                local clown=npc("npc_dota_ranged_clown",3,-630,i==2 and y or 0)
+                clown.abilities[0]=ability("ranged_clown_attack",{phase=true})
+                mobs[#mobs+1]=clown
+            end
+            NPCs.InRadius=function() return mobs end
+            H.tick(hero)
+            local q=H.query(0,0,world.t)
+            assert(q.primary and q.min_tti>1.2,"lost early telegraph")
+            local dodge=D.tick(hero,ctx)
+            assert((dodge==true)==expect,"ranged damage or missed shot counted in volley")
+        end
+        replay(6,nil,true)
+        replay(19,395,false)
+        replay(19,55,true)
+        local list=H.active_list()
+        assert(H.clown_volley(0,0,world.t,24))
+        list[2].source_idx=list[1].source_idx
+        assert(not H.clown_volley(0,0,world.t,24),"one caster counted twice")
+        D.reset(); H.reset()
+        local h={ranged_shot=true}
+        local p={x=-11383,y=-2009}
+        D.watch_volley(h,378.97,-11075,-2022,p.x,p.y,0.12,0.11)
+        assert(not D.volley_blocked(h,{gt=379.07,ms=334},-11064,-2023,p))
+        assert(D.volley_blocked(h,{gt=379.26,ms=334},-11064,-2023,p),"blocked walk detected too late")
+        assert(not D.volley_blocked(h,{gt=379.26,ms=334},-11122,-2023,p))
+        D.reset();H.reset()
+        hero.hp,hero.max_hp,hero.speed=hp,max_hp,ms
+        NPC.GetPhysicalArmorValue=armor
+        NPCs.InRadius=function() return {} end
+    end
+    do
+        local stats=play.use("assets.dc_stats")
+        local prev_hud,mid,lobby=world.hud,world.match_id,GameRules.GetLobbyObjectJson
+        world.match_id=7945413131
+        GameRules.GetLobbyObjectJson=function() return '{"custom_difficulty":0}' end
+        local function label(text) return panel("Name",{"AscensionLabel"},{},{kind="Label",text=text}) end
+        local children={panel("Clown",nil,{},{kind="Label",text="Клоун"})}
+        for i=1,224 do children[#children+1]=panel("Other"..i) end
+        children[#children+1]=panel("AscensionLevelContainer",nil,{panel("AscensionLabelContainer",nil,{label("КОРОЛЬ КУКОЛ")})})
+        world.hud=panel("DotaHud",nil,{panel("DarkCarnivalGameHUD",nil,children)})
+        stats.reset()
+        assert(stats.read_difficulty(true)=="5" and stats._diff_from_hud,"badge past traversal limit")
+        world.hud=nil
+        stats.reset()
+        assert(stats.read_difficulty()=="5" and stats._diff_from_hud,"lost difficulty during reload")
+        world.match_id=7945413142
+        world.hud=panel("DotaHud",nil,{panel("DarkCarnivalGameHUD",nil,{
+            panel("Quest",nil,{},{kind="Label",text="Clown"}),
+            panel("AscensionLabelContainer",nil,{label("Puppet King")},{visible=false})
+        })})
+        assert(stats.read_difficulty(true)=="1" and not stats._diff_from_hud,"stale match or hidden badge")
+        stats._hud_diff_tries=5
+        stats._hud_diff_next=0
+        world.hud=panel("DotaHud",nil,{panel("AscensionLabelContainer",nil,{label("Harlequin")})})
+        assert(stats.read_difficulty()=="4" and stats._diff_from_hud,"late HUD ignored")
+        world.hud,world.match_id,GameRules.GetLobbyObjectJson=prev_hud,mid,lobby
+        stats.reset()
+    end
+    do
+        local ext=api.treads
+        local stats,primary,cast=PowerTreads.GetStats,Hero.GetPrimaryAttribute,Ability.CastNoTarget
+        local boots=ability("item_power_treads",{attr=0,mana_cost=0})
+        hero.items.item_power_treads=boots
+        local cycle={[0]=2,[2]=1,[1]=0}
+        local presses,home=0,1
+        local pending,late
+        PowerTreads.GetStats=function(pt) return pt.attr end
+        Hero.GetPrimaryAttribute=function() return home end
+        Ability.CastNoTarget=function(pt,queue,push,fast,tag)
+            assert(pt==boots and not queue)
+            presses=presses+1
+            if late then pending=cycle[pt.attr] else pt.attr=cycle[pt.attr] end
+        end
+        local function step(dt) world.t=world.t+dt;ext.pt_tick(hero) end
+        play.ui.pt_abuse:Set(true)
+        step(1);step(0.13)
+        assert(boots.attr==1 and presses==2,"Agility after purchase")
+        step(1)
+        assert(presses==2)
+        ext.pt_on_cast(hero,0.3)
+        step(0.13)
+        assert(boots.attr==2,"mana during cast")
+        step(0.37)
+        assert(boots.attr==1,"back to Agility")
+        boots.attr=0
+        late=true
+        step(0.4)
+        local at=presses
+        step(0.18);step(0.15)
+        assert(presses==at and pending==2,"stale Power Treads double press")
+        late=false
+        boots.attr=pending
+        step(0.14)
+        assert(boots.attr==1,"acknowledged Intelligence must advance to Agility")
+        boots.attr=nil;step(0.5)
+        boots.attr=0;step(0.5);step(0.17)
+        assert(boots.attr==1,"one unreadable frame disabled the item")
+        home=2;step(0.65);step(0.18)
+        assert(boots.attr==2,"intelligence hero idle")
+        home=nil;step(0.7)
+        assert(boots.attr==2,"unknown primary guessed Strength")
+        home=1;play.ui.pt_abuse:Set(false)
+        at=presses
+        step(0.6);ext.pt_on_cast(hero,0.5);step(1)
+        assert(presses==at,"ignored Treads switch")
+        play.ui.pt_abuse:Set(true)
+        boots.attr=0
+        for i=1,10 do boots.attr=0;step(0.17) end
+        assert(presses==at+4,"treads conflict with external controller")
+        step(4.2);step(0.17)
+        assert(boots.attr==1,"did not recover from external controller")
+        hero.items.item_power_treads=nil;step(1)
+        PowerTreads.GetStats,Hero.GetPrimaryAttribute,Ability.CastNoTarget=stats,primary,cast
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_q=Ability.CastPosition,Ability.GetCurrentCharges
+        local name,damage,range=hero.name,hero.damage,hero.attack_range
+        local q=ability("sniper_shrapnel",{behavior=B_POINT,range=1800,cast_point=0.3,specials={duration=10,radius=400,damage_delay=1.2,shrapnel_damage=60}})
+        hero.name,hero.damage,hero.attack_range="npc_dota_hero_sniper",200,700
+        hero.abilities={[0]=q,sniper_shrapnel=q}
+        local where,ctx
+        Ability.CastPosition=function(ab,p) assert(ab==q);where=p;return true end
+        Ability.GetCurrentCharges=function() return 1 end
+        local function step(pack,dt)
+            where=nil
+            world.t=world.t+(dt or 12)
+            ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            hb.DISPATCH.sniper(hero,ctx)
+            return where
+        end
+        local function foe(x,hp,y)
+            local u=unit("npc_dota_clown_melee_creep",x,hp)
+            u.y=y or 0
+            u.npc.pos=Vector(x,u.y,128)
+            return u
+        end
+        local isolated={foe(-1400,1300),foe(-1150,1150,-180),foe(-1000,1300,180),foe(-810,1450)}
+        local a,b,c=foe(420,119),foe(460,92),foe(550,530)
+        local pack={isolated[1],isolated[2],isolated[3],isolated[4],a,b,c}
+        local key="modifier_item_dark_carnival_relic_flak_bombs"
+        hb.reset()
+        assert(step(pack) and where.x<0,"ordinary Shrapnel should prefer the healthy pack")
+        hb.reset()
+        hero.mods[key]=true
+        assert(step(pack) and where.x>200 and ctx.aim_log:find("splash=2",1,true),"no splash priority")
+        assert(not f.sniper_flak_target(hero,pack,0,0,700,0.2),"premature kill before Q lands")
+        world.t=world.t+1.6
+        local preferred=f.sniper_flak_target(hero,pack,0,0,700,0.2)
+        assert(preferred==a or preferred==b,"no explosive finisher")
+        assert(not step({a,b,c},0.1),"overlapping Q")
+        a.track={npc=a.npc,hp_t=world.t,hp_seen=a.hp,hp_rate=2000}
+        b.npc.alive=false
+        assert(not f.sniper_flak_target(hero,pack,0,0,700,0.2),"dead or dying finisher")
+        b.npc.alive=true
+        a.track=nil
+        local tiny={foe(450,17),foe(488,26),foe(530,33)}
+        assert(step(tiny) and where.x>300,"living low health cluster would explode")
+        for _,u in ipairs(tiny) do u.track={npc=u.npc,hp_t=world.t+12,hp_seen=u.hp,hp_rate=400} end
+        assert(not step(tiny),"used Q after all victims would be dead")
+        assert(not step({foe(260,50),foe(700,33),foe(1140,48)}),"isolated fragile creeps counted as blast")
+        assert(not step({foe(450,60)}),"lone weak creep")
+        hb.reset()
+        hero.mods[key]=nil
+        hero.name,hero.damage,hero.attack_range,hero.abilities=name,damage,range,{}
+        Ability.CastPosition,Ability.GetCurrentCharges=old_p,old_q
+    end
+    do
+        H.reset()
+        local fight=play.fight
+        local first=npc("npc_dota_warlock_golem_dc",2,1150,80,{controllable=true,speed=340})
+        local second=npc("npc_dota_warlock_golem",2,-880,100,{controllable=true})
+        local other=npc("npc_dota_warlock_golem_dc",2,450,180,{controllable=true})
+        local ally=npc("npc_dota_hero_mars",2,0,410,{is_hero=true})
+        local stray=npc("npc_dota_warlock_golem_dc",2,800,-630)
+        local old_owner,all,old_allies=Entity.GetOwner,NPCs.GetAll,Heroes.GetAll
+        local old_prepare=Player.PrepareUnitOrders
+        local checked,failed=0,0
+        local reject=false
+        Player.PrepareUnitOrders=function(pl,kind,target,pt,ab,issuer,actor,queued,shown,cb,fast,id)
+            if (actor~=first and actor~=second) or issuer~=Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY or queued or cb then
+                failed=failed+1; return false
+            end
+            if reject then return false end
+            checked=checked+1
+            return old_prepare(pl,kind,target,pt,ab,issuer,actor,queued,shown,cb,fast,id)
+        end
+        NPCs.GetAll=function() return {hero,first,second,other,ally,stray} end
+        Heroes.GetAll=function() return {hero,ally} end
+        Entity.GetOwner=function(e)
+            if e==second then return hero end
+            if e==other then return ally end
+        end
+        local function step(dt)
+            world.t=world.t+(dt or 0.41)
+            fight.micro_summons_tick(hero,"dc_selfplay",false,nil,true,run)
+        end
+        play.ui.native_dodge:Set(true)
+        run.task,run.in_vestibule,run.minigame,run.in_airlock="fight",false,false,false
+        local before=#orders
+        local enemy=npc("npc_dota_ranged_clown",3,350,85)
+        local prey=unit("npc_dota_clown_melee_creep",405,500)
+        hero.attack=prey.npc
+        step()
+        assert(first.move_to and second.move_to and checked==2 and failed==0,"follow both controllable golems only")
+        assert(first.move_to.x<210 and second.move_to.x> -220 and not other.orders and not stray.orders)
+        local count=checked
+        step(0.06);assert(checked==count,"duplicate follow")
+        first.pos,second.pos=Vector(100,50,128),Vector(-100,0,128)
+        NPCs.GetAll=function() return {hero,first,second,other,ally,stray,enemy} end
+        step()
+        assert(first.attack==enemy and second.attack==enemy,"go back into battle")
+        count=checked
+        step();assert(checked==count and hero.attack==prey.npc and #orders==before,"same target spam or interrupted hero")
+        -- A projectile here threatens only the first golem, not the hero or the second.
+        first.pos=Vector(160,450,128)
+        local list=H.active_list()
+        list[1]={sh="capsule",layer="lin",x=-270,y=450,z=128,t0=world.t,t_exp=world.t+2,
+            t=3,spd=900,dist=1500,w=70,ux=1,uy=0,ranged_shot=true,ability_name="ranged_clown_attack"}
+        step(0.06)
+        assert(first.move_to and math.abs(first.move_to.y-450)>99 and not first.attack,"own trajectory dodge")
+        assert(second.attack==enemy and hero.attack==prey.npc and failed==0 and #orders==before)
+        count=checked;step(0.06);assert(checked==count,"dodge overwritten by attack")
+        list[1]=nil
+        step(0.43)
+        assert(first.attack==enemy,"resume attack after dodge")
+        enemy.alive=false
+        step(0.06)
+        assert(first.move_to and not first.attack,"dead target still chased")
+        enemy.alive=true
+        run.task="backstage"
+        first.pos=Vector(730,0,128)
+        step()
+        assert(first.move_to and first.move_to.x<200 and not first.attack,"stop chasing on exit")
+        run.minigame=true
+        count=checked;step();assert(checked==count,"bonus game must not steer golems")
+        run.minigame=false
+        run.task="fight"
+        hero.alive=false
+        first.pos=Vector(190,105,128)
+        step()
+        assert(first.attack==enemy,"dead owner stopped micro")
+        hero.alive=true
+        local group="Miscellaneous/Other/Dark Carnival/Autoplay/Summons/"
+        local ctrl=assert(widgets[group.."Chaotic Sacrifice"])
+        ctrl:Set(false);enemy.alive=false
+        count=checked;step();step(0.1);assert(checked==count,"golem switch bypassed")
+        ctrl:Set(true)
+        enemy.alive=true
+        first.pos=Vector(600,150,128)
+        reject=true;step()
+        reject=false;step(0.1)
+        assert(first.attack==enemy and checked>count,"refused order never retried")
+        assert(not other.orders and not stray.orders and failed==0 and #orders==before and hero.attack==prey.npc)
+        hero.attack=nil
+        Entity.GetOwner,NPCs.GetAll,Heroes.GetAll,Player.PrepareUnitOrders=old_owner,all,old_allies,old_prepare
+        NPCs.InRadius=function() return {} end
+        step()
+        H.reset()
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.92: Chaotic Sacrifice, Flak Bombs, Power Treads, difficulty and clowns OK\n")
+end
+
 local function regressions3891()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -3383,6 +3685,7 @@ local function regressions3882()
             world.match_id=id
             world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
             world.clock=world.clock+20
+            stats.read_difficulty(true) -- observe this match before simulating its HUD badge
             stats.difficulty,stats._diff_from_hud=tostring(d),true
             hero.name="npc_dota_hero_crystal_maiden"
             l.autoplay.OnFrame()
@@ -16875,7 +17178,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3891(); regressions3890(); regressions3889(); regressions3888(); regressions3887(); regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3892(); regressions3891(); regressions3890(); regressions3889(); regressions3888(); regressions3887(); regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

@@ -1774,6 +1774,8 @@ local function target_in_range(hero, units, hx, hy, range, z)
 	local recent = run.snap_physical and run.last_shot and now()-run.last_shot
 	local snap_lock = recent and recent>=0 and recent<0.85 and run.snap_target
 	local spear_lock = fight.spear_focus(hero,now())
+    local flak=run._is_sniper and not (fight.brawl or run.guard_zone or want_boss or run.minigame)
+        and fight.sniper_flak_target(hero,units,hx,hy,range,attack_point(hero))
 	local team_prio = (not fight.brawl) and TEAM.priority_target(units) or nil
 	local prio_npc = team_prio and team_prio.npc or nil
 	local cone=run.cleave and fight.tide_cone(hero,attack_point(hero))
@@ -1830,6 +1832,7 @@ local function target_in_range(hero, units, hx, hy, range, z)
                 and (not prio_npc or prio_npc==u.npc) and (u.hp>=dmg*2 or u.big or u.hero) then
                 score=score-1.25
             end
+            if flak==u and not (u.prio_destroy or bonus_chicken(u)) then score=score-7 end
             if focus_npc == u.npc then score = score - 0.5 end
 				if snap_lock and snap_lock == u.npc and not u.decoy then score = score - 1.6 end
 				if not best or score < best_score then
@@ -5453,7 +5456,8 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	-- Parallel summon/clone micro (Arc Warden Tempest Double + controllable clones/golems) — never blocks main hero!
 	if not (opts.breakout or opts.local_defense) and fight.micro_summons then
 		ctx.items_enabled=ui.items:Get() and not (run.minigame or run.in_airlock or run.in_vestibule)
-		fight.micro_summons(hero,ctx)
+		ctx.golem_run=run
+        fight.micro_summons(hero,ctx)
 	end
 	-- Largo swaps to songs while the Rhapsody is up; basic skills hold their full cast point so movement never cancels them!
 	local largo_state, largo_cp

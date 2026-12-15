@@ -189,7 +189,7 @@ local function hero_defenses(hero)
 		or NPC.HasModifier(hero, "modifier_tidehunter_dead_in_the_water")
 		or false
 	local d = {
-		gt = gt,
+		gt = gt, hero=hero,
 		cur_hp = cur_hp, max_hp = max_hp, hp_frac = cur_hp / max_hp,
 		magic_res = mr, phys_red = phys_red,
 		bkb_rem = bkb_rem, eth_rem = eth_rem,
@@ -297,7 +297,16 @@ local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult, ctx)
 	-- late waves hit for 630+ per shot, often three on the same line.
 	local scaled=hz.ranged_shot and d_idx>=4
 	local raw = math.max(tonumber(hz.dmax) or 650,scaled and 630 or 0) * (0.55 + d_idx * 0.10) * mult
-	if hz.hp_pct then raw = math.ceil(def.max_hp * hz.hp_pct / 100) end
+	if hz.ranged_shot then
+        -- A ranged clown has 250–275 physical damage even on the first tier.
+        -- Do not discount the base attack again, or spend a shield twice.
+        if def.clown_pair==nil and def.hero then
+            local p=Entity.GetAbsOrigin(def.hero)
+            def.clown_pair=p and HAZ.clown_volley(p.x,p.y,def.gt,def.hull) or false
+        end
+        raw=math.max(raw,275)*(def.clown_pair and 2 or 1)
+    end
+    if hz.hp_pct then raw = math.ceil(def.max_hp * hz.hp_pct / 100) end
 	local post = raw
 	local shield = D.impact_shield(def,t_in)
 	if hz.dt == "magic" then
@@ -1008,7 +1017,9 @@ function D.watch_volley(h,gt,x,y,tx,ty,turn,lag)
 	local a=D.volley_path
 	if a and gt>=a.at and gt-a.at<0.7 and (a.x-x)^2+(a.y-y)^2<34^2
 		and dx*a.ux+dy*a.uy>d*0.68 then return end
-	D.volley_path={x=x,y=y,ux=dx/d,uy=dy/d,at=gt,wait=math.min(0.42,turn+0.125+math.min(lag,0.12))}
+	local wait=math.min(0.42,turn+0.125+math.min(lag,0.12))
+    if h.ranged_shot then wait=math.max(0.15,math.min(0.28,turn+math.min(lag,0.09)+0.075)) end
+    D.volley_path={x=x,y=y,ux=dx/d,uy=dy/d,at=gt,wait=wait}
 end
 
 function D.volley_blocked(h,def,x,y,commit)
@@ -2177,7 +2188,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 								-- cannot walk it. Prefer any other safe ray after one
 								-- failure. Never demote an in-light route below an exit.
 								if dot_s>0.92 and not spot_sz and not q.outside_safe and not is_wheel then
-									local blocked=stall_streak.n>=2 and spray
+									local blocked=spray and (stall_streak.n>=2 or q.primary.ranged_shot)
 									local cap=blocked and 1.45 or 2.67
 									if rank>cap then rank=cap end
 									strictly_safe=false

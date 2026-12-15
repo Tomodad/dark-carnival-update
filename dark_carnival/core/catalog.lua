@@ -29,6 +29,7 @@ return {
 			"fight/defense",
 			"fight/registry",
 			"fight/aim",
+			"fight/golem",
 			"fight/summons",
 			"heroes/arc_warden",
 			"heroes/axe",

@@ -317,9 +317,9 @@ local function diff_lower(s)
 	return s:lower():gsub("[\xD0\xD1][\x80-\xBF]", function(c) return DIFF_CYR_LO[c] or c end)
 end
 
-local function read_hud_difficulty()
+local function read_hud_difficulty(quick)
 	if not (Panorama and Panorama.GetPanelByName) then return nil end
-	local function pcall1(fn, ...) local ok, r = pcall(fn, ...); return ok and r or nil end
+	local function pcall1(fn, ...) local ok, r = pcall(fn, ...); if ok then return r end end
 	-- Never walk Panorama while the shop overlay is open (adds hundreds of panels to CustomUIRoot).
 	local croot = pcall1(Panorama.GetPanelByName, "CustomUIRoot", false)
 	if croot and pcall1(croot.HasClass, croot, "ShopIsOpen") then return nil end
@@ -351,7 +351,7 @@ local function read_hud_difficulty()
 		visited = visited + 1
 		local pid = (pcall1(p.GetID, p) or ""):lower()
 		if pid ~= "" and skip_ids[pid] then return end
-		local ctx = in_ctx or pid:find("diff", 1, true) or pid:find("ascension", 1, true) or pid:find("carnival", 1, true)
+		local ctx = in_ctx or pid:find("diff", 1, true) or pid:find("ascension", 1, true) or pcall1(p.HasClass,p,"AscensionLabel")
 		if ctx and pcall1(p.GetPanelType, p) == "Label" then
 			local txt = pcall1(p.GetText, p)
 			local d = check_txt(txt)
@@ -366,7 +366,16 @@ local function read_hud_difficulty()
 	end
 	-- Only inspect Dark Carnival's own panels (never walk all 3000+ panels of DotaHud!)
 	local dhud = pcall1(Panorama.GetPanelByName, "DotaHud", false)
-	local roots = {}
+    -- Prefer the actual difficulty badge. Walking the first 220 children
+    -- misses it after reload and unrelated enemy labels can contain "Clown".
+    local root=dhud or croot
+    if root then
+        local badge=pcall1(root.FindChildTraverse,root,"AscensionLevelContainer")
+            or pcall1(root.FindChildTraverse,root,"AscensionLabelContainer")
+        if badge then walk(badge,0,true) end
+    end
+    if found or quick then return found end
+    local roots = {}
 	if dhud then
 		local dc_hud = pcall1(dhud.FindChildTraverse, dhud, "DarkCarnivalGameHUD")
 		if dc_hud then roots[#roots + 1] = dc_hud end
@@ -384,9 +393,38 @@ end
 -- Reads current match difficulty (1=Clown .. 6=Insanity):
 -- Lobby JSON is checked first (O(1), 0 DOM cost); HUD badge cross-check runs at most 3 times with backoff
 -- and never while the shop is open, preventing periodic full-HUD freezes.
+local function clear_difficulty()
+    M.difficulty,M._diff_from_hud=nil,nil
+    M._hud_diff_next,M._hud_diff_tries,M._lobby_diff_next=0,0,0
+end
+
+-- Cache a badge we actually saw, scoped to this match only. The lobby can
+-- return zero after a Lua reload. It must not downgrade an ongoing run.
+local function sync_match(t,force)
+    if not GameRules.GetMatchID or (not force and t<(M._diff_check or 0)) then return end
+    M._diff_check=t+1
+    local ok,mid=pcall(GameRules.GetMatchID)
+    if not ok or not tonumber(mid) or tonumber(mid)<=0 then return end
+    local id=tostring(mid)
+    if id==M._diff_match then return end
+    if M._diff_match then clear_difficulty() end
+    M._diff_match=id
+    local pref=scope.Config
+    if not pref then return end
+    if not M._diff_from_hud and pref.ReadString then
+        local loaded,receipt=pcall(pref.ReadString,"dc_session","last_badge","")
+        local key,value
+        if loaded and type(receipt)=="string" then key,value=receipt:match("^(.-)/([1-6])$") end
+        if key==id and value then M.difficulty,M._diff_from_hud=value,true end
+    elseif M._diff_from_hud and M.difficulty and pref.WriteString then
+        pcall(pref.WriteString,"dc_session","last_badge",id.."/"..M.difficulty)
+    end
+end
+
 function M.read_difficulty(force_hud)
-	if M.difficulty and M._diff_from_hud and not force_hud then return M.difficulty end
-	local t_now = os.clock()
+    local t_now=os.clock()
+    sync_match(t_now,force_hud)
+    if M.difficulty and M._diff_from_hud and not force_hud then return M.difficulty end
 	if not M.difficulty and (force_hud or t_now >= (M._lobby_diff_next or 0)) then
 		M._lobby_diff_next = t_now + 2.0
 		local ok, raw = pcall(GameRules.GetLobbyObjectJson)
@@ -397,14 +435,18 @@ function M.read_difficulty(force_hud)
 		end
 	end
 	local tries = M._hud_diff_tries or 0
-	if force_hud or (tries < 3 and t_now >= (M._hud_diff_next or 0)) then
+	if force_hud or t_now >= (M._hud_diff_next or 0) then
 		M._hud_diff_tries = tries + 1
-		M._hud_diff_next = t_now + (tries == 0 and 4.0 or (tries == 1 and 10.0 or 25.0))
-		local hud_d = read_hud_difficulty()
+		M._hud_diff_next = t_now + (tries == 0 and 1.5 or (tries == 1 and 3.0 or 6.0))
+		local hud_d = read_hud_difficulty(tries>=3 and not force_hud)
 		if hud_d then
 			M.difficulty = tostring(hud_d)
 			M._diff_from_hud = true
-			return M.difficulty
+            local pref=scope.Config
+            if M._diff_match and pref and pref.WriteString then
+                pcall(pref.WriteString,"dc_session","last_badge",M._diff_match.."/"..M.difficulty)
+            end
+            return M.difficulty
 		end
 	end
 	return M.difficulty
@@ -652,11 +694,8 @@ end
 --#endregion
 
 function M.reset()
-	M.difficulty = nil
-	M._diff_from_hud = nil
-	M._hud_diff_next = 0
-	M._hud_diff_tries = 0
-	M._lobby_diff_next = 0
+    clear_difficulty()
+    M._diff_match,M._diff_check=nil,nil
 	M._hero_lru = {}
 	M.views = {}
 	-- Release old hero stats tables between matches so multi-game sessions never bloat Lua GC
