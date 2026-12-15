@@ -2468,53 +2468,90 @@ function spot.clown_overrun(units,x,y,hp)
 	return false
 end
 
--- Keep Scurry moving on a short arc. Check the entire chord, including the
--- midpoint, and retain the turn direction until it becomes unsafe.
+-- Follow the pack while Scurry is active. Each tree checks a 500-unit
+-- radius. Sample the whole path, including where the next tree should land.
 function spot.caltrops_step(hero,units,pos,t)
 	if not NPC.HasModifier(hero,"modifier_hoodwink_scurry_active") or not fight.hw_relic(hero,"conifer_caltrops")
-		or NPC.HasModifier(hero,"modifier_item_satanic_unholy") or spot.point_hazard(pos.x,pos.y,t)>=0.5 then return end
-	local best,d
+		or NPC.HasModifier(hero,"modifier_item_satanic_unholy") or spot.point_hazard(pos.x,pos.y,t)>=0.5 then
+		run.hw_arc=nil
+		return
+	end
+	local prev=run.hw_arc
+	if prev and (prev.hero~=hero or t<prev.last or t-prev.last>0.8) then prev=nil end
+	local speed=math.max(200,NPC.GetMoveSpeed(hero) or 350)
+	local travelled=prev and math.min(speed*(t-prev.last)+30,fight.dist(prev.x,prev.y,pos.x,pos.y)) or 0
+	local path=(prev and prev.path or 0)+travelled
+	local upcoming=400-path%400
+	local pack,nearest,d={},nil,math.huge
 	for _,u in ipairs(units) do
 		if u.npc and u.visible~=false and not (u.decoy or u.immune or u.attack_only or u.prio_destroy)
 			and Entity.IsAlive(u.npc) and (u.hp or 0)>0 then
 			local gap=fight.dist(pos.x,pos.y,u.x,u.y)
-			if gap<620 and (not d or gap<d) then d,best=gap,u end
+			if gap<1100 then pack[#pack+1]=u end
+			if gap<d then d,nearest=gap,u end
 		end
 	end
-	if not best then return end
-	local function safe(x,y)
+	if not nearest or d>820 then run.hw_arc=nil return end
+	local function score(x,y)
 		local dest=Vector(x,y,pos.z)
 		if not clear_line(pos,dest) then return end
-		for i=1,3 do
-			local px,py=pos.x+(x-pos.x)*i/3,pos.y+(y-pos.y)*i/3
-			if not walkable(px,py,pos.z,pos.x,pos.y,t) or spot.point_hazard(px,py,t)>=0.5 or spot.outside_penalty(px,py)>0 then return end
-			for _,u in ipairs(units) do
-				if u.visible~=false and (u.hp or 0)>0 and not u.decoy then
-					local gap=fight.dist(px,py,u.x+(u.vx or 0)*i*0.14,u.y+(u.vy or 0)*i*0.14)
-					if gap<math.min(235,d+10) or (gap<850 and u.name and u.name:find("flamethrower",1,true)
-						and spot.boss_front_dot(u.npc,px,py)>0.75) then return end
-				end
+		local length=fight.dist(pos.x,pos.y,x,y)
+		local total=0
+		for i=1,4 do
+			local f=i==4 and math.min(1,upcoming/length) or i/3
+			local px,py=pos.x+(x-pos.x)*f,pos.y+(y-pos.y)*f
+			if not walkable(px,py,pos.z,pos.x,pos.y,t) or spot.point_hazard(px,py,t)>=0.5
+				or spot.outside_penalty(px,py)>0 then return end
+			local near,count=math.huge,0
+			local delay=math.min(0.65,length*f/speed)
+			for _,u in ipairs(pack) do
+				local gap=fight.dist(px,py,u.x+(u.vx or 0)*delay,u.y+(u.vy or 0)*delay)
+				if gap<math.min(145,d*0.85) or (gap<850 and u.name and u.name:find("flamethrower",1,true)
+					and spot.boss_front_dot(u.npc,px,py)>0.75) then return end
+				if gap<=490 then count=count+1 end
+				near=math.min(near,gap)
+			end
+			if i==3 and near>math.max(490,d-100) then return end
+			total=total+(math.min(count,4)*0.45-math.abs(near-390)/100+(count>0 and 2 or 0))*(i==4 and 1.5 or 1)
+		end
+		return total,dest
+	end
+	local stuck=prev and t-prev.at>=0.26 and path-prev.base<32
+	local dir=prev and prev.dir or 1
+	local dest
+	if prev and not stuck and t-prev.at<0.72 and fight.dist(pos.x,pos.y,prev.tx,prev.ty)>70 then
+		local _,safe=score(prev.tx,prev.ty)
+		if safe then dest=safe end
+	end
+	if not dest then
+		local angle=math.atan(pos.y-nearest.y,pos.x-nearest.x)
+		local best
+		for _,turn in ipairs({dir,-dir,dir*0.55,-dir*0.55,dir*1.35,-dir*1.35}) do
+			local a=angle+turn*(d>510 and 0.4 or 0.7)
+			local x,y=nearest.x+410*math.cos(a),nearest.y+410*math.sin(a)
+			local sc,p=score(x,y)
+			if sc and (not stuck or fight.dist(x,y,prev.tx,prev.ty)>115) then
+				sc=sc+(turn*dir>0 and 2 or 0)
+				if not best or sc>best then best,dest=sc,p end
 			end
 		end
-		return dest
-	end
-	local prev=run.hw_arc
-	if prev and prev.hero==hero and t>=prev.at and t-prev.at<0.7 and prev.target==best.npc
-		and fight.dist(pos.x,pos.y,prev.x,prev.y)>55 and fight.dist(best.x,best.y,prev.x,prev.y)<=490 then
-		local kept=safe(prev.x,prev.y)
-		if kept then return kept end
-	end
-	local dir=prev and prev.dir or 1
-	local a=math.atan(pos.y-best.y,pos.x-best.x)
-	for _,turn in ipairs({dir,-dir,dir*0.6,-dir*0.6}) do
-		local angle=a+turn*(d>500 and 0.35 or 0.64)
-		local x,y=best.x+410*math.cos(angle),best.y+410*math.sin(angle)
-		local dest=safe(x,y)
-		if dest then
-			run.hw_arc={hero=hero,target=best.npc,x=x,y=y,at=t,dir=turn>0 and 1 or -1}
-			return dest
+		if not dest then
+			-- A crowded edge may block the ideal arc. Search short tangent
+			-- steps before falling back to normal combat and escape logic.
+			for i=0,9 do
+				local a=angle+i*math.pi/5
+				local x,y=pos.x+210*math.cos(a),pos.y+210*math.sin(a)
+				local sc,p=score(x,y)
+				if sc and (not stuck or fight.dist(x,y,prev.tx,prev.ty)>115) and (not best or sc>best) then best,dest=sc,p end
+			end
 		end
+		if not dest then run.hw_arc=nil return end
+		local cross=(pos.x-nearest.x)*(dest.y-nearest.y)-(pos.y-nearest.y)*(dest.x-nearest.x)
+		prev={hero=hero,at=t,base=path,tx=dest.x,ty=dest.y,dir=cross>=0 and 1 or -1}
+		run.hw_arc=prev
 	end
+	prev.x,prev.y,prev.last,prev.path=pos.x,pos.y,t,path
+	return dest
 end
 
 function spot.seer_step(hero,units,pos,target,t,range,ready,spa)
@@ -2988,6 +3025,25 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		or shared.dc_spotlight_active or spot.active or shared.dc_dodger_pending or run.minigame
 		or (target and target.prio_destroy)) and t>=(shared.dodge_until or 0)
 		and scope.satanic_step(hero,pos,t,nil,units) then return true end
+	-- Do not let a normal swing, spell, rune or loot order stop a Caltrops run.
+	if run._is_hoodwink and hp>=0.45 and not (exit_rush or door_left or goal or run.guard_zone or run.minigame
+		or fight.brawl or trapped or is_tethered or is_rooted or shield or (target and target.prio_destroy)
+		or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending or run.survive_boss)
+		and t>=(shared.dodge_until or 0) and not NPC.IsStunned(hero) then
+		local dest=spot.caltrops_step(hero,units,pos,t)
+		if dest then
+			run.swing=nil
+			set_task("kite")
+			local last=run.last_move
+			if not (last and last.pos and last.attack==false and (last.pos-dest):Length2D()<55
+				and t<(last.sent_t or 0)+0.16) then move_to(dest,false) end
+			if not run.hw_log or t>=run.hw_log or t<run.hw_log-1 then
+				run.hw_log=t+0.65
+				log(string.format("HW Scurry path=%.0f near=%.0f",run.hw_arc.path,nearest and fight.dist(hx,hy,nearest.x,nearest.y) or -1))
+			end
+			return true
+		end
+	end
 	local snap = run.snap_physical and target and hp>=0.58 and not (exit_rush or kiting_now or shield
 		or shared.dc_dodger_pending or shared.dc_spotlight_active or spot.active or run.survive_boss)
 		and t>=(shared.dodge_until or 0) and spot.point_hazard(hx,hy,t)<0.7
@@ -3297,20 +3353,13 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			end
 		end
 		-- A wait is a decision: never fall through into the ordinary boss chase.
-		if NPC.IsRunning(hero) and t >= (run.light_stop_at or 0) then
+		if not run._dodger.moving_light and NPC.IsRunning(hero) and t >= (run.light_stop_at or 0) then
 			run.light_stop_at=t+0.20
 			order(ORDER.DOTA_UNIT_ORDER_HOLD_POSITION)
 			run.last_move=nil
 		end
 		set_task("spotlight_in")
 		return true
-	end
-	if run._is_hoodwink and hp>=0.5 and not (exit_rush or door_left or goal or run.guard_zone or run.minigame
-		or fight.brawl or evade or pinched or trapped or is_tethered or is_rooted or shield or prio_obj
-		or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending or run.survive_boss)
-		and t>=(shared.dodge_until or 0) then
-		local dest=spot.caltrops_step(hero,units,pos,t)
-		if dest then return move(dest.x,dest.y,"approach") end
 	end
 	-- After a hook the previous target may be a distant add. Close the gap
 	-- in short, filtered steps even while the next melee attack is on cooldown.

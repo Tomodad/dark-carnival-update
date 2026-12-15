@@ -1985,7 +1985,11 @@ local function humanizer_ready(t)
 end
 
 -- Rate-limited dodge move order (NEVER spam at 60-144Hz when stationary -> avoids Umbrella Humanizer spam-filter drops!)
-local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, forecast)
+local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, forecast, ctx)
+	if ctx and ctx.exit_shot and ctx.exit_shot(hero,def.gt,"dc_selfplay") then
+		last_move_x,last_move_y=nil,nil
+		return true
+	end
 	local player = Players and Players.GetLocal and Players.GetLocal() or nil
 	if not player then return false end
 	local t = os.clock()
@@ -2290,6 +2294,12 @@ function D.tick(hero, ctx)
 	end
 	local cm=ctx and ctx.cm_enabled and ctx.cm_escape and can_walk and ctx_reason=="ok" and not rush_door
 	local q = HAZ.query(hx, hy, def.gt, filter_fn, 0)
+	if ctx and ctx.exit_shot and (q.outside_safe or q.spread or q.danger>0)
+		and ctx.exit_shot(hero,def.gt,"dc_selfplay") then
+		D.commit,D.pending,last_move_x,last_move_y=nil,nil,nil,nil
+		D.state,D.last_reason,D.active="escape","release_sharpshooter",true
+		return true
+	end
 	-- Homing spells cannot be sidestepped. Keep their defensive deadline
 	-- separate from spatial danger, even during another dodge.
 	local track = q.tracking_soon
@@ -2412,6 +2422,11 @@ function D.tick(hero, ctx)
 		end
 	end
 	D.recentering = spotlight_drift or q.outside_safe
+	D.moving_light = spot_sz and ((spot_sz.vx or 0)^2+(spot_sz.vy or 0)^2>45^2) or false
+	if spot_sz and D.recentering and ctx and ctx.exit_shot and ctx.exit_shot(hero,def.gt,"dc_selfplay") then
+		D.commit,D.state,D.last_reason,D.active=nil,"escape","release_sharpshooter",true
+		return true
+	end
 	if spot_sz and ctx then
 		D.light_until=def.gt+0.40
 		if D.recentering and ctx.stop_kisses and ctx.stop_kisses(hero,def.gt) then
@@ -2493,6 +2508,22 @@ function D.tick(hero, ctx)
 		if gap > 0 and track.tti > 0.06 then
 			q.spread = math.min(gap,def.ms*track.tti)
 			q.anti_clump, q.track_tti, q.allies = track.hz.anti_clump, track.tti, allies
+		end
+	end
+	-- A moving light needs continuous steering. Don't turn a short pause
+	-- at its centre into HOLD + a spell while it keeps travelling.
+	if spot_sz and (D.moving_light or q.outside_safe) and D.recentering and can_walk and not (track or q.spread)
+		and (q.danger<=0 or q.primary==spot_sz) then
+		local x,y=spotlight_lead(spot_sz)
+		local ok,straight=check_walkable(hx,hy,x,y,hz_z)
+		if ok and straight and (x-hx)^2+(y-hy)^2>24^2 then
+			local seg=HAZ.eval_segment(hx,hy,x,y,def.gt,def.ms,filter_fn,face_time(hero,x,y,hz_z),WHEEL_ORDER)
+			if not seg.outside_safe and not seg.imminent_mid and not seg.guarded and not seg.wheel_hits
+				and not seg.blast_hit and seg.end_danger==0 and seg.exposure==0 then
+				D.commit,D.state,D.last_reason=nil,"step","spotlight_track"
+				D.active=issue_dodge_move(hero,{x=x,y=y,z=hz_z,safe=true},hx,hy,D.last_reason,false,def,filter_fn,q,ctx)
+				return D.active
+			end
 		end
 	end
 	if spot_sz and ctx and ctx.lifesteal and not (track or q.outside_safe or q.spread)
@@ -2830,7 +2861,7 @@ function D.tick(hero, ctx)
 			D.state = "step"
 			D.active = true
 			D.last_reason = spotlight_drift and "spotlight_track" or (q.primary and q.primary.label or "dodge")
-			D.active = issue_dodge_move(hero, best_pt, hx, hy, D.last_reason, false, def, filter_fn, q)
+			D.active = issue_dodge_move(hero, best_pt, hx, hy, D.last_reason, false, def, filter_fn, q, ctx)
 			return D.active
 		end
 	end

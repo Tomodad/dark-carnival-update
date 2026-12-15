@@ -183,7 +183,11 @@ function combo.OnUpdate()
 		state.attack_target = nil
 		return
 	end
-	if not Entity.IsAlive(hero) or now < state.next_action or shared.dodging() or fight.busy(hero) then return end
+	if not Entity.IsAlive(hero) or shared.dodging() then return end
+	if fight.hw_charge(hero,GameRules.GetGameTime(),TAG,function(ab)
+		return ui.abilities:Get(Ability.GetName(ab))
+	end,shared.danger_at) then return end
+	if now<state.next_action or fight.busy(hero) then return end
 	local push = true
 	if fight.recall_chakram(hero, TAG, push) then
 		state.next_action = now + 0.1

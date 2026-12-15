@@ -935,6 +935,48 @@ local function is_morph_spell(name)
 end
 -- Zero cast point, no guaranteed active ability slot. The boss-specific
 -- song starts a bounded mobile zone. Never use an allied Largo's VFX.
+-- The copied shot has zero cast point. The boss exposes its aim and
+-- wind-up modifiers well before the projectile appears.
+H.hw_aim="modifier_"..MORPH.."morph_hoodwink_sharpshooter_aim"
+H.hw_wind="modifier_"..MORPH.."sharpshooter_windup"
+function H.hw_lane(npc,idx,p,t,observed)
+	local id="hw_aim:"..idx
+	if is_ally_npc(npc) or safe_uname(npc)~="npc_dota_morphling_automaton" then return end
+	local charging=NPC.HasModifier(npc,H.hw_wind)
+	local aiming=NPC.HasModifier(npc,H.hw_aim)
+	if not (charging or aiming or observed) then active[id]=nil return end
+	local object=NPC.GetModifier(npc,H.hw_wind) or observed
+	local made=object and Modifier.GetCreationTime(object)
+	local fx,fy,known=ent_forward(npc)
+	if not known then return end
+	local h=active[id]
+	if H.hw_launched and H.hw_launched.idx==idx and t>=H.hw_launched.t and t-H.hw_launched.t<1.5
+		and (not made or made<=H.hw_launched.t) then return end
+	if not h then
+		local spec=KV_ABILITIES[MORPH.."hoodwink_sharpshooter"]
+		h={id=id,layer="aim",sh="capsule",windup=true,hw_aim=true,src_ent=npc,
+			source_idx=idx,label="morph_sharpshooter_aim",ability_name=MORPH.."hoodwink_sharpshooter",
+			t=TIER_LETHAL,dt=spec.dt,spd=spec.spd,dist=spec.d,w=175,dmax=spec.dmax,launch=t}
+		active[id]=h
+	end
+	-- With no reliable start time assume the shot is imminent. Avoid
+	-- restarting a fresh three-second timer each time the boss turns.
+	if made and made>0 and made<=t and t-made<=5 then h.launch=made+3 end
+	h.x,h.y,h.z,h.ux,h.uy=p.x,p.y,p.z,fx,fy
+	h.t0,h.t_hit,h.t_exp=math.max(t,h.launch),h.launch,t+0.20
+end
+
+function H.hw_handoff(source,start,t)
+	local idx=source and Entity.IsEntity(source) and Entity.GetIndex(source)
+	for id,h in pairs(active) do
+		if h.hw_aim and (idx==h.source_idx or (not idx and (start.x-h.x)^2+(start.y-h.y)^2<=200^2)) then
+			active[id]=nil
+			H.hw_launched={idx=h.source_idx,t=t}
+			break
+		end
+	end
+end
+
 local SONG = MORPH.."largo_bullbelly_blitz"
 H.SONG_SOUND = "DarkCarnival.MorphlingAutomaton.BullbellyBlitz.Song"
 local function morph_song(npc,t)
@@ -1054,6 +1096,7 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 		return
 	end
 	local ux, uy = vx/spd, vy/spd
+	if rule and rule.ability==MORPH.."hoodwink_sharpshooter" then H.hw_handoff(data.source,start,t) end
 	local whoopie = whoopie_shot(data.source, rule, start.x, start.y, ux, uy, t)
 	if whoopie then rule = WHOOPIE_RULE
 	elseif handoff_ranged(source,rule,data.source,start,ux,uy,spd,t) then rule=RANGED_RULE end
@@ -2002,6 +2045,11 @@ function H.on_modifier_create(npc, mod, updating)
 	if not (npc and mod) or shared.in_airlock then return end
 	if not updating then
 		local ok,name=pcall(Modifier.GetName,mod)
+		if ok and (name==H.hw_wind or name==H.hw_aim) and safe_uname(npc)=="npc_dota_morphling_automaton" then
+			H.hw_lane(npc,Entity.GetIndex(npc),Entity.GetAbsOrigin(npc),gt_now(),name==H.hw_wind and mod or nil)
+			next_scan_t=0
+			return
+		end
 		if ok and type(name)=="string" and name:find("infest",1,true) then H.infest.dirty() end
 		if ok and type(name)=="string" and name:find("primal_beast_boss_onslaught_",1,true) then next_scan_t=0 end
 	end
@@ -2162,6 +2210,10 @@ function H.on_modifier_destroy(npc, mod)
 	if next(H.infest.zones) then H.infest.dirty() end
 	local valid,index=pcall(Entity.GetIndex,npc)
 	if valid and index then
+		if active["hw_aim:"..index] then
+			local ok,name=pcall(Modifier.GetName,mod)
+			if ok and (name==H.hw_wind or name==H.hw_aim) then active["hw_aim:"..index]=nil end
+		end
 		local id="barrel:"..tostring(index)
 		local barrel=active[id]
 		if barrel and barrel.mod==mod and gt_now()<barrel.t_hit-0.1 then active[id]=nil end
@@ -2352,6 +2404,7 @@ function H.flame_lane(npc,idx,p,t,channel)
 end
 
 local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
+	if anm==MORPH.."hoodwink_sharpshooter" and active["hw_aim:"..idx] then return true end
 	if anm=="dark_carnival_flamethrower" then return H.flame_lane(npc,idx,np,t,in_ch) end
 	if not (kv and kv.sh ~= "buff" and kv.sh ~= "passive" and kv.sh ~= "summon") then return false end
 	local ck = tostring(idx) .. ":" .. anm
@@ -2685,6 +2738,7 @@ local function scan_casts_and_units(hero, t)
 			if ok_p and np then
 				local cast_hit = false
 				local un_s = safe_uname(npc)
+				if un_s=="npc_dota_morphling_automaton" then H.hw_lane(npc,idx,np,t) end
 				for slot = 0, H.EXTRA_SLOTS[un_s] or 9 do
 					local ok_a, ab = pcall(NPC.GetAbilityByIndex, npc, slot)
 					if ok_a and ab and Entity.IsAbility(ab) and not Ability.IsPassive(ab) then
@@ -3091,7 +3145,7 @@ function H.tick(hero)
 	refresh_ally_heroes(t)
 
 	if shared.in_airlock then
-		H.last_ravage=nil
+		H.last_ravage,H.hw_launched=nil,nil
 		if next(H.infest.zones) then H.infest.reset() end
 		recent_adaptive=nil
 		if next(active) ~= nil then
@@ -3162,7 +3216,7 @@ function H.active_list() return active_list end
 function H.safe_zones() return safe_zones end
 
 function H.reset()
-	H.last_ravage=nil
+	H.last_ravage,H.hw_launched=nil,nil
 	H.infest.reset()
 	recent_adaptive=nil
 	wheel_batch = nil

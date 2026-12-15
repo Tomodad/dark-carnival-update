@@ -222,10 +222,10 @@ local function box_near(hero)
 	for _,u in ipairs(units or {}) do
 		if Entity.IsAlive(u) and not Entity.IsDormant(u) and NPC.GetUnitName(u)=="npc_dota_cogliacci_summon_box"
 			and not NPC.HasModifier(u,"modifier_dark_carnival_cogliacci_respawn_box") then
-			near=true
 			local p=Entity.GetAbsOrigin(u)
 			local d=(p-Entity.GetAbsOrigin(hero)):Length2D()
-			if d<=560 then
+			if d<=720 then
+				if d<=420 then return true,true end
 				local closest=true
 				for _,ally in ipairs(Heroes.InRadius(p,d,Entity.GetTeamNum(hero),Enum.TeamType.TEAM_FRIEND,true,true) or {}) do
 					if ally~=hero and Entity.IsAlive(ally) and (Entity.GetAbsOrigin(ally)-p):Length2D()+40<d then
@@ -234,6 +234,7 @@ local function box_near(hero)
 					end
 				end
 				if closest then return true,true end
+				if d<=560 then near=true end
 			end
 		end
 	end
@@ -253,7 +254,7 @@ local function send_swap(hero,best_bp,worst_main,t)
 	if retry and t<retry.after then return end
 	local current=NPC.GetItemByIndex(hero,worst_main.slot)
 	if NPC.GetItemByIndex(hero,best_bp.slot)~=best_bp.item or current~=worst_main.item then return end
-	local ps={dst=worst_main.slot,idx=item_idx,bp_name=best_bp.name,old_name=worst_main.name,
+	local ps={src=best_bp.slot,dst=worst_main.slot,idx=item_idx,bp_name=best_bp.name,old_name=worst_main.name,
 		failures=retry and retry.failures or 0,sent=t}
 	local hud=Panorama.GetPanelByName("DotaHud",false)
 	if not (hud and hud:IsValid()) then return end
@@ -291,17 +292,59 @@ local function shelter(hero,t)
 	if best then send_swap(hero,best,{slot=dst,name="<empty>"},t) end
 end
 
+-- Keep the pre-wave layout even if the game drops a stolen item into
+-- another free main slot. Only exchange two items from this snapshot.
+local function recover_layout(hero,t)
+	local layout=B.box_layout
+	if not layout then return false end
+	if t>layout.expires then B.box_layout=nil return false end
+	local misplaced,missing=false,false
+	local choices={}
+	for dst=0,5 do
+		local original=layout[dst]
+		if original then
+			local cur=NPC.GetItemByIndex(hero,dst)
+			if not cur or Entity.GetIndex(cur)~=original.idx then
+				local src
+				for slot=0,8 do
+					local item=NPC.GetItemByIndex(hero,slot)
+					if item and Entity.GetIndex(item)==original.idx and Ability.GetName(item)==original.name then
+						src={slot=slot,item=item,name=original.name}
+						break
+					end
+				end
+				if not src then
+					missing=true
+				else
+					misplaced=true
+					local retry=B.swap_retry[original.idx]
+					local other=cur and layout.owned[Entity.GetIndex(cur)]
+					if (not retry or t>=retry.after) and (not cur or other==Ability.GetName(cur)) then
+						local score=(not cur and 4 or 0)+(src.slot>=6 and 2 or 0)
+						if not choices.score or score>choices.score then
+							choices={score=score,src=src,dst={slot=dst,item=cur,name=cur and other or "<empty>"}}
+						end
+					end
+				end
+			end
+		end
+	end
+	if choices.src then send_swap(hero,choices.src,choices.dst,t) return true end
+	if not misplaced and not missing then B.box_layout=nil end
+	return misplaced or missing
+end
+
 function B.try_swap_backpack()
 	if not selfplay_on() or shop_open() then return end
 	local hero=Heroes.GetLocal()
 	if not hero or not Entity.IsAlive(hero) then return end
 	local t=GameRules.GetGameTime()
 	if hero~=B.swap_hero or t<(B.swap_last or -1) then
-		B.swap_hero,B.swap_origin,B.swap_retry=hero,{},{}
+		B.swap_hero,B.swap_origin,B.swap_retry,B.box_layout=hero,{},{},nil
 		B.pending_swap,B._swap_skip_sig,B.swap_next,B.box_until=nil,nil,0,nil
 	end
 	if t<B.swap_next then return end
-	B.swap_last,B.swap_next=t,t+0.18
+	B.swap_last,B.swap_next=t,t+((B.pending_swap or B.box_layout) and 0.075 or 0.18)
 	local free={}
 	for slot=0,5 do
 		local item=NPC.GetItemByIndex(hero,slot)
@@ -317,13 +360,15 @@ function B.try_swap_backpack()
 	if ps then
 		local cur=NPC.GetItemByIndex(hero,ps.dst)
 		if cur and Entity.GetIndex(cur)==ps.idx then
-			if ps.dst>=6 then
+			if ps.src and ps.src<6 and ps.dst<6 then
+				Log.Write(string.format("[Build] Вернул %s из слота %d в %d",ps.bp_name,ps.src,ps.dst))
+			elseif ps.dst>=6 then
 				Log.Write(string.format("[Build] Убрал %s в рюкзак, слот %d",ps.bp_name,ps.dst))
 			else
 				Log.Write(string.format("[Build] Переложил %s из рюкзака в слот %d вместо %s",ps.bp_name,ps.dst,ps.old_name))
 			end
 			B.swap_retry[ps.idx]=nil
-		elseif t-ps.sent<0.85 and (not cur or Ability.GetName(cur)==ps.old_name) then
+		elseif t-ps.sent<(B.box_layout and 0.38 or 0.85) and (not cur or Ability.GetName(cur)==ps.old_name) then
 			return
 		else
 			retry_swap(ps,t)
@@ -356,13 +401,27 @@ function B.try_swap_backpack()
 	end
 	if NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero) then return end
 	local near,threat=box_near(hero)
-	if near then
-		B.box_until=t+0.5
-		if threat and #free<3 then shelter(hero,t) end
+	if threat then
+		if not B.box_layout then
+			local layout={owned={}}
+			for i=0,5 do
+				local original=B.swap_origin[i]
+				if original and t-original.seen<=0.4 then
+					layout[i],layout.owned[original.idx]=original,original.name
+				end
+			end
+			B.box_layout=layout
+		end
+		B.box_layout.expires=t+15
+		B.box_until=t+0.38
+		B.swap_next=t+0.075
+		if #free<3 then shelter(hero,t) end
 		return
 	end
-	if not restore and (reserved or #bp_cands==0) then B._swap_skip_sig=nil return end
 	if t<(B.box_until or 0) then return end
+	if recover_layout(hero,t) then return end
+	if near then return end
+	if not restore and (reserved or #bp_cands==0) then B._swap_skip_sig=nil return end
 	if restore then
 		send_swap(hero,restore.entry,{slot=restore.dst,name="<empty>"},t)
 		return

@@ -2236,6 +2236,7 @@ local function selfplay_on_update_body()
 			-- Only stage bosses use the boss scoring profile.
 			dctx.is_boss = (spot.boss ~= nil and Entity.IsEntity(spot.boss) and Entity.IsAlive(spot.boss) and spot.is_stage_boss(spot.boss))
 			dctx.items = ui.items:Get()
+			dctx.exit_shot = run._is_hoodwink and fight.hw_evade or nil
 			dctx.stop_field = run._is_cm and fight.cm_cancel or nil
 			dctx.stop_kisses = run._is_snapfire and scope.stop_kisses or nil
 			local combat_saves=run._ui_fight and not backstage_open()
@@ -2302,7 +2303,7 @@ local function selfplay_on_update_body()
 				if run._is_largo and ui.fight:Get() and not largo_paused and not dd.issued_step and not fight.busy(hero)
 					and fight.largo_beat_tick(hero,TAG,false,true,run.task=="backstage",scope.spell_user_enabled) then return end
 				-- Cast-While-Stepping: fire instant no-turn items/spells only once moving (never race frame-0 move!)
-				if (dd.cm_until and t<dd.cm_until) or dd.last_reason=="stop_freezing_field" or dd.last_reason=="spotlight_stop_kisses" or (dd.cookie_until and t<dd.cookie_until) then return end
+				if shared.dc_spotlight_active or dd.last_reason=="release_sharpshooter" or (dd.cm_until and t<dd.cm_until) or dd.last_reason=="stop_freezing_field" or dd.last_reason=="spotlight_stop_kisses" or (dd.cookie_until and t<dd.cookie_until) then return end
 				if ui.fight:Get() and t >= (run.next_dodge_cast or 0) and NPC.IsRunning(hero) then
 					run.next_dodge_cast = t + 0.16
 					dodge_cast(hero)
@@ -2313,7 +2314,7 @@ local function selfplay_on_update_body()
 				ext.resume_after_dodge(t)
 			end
 		end
-		if run._is_hoodwink and ui.fight:Get() and not (run.in_airlock or run.minigame or run.dialog or shared.dc_dodger_pending)
+		if run._is_hoodwink and ui.fight:Get() and not (run.in_airlock or run.minigame or run.dialog)
 			and fight.hw_charge(hero,t,TAG,scope.spell_user_enabled,shared.danger_at) then return end
 		if run._is_snapfire and run.kisses_at and scope.aim_kisses(hero,t,run.in_airlock or backstage_open() or not ui.fight:Get()) then return end
 		if run._is_largo and ui.fight:Get() and not largo_paused and not run.dialog

@@ -163,7 +163,7 @@ local function shoot(hero,ctx,s,ss,t,lens)
 	if not hb.can_channel(ctx,440) or ctx.hp<0.48 then return false end
 	local hx,hy=origin(hero)
 	local range=value(ss,"arrow_range",3000)
-	local damage=value(ss,"max_damage",550)
+	local damage=value(ss,"max_damage",550+325*math.max(0,Ability.GetLevel(ss)-1))
 	local speed=value(ss,"arrow_speed",2200)
 	local best,pick
 	for _,u in ipairs(ctx.units) do
@@ -183,12 +183,21 @@ local function shoot(hero,ctx,s,ss,t,lens)
 		for _,u in ipairs(ctx.units) do
 			if live(u) and not doomed(s,u,t) then survivors[#survivors+1]=u end
 		end
-		local ax,ay,_,hits=fight.best_line(hx,hy,survivors,value(ss,"arrow_width",125),range,speed,0.9,ctx.focus)
+		local ax,ay,_,hits=fight.best_line(hx,hy,survivors,value(ss,"arrow_width",125)*1.8,range,speed,0.9,ctx.focus)
 		if hits>=4 then x,y=ax,ay end
 	end
 	if not x then return false end
 	local ok,cp,inst=hb.cast_pos(ss,x,y,ctx)
-	if ok then s.shot={at=t,tag=ctx.tag,target=pick and pick.npc,expires=t+value(ss,"misfire_time",5)+0.4} end
+	if ok then
+		local d=math.max(1,dist(hx,hy,x,y))
+		local charge=value(ss,"max_charge_time",3)
+		local start=t+(cp or 0)
+		s.released=nil
+		s.shot={at=t,tag=ctx.tag,pack=not pick,target=pick and pick.npc,expires=start+value(ss,"misfire_time",5)+0.4,
+			start=start,charge=charge,full=start+charge,speed=speed,range=range,width=value(ss,"arrow_width",125),
+			damage=damage,base=value(ss,"base_power",0.2),pierce=1-value(ss,"pierce_hero_damage_reduction_pct",15)/100,
+			dx=(x-hx)/d,dy=(y-hy)/d,turns=0,push=ctx.push==true}
+	end
 	return ok,cp,inst
 end
 
@@ -288,47 +297,211 @@ function hb.hoodwink(hero,ctx,allow)
 	return false
 end
 
--- Sharpshooter is a wind-up with a visible release sub-ability. It need not
--- set IsChannellingAbility. Only weave into a shot initiated by autoplay.
+-- Recompute the intercept from the actual position every few frames. Only
+-- steer the shot we started, while the release button is visible.
+local function aim(hero,pos,shot,units,t)
+	local best,pick,x,y
+	local remaining=math.min(0.55,math.max(0,shot.full-t))
+	for _,u in ipairs(units) do
+		if live(u) and not doomed(hb.hw,u,t) then
+			local px,py=u.x,u.y
+			for i=1,2 do
+				px,py=projected(u,remaining+dist(pos.x,pos.y,px,py)/shot.speed)
+			end
+			local d=dist(pos.x,pos.y,px,py)
+			if d>10 and d<=shot.range then
+				local dx,dy=(px-pos.x)/d,(py-pos.y)/d
+				local dot=dx*shot.dx+dy*shot.dy
+				local score=(u.npc==shot.target and 10 or 0)+(fight.elite(u) and 5 or 0)+dot*3-d/shot.range
+				if not best or score>best then
+					best,pick,x,y=score,u,px,py
+				end
+			end
+		end
+	end
+	-- Keep the original line through the pack instead of following a
+	-- single creep peeling off it. Limit the second pass to this cone.
+	if shot.pack and pick then
+		local candidates={}
+		for _,u in ipairs(units) do
+			if live(u) and not doomed(hb.hw,u,t) then
+				local ax,ay=u.x-pos.x,u.y-pos.y
+				if ax*shot.dx+ay*shot.dy>0 and math.abs(ax*shot.dy-ay*shot.dx)<shot.width*3 then
+					candidates[#candidates+1]=u
+				end
+			end
+		end
+		if #candidates>=2 then
+			local ax,ay,_,count=fight.best_line(pos.x,pos.y,candidates,shot.width*1.8,shot.range,shot.speed,remaining)
+			if ax and count>=2 then
+				x,y=ax,ay
+				local nearest=math.huge
+				for _,u in ipairs(candidates) do
+					local px,py=projected(u,math.min(1.2,remaining+dist(pos.x,pos.y,u.x,u.y)/shot.speed))
+					local gap=dist(x,y,px,py)
+					if gap<nearest then pick,nearest=u,gap end
+				end
+			end
+		end
+	end
+	if not pick then return end
+	local d=dist(pos.x,pos.y,x,y)
+	local dx,dy=(x-pos.x)/d,(y-pos.y)/d
+	local changed=shot.target~=pick.npc
+	shot.target=pick.npc
+	local cross=math.abs(shot.dx*dy-shot.dy*dx)
+	if not changed and shot.dx*dx+shot.dy*dy>0 and cross*d<math.min(30,shot.width*0.18)
+		and not shot.restore then return end
+	local player=Players.GetLocal()
+	if player and Player.PrepareUnitOrders(player,Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,
+		Vector(x,y,pos.z),nil,Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY,hero,
+		false,false,shot.push,true,shot.tag)~=false then
+		shot.dx,shot.dy,shot.restore=dx,dy,nil
+		shot.turns=shot.turns+1
+	end
+end
+
+-- Check the actual firing axis, not the last move order: turning takes time.
+-- Creeps take half damage. Each earlier captain reduces the next hit.
+local function enough(hero,pos,shot,units,t)
+	if not shot.target or t-shot.start<0.10 then return false end
+	local rot=Entity.GetRotation(hero)
+	local f=rot and rot:GetForward()
+	if not f then return false end
+	local len=math.sqrt(f.x*f.x+f.y*f.y)
+	if len<0.01 then return false end
+	local dx,dy=f.x/len,f.y/len
+	local hits={}
+	for _,u in ipairs(units) do
+		if live(u) and not doomed(hb.hw,u,t) then
+			local px,py=u.x-pos.x,u.y-pos.y
+			local along=px*dx+py*dy
+			local flight=math.max(0,along)/shot.speed+0.05
+			px,py=px+(u.vx or 0)*flight,py+(u.vy or 0)*flight
+			along=px*dx+py*dy
+			if along>0 and along<=shot.range and math.abs(px*dy-py*dx)<=shot.width-10 then
+				hits[#hits+1]={u=u,d=along,flight=flight}
+			end
+		end
+	end
+	table.sort(hits,function(a,b) return a.d<b.d end)
+	local power=math.max(shot.base,math.min(1,(t-shot.start)/shot.charge))
+	local raw=shot.damage*power
+	local found,all,important=false,true,false
+	for _,hit in ipairs(hits) do
+		local u=hit.u
+		local cap=captain(u)
+		local major=cap or u.hero or u.big
+		local regen=NPC.GetHealthRegen and NPC.GetHealthRegen(u.npc) or 0
+		local hp=math.max(u.hp or 0,Entity.GetHealth(u.npc))+math.max(0,regen)*hit.flight
+		local lethal=magic(hero,u,raw*(major and 1 or 0.5))>=math.ceil(hp)
+		if u.npc==shot.target then
+			found=lethal
+			important=major
+		end
+		all=all and lethal
+		if cap then raw=raw*shot.pierce end
+	end
+	return found and (important or all)
+end
+
+function hb.hoodwink_release(hero,pos,t,tag,push,in_hazard,hp,reason)
+	local rel=skill(hero,"sharpshooter_release")
+	if not hb.valid_ab(rel) or Ability.IsHidden(rel) or not scope.ready(hero,rel) then return false end
+	if not reason and not in_hazard and hp>=0.34 and #fight.enemies(hero,pos,340)==0 then return false end
+	if Ability.CastNoTarget(rel,false,push==true,true,tag or "dc_chan")==false then return false end
+	scope.mark(rel)
+	hb.chan_stop_t=t
+	local s=hb.hw
+	local shot=s and s.hero==hero and s.shot
+	if shot then
+		s.shot=nil
+		s.released={tag=shot.tag,t=t}
+		scope.log(string.format("HW release=%s elapsed=%.2f max=%.2f turns=%d",
+			reason or "danger",t-shot.start,shot.charge,shot.turns))
+	end
+	return true
+end
+
+-- A move order steers the crossbow until the release is acknowledged.
+-- If the release button is not available, stop the cast instead.
+function fight.hw_evade(hero,t,tag)
+	local s=hb.hw
+	if not s or s.hero~=hero then return false end
+	local shot,release=s.shot,s.released
+	local active=shot and shot.tag==tag and t>=shot.at and t<=shot.expires
+	local pending=release and release.tag==tag and t>=release.t and t-release.t<0.6
+	if not active and not pending then return false end
+	local winding=NPC.HasModifier(hero,"modifier_hoodwink_sharpshooter_windup")
+	local rel=skill(hero,"sharpshooter_release")
+	local visible=hb.valid_ab(rel) and not Ability.IsHidden(rel)
+	if pending and not active then
+		if not winding and not visible then s.released=nil return false end
+		if t-release.t<0.11 then return true end
+	end
+	if active and hb.hoodwink_release(hero,Entity.GetAbsOrigin(hero),t,tag,false,true,0,"dodge") then return true end
+	if not (winding or visible or (active and t<shot.start+0.12)) then s.shot=nil return false end
+	local player=Players.GetLocal()
+	if player and Player.PrepareUnitOrders(player,Enum.UnitOrder.DOTA_UNIT_ORDER_STOP,nil,Vector(0,0,0),nil,
+		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY,hero,false,false,false,true,tag)~=false then
+		s.shot,s.released=nil,nil
+		scope.log("HW stop for dodge")
+		return true
+	end
+	return false
+end
+
 function fight.hw_charge(hero,t,tag,allow,danger)
 	local s=hb.hw
 	local shot=s and s.shot
 	if not shot or s.hero~=hero or shot.tag~=tag then return false end
 	if t<shot.at or t>shot.expires or not Entity.IsAlive(hero) then s.shot=nil return false end
-	local rel=NPC.GetAbility(hero,"hoodwink_sharpshooter_release")
+	local rel=skill(hero,"sharpshooter_release")
 	if not hb.valid_ab(rel) or Ability.IsHidden(rel) then
-		if shot.seen or t>shot.at+0.55 then s.shot=nil return false end
+		if shot.seen or t>shot.at+0.65 then s.shot=nil return false end
 		return true
 	end
-	shot.seen=true
-	if t<(shot.poll or 0) then return true end
-	shot.poll=t+0.08
+	if not shot.seen then
+		shot.seen=true
+		local m=NPC.GetModifier(hero,"modifier_hoodwink_sharpshooter_windup")
+		local born=m and Modifier.GetCreationTime(m)
+		if born and born>=shot.at-0.05 and born<=t then
+			shot.start,shot.full=born,born+shot.charge
+		end
+	end
+	-- Full charge bypasses aim throttling and the secondary spell lock.
 	local pos=Entity.GetAbsOrigin(hero)
+	if t>=shot.full then
+		hb.hoodwink_release(hero,pos,t,tag,shot.push,false,1,"full")
+		return true
+	end
+	if t<(shot.poll or 0) then return true end
+	shot.poll=t+0.075
 	local hp=Entity.GetHealth(hero)/math.max(1,Entity.GetMaxHealth(hero))
 	local unsafe=danger and (danger(pos.x,pos.y) or 0)>0
-	if hb.hoodwink_release(hero,pos,t,tag,false,unsafe,hp) then s.shot=nil return true end
+	if hb.hoodwink_release(hero,pos,t,tag,shot.push,unsafe,hp) then return true end
 	if unsafe or hp<0.34 or t<(shot.next_cast or 0) or NPC.IsStunned(hero)
 		or NPC.HasState(hero,scope.SILENCED) then return true end
-	local ctx=fight.engagement(hero,fight.enemies(hero,pos,1350),shot.target,tag)
-	if #ctx.units>0 then
-		ctx.charging=true
-		local ok,cp=hb.hoodwink(hero,ctx,allow)
-		if ok then shot.next_cast=t+(cp or 0.2)+0.08 end
+	local units=fight.enemies(hero,pos,shot.range+100)
+	aim(hero,pos,shot,units,t)
+	if enough(hero,pos,shot,units,t) then
+		hb.hoodwink_release(hero,pos,t,tag,shot.push,false,1,"lethal")
+		return true
 	end
-	return true
-end
-
-function hb.hoodwink_release(hero,pos,t,tag,push,in_hazard,hp)
-	local rel=NPC.GetAbility(hero,"hoodwink_sharpshooter_release")
-	if not hb.valid_ab(rel) or Ability.IsHidden(rel) or not scope.ready(hero,rel) then return false end
-	if not in_hazard and hp>=0.34 and #fight.enemies(hero,pos,340)==0 then return false end
-	if Ability.CastNoTarget(rel,false,push==true,true,tag or "dc_chan")==false then return false end
-	scope.mark(rel)
-	hb.chan_stop_t=t
-	scope.log("chan_stop: Hoodwink sharpshooter_release")
-	local shared=scope.rd and scope.rd.shared
-	if shared and shared.think_log then
-		shared.think_log("CHAN","hw_ss","60Hz Досрочно выпустил Sharpshooter (опасность/ближний враг)",1.0)
+	if shot.full-t<0.45 then return true end
+	local close={}
+	for _,u in ipairs(units) do
+		if dist(pos.x,pos.y,u.x,u.y)<=1350 then close[#close+1]=u end
+	end
+	if #close>0 then
+		local ctx=fight.engagement(hero,close,shot.target,tag)
+		ctx.charging,ctx.push,ctx.max_cast_point=true,shot.push,shot.full-t-0.2
+		local ok,cp=hb.hoodwink(hero,ctx,allow)
+		if ok then
+			shot.next_cast=t+(cp or 0.2)+0.08
+			shot.restore=true
+			scope.log("HW during R",ctx.cast_name,ctx.aim_log or "")
+		end
 	end
 	return true
 end

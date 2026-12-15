@@ -1281,6 +1281,193 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3843()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,1304.3
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local hero,play,H=world.hero,api.play,api.haz
+    local f,hb=play.fight,api.axe
+    local D=play.use("assets.dc_dodger")
+    hero.name,hero.items,hero.pos="npc_dota_hero_hoodwink",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=575,true,390,{}
+    local morph=npc("npc_dota_morphling_automaton",3,-660,0)
+    local enemies,rotation=NPCs.InRadius,Entity.GetRotation
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    NPCs.InRadius=function() return {morph} end
+    morph.mods[H.hw_wind],morph.mods[H.hw_aim]=true,true
+    morph.mod_made={[H.hw_wind]=world.t-2.2}
+    local function tick(dt)
+        world.t=world.t+dt
+        H.tick(hero)
+        return H.query(0,0,world.t)
+    end
+    H.reset()
+    local q=tick(0.06)
+    assert(q.primary and q.primary.hw_aim and q.min_tti>0.8 and q.min_tti<1.1,"HW missing Morph windup")
+    assert(D.tick(hero,{items=false,diff=5}) and hero.move_to and math.abs(hero.move_to.y)>190,"HW late side step "..tostring(D.last_reason))
+    Entity.GetRotation=function(e)
+        if e==morph then return {GetForward=function() return Vector(0,1,0) end} end
+        return rotation(e)
+    end
+    assert(not tick(0.08).primary and H.query(-660,700,world.t).primary,"HW did not follow turn")
+    Entity.GetRotation=rotation
+    assert(tick(0.09).primary,"HW failed to recover aim")
+    H.on_linear_create({handle=3843,name="hoodwink_sharpshooter_projectile",source=morph,
+        origin=morph.pos,velocity=Vector(2200,0,0),distance=3000})
+    q=tick(0.07)
+    for _,h in ipairs(H.active_list()) do assert(not h.hw_aim,"HW double count after launch") end
+    H.on_linear_destroy({handle=3843})
+    morph.mods={}
+    assert(not tick(0.25).primary,"HW stale lane")
+    morph.team=2
+    morph.mods[H.hw_wind]=true
+    assert(not tick(0.08).primary,"HW allied lane")
+    H.reset()
+    NPCs.InRadius=enemies
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    local r=ability("hoodwink_sharpshooter",{behavior=B_POINT,cast_point=0,range=3000,
+        specials={max_charge_time=2.25,arrow_speed=2200,arrow_range=3000}})
+    local rel=ability("hoodwink_sharpshooter_release",{cast_point=0})
+    hero.abilities={[r.name]=r,[rel.name]=rel,[0]=r,[1]=rel}
+    local u={npc=npc("boss",3,1000,0),x=1000,y=0,vx=0,vy=0,hp=3500,weight=4,hull=24,visible=true,big=true}
+    local target={npc=npc("boss2",3,1100,-400),x=1100,y=-400,vx=0,vy=0,hp=3500,weight=4,hull=24,visible=true,big=true}
+    local pos,nt,old,order=Ability.CastPosition,Ability.CastNoTarget,f.enemies,Player.PrepareUnitOrders
+    local releases,turns,aim,deny=0,0
+    Ability.CastPosition=function(ab) assert(ab==r) return true end
+    Ability.CastNoTarget=function(ab) assert(ab==rel) if deny then return false end releases=releases+1 return true end
+    Player.PrepareUnitOrders=function(_,kind,_,p)
+        assert(kind==Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION)
+        turns,aim=turns+1,p
+        return true
+    end
+    local tag="dc_selfplay"
+    local function step(dt)
+        world.t=world.t+dt
+        return f.hw_charge(hero,world.t,tag)
+    end
+    local function start()
+        world.t=world.t+10
+        assert(f.hero_brain_step(hero,f.engagement(hero,{u},u.npc,tag)))
+    end
+    local pack={u}
+    f.enemies=function(_,_,radius) return radius>340 and pack or {} end
+    start()
+    u.y,u.vy=160,240
+    assert(step(0.18) and aim and aim.y>u.y and turns==1,"HW no lateral lead")
+    assert(step(0.12) and turns==1,"HW repeated aim")
+    u.npc.alive=false
+    pack={target}
+    assert(step(0.1) and turns==2 and aim.y<0,"HW dead target")
+    assert(step(1.84) and releases==0,"HW premature release")
+    assert(step(0.011) and releases==1 and not hb.hw.shot,"HW max charge missed on throttled frame")
+    assert(not step(0.2) and releases==1,"HW double release")
+    u.npc.alive=true
+    start()
+    deny=true
+    assert(step(2.26) and hb.hw.shot and releases==1,"HW rejected release lost")
+    deny=false
+    assert(step(0.03) and releases==2 and not hb.hw.shot,"HW retry missed")
+    start()
+    assert(not f.hw_evade(hero,world.t,"manual") and f.hw_evade(hero,world.t,tag) and releases==3,"HW emergency ownership")
+    u.npc.hp,u.hp,u.y,u.vy=100,100,0,0
+    pack={u}
+    start()
+    assert(step(0.62) and releases==4 and not hb.hw.shot,"HW did not execute boss")
+    start()
+    hb.hw.shot.pack=true
+    u.big,target.big=false,false
+    target.y,target.hp,target.npc.hp=0,160,160
+    pack={u,target}
+    assert(step(1.20) and releases==4,"HW forgot creep damage penalty")
+    assert(step(0.75) and releases==5 and not hb.hw.shot,"HW held a lethal shot on creeps")
+    u.big=true
+    pack={u}
+    start()
+    Entity.GetRotation=function() return {GetForward=function() return Vector(0,1,0) end} end
+    assert(step(0.8) and releases==5,"HW fired before facing target")
+    Entity.GetRotation=rotation
+    deny=true
+    local stopped=false
+    Player.PrepareUnitOrders=function(_,kind)
+        assert(kind==Enum.UnitOrder.DOTA_UNIT_ORDER_STOP)
+        stopped=true
+        return true
+    end
+    assert(f.hw_evade(hero,world.t,tag) and stopped and not hb.hw.shot,"HW failed to cancel charge")
+    Player.PrepareUnitOrders=order
+    deny=false
+    start()
+    morph.team,morph.mod_made[H.hw_wind]=3,world.t-2.2
+    NPCs.InRadius=function() return {morph} end
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    D.reset()
+    H.reset()
+    hero.move_to=nil
+    local opts={items=false,diff=5,exit_shot=f.hw_evade}
+    tick(0.06)
+    assert(D.tick(hero,opts) and releases==6 and not hero.move_to,"HW steering instead of release "..tostring(D.last_reason))
+    rel.hidden=true
+    tick(0.08)
+    assert(D.tick(hero,opts) and hero.move_to and math.abs(hero.move_to.y)>190,"HW stuck after release "..tostring(D.last_reason))
+    H.reset()
+    D.reset()
+    NPCs.InRadius=enemies
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    Ability.CastPosition,Ability.CastNoTarget,f.enemies,Player.PrepareUnitOrders=pos,nt,old,order
+    local run=api.match
+    run._is_hoodwink=true
+    hero.mods.modifier_hoodwink_scurry_active=true
+    hero.mods.modifier_item_dark_carnival_relic_conifer_caltrops=true
+    local creep={npc=npc("npc_dota_dark_carnival_frog_melee_creep",3,350,0),x=350,y=0,vx=0,vy=0,hp=500,weight=1,hull=24,visible=true}
+    hero.move_to,hero.attack=nil,nil
+    world.t=world.t+2
+    play.ui.enable:Set(true)
+    play.combat_step(hero,{creep})
+    assert(hero.move_to and run.hw_arc and not hero.attack,"HW interrupted Scurry with attack")
+    local stuck=play.spot.caltrops_step(hero,{creep},hero.pos,world.t+0.32)
+    assert(stuck and (hero.move_to-stuck):Length2D()>110,"HW did not reroute")
+    hero.mods={}
+    local zones=H.safe_zones()
+    zones[1]={x=115,y=0,r=245,sh="safe_zone",vx=280,vy=0}
+    hero.move_to=nil
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    assert(D.tick(hero,opts) and D.moving_light and hero.move_to and hero.move_to.x>130,"Spotlight lost moving centre")
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    H.reset()
+    D.reset()
+    local B=api.B
+    local panel,engine=Panorama.GetPanelByName,Engine.RunScript
+    Panorama.GetPanelByName=function() return {IsValid=function() return true end} end
+    Engine.RunScript=function() return true end
+    local box=npc("npc_dota_cogliacci_summon_box",3,370,0)
+    NPCs.InRadius=function() return {box} end
+    local boots,gaze=ability("item_phase_boots"),ability("item_watchers_gaze")
+    hero.items={[0]=boots,[1]=ability("item_greater_crit"),[2]=ability("item_mjollnir"),
+        [3]=ability("item_butterfly"),[4]=gaze,[5]=ability("item_desolator")}
+    local function swap(dt)
+        world.t=world.t+dt
+        B.try_swap_backpack()
+        local move=B.pending_swap
+        if move then hero.items[move.dst],hero.items[move.src]=hero.items[move.src],hero.items[move.dst] end
+        return move
+    end
+    for i=6,8 do assert(swap(0.14).dst==i,"Backpack missed slot") end
+    box.pos=Vector(800,0,128)
+    assert(not swap(0.14),"Early return")
+    hero.items[0],hero.items[4]=hero.items[4],hero.items[0]
+    for i=1,5 do swap(0.16) end
+    assert(hero.items[0]==boots and hero.items[4]==gaze and not hero.items[6] and not hero.items[7] and not hero.items[8],"Wrong slots after theft")
+    NPCs.InRadius,Panorama.GetPanelByName,Engine.RunScript=enemies,panel,engine
+    io.stdout:write("3.8.43: moving aim, retarget, full charge, retry, Morph windup, turn, projectile handoff, lethal damage, cancel, Scurry, light and theft recovery OK\n")
+end
+
 local function regressions3842()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -6820,7 +7007,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end
