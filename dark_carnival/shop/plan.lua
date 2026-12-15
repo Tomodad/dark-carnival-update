@@ -848,10 +848,15 @@ local function scan_inventory(job)
 	job.phase="specials"
 end
 
+function B.scan_ttl(job)
+	local dt=math.max(shop.frame_dt or 0,job.slow_dt or 0)
+	return math.min(8,math.max(2.5,dt*6))
+end
+
 local function valid_batch(job,final)
 	if scope.dialog~=job.dialog or not job.container:IsValid() or not job.container:IsVisible()
 		or job.size~=job.container:GetChildCount() then return false end
-	if os.clock()-job.started>2.5 then return false end
+	if os.clock()-job.started>B.scan_ttl(job) then return false end
 	if not final then return true end
 	if B.inv_signature()~=job.inv or (job.plan and gold()~=job.money) then return false end
 	for i=0,job.size-1 do
@@ -905,18 +910,31 @@ end
 function B.advance_shop()
 	local job=shop.batch
 	if not job then return false end
-	local started,phase=os.clock(),job.phase=="specials" and (job.section or "scrolls") or job.phase
-	local ok,done=pcall(progress,job)
-	local ms=(os.clock()-started)*1000
-	if not shop.peak_ms or ms>shop.peak_ms then shop.peak_ms,shop.peak_phase=ms,phase end
-	shop.read_counts,B._pair_cache=nil,nil
-	if not ok then
-		shop.batch=nil
-		-- Panorama may dispose of a card while a reroll is being processed.
-		if not job.container:IsValid() then return false end
-		error(done,0)
+	local dt=shop.frame_dt or 0
+	local budget=dt>=0.075 and math.min(0.014,dt*0.037) or 0
+	local deadline=os.clock()+budget
+	if dt>=0.25 and not job.slow_dt then
+		job.slow_dt=dt
+		if job.plan and (not shop.slow_note or os.clock()-shop.slow_note>16) then
+			shop.slow_note=os.clock()
+			Log.Write(string.format("[Build] Редкие кадры %.0f мс, чтение лавки до %.0f мс за кадр",dt*1000,budget*1000))
+		end
 	end
-	return done
+	for i=1,28 do
+		local started,phase=os.clock(),job.phase=="specials" and (job.section or "scrolls") or job.phase
+		local ok,done=pcall(progress,job)
+		local ms=(os.clock()-started)*1000
+		if not shop.peak_ms or ms>shop.peak_ms then shop.peak_ms,shop.peak_phase=ms,phase end
+		shop.read_counts,B._pair_cache=nil,nil
+		if not ok then
+			shop.batch=nil
+			if not job.container:IsValid() then return false end
+			error(done,0)
+		end
+		-- The buyer consumes and validates the ready snapshot itself on the next tick.
+		if done or shop.batch~=job or job.phase=="ready" or budget==0 or os.clock()>=deadline then return done end
+	end
+	return false
 end
 
 local function read_shop(need_plan)

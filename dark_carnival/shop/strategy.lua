@@ -414,10 +414,16 @@ function build.OnUpdate()
 	end
 	local gs_prog = (Enum.GameState and Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS) or 5
 	if B._gs_val ~= nil and B._gs_val ~= gs_prog then return end
-	B._last_upd_t = t_upd
+	local delta=B._last_upd_t and t_upd-B._last_upd_t or 0
+	B._last_upd_t=t_upd
+	-- A background window can update just once per second. Give each callback
+	-- more work only when there is time, preserving small slices at normal FPS.
+	shop.frame_dt=(delta>0 and delta<=3.0) and delta or 0
 	B.observe_combat(Heroes.GetLocal(),t_upd)
 	local active_b = scope.dialog ~= nil or buyer.socket ~= nil or buyer.tool_job ~= nil or B.close_grid_plan ~= nil
-	if shop.batch and t_upd-shop.batch.started>2.5 then shop.batch=nil end
+	if shop.batch and t_upd-shop.batch.started>B.scan_ttl(shop.batch) then
+		shop.batch=nil
+	end
 	if shop.batch then
 		if shop.batch.dialog~=scope.dialog or not shop_open() then
 			B.release_shop()

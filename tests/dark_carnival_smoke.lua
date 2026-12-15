@@ -1281,6 +1281,116 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3850()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        hero.name="npc_dota_hero_spirit_breaker"
+        local fight,hb=play.fight,api.axe
+        local q=ability("spirit_breaker_charge_of_darkness_dc",{behavior=B_UNIT,cast_point=0.1,mana_cost=80,range=0})
+        local w=ability("spirit_breaker_bulldoze",{behavior=B_NO})
+        local e=ability("spirit_breaker_greater_bash_dc")
+        local r=ability("spirit_breaker_nether_strike_dc",{ult=true,behavior=B_POINT,range=700,cast_point=1.0})
+        hero.abilities={[0]=q,[1]=w,[2]=e,[5]=r,[q.name]=q,[w.name]=w,[e.name]=e,[r.name]=r}
+        hero.mods={modifier_item_dark_carnival_relic_imperators_regalia=true}
+        local p0,u0=Hero.GetAbilityPoints,Ability.CanBeUpgraded
+        Hero.GetAbilityPoints=function() return 1 end
+        Ability.CanBeUpgraded=function() return true end
+        q.level,w.level,e.level,r.level=0,0,0,0
+        local function train(ab)
+            world.t=world.t+1
+            run.next_order=0
+            assert(play.level_up(hero) and run.last_train.index==ab.idx,"Spirit Breaker learns "..ab.name)
+            ab.level=1
+        end
+        train(e);train(w);train(q)
+        hero.mods.modifier_item_dark_carnival_relic_planeshifting_gauntlets=true
+        train(r)
+        Hero.GetAbilityPoints,Ability.CanBeUpgraded=p0,u0
+        local nt,pt,ct=Ability.CastNoTarget,Ability.CastPosition,Ability.CastTarget
+        local last,target
+        local function capture(ab,p) last,target=ab,p;return true end
+        Ability.CastNoTarget,Ability.CastPosition,Ability.CastTarget=capture,capture,capture
+        local a,b,c=unit("npc_dota_dark_carnival_cosmic_horror",180,600),unit("npc_dota_dark_carnival_cosmic_horror",580,800),unit("npc_dota_dark_carnival_cosmic_horror",1240,1210)
+        c.big=true
+        local function go(units)
+            world.t=world.t+1
+            last=nil
+            return hb.spirit_breaker(hero,fight.context(hero,units,nil,"dc_selfplay",false))
+        end
+        assert(go({c}) and last==w,"Regalia before charge")
+        hero.mods.modifier_spirit_breaker_bulldoze=true
+        r.cd=world.t+30
+        assert(go({a,b,c}) and last==q and target==c.npc,"charge through enemies, last="..tostring(last and last.name).." id="..tostring(target and target.idx).." c="..tostring(c.npc.idx))
+        hero.mods.modifier_spirit_breaker_charge_of_darkness_dc=true
+        assert(not go({a,b,c}) and not last,"never interrupt successful charge")
+        hero.mods={modifier_spirit_breaker_bulldoze=true}
+        q.cd,r.cd=world.t+9,0
+        local pack={}
+        for i=1,7 do pack[i]=unit("npc_dota_dark_carnival_cosmic_horror",i*30,425) end
+        local ctx=fight.context(hero,pack,nil,"dc_selfplay",false)
+        ctx.kiting,ctx.hp=true,0.37
+        assert(not hb.spirit_breaker(hero,ctx) and not last,"no one-second cast into a crowd at 37 percent")
+        hero.abilities,hero.mods,run.next_order={},{},0
+        Ability.CastNoTarget,Ability.CastPosition,Ability.CastTarget=nt,pt,ct
+    end
+    do
+        -- A background client can tick as rarely as once per second.
+        local old_hud=world.hud
+        local cards={}
+        for i,k in ipairs({"boots","broadsword","chainmail","blades_of_attack","gloves","staff_of_wizardry","ogre_axe","belt_of_strength"}) do
+            local function icon() return panel("Icon",nil,nil,{kind="Image",src="items/"..k..".png"}) end
+            local function amount(text) return panel("Price",nil,nil,{kind="Label",text=text}) end
+            cards[i]=panel("Offer",nil,{icon(),amount("Total: 500"),panel("PinButton",nil,nil,{kind="Button"}),
+                panel("ItemComponentContainer",nil,{panel("Part",nil,{icon(),amount("500")})})})
+        end
+        local container=panel("BasicItemsContainer",nil,cards)
+        world.hud=panel("DotaHud",nil,{panel("CustomUIRoot",{"ShopIsOpen"},{
+            panel("ShopFrame",nil,{container,panel("RecipeItemsContainer"),panel("Currency",nil,nil,{kind="Label",text="3500"})})
+        })})
+        hero.name="npc_dota_hero_spirit_breaker"
+        hero.items={[0]=ability("item_boots")}
+        s.ui.enable:Set(true)
+        s.dialog={npc=s.SHOPKEEPER,opened=world.clock}
+        B._upd_next=0
+        local finished
+        for n=1,18 do
+            world.clock,world.t=world.clock+1.05,world.t+1.05
+            s.build.OnUpdate()
+            if s.shop.plan_tick then finished=n;break end
+        end
+        assert(finished and finished<=6 and #s.shop.offers==8 and not s.shop.batch,"buyer timed out at 1 FPS after "..tostring(finished))
+        s.dialog,world.hud=nil,old_hud
+        B.release_shop()
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.50: Spirit Breaker and the shop at low frame rates OK\n")
+end
+
 local function regressions3849()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -8211,7 +8321,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

@@ -13,6 +13,19 @@ local function next_skill(hero)
 	local h_lvl = NPC.GetCurrentLevel(hero)
 	local npc_name = NPC.GetUnitName(hero)
 	local hkey = hero_key(hero)
+	if hkey=="spirit_breaker" or hkey=="spirit_breaker_dc" then
+		local function first(id)
+			local nm="spirit_breaker_"..id
+			local ab=NPC.GetAbility(hero,nm.."_dc") or NPC.GetAbility(hero,nm)
+			if ab and Ability.GetLevel(ab)==0 and not Ability.IsHidden(ab) and Ability.CanBeUpgraded(ab)
+				and t>=(run.train_blocked[Entity.GetIndex(ab)] or 0) then return ab end
+		end
+		-- Regalia needs both Bash and Bulldoze. Don't leave W at zero until level ten.
+		local ab=(fight.has_relic(hero,"planeshifting_gauntlets") and first("nether_strike"))
+			or first("greater_bash") or (fight.has_relic(hero,"imperators_regalia") and first("bulldoze"))
+			or first("charge_of_darkness") or first("bulldoze")
+		if ab then return ab,"sb_open" end
+	end
 	if hkey=="crystal_maiden" or hkey=="crystal_maiden_dc" then
 		local function first(id)
 			local nm="crystal_maiden_"..id
@@ -250,7 +263,7 @@ local function level_up(hero)
 	if Log and Log.Write then
 		Log.Write(string.format("[SelfPlay] Прокачка: %s -> ур.%d (%s)",
 			tostring(name or "?"), math.floor((level or 0) + 1),
-			src_tag=="gyro_open" and "Gyrocopter" or src_tag == "hw_relic" and "Hoodwink souvenir" or src_tag == "veno_open" and "Venomancer" or src_tag == "mirror" and "Pocket Mirror" or (src_tag == "brain" and "dc-build-brain" or "HERO_PLAN")))
+			src_tag=="sb_open" and "Spirit Breaker" or src_tag=="gyro_open" and "Gyrocopter" or src_tag == "hw_relic" and "Hoodwink souvenir" or src_tag == "veno_open" and "Venomancer" or src_tag == "mirror" and "Pocket Mirror" or (src_tag == "brain" and "dc-build-brain" or "HERO_PLAN")))
 	end
 	return true
 end
