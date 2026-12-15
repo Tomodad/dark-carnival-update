@@ -1528,13 +1528,7 @@ function plates.use_door_mobility(hero, pos, through_pt, dist_exit, is_stalled)
 					break
 				end
 			end
-			if NPC.HasModifier(hero, "modifier_item_dark_carnival_relic_shukuchi")
-				and not NPC.HasModifier(hero, "modifier_item_dark_carnival_relic_unicycle") then
-				local sa = NPC.GetItemByIndex(hero, 16)
-				if sa and Entity.IsAbility(sa) and Ability.IsCastable(sa, mana_now) then
-					Ability.CastNoTarget(sa, false, cb, true, TAG)
-				end
-			end
+			fight.shukuchi(hero,TAG,cb)
 			-- Force Boots when facing toward the open door and slowed/bodyblocked
 			if dist_exit >= 280 and (is_stalled or dist_exit >= 500) then
 				local fb = NPC.GetItem(hero, "item_dc_force_boots", true) or NPC.GetItem(hero, "item_force_boots", true)

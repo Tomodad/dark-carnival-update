@@ -592,6 +592,7 @@ function fight.cm_driven(c)
 end
 
 local function open_field(hero,ctx,allow_fn,t,cycle)
+	if ctx.hold_field and not fight.has_scepter(hero) then return false end
 	local ff=hb.find_ab(hero,{"crystal_maiden_freezing_field_dc","crystal_maiden_freezing_field"},allow_fn)
 	if ff and hb.ready_ok(hero,ff,ctx) and (precious_ok(ctx) or cycle) then
 		local plan=field_plan(hero,ctx,ff,cycle)

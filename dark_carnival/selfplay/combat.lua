@@ -5089,6 +5089,9 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	ctx.trapped = opts.trapped == true
 	ctx.skip_solar=opts.exit_rush or opts.breakout or opts.local_defense
 	ctx.auto_cycle=run._is_cm and ui.items:Get() and not ctx.skip_solar and not run.minigame
+	if run._is_cm and not fight.has_scepter(hero) and not run.minigame then
+		ctx.hold_field=use("assets.dc_hazard").lich_channel_unsafe(hero,now())
+	end
 	ctx.max_cast_point = opts.max_cp
 	ctx.snap_in_range,ctx.snap_shot,ctx.snap_volley=opts.snap_in_range,opts.snap_shot,opts.snap_volley
 	ctx.dodge_pending = shared.dc_dodger_pending and true or false

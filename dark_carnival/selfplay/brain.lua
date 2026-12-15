@@ -2321,6 +2321,7 @@ local function selfplay_on_update_body()
 			dctx.stop_kisses = run._is_snapfire and scope.stop_kisses or nil
 			local combat_saves=run._ui_fight and not backstage_open()
 			dctx.lifesteal = combat_saves and scope.satanic_step or nil
+			dctx.shukuchi = combat_saves and dctx.items and fight.shukuchi or nil
 			dctx.cm_enabled = run._is_cm and combat_saves and scope.spell_user_enabled or nil
 			dctx.cm_escape = dctx.cm_enabled and fight.cm_escape or nil
 			dctx.cookie_enabled = run._is_snapfire and combat_saves and scope.spell_user_enabled or nil

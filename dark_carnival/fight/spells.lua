@@ -61,6 +61,28 @@ local function mark(ability)
 end
 
 -- Spells that provide high value even on a single chasing target (wards, mines, persistent AoE zones, active Counter Helix)
+-- The neutral slot is shared with other active souvenirs. A speed
+-- boost must neither dismount Unicycle nor cast an unrelated item.
+function fight.shukuchi(hero,tag,push)
+	if not fight.has_relic(hero,"shukuchi") or fight.has_relic(hero,"unicycle")
+		or NPC.HasModifier(hero,"modifier_weaver_shukuchi")
+		or NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_shukuchi_active")
+		or (Enum.ModifierState.MODIFIER_STATE_MUTED and NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_MUTED)) then return false end
+	local mod=NPC.GetModifier and NPC.GetModifier(hero,"modifier_item_dark_carnival_relic_shukuchi")
+	local source=mod and Modifier.GetAbility and Modifier.GetAbility(mod)
+	if source and Entity.IsAbility(source) and (Ability.GetCooldown(source) or 0)>0 then return false end
+	local name="item_dark_carnival_souvenir_activator"
+	local it=NPC.GetItemByIndex(hero,16)
+	if not it or Ability.GetName(it)~=name then it=NPC.GetItem(hero,name,false) end
+	if not (it and Entity.IsAbility(it) and Ability.GetName(it)==name and Ability.IsCastable(it,NPC.GetMana(hero))) then return false end
+	local last=sent[Entity.GetIndex(it)]
+	local t=GameRules.GetGameTime()
+	if last and t>=last and t-last<4 then return false end
+	if Ability.CastNoTarget(it,false,push==true,true,tag)==false then return false end
+	mark(it)
+	return true
+end
+
 local SINGLE_OK = {"plague_ward", "land_mines", "sticky_bomb", "the_calling", "frogstomp", "shrapnel", "ion_shell"}
 
 local function single_ok_spell(ability)

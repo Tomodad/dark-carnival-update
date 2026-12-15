@@ -962,7 +962,7 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 
 	local pri = q.primary
 	if pri and pri.time_field then HAZ.escape.time_edges(pri,hx,hy,hull,add) end
-	if pri and (pri.swipe_reach or pri.trample or (pri.pulverize and pri.precaution) or (pri.spire and pri.vx and pri.vy)) then HAZ.escape.candidates(pri,hx,hy,hull,add) end
+	if pri and (pri.swipe_reach or pri.trample or (pri.pulverize and pri.precaution) or ((pri.spire or pri.frost_aura) and pri.vx and pri.vy)) then HAZ.escape.candidates(pri,hx,hy,hull,add) end
 	if pri and (pri.burn or pri.whip or pri.gaoler or (q.escape and q.escape.gaoler) or (pri.bounce and pri.landing)) then
 		HAZ.escape.field_edges(HAZ.active_list(),hx,hy,hull,t,RAY_COS,RAY_SIN,add,ms)
 	end
@@ -1192,7 +1192,7 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 
 	-- 3) Circle / Zone / Wheel: ALWAYS sample the exact circle perimeter at R_exit = r + hull + 38 (at least +48u past hero so we NEVER emit d=1..5 rim micro-steps!)
 	-- A rolling ball continues past the hero. Cut across the lane, not along it.
-	if pri and pri.spire then
+	if pri and (pri.spire or pri.frost_aura) then
 		-- Aim beyond the moving pulse, including an escape when almost on top of a spire.
 		local dx,dy=hx-pri.x,hy-pri.y
 		local d=math.sqrt(dx*dx+dy*dy)
@@ -1204,7 +1204,7 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 			add(pri.x+pri.vx*lead+r*math.cos(a),pri.y+pri.vy*lead+r*math.sin(a),420-45*math.abs(i))
 		end
 	end
-	if pri and (pri.bounce or pri.spire) and pri.sh == "moving_unit" then
+	if pri and (pri.bounce or pri.spire or pri.frost_aura) and pri.sh == "moving_unit" then
 		local speed = math.sqrt(pri.vx^2+pri.vy^2)
 		if speed > 50 then
 			local nx,ny = -pri.vy/speed,pri.vx/speed
@@ -2002,7 +2002,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 					local dx,dy = bx-ax,by-ay
 					local travel = first + 0.12 + math.sqrt(dx*dx+dy*dy)/ms
 					local deadline=pri.bounce and pri.eta and pri.eta-t or q.min_tti
-					local timed=pri.nether_pre or meteor(pri) or pri.bounce or pri.landing=="smash" or (pri.whip and deadline>0)
+					local timed=pri.nether_pre or meteor(pri) or pri.bounce or pri.landing=="smash" or pri.landing=="frog" or (pri.whip and deadline>0)
 					local early=travel+w_lag+((meteor(pri) or pri.bounce) and 0.09 or 0.03)<deadline
 					local detour_ok=not (pri.burn or pri.gaoler or pri.time_field) or not best or travel<best_t_reach-0.09
 					if (not timed or early) and detour_ok and length > 0 and travel < shortest and dx*RAY_COS[i]+dy*RAY_SIN[i] > -12 then
@@ -2406,13 +2406,40 @@ local function humanizer_ready(t)
 end
 
 -- Rate-limited dodge move order (NEVER spam at 60-144Hz when stationary -> avoids Umbrella Humanizer spam-filter drops!)
+function D.try_shukuchi(hero,pt,hx,hy,def,q,ctx)
+	if not (ctx and ctx.items and ctx.shukuchi and pt and def and q and q.primary and hx and hy)
+		or q.precaution_only or def.tethered or (def.ms or 550)>=530 or (q.danger or 0)<=0
+		or NPC.IsStunned(hero) or (q.max_tier<TIER_HEAVY and not q.has_cc) then return false end
+	local state=Enum.ModifierState
+	if state.MODIFIER_STATE_ROOTED and NPC.HasState(hero,state.MODIFIER_STATE_ROOTED) then return false end
+	if NPC.IsChannellingAbility(hero) and not (ctx.cm_mode and ctx.cm_mode(hero)) then return false end
+	local distance=math.sqrt((pt.x-hx)^2+(pt.y-hy)^2)
+	local left=q.min_tti or 0
+	local blocked=stall_streak.n>0 and os.clock()-stall_streak.last_t<0.44
+	if q.primary.landing=="frog" and not blocked and distance>=120 and left<=1.8 then
+		local _,_,close=collect_enemies(hero,Entity.GetAbsOrigin(hero),false,def.gt,true)
+		blocked=(close or 0)>=2
+	end
+	if distance<85 or left>(blocked and 1.8 or 1.10) or (left<=0 and distance<160) then return false end
+	if not blocked and left>0 and distance/math.max(1,def.ms)+face_time(hero,pt.x,pt.y,pt.z or 0)+WHEEL_ORDER.lag+0.12<left then return false end
+	if not ctx.shukuchi(hero,DODGER_TAG,false) then return false end
+	if Log and Log.Write then
+		Log.Write(string.format("[DC-Dodger] SHUKUCHI t=%.2f d=%.0f v=%.0f why=%s",def.gt,distance,def.ms,q.primary.label or "?"))
+	end
+	return true
+end
+
 local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, forecast, ctx)
+	if forecast and forecast.primary and forecast.primary.chain_frost then HAZ.chain_hold=def.gt end
 	if ctx and ctx.exit_shot and ctx.exit_shot(hero,def.gt,"dc_selfplay") then
 		last_move_x,last_move_y=nil,nil
 		return true
 	end
 	local player = Players and Players.GetLocal and Players.GetLocal() or nil
 	if not player then return false end
+	if not hold and D.try_shukuchi(hero,pt,hx,hy,def,forecast,ctx) then
+		last_move_x,last_move_y=nil,nil
+	end
 	local t = os.clock()
 	local dt = t - last_move_t
 	-- A stop must interrupt an old chase, and a new escape must interrupt a stop.
@@ -2462,7 +2489,7 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, for
 		local d = (hx and hy) and math.sqrt((pt.x - hx) ^ 2 + (pt.y - hy) ^ 2) or 0
 		local extra=""
 		local h=forecast and forecast.primary
-		if h and h.landing=="smash" and def and hx and hy then
+		if h and (h.landing=="smash" or h.landing=="frog") and def and hx and hy then
 			local turn=face_time(hero,pt.x,pt.y,pt.z or 0)
 			local fx,fy=hero_forward(hero)
 			local dot=running and fx and fy and d>0 and (fx*(pt.x-hx)+fy*(pt.y-hy))/d or nil
@@ -2595,7 +2622,7 @@ function D.filter_order(hero, kind, target, pos, diff, context, active)
 		-- Already in attack range (zero movement needed) -> ALLOW 100% DPS!
 		if dx * dx + dy * dy <= math.max(1, atk_r + melee_hulls(hero,target) - 8) ^ 2 then
 			if not D.light_attack_ok(hero,nearest_spotlight(hx,hy),hx,hy) then return "block",nil end
-			if inside.primary and (inside.primary.ice_aim or inside.primary.spire or inside.primary.wheel
+			if inside.primary and (inside.primary.ice_aim or inside.primary.spire or inside.primary.frost_aura or inside.primary.wheel
 				or (inside.primary.guarded and inside.primary.sh=="capsule")) then return "block",nil end
 			return "allow", pos
 		end
@@ -3123,7 +3150,7 @@ function D.tick(hero, ctx)
 		if D.commit.escape and def.ms>220 and not def.tethered then
 			stall_wait=math.max(0.16,math.min(0.25,live_lat+0.07))
 		end
-		local smash=q.primary and q.primary.landing=="smash"
+		local smash=q.primary and (q.primary.landing=="smash" or q.primary.landing=="frog")
 		if smash and not def.tethered then
 			-- Allow turn + transit on the first sample. Once walking, a shove or
 			-- a blocked route costs almost half the windup at the old 360 ms wait.

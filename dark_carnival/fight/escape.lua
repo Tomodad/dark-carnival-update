@@ -121,7 +121,7 @@ function E.finale(active,hero,npc,idx,p,t,spell,hit)
 end
 
 function E.urgent(h)
-	return h and (h.finale_center or h.siphon_reach or h.siphon or h.kidnap or h.swipe_reach or h.trample or h.pulverize or h.flop_ready or h.flop or h.volley or h.burn or h.bounce or h.hammer or h.lob or h.acid or h.gaoler or h.flame or h.time_field)
+	return h and (h.landing=="frog" or h.frost_aura or h.finale_center or h.siphon_reach or h.siphon or h.kidnap or h.swipe_reach or h.trample or h.pulverize or h.flop_ready or h.flop or h.volley or h.burn or h.bounce or h.hammer or h.lob or h.acid or h.gaoler or h.flame or h.time_field)
 end
 
 -- Time Zone has a 375 radius and 45 degree yaw. Use its four faces as
@@ -376,7 +376,7 @@ function E.ball_landing(m,p,base,t,dt,vx,vy)
 end
 
 function E.impact_gap(h,x,y,dx,dy,t,turn,walk,hull,lag,dot)
-	if not ((h.bounce or h.flop or h.lob or h.hammer or h.landing=="smash") and h.landing and h.eta and h.eta>=t) then return end
+	if not ((h.bounce or h.flop or h.lob or h.hammer or h.landing=="smash" or h.landing=="frog") and h.landing and h.eta and h.eta>=t) then return end
 	local rx,ry=x-h.x,y-h.y
 	local edge=(h.r or 225)+hull
 	local eta=h.eta-t

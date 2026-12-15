@@ -603,10 +603,7 @@ function fight.reactive_defense_tick(hero, tag, push, opts)
 			if rd.try_item_self(hero, inv, "item_caduceus", t, mana, tag, push, reason) then return true end
 			-- 2e) Emergency disengage / Shukuchi souvenir / ethereal / untargetable / self-Wind Waker
 			if self_hp < 0.34 or self_ttk < 1.2 or self_burst >= 0.22 then
-				if NPC.HasModifier(hero, "modifier_item_dark_carnival_relic_shukuchi")
-					and not NPC.HasModifier(hero, "modifier_item_dark_carnival_relic_unicycle") then
-					if rd.try_item_self(hero, inv, "item_dark_carnival_souvenir_activator", t, mana, tag, push, reason .. " shukuchi") then return true end
-				end
+				if fight.shukuchi(hero,tag,push) then return true end
 				if rd.try_item_self(hero, inv, "item_dc_force_boots", t, mana, tag, push, reason) then return true end
 				if rd.try_item_self(hero, inv, "item_force_boots", t, mana, tag, push, reason) then return true end
 				if not magic_imm and not atk_imm then

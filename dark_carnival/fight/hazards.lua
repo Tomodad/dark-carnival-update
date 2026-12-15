@@ -156,7 +156,7 @@ local KV_ABILITIES = {
 	["giga_clown_jump_smash"] = {t=3, sh="circle", dt="phys", pbaoe=true, bkb=true, cc=true, cp=0.6, r=375, dmax=1800},
 	["giga_clown_melee_smash"] = {t=2, sh="circle", dt="phys", bkb=true, cc=true, r=250, cast_range=500, dur=1.2},
 	["giga_frog_melee_smash"] = {t=2, sh="circle", dt="phys", bkb=true, cc=true, r=230, cast_range=400, dur=0.9},
-	["giga_frog_rock_throw"] = {t=3, sh="circle", dt="phys", cc=true, cp=0.5, r=225, dur=1.4, dmin=2750, dmax=3000},
+	["giga_frog_rock_throw"] = {t=3, sh="circle", dt="phys", cc=true, cp=0.5, r=225, dur=1.4, dmin=2750, dmax=4000},
 	["jester_arrow_barrage"] = {t=2, sh="capsule", dt="phys", bkb=true, cp=1, ch=1, w=140, d=1400, spd=1200, dmax=280},
 	["jester_summon_jack_in_the_box"] = {t=1, sh="summon", dt="phys", bkb=true, r=330, spd=2000, dur=1.5},
 	["largo_dc_catchy_lick"] = {t=2, sh="circle", dt="magic", cc=true, cp=0.2, r=90, dur=0.3, dmin=85, dmax=340},
@@ -524,8 +524,8 @@ local PARTICLE_RULES = {
 	{pat = "undead_bone_ball_start",                       sh = "circle",    t = TIER_HEAVY,  dt = "magic", cc = true, r = 330, dly = 1.45, exact_tti = true, ttl = 1.8, dmax = 640, ability = "dark_carnival_undead_tusk_bone_ball"},
 	{pat = "undead_bone_ball.vpcf", rolling = true, guarded = true, sh = "moving_unit",      t = TIER_HEAVY,  dt = "magic", cc = true, r = 220, ttl = 4.2, dmax = 640, cp_rad = 3, cp_rad_any = true, follow_ent = true, ability = "dark_carnival_undead_tusk_bone_ball"},
 	{pat = "undead_bone_ball_proj.vpcf", rolling = true, guarded = true, sh = "moving_unit",      t = TIER_HEAVY,  dt = "magic", cc = true, r = 220, ttl = 4.2, dmax = 640, cp_rad = 3, cp_rad_any = true, follow_ent = true, ability = "dark_carnival_undead_tusk_bone_ball"},
-	{pat = "giga_frog_rock_throw", landing = "frog", guarded = true,    sh = "circle",  t = TIER_HEAVY,  dt = "phys",  cc = true, r = 225, dly = 0.95, dmax = 1000, ability = "giga_frog_rock_throw"},
-	{pat = "primal_beast_rock_throw_arc.vpcf", cp_pos = 1, landing = "frog", guarded = true,    sh = "circle",  t = TIER_HEAVY,  dt = "phys",  cc = true, r = 225, dly = 0.95, dmax = 1000, ability = "giga_frog_rock_throw"},
+	{pat = "giga_frog_rock_throw", landing = "frog", guarded = true,    sh = "circle",  t = TIER_LETHAL,  dt = "phys",  cc = true, r = 225, dly = 0.95, dmax = 4000, ability = "giga_frog_rock_throw"},
+	{pat = "primal_beast_rock_throw_arc.vpcf", cp_pos = 1, landing = "frog", guarded = true,    sh = "circle",  t = TIER_LETHAL,  dt = "phys",  cc = true, r = 225, dly = 0.95, dmax = 4000, ability = "giga_frog_rock_throw"},
 	{pat = "slime_launcher_magma_pool",                    sh = "zone",      t = TIER_CHIP,   dt = "phys",  r = 250, ttl = 2.2, dmax = 120, cp_rad = 1, ability = "slime_launcher_area_ignite"},
 	{pat = "slime_launcher_ult_ground_ring",               sh = "circle",    t = TIER_HEAVY,  dt = "phys",  r = 250, dly = 0.85, ttl = 1.8, dmax = 450, cp_rad = 1},
 	{pat = "pie_catapult_arced",                           sh = "circle",    t = TIER_HEAVY,  dt = "magic", cc = true, r = 275, dmax = 750, cp_pos = 1, landing = "pie", ability = "pie_catapult_pie_launch"},
@@ -688,7 +688,7 @@ local THINKER_MOD_RULES = {
 	{pat = "giga_clown_jump_smash",   sh = "circle",  t = TIER_LETHAL, dt = "phys",  bkb = true, cc = true, r = 375, dly = 1.05, dmax = 1800},
 	{pat = "giga_clown_earth_shock",  sh = "circle",  t = TIER_LETHAL, dt = "phys",  bkb = true, cc = true, r = 235, dly = 0.85, dmax = 1800, ability = "giga_clown_earth_shock"},
 	{pat = "giga_frog_melee_smash",   sh = "circle",  t = TIER_HEAVY,  dt = "phys",  bkb = true, cc = true, r = 230, dly = 0.95, dmax = 1100, ability = "giga_frog_melee_smash"},
-	{pat = "giga_frog_rock_throw",    sh = "circle",  t = TIER_HEAVY,  dt = "phys",  cc = true, r = 225, dly = 0.95, dmax = 1000, ability = "giga_frog_rock_throw"},
+	{pat = "giga_frog_rock_throw",    sh = "circle",  t = TIER_LETHAL,  dt = "phys",  cc = true, r = 225, dly = 0.95, dmax = 4000, ability = "giga_frog_rock_throw"},
 	{pat = "ogre_seal_flop",          sh = "circle",  t = TIER_LETHAL, dt = "phys",  cc = true, r = 360, dly = 0.85, dmax = 1400, ability = "dark_carnival_undead_ogre_seal_flop"},
 	{pat = "mecha_donkey_explosion_giga", sh = "circle", t = TIER_LETHAL, dt = "pure", bkb = true, r = 700, dly = 1.50, dmax = 99999, ability = "dark_carnival_mecha_donkey_explosion_giga"},
 	{pat = "mecha_donkey_explosion_large", sh = "circle", t = TIER_LETHAL, dt = "pure", bkb = true, cc = true, r = 450, dly = 1.5, dmax = 2500, ability = "dark_carnival_mecha_donkey_explosion_large"},
@@ -1142,6 +1142,12 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	-- have the rectangular Tidal Wave hitbox. Use their observed heading.
 	local source=safe_uname(data.source) or ""
 	local length=linear_range(data.distance) or linear_range(data.max_dist)
+	-- A spire relay sometimes has no projectile name. Accept the measured
+	-- speed only from Lich or a source explicitly identified as his spire.
+	if not rule and math.abs(spd-700)<=14 and (source=="npc_dota_lich_automaton"
+		or source:find("lich_ice_spire",1,true)) then
+		rule=match_rule(LINEAR_RULES,"chain_frost")
+	end
 	if not rule and source=="npc_dota_dark_carnival_nyx_assassin" and math.abs(spd-500)<=12 then
 		rule=match_rule(LINEAR_RULES,"nyx_assassin_impale")
 	end
@@ -1222,7 +1228,7 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	active[id] = {
 		id=id, layer="lin", sh="capsule", handle=data.handle, wheel=rule and rule.wheel,
 		whoopie=whoopie, ranged_shot=rule==RANGED_RULE, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray,
-		volley=rule and rule.volley, gush=rule and rule.ability==GUSH, guarded=rule and (rule.nyx or rule.ability==GUSH or rule.ability=="dark_carnival_sven_automaton_cleave_wave" or rule==RANGED_RULE or rule.volley or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
+		chain_frost=rule and rule.pat=="chain_frost",volley=rule and rule.volley, gush=rule and rule.ability==GUSH, guarded=rule and (rule.nyx or rule.ability==GUSH or rule.ability=="dark_carnival_sven_automaton_cleave_wave" or rule==RANGED_RULE or rule.volley or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
 		launch=launch, ox=start.x, oy=start.y, range=range, classified=rule~=nil, pending_wave=pending_wave,
 		t=(rule and rule.t) or TIER_HEAVY, dt=(rule and rule.dt) or "magic",
 		bkb=rule and rule.bkb==true or false, cc=rule and rule.cc==true or false,
@@ -1230,7 +1236,7 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 		hp_pct=rule and rule.hp_pct, blocked_by_immunity=rule and rule.blocked_by_immunity,
 		x=p.x, y=p.y, z=p.z or 0, ux=ux, uy=uy, vx=vx, vy=vy, spd=spd, dist=dist,
 		w=w, ew=rule and rule.ew, depth=rule and rule.depth, r=w, exact_tti=true, source_idx=data.source and Entity.IsEntity(data.source) and Entity.GetIndex(data.source) or nil,
-		t0=t, t_hit=0, t_exp=t+math.min(12,dist/spd+0.45), label=whoopie and "whoopie_blast" or short_label(name),
+		t0=t, t_hit=0, t_exp=t+math.min(12,dist/spd+0.45), label=whoopie and "whoopie_blast" or (rule and rule.pat=="chain_frost") and "lich_chain_frost" or short_label(name),
 	}
 end
 
@@ -2712,6 +2718,10 @@ function H.morph_field(npc,idx,np,t)
 end
 
 local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
+	if anm=="dark_carnival_lich_automaton_impending_gaze" then
+		if not H.gaze_at or t<H.gaze_at-4.4 or t>H.gaze_at+2.1 then H.gaze_at=t+4.3 end
+		return false
+	end
 	if anm==MORPH.."crystal_maiden_freezing_field" then return H.morph_field(npc,idx,np,t) end
 	if anm=="dark_carnival_primal_beast_pulverize" then
 		return H.escape.pulverize(active,npc,idx,np,t,in_ch)
@@ -2862,7 +2872,7 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 			x = np.x, y = np.y, z = np.z or 0,
 			ux = fx, uy = fy,
 			dist = dist, w = bomb and math.max(275,r) or chain and math.max(75,r)+32 or (kv.w and kv.w > 0) and kv.w or 140, ew = kv.ew,
-			ice_aim=ice,guarded=ice or anm==GUSH,gush=anm==GUSH,
+			ice_aim=ice,chain_frost=chain,guarded=ice or anm==GUSH,gush=anm==GUSH,
 			spd = kv.spd or 1200,
 			src_ent = npc,
 			exact_tti = exact_cast,
@@ -3659,6 +3669,7 @@ function H.tick(hero)
 	refresh_ally_heroes(t)
 
 	if shared.in_airlock then
+		H.chain_hold,H.gaze_at=nil,nil
 		H.last_ravage,H.hw_launched=nil,nil
 		if next(H.infest.zones) then H.infest.reset() end
 		recent_adaptive,H.last_hammer,H.hammer_marker=nil,nil,nil
@@ -3738,9 +3749,27 @@ function H.tick(hero)
 end
 
 function H.active_list() return active_list end
+
+-- Several shots follow the first cast. The lane may rotate between
+-- shots, and control prevents a new channel from being useful.
+function H.lich_channel_unsafe(hero,t)
+	if shared.in_airlock or not hero then return false end
+	if H.chain_hold and t>=H.chain_hold and t-H.chain_hold<1.38 then return true end
+	local p=Entity.GetAbsOrigin(hero)
+	for _,h in ipairs(active_list) do
+		if h.chain_frost and (not h.t_exp or t<h.t_exp) then
+			local dx,dy=p.x-h.x,p.y-h.y
+			local ahead=dx*h.ux+dy*h.uy-(h.layer=="lin" and math.max(0,t-h.t0)*h.spd or 0)
+			if ahead>=-120 and ahead<=math.min(2400,(h.dist or 3000)+90)
+				and math.abs(dx*h.uy-dy*h.ux)<(h.w or 75)+285 then return true end
+		end
+	end
+	return H.gaze_at~=nil and t>=H.gaze_at-3.1 and t<H.gaze_at+2.10
+end
 function H.safe_zones() return safe_zones end
 
 function H.reset()
+	H.chain_hold,H.gaze_at=nil,nil
 	H.last_ravage,H.hw_launched=nil,nil
 	H.infest.reset()
 	recent_adaptive,H.last_hammer,H.hammer_marker=nil,nil,nil
@@ -4363,7 +4392,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 		local h = active_list[i]
 		if h.x and h.y and h.sh ~= "tracking" then
 			local impact, at_end, exposure, gap, clearance
-			if h.swipe_reach or h.trample or (h.spire and h.vx and h.vy) then
+			if h.swipe_reach or h.trample or ((h.spire or h.frost_aura) and h.vx and h.vy) then
 				impact,at_end,exposure,clearance=H.escape.sweep(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
 			elseif h.time_field then
 				impact,at_end,exposure,clearance=H.escape.time_path(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
@@ -4398,7 +4427,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 				at_end = impact and impact >= arrive
 			elseif h.sh == "zone" or h.sh == "circle" or h.sh == "wheel_proj"
 				or (h.sh == "moving_unit" and (h.lead == 0 or ((h.vx or 0)^2+(h.vy or 0)^2 < 1))) then
-				if (h.bounce or h.flop or h.lob or h.hammer or h.landing=="smash") and h.landing and (not filter_fn or filter_fn(h,math.max(0,(h.eta or t0)-t0))) then
+				if (h.bounce or h.flop or h.lob or h.hammer or h.landing=="smash" or h.landing=="frog") and h.landing and (not filter_fn or filter_fn(h,math.max(0,(h.eta or t0)-t0))) then
 					local g=H.escape.impact_gap(h,x0,y0,dx,dy,t0,turn,walk,hull,lag,wheels and wheels.dot)
 					if g then seg.bounce_gap=math.min(seg.bounce_gap or 128,g) end
 				end
@@ -4485,7 +4514,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 			if exposure and (not filter_fn or filter_fn(h,exposure)) then
 				-- Clearing a disk eventually does not mean clearing it before
 				-- impact. Keep the tightest deadline across overlapping pies.
-				if (h.bounce or h.flop or h.lob or h.hammer) and h.eta and h.eta>=t0 then
+				if (h.bounce or h.flop or h.lob or h.hammer or h.landing=="frog" or h.landing=="smash") and h.eta and h.eta>=t0 then
 					local slack=h.eta-t0-exposure-lag-0.09
 					seg.bounce_slack=math.min(seg.bounce_slack or math.huge,slack)
 				end

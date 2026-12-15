@@ -1281,6 +1281,160 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3870()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        H.reset()
+        local D=play.use("assets.dc_dodger")
+        D.reset()
+        local lich=npc("npc_dota_lich_automaton",3,-780,0)
+        local chain=ability("dark_carnival_lich_automaton_chain_frost_linear",{behavior=B_POINT,phase=true,cast_point=2,range=3000})
+        lich.abilities={[0]=chain,[chain.name]=chain}
+        NPCs.InRadius=function() return {lich} end
+        world.t=world.t+0.12;H.tick(hero)
+        assert(H.lich_channel_unsafe(hero,world.t),"allowing a channel into Chain Frost")
+        local acted
+        for i=1,20 do
+            world.t=world.t+0.10;H.tick(hero)
+            if D.tick(hero,{items=false,diff=5}) then acted=true;break end
+        end
+        assert(acted,"dodge Lich cast "..tostring(D.state).." "..tostring(D.last_reason))
+        chain.phase=false
+        world.t=world.t+0.55;H.tick(hero)
+        assert(H.lich_channel_unsafe(hero,world.t),"no grace period between shots")
+        world.t=world.t+1.6;H.tick(hero)
+        assert(not H.lich_channel_unsafe(hero,world.t),"stale cast")
+        H.on_linear_create({handle=17253,name="",source=lich,origin=Vector(-440,0,128),velocity=Vector(700,0,0)})
+        world.t=world.t+0.06;H.tick(hero)
+        local h=H.query(0,0,world.t).primary
+        assert(h and h.chain_frost and h.guarded,"Lich projectile with missing name")
+        H.reset();D.reset()
+        local gaze=ability("dark_carnival_lich_automaton_impending_gaze",{phase=true,cast_point=0.3})
+        lich.abilities={[0]=gaze,[gaze.name]=gaze}
+        world.t=world.t+0.12;H.tick(hero)
+        gaze.phase=false
+        world.t=world.t+3.4;H.tick(hero)
+        assert(H.lich_channel_unsafe(hero,world.t),"impending pull")
+        H.reset();D.reset()
+        assert(not H.lich_channel_unsafe(hero,world.t),"fresh room should clear volley and pull")
+        NPCs.InRadius=function() return {} end
+        H.on_particle_create({index=17001,fullName="particles/primal_beast_rock_throw_arc.vpcf"})
+        H.on_particle_update({index=17001,controlPoint=0,position=Vector(-1210,0,128)})
+        H.on_particle_update({index=17001,controlPoint=1,position=Vector(22,0,128)})
+        H.tick(hero)
+        local q=H.query(0,0,world.t)
+        assert(q.primary and q.primary.landing=="frog" and q.max_tier==3 and q.primary.dmax>=3864,"underestimating Giga Frog rock")
+        local early=H.eval_segment(0,0,-328,0,world.t,375)
+        local late=H.eval_segment(0,0,-328,0,world.t,125)
+        assert(early.bounce_gap>0 and late.bounce_gap<0,"rock escape margin")
+        local f=play.fight
+        local act=ability("item_dark_carnival_souvenir_activator")
+        local mods=hero.mods
+        hero.items[16]=act
+        hero.mods={modifier_item_dark_carnival_relic_shukuchi=true}
+        local orig=Ability.CastNoTarget
+        local sent=0
+        Ability.CastNoTarget=function(a) assert(a==act) sent=sent+1;return true end
+        local def={gt=world.t,ms=360}
+        local pt=Vector(-320,0,128)
+        local ctx={items=true,shukuchi=f.shukuchi}
+        assert(not D.try_shukuchi(hero,pt,0,0,def,q,ctx),"don't spend a charge on an easy walk")
+        NPCs.InRadius=function() return {npc("enemy",3,80,0),npc("enemy",3,0,85),npc("enemy",3,66,79)} end
+        assert(D.try_shukuchi(hero,pt,0,0,def,q,ctx),"trapped by creeps under rock")
+        assert(not f.shukuchi(hero,"dc_selfplay",false) and sent==1,"double activation")
+        world.t=world.t+4.1
+        hero.mods.modifier_item_dark_carnival_relic_unicycle=true
+        assert(not f.shukuchi(hero,"dc_selfplay",false),"don't dismount")
+        hero.mods.modifier_item_dark_carnival_relic_unicycle=false
+        hero.items[16]=ability("item_unrelated")
+        assert(not f.shukuchi(hero,"dc_selfplay",false),"never activate unrelated neutral")
+        hero.items[16]=act
+        q.min_tti=0.36
+        ctx.items=false
+        assert(not D.try_shukuchi(hero,pt,0,0,def,q,ctx),"respect items switch")
+        Ability.CastNoTarget=orig
+        hero.mods,hero.items,hero.move_to,hero.attack=mods,{},nil,nil
+        NPCs.InRadius=function() return {} end
+        H.reset();D.reset()
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            hb.DISPATCH[key](hero,ctx)
+            return which
+        end
+        local r=ability("crystal_maiden_freezing_field_dc",{behavior=B_NO_TARGET,cast_point=0,ult=true})
+        local pack={mob(215,0,1600,true),mob(150,0),mob(390,190),mob(330,40)}
+        equip("crystal_maiden",r)
+        local has=NPC.HasScepter
+        NPC.HasScepter=function() return false end
+        assert(not step(pack,{hold_field=true,big=true}),"Channel while chain running")
+        NPC.HasScepter=function() return true end
+        assert(step(pack,{hold_field=true,big=true})==r,"mobile ult must remain available")
+        NPC.HasScepter=has
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.70: Lich volleys, Crystal Maiden channel safety and Shukuchi escape OK\n")
+end
+
 local function regressions3869()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -12125,7 +12279,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end
