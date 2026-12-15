@@ -2337,6 +2337,19 @@ local function release_manual()
 	shared.in_airlock,shared.run_stage=false,nil
 end
 
+-- Instant Slippers can run alongside movement, even while the dodger
+-- owns the frame. Never steal the turn from a dodge or interrupt a spell.
+function ext.abyss_step(hero,t,moving)
+    if run.in_airlock or run.in_vestibule or run.minigame or run.dialog or run.interaction
+        or not run._ui_fight or not run._ui_items or not Entity.IsAlive(hero) then return end
+    local prev=run.abyss_probe
+    if prev and t>=prev and t-prev<0.09 then return end
+    run.abyss_probe=t
+    if fight.abyss_tick(hero,TAG,moving) then
+        log("item","item_slippers_of_the_abyss",moving and "dodge" or NPC.IsRunning(hero) and "travel" or "attack")
+    end
+end
+
 local function manual_dodge()
 	if not run._manual_dctx and run._dodger and run._dodger.running then
 		run._dodger.reset()
@@ -2441,6 +2454,7 @@ local function selfplay_on_update_body()
 		run._is_largo_idx = hidx
 		local hkl = hero_key(hero):lower()
 		run._is_hoodwink = hkl:gsub("_dc$","")=="hoodwink"
+		run._is_sniper = hkl:gsub("_dc$","")=="sniper"
 		run._is_cm = hkl:gsub("_dc$","")=="crystal_maiden"
 		local support=hkl:gsub("_dc$","")
 		run._support_key=(support=="oracle" or support=="dazzle" or support=="keeper_of_the_light") and support or nil
@@ -2526,8 +2540,8 @@ local function selfplay_on_update_body()
 			-- Only stage bosses use the boss scoring profile.
 			dctx.is_boss = (spot.boss ~= nil and Entity.IsEntity(spot.boss) and Entity.IsAlive(spot.boss) and spot.is_stage_boss(spot.boss))
 			dctx.items = ui.items:Get()
-			dctx.exit_shot = run._is_hoodwink and fight.hw_evade or run._is_bex and fight.bex_evade or nil
-			dctx.exit_reason = run._is_bex and "stop_shriek" or nil
+			dctx.exit_shot = run._is_sniper and fight.sniper_evade or run._is_hoodwink and fight.hw_evade or run._is_bex and fight.bex_evade or nil
+			dctx.exit_reason = run._is_sniper and "stop_assassinate" or run._is_bex and "stop_shriek" or nil
 			dctx.stop_field = run._is_cm and fight.cm_cancel or nil
 		dctx.cm_mode = run._is_cm and fight.cm_field_mode or nil
 			dctx.stop_kisses = run._is_snapfire and scope.stop_kisses or nil
@@ -2590,6 +2604,7 @@ local function selfplay_on_update_body()
 				if run._is_snapfire and run.kisses_at and dd.issued_step then scope.stop_kisses(hero,t) end
 				if run._is_cm and dd.issued_step and not fight.cm_field_active(hero) then fight.cm_clear_field(t,true) end
 			ext.dodge_step(t,dd.issued_step)
+				if dd.issued_step or NPC.IsRunning(hero) then ext.abyss_step(hero,t,dd.issued_step) end
 				if not run._was_dc_dodge then
 					-- Give our Frame-0 dodge move exclusive Humanizer priority for the first 0.12s!
 					run.next_dodge_cast = math.max(run.next_dodge_cast or 0, t + 0.12)
@@ -2599,7 +2614,7 @@ local function selfplay_on_update_body()
 				if run._is_largo and ui.fight:Get() and not largo_paused and not dd.issued_step and not fight.busy(hero)
 					and fight.largo_beat_tick(hero,TAG,false,true,run.task=="backstage",scope.spell_user_enabled) then return end
 				-- Cast-While-Stepping: fire instant no-turn items/spells only once moving (never race frame-0 move!)
-				if dd.last_reason=="edge_clear" or shared.dc_spotlight_active or dd.last_reason=="release_sharpshooter" or dd.last_reason=="stop_shriek" or (dd.cm_until and t<dd.cm_until) or dd.last_reason=="stop_freezing_field" or dd.last_reason=="spotlight_stop_kisses" or (dd.cookie_until and t<dd.cookie_until) then return end
+				if dd.last_reason=="edge_clear" or shared.dc_spotlight_active or dd.last_reason=="stop_assassinate" or dd.last_reason=="release_sharpshooter" or dd.last_reason=="stop_shriek" or (dd.cm_until and t<dd.cm_until) or dd.last_reason=="stop_freezing_field" or dd.last_reason=="spotlight_stop_kisses" or (dd.cookie_until and t<dd.cookie_until) then return end
 				if ui.fight:Get() and t >= (run.next_dodge_cast or 0) and NPC.IsRunning(hero) then
 					run.next_dodge_cast = t + 0.16
 					dodge_cast(hero)
@@ -2611,7 +2626,12 @@ local function selfplay_on_update_body()
 			end
 		end
 		if fight.meteor_wait(hero,t) and not (run.in_airlock or run.minigame or backstage_open()) then return end
+		if run._is_sniper and fight.sniper_recheck(hero,t,TAG) then
+			run.next_order,run.next_think,run.swing=t,t,nil
+			return
+		end
 		if run._is_cm and run.cm_cycle and scope.cm_cycle_stop(hero,t) then return end
+		ext.abyss_step(hero,t,false)
 		if run._is_hoodwink and ui.fight:Get() and not (run.in_airlock or run.minigame or run.dialog)
 			and fight.hw_charge(hero,t,TAG,scope.spell_user_enabled,shared.danger_at) then return end
 		if run._is_snapfire and run.kisses_at and scope.aim_kisses(hero,t,run.in_airlock or backstage_open() or not ui.fight:Get()) then return end

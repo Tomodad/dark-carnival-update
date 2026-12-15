@@ -565,16 +565,10 @@ function fight.cast_spell(ability, ctx)
 		end
 		return cast_point(ability, px, py, ctx)
 	elseif info.kind == "take_aim" then
-		-- Sniper Take Aim slows movement speed: only activate at safe range while standing & firing
-		if ctx.kiting then return false end
-		local near = fight.nearest(hx, hy, units)
-		if not near then return false end
-		local nd = dist(hx, hy, near.x, near.y)
-		if nd < 420 or nd > fighting_range(ctx) + 320 then return false end
-		Ability.CastNoTarget(ability, false, ctx.push == true, true, ctx.tag)
-		mark(ability)
-		return true
-	elseif info.kind == "focusfire" then
+        -- Only the Sniper controller can opt into this self-slow. Do not retry
+        -- it in the generic fallback after a movement or safety veto.
+        return false
+    elseif info.kind == "focusfire" then
 		-- Windranger Focus Fire + Scattering Prism souvenir (self-cast Whirlwind AoE!)
 		local tteam = Ability.GetTargetTeam(ability) or 0
 		local can_whirl = has(tteam, TEAM_FRIENDLY_BIT) or NPC.HasModifier(hero, "modifier_item_dark_carnival_relic_scattering_prism")
@@ -865,9 +859,13 @@ local active_alias={
 	item_pipe={"modifier_item_pipe_barrier"},item_crimson_guard={"modifier_item_crimson_guard_extra"},
 	item_satanic={"modifier_item_satanic_unholy"},item_black_king_bar={"modifier_black_king_bar_immune"},
 	item_ghost={"modifier_ghost_state"},item_mask_of_madness={"modifier_item_mask_of_madness_berserk"},
-	item_mjollnir={"modifier_item_mjollnir_static"},item_blade_mail={"modifier_item_blade_mail_reflect"},
+	item_mjollnir={"modifier_item_mjollnir_static","modifier_item_mjollnir_static_charge"},
+    item_slippers_of_the_abyss={"modifier_item_slippers_of_the_abyss_berserk","modifier_item_slippers_of_the_abyss_sprint"},
+    item_blade_mail={"modifier_item_blade_mail_reflect"},
 	item_lotus_orb={"modifier_item_lotus_orb_active"},item_glimmer_cape={"modifier_item_glimmer_cape_fade"},
 }
+active_alias.item_dc_mjollnir=active_alias.item_mjollnir
+active_alias.item_dc_slippers_of_the_abyss=active_alias.item_slippers_of_the_abyss
 local effects={}
 local last_owner,last_time
 function fight.item_buff_active(owner,item)

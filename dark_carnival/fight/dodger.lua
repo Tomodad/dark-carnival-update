@@ -975,7 +975,8 @@ end
 -- The normal planner still rejects walls, bodies and other incoming hits.
 -- The warning and the spawned projectile can replace one another during the same sidestep.
 function D.lane_volley(h)
-	return h and (h.bubble_lane or h.ranged_shot or h.ability_name=="ranged_clown_attack"
+	return h and (h.bubble_lane or h.ranged_shot or h.volley or h.ability_name=="jester_arrow_barrage"
+        or h.label=="clinkz_searing_arrow_l" or h.ability_name=="ranged_clown_attack"
 		or h.ability_name=="dark_carnival_bubble_cannon" or h.label=="bubble_cannon"
 		or h.label=="ranged_tower_good_linear")
 end
@@ -1024,7 +1025,8 @@ end
 function D.exit_angles(add,hx,hy,hull,p,ctx)
 	if not (p and ctx and (ctx.exit_lane or ctx.exit_flow) and ctx.exit_x and ctx.exit_y) then return end
 	local beam=(p.whoopie or D.lane_volley(p) or p.flame) and p.ux and p.uy and p.x and p.y
-	local disk=ctx.exit_flow and (p.pie_size or p.landing=="pie" or p.label=="calldown_marker")
+	local disk=ctx.exit_flow and (p.pie_size or p.landing=="pie" or p.label=="calldown_marker"
+        or p.roshan_body or ctx.exit_stalled or D.lane_volley(p))
 	if not (beam or disk) then return end
 	local ex,ey=ctx.exit_x-hx,ctx.exit_y-hy
 	local dist=math.sqrt(ex*ex+ey*ey)
@@ -2089,6 +2091,16 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 				local gain=d_ex0-d_ex1
 				if (ctx.exit_lane or ctx.exit_flow) and not spot_sz then
 					sc=sc+math.max(-1800,math.min(1200,gain*4.8))
+                    -- A short move to the edge of a shot can be cheaper but never
+                    -- reaches the door when the next archer is already aiming.
+                    if (lane_shot or ctx.exit_stalled) and strictly_safe and not (seg.cleave_gap or seg.bounce_gap)
+                        and not (q.outside_safe or def.tethered or has_wheels) and d_ex0>190 then
+                        sc=sc+math.max(-900,math.min(1550,gain*(ctx.exit_stalled and 8 or 4)))
+                        if ctx.exit_stalled and gain<48 and dist<125 then
+                            sc=sc-1200
+                            rank=math.min(rank,2.78)
+                        end
+                    end
 					if (lane_shot or ctx.exit_flow) and strictly_safe and gain< -40 and not seg.cleave_gap and not seg.bounce_gap then
 						rank=math.min(rank,2.83)
 					elseif gain< -95 and strictly_safe and not seg.cleave_gap and not seg.bounce_gap then

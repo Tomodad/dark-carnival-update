@@ -5121,9 +5121,10 @@ local function has_flag(flags, bit) return math.floor(flags / bit) % 2 == 1 end
 local function spell_user_enabled(ab)
 	local name = Ability.GetName(ab)
 	if not name then return true end
-	local ok, v = pcall(Config.ReadInt, "dc_combo", "spell:" .. name, 1)
-	if not ok then return true end
-	return v ~= 0
+	local key,default=fight.spell_setting(name)
+    local ok,v=pcall(Config.ReadInt,"dc_combo",key,default)
+    if not ok or v==nil then return default==1 end
+    return v~=0
 end
 scope.spell_user_enabled = spell_user_enabled
 
@@ -5568,7 +5569,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 			local aw_skip = (is_arc and fight.aw_item_managed and fight.aw_item_managed(iname))
 				or (is_lc and fight.lc_item_managed and fight.lc_item_managed(iname))
 			if role and early and not aw_skip and (role=="heal" or not fight.ship_pending(hero,TAG)) and (not on_the_move or move_ok) and fight.use_item(item, ctx) then
-				log("item", iname)
+				log("item", iname, (spec.when=="static_charge" and ctx.static_target) or "")
 				think_log("ITEM", "e:" .. tostring(iname),
 					string.format("Прожал ранний предмет %s (врагов=%d, hp=%d%%)", tostring(iname):gsub("^item_", ""), #units, math.floor(ctx.hp * 100)), 1.5)
 				if spec.when=="necronomicon" then scope.ext.book_order(iname) return true end
@@ -5667,7 +5668,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 			local aw_skip = (is_arc and fight.aw_item_managed and fight.aw_item_managed(iname))
 				or (is_lc and fight.lc_item_managed and fight.lc_item_managed(iname))
 			if role and not spec.meteor and not aw_skip and (role=="heal" or not fight.ship_pending(hero,TAG)) and (not on_the_move or is_instant_aoe) and fight.use_item(item, ctx) then
-				log("item", iname)
+				log("item", iname, (spec.when=="static_charge" and ctx.static_target) or "")
 				if spec.when=="necronomicon" then scope.ext.book_order(iname) return true end
 				if (on_the_move or shared.dc_dodger_native_active) and is_instant_aoe then break end
 				run.next_order = now() + 0.08

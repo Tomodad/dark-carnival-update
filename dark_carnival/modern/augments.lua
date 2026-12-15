@@ -13,6 +13,7 @@ local M = {}
 local ACTIVE_CHARGE_SCORE = {
 	item_black_king_bar = 100,
 	item_satanic = 98,
+	item_slippers_of_the_abyss = 97, item_dc_slippers_of_the_abyss = 97,
 	item_refresher = 96,
 	item_dagon_5 = 95, item_dagon_4 = 90, item_dagon_3 = 84,
 	item_bloodthorn = 94,
@@ -235,6 +236,9 @@ function M.read_affix_manager(gm_ent)
 					if it_idx and it_idx>0 then
 						ids[it_idx]=ids[it_idx] or {}
 						ids[it_idx][jj]=ai
+						-- A handle without a resolved name still occupies a socket.
+						by_item[it_idx]=by_item[it_idx] or {}
+						by_item[it_idx][jj]=""
 					end
 					if it_idx and it_idx > 0 and a_ent and Entity.IsEntity(a_ent) then
 						local ok_n, anm = pcall(Ability.GetName, a_ent)
@@ -252,10 +256,65 @@ end
 
 local function is_active_item(name, item_data)
 	if not name or name == "" then return false end
-	if PASSIVE_ONLY_ITEMS[name] then return false end
+	if PASSIVE_ONLY_ITEMS[name] or name=="item_armlet" or name=="item_treads_of_ermacor"
+		or name=="item_dc_armlet" or name=="item_dc_radiance" then return false end
 	if ACTIVE_CHARGE_SCORE[name] or ACTIVE_BONUS_SCORE[name] then return true end
 	local d = item_data and item_data[name]
 	return d ~= nil and d.act == true
+end
+
+-- The value of an extra use is different from the item's resale value.
+-- A cheap, repeatable sprint has priority over a second Static Charge.
+local function charge_priority(name,charged)
+    local rating=ACTIVE_CHARGE_SCORE[name] or 55
+    return charged and rating-64 or rating
+end
+
+-- Grid information can lag behind the source of item sockets. Only infer
+-- an empty socket when its item has a known socket count and no affix handle.
+function M.charge_grid(hero,counts,by_item,ids)
+    local view={cells={}}
+    for slot=0,5 do
+        local item=NPC.GetItemByIndex(hero,slot)
+        local idx=item and Entity.GetIndex(item)
+        local n=idx and counts and counts[idx]
+        if n and n>0 then
+            local sockets={}
+            for i=0,math.min(6,n-1) do
+                local raw=by_item and by_item[idx] and by_item[idx][i]
+                local occupied=raw or (ids and ids[idx] and ids[idx][i])
+                sockets[#sockets+1]={index=i,empty=not occupied,ability=raw}
+            end
+            view.cells[#view.cells+1]={slot=slot,sockets=sockets}
+        end
+    end
+    return view
+end
+
+-- Count only usable slots before buying a charge. Read the manager once
+-- per changed inventory, outside the shop's candidate loop.
+function M.free_sockets(hero,view,counts,by_item,ids,item_data)
+    if not (view and view.cells and #view.cells>0) then
+        view=M.charge_grid(hero,counts,by_item,ids)
+    end
+    local empty,active=0,0
+    for _,cell in ipairs(view.cells or {}) do
+        local slot=cell.slot
+        local it=slot and slot>=0 and slot<=5 and NPC.GetItemByIndex(hero,slot)
+        if it then
+            local idx=Entity.GetIndex(it)
+            local n,aff,handles=counts and counts[idx],by_item and by_item[idx],ids and ids[idx]
+            local valid=is_active_item(Ability.GetName(it),item_data)
+            for _,sock in ipairs(cell.sockets or {}) do
+                local j=sock.index or 0
+                if sock.empty and (not n or j<n) and not (aff and aff[j]) and not (handles and handles[j]) then
+                    empty=empty+1
+                    if valid then active=active+1 end
+                end
+            end
+        end
+    end
+    return empty,active
 end
 
 local function socket_kind(sock, raw_aff)
@@ -295,7 +354,7 @@ function M.score_socket(cell, sock, item_name, aug, aug_kind, cell_affixes, keep
 	local adj_is_support = false
 
 	for _, sk in ipairs(socks) do
-		if not sk.empty and sk.index ~= sidx then
+		if sk.index ~= sidx and (not sk.empty or (cell_affixes and cell_affixes[sk.index])) then
 			local raw_a = cell_affixes and cell_affixes[sk.index] or nil
 			local sk_kind = socket_kind(sk, raw_a)
 			local is_adj = math.abs((sk.index or 0) - sidx) == 1
@@ -331,14 +390,13 @@ function M.score_socket(cell, sock, item_name, aug, aug_kind, cell_affixes, keep
 	-- 2) +1 Item Charge: MUST go on a high-impact ACTIVE item!
 	if aug_kind == "extra_charge" then
 		if is_active_item(item_name, item_data) then
-			local act_s = ACTIVE_CHARGE_SCORE[item_name] or 55
-			sc = keep * 0.55 + act_s * 55
-			if has_extra_charge then sc = sc - 2600 end -- don't double-charge when another active item has none
+			local act_s = charge_priority(item_name,has_extra_charge)
+			sc = math.min(500,math.max(0,keep)*0.06) + act_s * 100
 		else
-			sc = -20000 + keep * 0.05
+			sc = -20000
 		end
-		if has_support_all then sc = sc + 400 end
-		if has_adj_neighbor then sc = sc + 500 end
+		if has_support_all then sc = sc + 320 end
+		if has_adj_neighbor then sc = sc + 250 end
 		return sc
 	end
 
@@ -458,7 +516,8 @@ function M.best_socket(view, aug, raw_name, hero, ctx)
 					end
 				else
 					if not equipped then cell.inactive = true end
-					if equipped and item and iname and new_w and new_w > 0 and aug_kind ~= "curse" then
+					if equipped and item and iname and new_w and new_w > 0 and aug_kind ~= "curse"
+						and aug_kind~="extra_charge" then
 						local raw_a = cell_affs and cell_affs[sidx] or nil
 						local old_kind = socket_kind(sock, raw_a)
 						local old_rar = sock.rarity or 1
@@ -496,6 +555,7 @@ function M.best_socket(view, aug, raw_name, hero, ctx)
 	end
 	if best_place then return {kind = "place", target = best_place, aug_kind = aug_kind} end
 	if best_swap then return {kind = "swap", target = best_swap, aug_kind = aug_kind} end
+	if aug_kind=="extra_charge" and best_park_sc<=-10000 then return {kind="keep",aug_kind=aug_kind} end
 	if best_park then return {kind = "park", target = best_park, aug_kind = aug_kind} end
 	return {kind = "keep", aug_kind = aug_kind}
 end
@@ -527,16 +587,17 @@ function M.board_summary(hero, view, ctx)
 				local keep = keep_fn and keep_fn(iname, prof, v, nil) or 1000
 				local socks = cell.sockets or {}
 				local ns = #socks
-				local emp, fil = 0, 0
+				local emp, fil, charged = 0, 0, false
 				local item_aug_w, item_god, item_weak, item_curse = 0, 0, 0, false
 
 				for _, sk in ipairs(socks) do
-					if sk.empty then
+					if sk.empty and not (cell_affs and cell_affs[sk.index]) then
 						emp = emp + 1
 					else
 						fil = fil + 1
 						local raw_a = cell_affs and cell_affs[sk.index] or nil
 						local sk_kind = socket_kind(sk, raw_a)
+						if sk_kind=="extra_charge" then charged=true end
 						local rar = sk.rarity or 1
 						if sk_kind == "curse" or rar < 0 then
 							item_curse = true
@@ -586,7 +647,7 @@ function M.board_summary(hero, view, ctx)
 				end
 				-- Best active item for Doozy +1 Item Charge
 				if emp > 0 and is_active_item(iname, ctx.item_data) then
-					local acs = ACTIVE_CHARGE_SCORE[iname] or 0
+					local acs = charge_priority(iname,charged)
 					if acs > out.best_active_score then
 						out.best_active_score = acs
 						out.best_active_item = iname

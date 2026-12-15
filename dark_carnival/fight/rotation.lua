@@ -8,7 +8,11 @@ local cast_friendly_item, cast_point, circle_score, worth = scope.cast_friendly_
 local special, ROLE_RANK, clone_spell, B_TOGGLE = scope.special, scope.ROLE_RANK, scope.clone_spell, scope.B_TOGGLE
 local B_HIDDEN, motion = scope.B_HIDDEN, scope.motion
 
+local receipts={}
 fight.brain_resets[1] = function()
+    receipts={}
+    local shared=scope.use("assets.dc_shared")
+    shared.static_watch,shared.static_hits=nil,nil
 	fight.meteor,fight.meteor_watch=nil,nil
 	for id in pairs(sent) do sent[id] = nil end
 	for id in pairs(chakram_spot) do chakram_spot[id] = nil end
@@ -35,7 +39,7 @@ end
 local function safe_moving_item(item, name, spec, beh)
 	if not has(beh, B_NO_TARGET) or has(beh,B_UNIT) or has(beh,B_POINT) or has(beh,128) then return false end
 	if not has(beh,2048) and (Ability.GetCastPoint(item) or 0)>0 then return false end
-	if spec.role=="heal" then return true end
+	if spec.role=="heal" or spec.when=="sprint" then return true end
 	if name=="item_mask_of_madness" or name=="item_dc_mask_of_madness"
 		or name=="item_satanic" or name=="item_dc_satanic" or name=="item_mjollnir"
 		or name=="item_flicker" or name=="item_dc_explosive_spring" then return false end
@@ -217,9 +221,155 @@ function fight.meteor_cast(item,ctx,range)
 	return true
 end
 
+-- Keep a short receipt for active items with extra charges. A failed
+-- order must never lock an item for its full buff duration.
+local function receipt_id(it,target)
+    return Entity.GetIndex(it)*65536+Entity.GetIndex(target)
+end
+
+local function charges(it)
+    if Ability.GetCurrentCharges then
+        local ok,n=pcall(Ability.GetCurrentCharges,it)
+        if ok and type(n)=="number" and n>0 then return n end
+    end
+    return scope.item_charges(it)
+end
+
+local function receipt(item,target,duration)
+    return {item=item,unit=target,at=GameRules.GetGameTime(),duration=duration,
+        count=charges(item),cooldown=Ability.GetCooldown(item) or 0}
+end
+
+local function reserved(item,target)
+    local idx=receipt_id(item,target)
+    local row=receipts[idx]
+    if not row or row.item~=item or row.unit~=target then return false end
+    local dt=GameRules.GetGameTime()-row.at
+    if dt<0 or dt>=row.duration then receipts[idx]=nil return false end
+    if row.spent then return true end
+    if (Ability.GetCooldown(item) or 0)>row.cooldown+0.05 or charges(item)<row.count then
+        row.spent=true
+        return true
+    end
+    if dt<0.7 then return true end
+    receipts[idx]=nil
+    return false
+end
+
+local function active_on(unit,item)
+    if fight.item_buff_active(unit,item) then
+        -- A confirmed modifier is authoritative, including early dispels.
+        local row=receipts[receipt_id(item,unit)]
+        if row and row.item==item then receipts[receipt_id(item,unit)]=nil end
+        return true
+    end
+    return reserved(item,unit)
+end
+
+local function sprint(item,beh,ctx)
+    local hero=ctx.hero
+    if not has(beh,B_NO_TARGET) or has(beh,B_UNIT) or has(beh,B_POINT) or has(beh,B_TOGGLE)
+        or (not has(beh,2048) and (Ability.GetCastPoint(item) or 0)>0)
+        or ctx.in_airlock or ctx.minigame or NPC.IsStunned(hero)
+        or (not ctx.sprint_move and #ctx.units==0 and not NPC.IsRunning(hero) and not NPC.IsAttacking(hero))
+        or active_on(hero,item) or fight.busy(hero) then return false end
+    local duration=special(item,{"duration","active_duration"})
+    local row=receipt(item,hero,duration>0 and duration or 4)
+    if Ability.CastNoTarget(item,false,ctx.push==true,true,ctx.tag)==false then return false end
+    receipts[receipt_id(item,hero)]=row
+    mark(item)
+    return true
+end
+
+-- Travel, attacks and dodges may bypass the ordinary combat rotation.
+function fight.abyss_tick(hero,tag,moving)
+    if not (moving or NPC.IsRunning(hero) or NPC.IsAttacking(hero)) then return false end
+    local it=NPC.GetItem(hero,"item_slippers_of_the_abyss",false) or NPC.GetItem(hero,"item_dc_slippers_of_the_abyss",false)
+    if not it or not Entity.IsEntity(it) then return false end
+    for slot=0,5 do
+        if NPC.GetItemByIndex(hero,slot)==it then
+            return fight.use_item(it,{hero=hero,units={},tag=tag,sprint_move=moving,travel=true})
+        end
+    end
+    return false
+end
+
+-- Value Static Charge by who can actually trigger it. A full-health front
+-- liner with attackers is usually better than a wounded hero behind them.
+local function static_charge(item,beh,ctx)
+    if not has(beh,B_UNIT) or ctx.dodge_only or ctx.dodge_pending or ctx.exit_rush or ctx.spotlight then return false end
+    local hero,t=ctx.hero,GameRules.GetGameTime()
+    local hx,hy=origin(hero)
+    local range=Ability.GetCastRange(item) or 0
+    range=(range>0 and range or 800)+(NPC.GetCastRangeBonus(hero) or 0)
+    local team=Entity.GetTeamNum(hero)
+    local candidates={}
+    local flags=Enum.ModifierState
+    local shared=scope.use("assets.dc_shared")
+    local function consider(a)
+        if not (a and Entity.IsEntity(a) and Entity.IsAlive(a)) or Entity.IsDormant(a)
+            or Entity.GetTeamNum(a)~=team or (NPC.IsIllusion and NPC.IsIllusion(a))
+            or (flags.MODIFIER_STATE_INVULNERABLE and NPC.HasState(a,flags.MODIFIER_STATE_INVULNERABLE))
+            or (flags.MODIFIER_STATE_OUT_OF_GAME and NPC.HasState(a,flags.MODIFIER_STATE_OUT_OF_GAME)) then return end
+        local x,y=origin(a)
+        if dist(hx,hy,x,y)>range or active_on(a,item) then return end
+        local hit=shared.static_hits and shared.static_hits[Entity.GetIndex(a)]
+        local fresh=hit and hit.unit==a and t>=hit.at and t-hit.at<=0.9
+        candidates[#candidates+1]={npc=a,x=x,y=y,score=fresh and 13 or 0,contact=fresh and 1 or 0}
+    end
+    consider(hero)
+    for _,a in ipairs(fight.heroes()) do if a~=hero then consider(a) end end
+    if #candidates==0 then return false end
+    for _,u in ipairs(ctx.units) do
+        local e=u.npc
+        if e and Entity.IsEntity(e) and Entity.IsAlive(e) and not Entity.IsDormant(e)
+            and Entity.GetTeamNum(e)~=team and u.x and u.y then
+            local attacking=NPC.IsAttacking(e)
+            local reach=math.min(1200,math.max(145,u.reach or NPC.GetAttackRange(e) or 0))+72
+            local fwd
+            if attacking then
+                local rot=Entity.GetRotation(e)
+                if rot and rot.GetForward then fwd=rot:GetForward() end
+            end
+            local scale=(u.big or u.caster_boss or u.hero) and 1.65 or 1
+            for _,a in ipairs(candidates) do
+                local dx,dy=a.x-u.x,a.y-u.y
+                local d=math.sqrt(dx*dx+dy*dy)
+                if d<=reach+125 then
+                    local facing=not fwd or d<5 or dx*fwd.x+dy*fwd.y>=0.76*d
+                    local closing=(u.vx or 0)*dx+(u.vy or 0)*dy>65*d
+                    if attacking and d<=reach and facing then
+                        a.score=a.score+10*scale
+                        a.contact=a.contact+1
+                    elseif d<=math.min(335,reach) or (closing and d<=reach+80) then
+                        a.score=a.score+(attacking and not facing and 0.6 or 2.8)*scale
+                        a.contact=a.contact+1
+                    end
+                end
+            end
+        end
+    end
+    local pick,high
+    for _,a in ipairs(candidates) do
+        local frac=Entity.GetHealth(a.npc)/math.max(1,Entity.GetMaxHealth(a.npc))
+        local score=a.score+math.max(0,1-frac)*1.5
+        if a.contact>0 and a.score>=2.5 and (not high or score>high)
+            and cast_route_ok(ctx.tag,item,Entity.GetAbsOrigin(a.npc)) then pick,high=a.npc,score end
+    end
+    if not pick then return false end
+    local duration=special(item,{"static_duration","static_charge_duration","duration"})
+    local row=receipt(item,pick,duration>0 and duration or 12)
+    if Ability.CastTarget(item,pick,false,ctx.push==true,true,ctx.tag)==false then return false end
+    receipts[receipt_id(item,pick)]=row
+    ctx.static_target=NPC.GetUnitName(pick)
+    mark(item)
+    return true
+end
+
 function fight.use_item(item, ctx)
 	local hero = ctx.hero
 	local spec, name = fight.item_spec(item)
+	if spec and spec.when=="static_charge" then scope.use("assets.dc_shared").static_watch=GameRules.GetGameTime()+2 end
 	if not spec or NPC.HasState(hero, MUTED) or not Ability.IsCastable(item, NPC.GetMana(hero)) then return false end
 	local active, beh = item_is_active(item)
 	if not active or (ctx.dodge_only and not safe_moving_item(item,name,spec,beh)) then return false end
@@ -230,6 +380,8 @@ function fight.use_item(item, ctx)
 		local dt = GameRules.GetGameTime() - last
 		if dt < 0 then sent[idx] = nil elseif dt < 0.5 then return false end
 	end
+	if spec.when=="sprint" then return sprint(item,beh,ctx) end
+	if spec.when=="static_charge" then return static_charge(item,beh,ctx) end
 	if spec.role == "heal" then
 		if not gate(spec, ctx, nil, item) then return false end
 		return cast_friendly_item(item, beh, ctx, spec.when == "sustain_hp" or spec.when == "team_hurt")

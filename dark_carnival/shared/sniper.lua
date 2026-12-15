@@ -40,7 +40,7 @@ local next_check=0
 function sniper.OnUpdate()
     local play=scope.routines.play_switch
     if not ui.enable:Get() or (play and play:Get()) or shared.level()~="camp"
-        or shared.in_airlock or shared.dodging() or shared.dc_spotlight_active then return end
+        or shared.in_airlock then return end
     local t=os.clock()
     if t<next_check then return end
     next_check=t+0.1
@@ -48,6 +48,12 @@ function sniper.OnUpdate()
     if not hero or not Entity.IsAlive(hero) then return end
     local name=NPC.GetUnitName(hero)
     if name~="npc_dota_hero_sniper" and name~="npc_dota_hero_sniper_dc" then return end
+    local now=GameRules.GetGameTime()
+    if shared.dodging() or shared.dc_spotlight_active then
+        fight.sniper_evade(hero,now,TAG)
+        return
+    end
+    if fight.sniper_recheck(hero,now,TAG) then return end
     if NPC.IsStunned(hero) or NPC.IsSilenced(hero) or NPC.IsChannellingAbility(hero)
         or not fight.has_relic(hero,"training_scope") then return end
     local ab=NPC.GetAbility(hero,"sniper_assassinate_dc") or NPC.GetAbility(hero,"sniper_assassinate")
@@ -56,7 +62,7 @@ function sniper.OnUpdate()
     local units=fight.enemies(hero,Entity.GetAbsOrigin(hero),math.max(3000,Ability.GetCastRange(ab) or 0)+(NPC.GetCastRangeBonus(hero) or 0))
     local ctx=fight.context(hero,units,nil,TAG,true)
     ctx.captains_only=true
-    if fight.sniper_autocast(hero,ctx) then next_check=t+1 end
+    fight.sniper_autocast(hero,ctx)
 end
 
 return sniper

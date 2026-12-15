@@ -98,8 +98,59 @@ local function can_shoot(u)
     return true
 end
 
+-- Keep ownership only for casts the script actually sent. A manual R, a
+-- cast which has already released or a different player's hero is untouched.
+local function current_aim(hero,t,tag)
+    local cast=hb.sniper_aim
+    if not cast then return end
+    if cast.hero~=hero or t<cast.at or t>cast.end_at or not Entity.IsAlive(hero)
+        or not Entity.IsAbility(cast.ability) then
+        hb.sniper_aim=nil
+        return
+    end
+    if cast.tag~=tag then return end
+    if Ability.IsInAbilityPhase(cast.ability) then
+        cast.started=true
+        return cast
+    end
+    if cast.started or t>cast.at+0.32 then hb.sniper_aim=nil end
+end
+
+local function cancel_aim(hero,t,tag,why)
+    local player=Players.GetLocal()
+    if not player or NPC.IsStunned(hero) then return false end
+    if Player.PrepareUnitOrders(player,Enum.UnitOrder.DOTA_UNIT_ORDER_STOP,nil,Vector(0,0,0),nil,
+        Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY,hero,false,false,false,true,tag)==false then return false end
+    hb.sniper_aim=nil
+    hb.sniper_retry=t+0.65
+    if Log and Log.Write then Log.Write(string.format("[DC-Dodger] sniper stop aim t=%.2f why=%s",t,why)) end
+    return true
+end
+
+function fight.sniper_evade(hero,t,tag)
+    if current_aim(hero,t,tag) then return cancel_aim(hero,t,tag,"escape") end
+    return false
+end
+
+function fight.sniper_recheck(hero,t,tag)
+    local cast=current_aim(hero,t,tag)
+    if not cast or t<cast.check then return false end
+    cast.check=t+0.08
+    local u=cast.target
+    if not fight.has_relic(hero,"training_scope") or not can_shoot(u)
+        or NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_MAGIC_IMMUNE) then
+        return cancel_aim(hero,t,tag,"target")
+    end
+    if not cast.boss then
+        local a,b=Entity.GetAbsOrigin(hero),Entity.GetAbsOrigin(u.npc)
+        local eta=math.max(0,cast.release-t)+(b-a):Length2D()/cast.speed
+        if not safe_finish(hero,u,cast.raw,eta) then return cancel_aim(hero,t,tag,"nonlethal") end
+    end
+    return false
+end
+
 function fight.sniper_autocast(hero,ctx,allow)
-    if ctx.exit_rush or ctx.spotlight or ctx.dodge_only or ctx.dodge_pending
+    if (hb.sniper_retry and GameRules.GetGameTime()<hb.sniper_retry) or ctx.exit_rush or ctx.spotlight or ctx.dodge_only or ctx.dodge_pending
         or not fight.has_relic(hero,"training_scope") then return false end
     local ab=hb.find_ab(hero,{"sniper_assassinate_dc","sniper_assassinate"},allow)
     if not ab or not hb.ready_ok(hero,ab,ctx) then return false end
@@ -137,12 +188,20 @@ function fight.sniper_autocast(hero,ctx,allow)
     local hp=Entity.GetHealth(pick.npc)
     if not hp or hp<=0 or (not is_boss and hp>limit) then return false end
     ctx.aim_log=string.format("assassinate hp=%.0f safe=%.0f boss=%d cp=%.2f",hp,limit or 0,is_boss and 1 or 0,cp)
-    return hb.cast_tgt(ab,pick.npc,ctx)
+    local ok,delay,instant=hb.cast_tgt(ab,pick.npc,ctx)
+    if ok and cp>0.03 and (ctx.tag=="dc_selfplay" or ctx.tag=="dc_sniper") then
+        local t=GameRules.GetGameTime()
+        hb.sniper_aim={hero=hero,tag=ctx.tag,ability=ab,target=pick,boss=is_boss,raw=raw,speed=speed,
+            at=t,release=t+cp,end_at=t+cp+0.38,check=t+0.07}
+    end
+    return ok,delay,instant
 end
 
 local function take_aim(hero,ctx,allow,hx,hy,range)
-	local ab=hb.find_ab(hero,{"sniper_take_aim_dc","sniper_take_aim"},allow)
-	if not ab or not hb.ready_ok(hero,ab,ctx) or ctx.kiting or ctx.trapped or ctx.exit_rush
+	if NPC.IsRunning(hero) or ctx.dodge_pending or ctx.dodge_only or ctx.breakout or ctx.exit_rush
+        or (ctx.wave_left and ctx.wave_left<=5) or (ctx.hp and ctx.hp<0.7) then return false end
+    local ab=hb.find_ab(hero,{"sniper_take_aim_dc","sniper_take_aim"},allow)
+	if not ab or not hb.ready_ok(hero,ab,ctx) or ctx.kiting or ctx.trapped
 		or ctx.spotlight or (ctx.danger_fn and (ctx.danger_fn(hx,hy) or 0)>0.25) then return false end
 	local st=Enum.ModifierState.MODIFIER_STATE_DISARMED
 	if st and NPC.HasState(hero,st) then return false end

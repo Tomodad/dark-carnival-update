@@ -1402,7 +1402,7 @@ end
 
 function plates.exit_dodge_ctx(ctx,hero,door,route,t)
 	ctx.rush_door,ctx.exit_x,ctx.exit_y,ctx.exit_run,ctx.exit_roshan=false,nil,nil,false,false
-	ctx.exit_lane,ctx.exit_swarm,ctx.exit_flow=false,false,false
+	ctx.exit_lane,ctx.exit_swarm,ctx.exit_flow,ctx.exit_stalled=false,false,false,false
 	if not door or (route and (route.phase=="inside" or route.wait_inside
 		or (route.farm_at and not route.farm_done))) then return end
 	local p=Entity.GetAbsOrigin(hero)
@@ -1422,7 +1422,18 @@ function plates.exit_dodge_ctx(ctx,hero,door,route,t)
 	ctx.exit_swarm=ctx.exit_lane and ((recent_lane and approach.swarm==true) or (run.backstage_since~=nil and hp_frac(hero)<0.54))
 	ctx.rush_door=run.backstage_since~=nil and dist<=540 and hp_frac(hero)>0.25
 	if not (run.backstage_since and route and route.goal and (door-route.goal):Length2D()<180) then return end
-	local recent=route.roshan_at and t>=route.roshan_at and t-route.roshan_at<=0.32
+	-- The dodger can own several consecutive frames. Measure progress here,
+    -- even if the regular path planner never got a turn during a barrage.
+    local trail=route.dodge_progress
+    local left=(target-p):Length2D()
+    if not trail or t<trail.start or t-trail.last>0.85 or trail.phase~=route.phase
+        or (target.x-trail.x)^2+(target.y-trail.y)^2>180^2 or left<trail.left-76 then
+        route.dodge_progress={start=t,last=t,phase=route.phase,x=target.x,y=target.y,left=left}
+    else
+        trail.last=t
+        ctx.exit_stalled=ctx.exit_flow and ctx.exit_lane and left>190 and t-trail.start>=0.42
+    end
+    local recent=route.roshan_at and t>=route.roshan_at and t-route.roshan_at<=0.32
 	ctx.exit_roshan=recent and true or false
 	ctx.exit_run=recent or dist<=540 or (dist<=2300 and hp_frac(hero)>0.38)
 end

@@ -1281,6 +1281,290 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3889()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local D,p,ctx=play.use("assets.dc_dodger"),play.plates,{items=false,diff=5}
+        local goal=Vector(0,1000,128)
+        run.backstage_since=world.t
+        local route={phase="approach",goal=goal}
+        p.exit_dodge_ctx(ctx,hero,goal,route,world.t)
+        assert(ctx.exit_lane and ctx.exit_flow and not ctx.exit_stalled)
+        p.exit_dodge_ctx(ctx,hero,goal,route,world.t+0.55)
+        assert(ctx.exit_stalled,"detect stalls even when the dodger owns all frames")
+        local beam={ability_name="jester_arrow_barrage",ux=0,uy=1,x=0,y=-400,w=140}
+        assert(D.lane_volley(beam) and D.lane_volley({label="clinkz_searing_arrow_l"}))
+        local forward=false
+        D.exit_angles(function(x,y) if y>160 and math.abs(x)>160 then forward=true end end,0,0,24,beam,ctx)
+        assert(forward,"no forward option under arrow barrage")
+        hero.pos=Vector(0,110,128)
+        p.exit_dodge_ctx(ctx,hero,goal,route,world.t+0.57)
+        assert(not ctx.exit_stalled,"progress must reset stall")
+        p.exit_dodge_ctx(ctx,hero,nil,nil,world.t+1)
+        assert(not ctx.exit_stalled and not ctx.exit_flow)
+        hero.pos,run.backstage_since=Vector(0,0,128),nil
+    end
+    do
+        local aug=s.use("assets.dc_augments")
+        local prev=hero.items
+        local boots,hammer=ability("item_slippers_of_the_abyss"),ability("item_mjollnir")
+        hero.items={[0]=boots,[2]=hammer}
+        local b,h=Entity.GetIndex(boots),Entity.GetIndex(hammer)
+        local ctx={keep_score=function(name) return name=="item_mjollnir" and 45000 or 10 end}
+        local raw="item_dark_carnival_affix_item_extra_charge"
+        local view=aug.charge_grid(hero,{[b]=2,[h]=3},{[h]={[0]="item_dark_carnival_affix_support_all"}},{})
+        local chosen=aug.best_socket(view,nil,raw,hero,ctx)
+        assert(chosen.kind=="place" and chosen.target.iname=="item_slippers_of_the_abyss","Slippers first even with a valuable Mjollnir")
+        assert(aug.board_summary(hero,view,ctx).best_active_item==boots.name,"charge offer must match real placement")
+        ctx.affix_by_item={[b]={[0]=raw}}
+        assert(aug.best_socket(view,nil,raw,hero,ctx).target.iname==hammer.name,"don't stack charges on one item")
+        ctx.affix_by_item={}
+        view=aug.charge_grid(hero,{[b]=1,[h]=1},{},{[b]={[0]=1781}})
+        assert(aug.best_socket(view,nil,raw,hero,ctx).target.iname==hammer.name,"occupied unresolved socket")
+        view=aug.charge_grid(hero,{},{},{})
+        assert(aug.best_socket(view,nil,raw,hero,ctx).kind=="keep","unresolved sockets")
+        local emp,valid=aug.free_sockets(hero,nil,{[b]=1,[h]=2},{},{[h]={[0]=999}})
+        assert(emp==2 and valid==2,"manager slots and raw occupancy")
+        boots.name,hammer.name="item_armlet","item_power_treads"
+        ctx.item_data={[boots.name]={act=true},[hammer.name]={act=true}}
+        view=aug.charge_grid(hero,{[b]=2,[h]=1},{},{})
+        emp,valid=aug.free_sockets(hero,view,nil,nil,nil,ctx.item_data)
+        assert(emp==3 and valid==0 and aug.best_socket(view,nil,raw,hero,ctx).kind=="keep","toggle-only items")
+        hero.items=prev
+        local card={item="item_butterfly",is_upgrade=true,cost=1300}
+        local scroll={kind="scroll",cost=900,aug={ability="item_extra_charge"}}
+        local n=B.finish_value(card,450,1399,0.78)
+        assert(n and B.compare_scroll(scroll,550,card,n,1399,0.78)==card,"higher total benefit over cheaper scroll")
+        assert(B.compare_scroll(scroll,1100,card,n,1399,0.78)==scroll,"exceptional unpinned scroll")
+        assert(B.compare_scroll(scroll,1100,card,n,2300,0.78)==card,"craft first if both fit")
+        card.pinned=true
+        assert(B.compare_scroll(scroll,1100,card,n,1399,0.78)==card,"reserved gold")
+        assert(not B.finish_value(card,-1,1399,0.78) and not B.finish_value(card,450,1139,0.78))
+        local plan={specials={scrolls={scroll}},view={}}
+        local stash={counts={item_eagle=1},equipped={},backpack={},free=0,bp_free=0,money=1399,real_items=5}
+        card.pinned,card.gain,scroll.gain,scroll.scroll_check=false,1520,1310,nil
+        local first
+        card.apply=function() first="craft" end
+        scroll.apply=function() first="charge" end
+        local purchase=B.scroll_option({kind="scroll",price=900,aug={rarity=5,ability="item_extra_charge",lines={}}},{},{},stash)
+        stash.equipped={{name="item_gloves"}}
+        assert(purchase.needs_active and purchase.worth(stash)<0,"no paid charge without a valid item socket")
+        stash.equipped={}
+        local iterate=B.plan_shop({scroll,card},1399,stash,{},plan)
+        assert(not iterate() and first=="craft" and card.order==1 and not scroll.order,"compare before purchase even if scroll listed first")
+        card.order,card.scroll_check=nil,nil
+        card.kind="part"
+        assert(not B.finish_value(card,450,1399,0.78),"partial purchase")
+        card.kind,card.parts_sum="offer",2200
+        assert(not B.finish_value(card,450,1399,0.78),"actual parts exceed remaining gold")
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            hb.DISPATCH[key](hero,ctx)
+            return which
+        end
+        do
+            local r=ability("sniper_assassinate_dc",{behavior=B_UNIT,range=3000,cast_point=2,specials={damage=500}})
+            local rare=mob(1560,0,290,true)
+            local boss=mob(900,0,90000,true)
+            boss.name,boss.npc.name="npc_dota_boss_cogliacci","npc_dota_boss_cogliacci"
+            local stage={stage_test=play.spot.sniper_boss}
+            equip("sniper",r)
+            relic("training_scope")
+            local old=Player.PrepareUnitOrders
+            local n,accepted=0,true
+            Player.PrepareUnitOrders=function(pl,k,_,_,_,_,unit,_,_,_,_,tag)
+                assert(pl==world.player and k==Enum.UnitOrder.DOTA_UNIT_ORDER_STOP and unit==hero and tag=="dc_selfplay")
+                n=n+1
+                return accepted
+            end
+            r.phase=true
+            assert(not f.sniper_evade(hero,world.t,"dc_selfplay"),"manual R must stay manual")
+            r.phase=false
+            assert(step({boss},stage)==r,"boss R")
+            r.phase=true
+            assert(not f.sniper_recheck(hero,world.t+0.12,"dc_selfplay"),"boss survives R by design")
+            assert(not f.sniper_evade(hero,world.t+0.13,"dc_sniper"),"wrong caster tag")
+            accepted=false
+            assert(not f.sniper_evade(hero,world.t+0.14,"dc_selfplay"),"rejected stop")
+            accepted=true
+            assert(f.sniper_evade(hero,world.t+0.20,"dc_selfplay") and n==2,"cancel bot R to escape")
+            assert(not f.sniper_evade(hero,world.t+0.23,"dc_selfplay"),"one accepted stop")
+            r.phase=false
+            assert(not step({boss},stage,0.28),"immediate R retry")
+            assert(step({rare},stage)==r)
+            r.phase=true
+            assert(not f.sniper_recheck(hero,world.t+0.1,"dc_selfplay"),"hold lethal R")
+            rare.npc.hp=2200
+            assert(f.sniper_recheck(hero,world.t+0.3,"dc_selfplay") and n==3,"cancel if target healed")
+            r.phase=false
+            rare.npc.hp=290
+            assert(step({rare},stage)==r)
+            assert(not f.sniper_recheck(hero,world.t+0.36,"dc_selfplay"),"unconfirmed R")
+            r.phase=true
+            assert(not f.sniper_evade(hero,world.t+0.43,"dc_selfplay"),"manual R after failed cast")
+            r.phase=false
+            assert(step({rare},stage)==r)
+            r.phase=true
+            assert(not f.sniper_evade(hero,world.t+3,"dc_selfplay"),"late stop")
+            Player.PrepareUnitOrders=old
+            hb.reset()
+        end
+        do
+            local aim=ability("sniper_take_aim_dc")
+            equip("sniper",aim)
+            relic("drum_magazine")
+            Config.WriteInt("dc_combo","spell:sniper_take_aim_dc",1)
+            assert(not play.spell_user_enabled(aim),"old all-on profile must not force E")
+            local key,def=f.spell_setting(aim.name)
+            assert(def==0 and key==f.spell_setting("sniper_take_aim"))
+            Config.WriteInt("dc_combo",key,1)
+            assert(play.spell_user_enabled(aim),"opt in")
+            local pack={mob(570,0,3500,true)}
+            assert(not step(pack,{dodge_pending=true}) and not step(pack,{exit_rush=true}) and not step(pack,{wave_left=4}))
+            hero.move_to=Vector(0,800,128)
+            assert(not step(pack),"Take Aim while running")
+            hero.move_to=nil
+            assert(step(pack)==aim,"explicit stationary opt in")
+            Config.WriteInt("dc_combo",key,0)
+            hb.reset()
+        end
+        do
+            local old_items,old_illusion,old_hero,old_moving,old_attack=hero.items,NPC.IsIllusion,Entity.IsHero,hero.move_to,hero.attack
+            local boots=ability("item_slippers_of_the_abyss",{cast_point=0,mana_cost=20,charges=2,specials={duration=4}})
+            local hammer=ability("item_mjollnir",{cast_point=0,range=800,behavior=B_UNIT,charges=2,specials={static_duration=12}})
+            hero.items,hero.mods,hero.attack,hero.move_to={[0]=boots,[1]=hammer,[boots.name]=boots,[hammer.name]=hammer},{},nil,nil
+            local kick=function() return f.abyss_tick(hero,"dc_selfplay",false) end
+            assert(not kick(),"idle boots")
+            hero.move_to=Vector(0,500,128)
+            assert(kick() and which==boots,"travel sprint without enemies")
+            boots.charges=1
+            world.t=world.t+0.9
+            assert(not kick(),"spending both boots charges together")
+            hero.move_to=nil
+            hero.attack=ally
+            world.t=world.t+3.2
+            assert(kick(),"reapply for attack on expiry")
+            boots.cd=world.t+8
+            world.t=world.t+5
+            assert(not kick(),"sprint cooldown")
+            world.t=world.t+3
+            hero.attack=nil
+            assert(f.abyss_tick(hero,"dc_selfplay",true),"sprint during dodge")
+            world.t=world.t+1
+            boots.cd=world.t+7
+            local extra=npc("npc_dota_hero_axe",2,940,0,{max_hp=1400,hp=930})
+            local fake=npc("npc_dota_hero_mars",2,530,0,{max_hp=1400,hp=200})
+            Entity.IsHero=function(u) return u==hero or u==ally or u==extra or u==fake end
+            NPC.IsIllusion=function(u) return u==fake end
+            f.heroes=function() return {hero,extra,fake,ally} end
+            local mob1,mob2=mob(475,0),mob(495,20)
+            mob1.npc.attack,mob2.npc.attack=ally,ally
+            local function shield(pack,dt)
+                world.t=world.t+(dt or 1)
+                local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+                who=nil
+                if f.use_item(hammer,ctx) then return who end
+            end
+            assert(not shield({mob(1110,0)}),"out of range ally")
+            assert(shield({mob1,mob2})==ally,"Static Charge on full-health front liner")
+            hammer.charges=1
+            assert(not shield({mob1,mob2}),"second charge while effect active")
+            local mymob=mob(-110,0)
+            mymob.npc.attack=hero
+            assert(shield({mob1,mob2,mymob})==hero,"second charge for a different recipient")
+            hero.mods.modifier_item_mjollnir_static_charge=true
+            ally.mods.modifier_item_mjollnir_static=true
+            assert(not shield({mob1,mob2,mymob},13),"existing shield aliases")
+            ally.mods.modifier_item_mjollnir_static=nil
+            hero.mods.modifier_item_mjollnir_static_charge=nil
+            assert(not shield({mob(1310,0)}),"no contact")
+            H.tick(hero)
+            local distant=mob(1240,0)
+            H.on_projectile({source=distant.npc,target=ally,isAttack=true})
+            assert(shield({distant},0.1)==ally,"incoming attack on ally")
+            H.reset()
+            world.t=world.t+15
+            local ac=Ability.CastTarget
+            Ability.CastTarget=function() return false end
+            assert(not shield({mob1}),"rejected shield must not reserve ally")
+            Ability.CastTarget=ac
+            assert(shield({mob1},0.1)==ally,"shield retry after rejected order")
+            assert(shield({mob1},0.85)==ally,"retry if no evidence of charge being spent")
+            boots.cd=0
+            hero.items[0],hero.items[6]=nil,boots
+            assert(not f.abyss_tick(hero,"dc_selfplay",true),"sprint from backpack")
+            hero.items[0]=boots
+            local cast=ability("sniper_assassinate_dc",{phase=true})
+            equip("sniper",cast)
+            assert(not f.abyss_tick(hero,"dc_selfplay",true),"sprint interrupted windup")
+            hero.items,NPC.IsIllusion,Entity.IsHero,hero.move_to,hero.attack=old_items,old_illusion,old_hero,old_moving,old_attack
+            hb.reset()
+        end
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.89: Slippers, Static Charge, shop, Sniper and exits OK\n")
+end
+
 local function regressions3888()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -6553,7 +6837,12 @@ local function regressions3862()
         local aim=ability("sniper_take_aim_dc")
         equip("sniper",aim)
         relic("drum_magazine")
+        local move=hero.move_to
+        hero.move_to=Vector(450,0,128)
+        assert(not step({mob(510,0,2700,true)}),"Sniper: Drum must not slow movement")
+        hero.move_to=nil
         assert(not step({mob(540,0,5)}) and step({mob(510,0,2700,true)})==aim,"Sniper: drum target")
+        hero.move_to=move
         hb.reset()
         local arrow=ability("mirana_arrow",{behavior=B_POINT,range=3000,cast_point=0.5,specials={arrow_width=115,arrow_speed=900,pierce_units=1}})
         equip("mirana",arrow)
@@ -15977,7 +16266,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3888(); regressions3887(); regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3889(); regressions3888(); regressions3887(); regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

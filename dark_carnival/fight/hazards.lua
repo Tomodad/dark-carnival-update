@@ -1370,8 +1370,20 @@ end
 
 -- ===== Layer B: Tracking Spell Projectiles =====
 local function on_track_proj(data)
-	if not data or data.isAttack then return end
-	if shared.in_airlock then return end
+	if not data or shared.in_airlock then return end
+    if data.isAttack then
+        -- Normal attacks never enter hazard avoidance. Only retain a recent
+        -- confirmed victim while a Static Charge carrier is in combat.
+        if shared.static_watch and gt_now()<=shared.static_watch then
+            local a=data.target
+            if a and Entity.IsEntity(a) and Entity.IsHero(a) and is_ally_npc(a)
+                and data.source and Entity.IsEntity(data.source) and not is_ally_npc(data.source) then
+                shared.static_hits=shared.static_hits or {}
+                shared.static_hits[Entity.GetIndex(a)]={unit=a,at=gt_now()}
+            end
+        end
+        return
+    end
 	if data.source and is_ally_npc(data.source) then return end
 	local tgt = data.target
 	if not (tgt and Entity.IsEntity(tgt)) then return end

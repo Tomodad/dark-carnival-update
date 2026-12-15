@@ -16,7 +16,7 @@ local TEXT = {
 		group = "Combo", enable = "Enable", key = "Combo Key", abilities = "Abilities", items = "Items",
 		enable_tip = "Hold the key: spells and items go off on the enemies near\nyour cursor. AoE is aimed where it hits the most, ultimates\nwait for heroes, bosses or a real pack, and creeps your\nattacks finish anyway don't get spells.\nHeroes in the FFA arena come first.",
 		key_tip = "Held, not toggled.",
-		abilities_tip = "Spells of your current hero. The list follows the hero you play.",
+		abilities_tip = "Spells of your current hero. Sniper’s Take Aim slows movement and is off by default.",
 		items_tip = "Fight items this mode sells. BKB, Manta and Eul's start off\nso the dodger keeps them for dodging.",
 		no_hero = "Pick a hero first",
 	},
@@ -24,7 +24,7 @@ local TEXT = {
 		group = "Комбо", enable = "Включить", key = "Клавиша комбо", abilities = "Способности", items = "Предметы",
 		enable_tip = "Держите клавишу: способности и предметы летят во врагов у\nкурсора. AoE бьёт туда, где заденет больше всего, ульта ждёт\nгероя, босса или большую пачку, а крипов, которых добьют\nатаки, спеллами не трогает. На FFA-арене сначала герои.",
 		key_tip = "Нужно держать, а не нажать один раз.",
-		abilities_tip = "Способности текущего героя. Список меняется вместе с героем.",
+		abilities_tip = "Способности текущего героя. Take Aim у Снайпера замедляет движение и по умолчанию выключен.",
 		items_tip = "Боевые предметы этого режима. BKB, Manta и Eul's выключены:\nих бережёт доджер.",
 		no_hero = "Сначала выберите героя",
 	},
@@ -72,7 +72,8 @@ local shown = ""
 ---@param name string
 ---@return boolean
 local function spell_allowed(name)
-	return Config.ReadInt(CONFIG, "spell:" .. name, 1) == 1
+	local key,default=fight.spell_setting(name)
+    return Config.ReadInt(CONFIG,key,default)==1
 end
 
 local function refresh_abilities(hero)
@@ -88,7 +89,8 @@ end
 
 ui.abilities:SetCallback(function(this)
 	for _, name in ipairs(this:List()) do
-		Config.WriteInt(CONFIG, "spell:" .. name, this:Get(name) and 1 or 0)
+		local key=fight.spell_setting(name)
+        Config.WriteInt(CONFIG,key,this:Get(name) and 1 or 0)
 	end
 end)
 --#endregion

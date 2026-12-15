@@ -39,6 +39,7 @@ function hb.reset()
 	hb.hw = nil
 	hb.ward_x, hb.ward_y, hb.ward_t = nil, nil, -99
 	hb.shrap_x, hb.shrap_y, hb.shrap_t = nil, nil, -99
+	hb.sniper_aim,hb.sniper_retry=nil,nil
 	hb.mine_x, hb.mine_y, hb.mine_t = nil, nil, -99
 	hb.stance_t = -99
 	hb.last_ac_t = -99

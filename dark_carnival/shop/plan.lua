@@ -167,17 +167,19 @@ local function card_option(offer, prof, v, init_state)
 	return offer
 end
 
-local function scroll_option(entry, prof, v, init_state)
+function B.scroll_option(entry, prof, v, init_state)
 	entry.cost = entry.price
+	local charge=(B.AUG or use("assets.dc_augments")).classify(entry.aug)=="extra_charge"
 	local is_curse = entry.aug and (entry.aug.rarity or 1) < 0
 	local w, _, top_scroll = augment_worth(entry.aug, nil, prof, v, init_state)
 	if is_curse then w = math.min(w or -1500, -1500); top_scroll = false end
 	entry.aug.worth = w
 	entry.top_scroll = top_scroll
+	entry.needs_active=charge
 	entry.is_curse = is_curse
 	entry.tag = is_curse and "curse_scroll" or (top_scroll and "top_scroll" or "scroll")
 	entry.worth = function(state)
-		if is_curse then return -9999 end
+		if is_curse or (charge and (not state or (state.charge_sockets or 0)<1)) then return -9999 end
 		if state and #state.equipped == 0 then return 0 end
 		local emp = state and (state.empty_sockets or 0) or 0
 		local phase = B.build_phase(state, v)
@@ -232,6 +234,7 @@ local function scroll_option(entry, prof, v, init_state)
 	end
 	-- augments only work in equipped items; pick the highest keep-score item
 	entry.apply = function(state)
+		if charge and state then state.charge_sockets=math.max(0,(state.charge_sockets or 0)-1) end
 		if state and (state.empty_sockets or 0) > 0 then
 			state.empty_sockets = state.empty_sockets - 1
 		end
@@ -462,7 +465,35 @@ end
 
 -- Realistic gold valuation: save early for real items, relax when gold piles up on a full 6/6 inventory
 -- so late-game slot upgrades actually happen instead of hoarding 9k+
-local function plan_shop(options, money, state, prof, job)
+-- Compare the optional scroll against a *finishable* upgrade using this
+-- pass's prices, slots and build score. A component by itself is not a finish.
+function B.finish_value(o,net,money,lambda)
+    if not (o and o.item and o.cost and net and net>0) or o.defer or o.order
+        or (o.kind and o.kind~="craft" and o.kind~="offer") then return end
+    if not (o.kind=="craft" or o.is_upgrade or o.is_boots_upgrade or o.pair_target) then return end
+    local need=math.max(o.cost,o.parts_sum or 0)
+    if need>money or (o.kind~="craft" and need<=0) or B.purchase_block(o.item) then return end
+    if o.parts and B.all_parts_buyable and not B.all_parts_buyable(o) then return end
+    return net + (lambda or 0)*o.cost
+end
+
+function B.compare_scroll(best,net,finish,value,money,lambda)
+    if not (best and best.kind=="scroll" and finish and value and best.cost) then return best end
+    local need=math.max(finish.cost,finish.parts_sum or 0)
+    local both=money>=best.cost+need
+    local paid=(net or 0)+(lambda or 0)*best.cost
+    -- Craft first if both fit: combining parts changes the set of sockets.
+    -- A pinned upgrade uses reserved gold. Otherwise compare the two gains
+    -- on the same scale before spending the last gold in this shop.
+    local upgrade=both or finish.pinned or value>=paid
+    local pick=upgrade and finish or best
+    pick.scroll_check=string.format("%s=%dg/%.0f %s=%dg/%.0f gold=%d",
+        (finish.item or "?"):gsub("^item_",""),math.floor(need),value,
+        best.aug and best.aug.ability or "scroll",math.floor(best.cost),paid,math.floor(money))
+    return pick
+end
+
+function B.plan_shop(options, money, state, prof, job)
 	local view=job.view
 	local final_s = B.is_final_shop()
 	local late_s = final_s or B.is_late_shop()
@@ -603,7 +634,9 @@ local function plan_shop(options, money, state, prof, job)
 	job.save_target = save_target
 
 	local picked = {}
+	local check_scroll=job.specials and job.specials.scrolls and #job.specials.scrolls>0
 	local function choose()
+		local finish,finish_value
 		state.money = money
 		local lam = eff_lambda(money, state)
 		local best, best_net
@@ -649,6 +682,8 @@ local function plan_shop(options, money, state, prof, job)
 					-- Guard low late-game lambda: slot replacements still require strong items
 					local quality_ok = (not replaced) or o.kind == "craft" or o.is_core or (o.mult or 0) >= 0.92 or B.target_relic(o.item)
 					local net = quality_ok and (gain - lam * o.cost) or -9999
+					local fv=check_scroll and B.finish_value(o,net,money,lam)
+					if fv and (not finish or fv>finish_value) then finish,finish_value=o,fv end
 					if net > 0 and (not best or net > best_net) then best, best_net = o, net end
 					o.net, o.replaced_now = net, replaced
 					if net>0 and not replaced and o.kind==nil and o.parts and not o.is_ach_relic
@@ -659,7 +694,8 @@ local function plan_shop(options, money, state, prof, job)
 			end
 		end
 		if not best then return false end
-		if best.kind==nil and not best.is_ach_relic and not best.is_ach_relic_part then
+		best=B.compare_scroll(best,best_net,finish,finish_value,money,lam)
+		if best.kind==nil and not best.scroll_check and not best.is_ach_relic and not best.is_ach_relic_part then
 			best=B.best_pair(cards,best,money,state,ctx,eff_lambda)
 		end
 		best.order, best.replaced_then = #picked + 1, best.replaced_now
@@ -683,7 +719,7 @@ local function plan_shop(options, money, state, prof, job)
 			local rr_avail = job.specials and job.specials.reroll_ready and (job.specials.reroll or 99999) <= money
 			local hunt_upgrades_first = (phase_fin == "upgrade") and rr_avail and (B.shop_rerolls_done or 0) < 6 and money >= 2400
 			local free_tot_fin = B.free_total_slots and B.free_total_slots() or 0
-			local best_left, best_gain
+			local best_left, best_gain, finish, finish_value
 			for _, o in ipairs(options) do
 				if not o.order and not o.defer and o.cost and (o.cost > 0 or o.kind == "craft") and o.cost <= money then
 					local can_pick = not (hunt_upgrades_first and o.kind ~= "life" and o.kind ~= "craft" and not o.is_upgrade)
@@ -711,11 +747,15 @@ local function plan_shop(options, money, state, prof, job)
 							g = tonumber(wg) or o.gain or 0
 							if o.is_upgrade and g > 0 then g = g + 900 end
 						end
+						local fv=check_scroll and B.finish_value(o,g,money,0)
+						if fv and (not finish or fv>finish_value) then finish,finish_value=o,fv end
 						if g > 0 and (not best_gain or g > best_gain) then best_left, best_gain = o, g end
 					end
 				end
 			end
 			if best_left then
+				best_left=B.compare_scroll(best_left,best_gain,finish,finish_value,money,0)
+				if best_left==finish then best_gain=finish_value end
 				Log.Write(string.format("[Build] Финальная лавка: тратим остаток (%dg) на %s (+%d)",
 					math.floor(money), tostring(best_left.item or best_left.tag or best_left.kind or "?"):gsub("^item_", ""), math.floor(best_gain or 0)))
 				best_left.order = #picked + 1
@@ -794,7 +834,7 @@ local function prepare_shop(job)
 		return
 	end
 	for _, entry in ipairs(specials.crafts or {}) do options[#options + 1] = B.craft_option(entry, prof, v, state) end
-	for _, entry in ipairs(specials.scrolls) do options[#options + 1] = scroll_option(entry, prof, v, state) end
+	for _, entry in ipairs(specials.scrolls) do options[#options + 1] = B.scroll_option(entry, prof, v, state) end
 	for _, entry in ipairs(specials.offers) do options[#options + 1] = lto_option(entry, prof, v, is_bot) end
 	if specials.life and is_bot then options[#options + 1] = life_option(specials.life) end
 
@@ -811,7 +851,7 @@ local function score_shop(job)
 	local start,first=os.clock(),job.cursor
 	while job.cursor<=#job.options do
 		local o=job.options[job.cursor]
-		o.order,o.net,o.part_net=nil,nil,nil
+		o.order,o.net,o.part_net,o.scroll_check=nil,nil,nil,nil
 		o.gain,o.replaced=B.shop_gain(o,job.sim,job.ctx)
 		job.cursor=job.cursor+1
 		if job.cursor-first>=4 or os.clock()-start>=0.0015 then break end
@@ -905,7 +945,7 @@ local function progress(job)
 		score_shop(job)
 	elseif job.phase=="plan" then
 		B._pair_cache=job.pairs
-		job.choose=job.choose or plan_shop(job.options,job.money,job.sim,job.prof,job)
+		job.choose=job.choose or B.plan_shop(job.options,job.money,job.sim,job.prof,job)
 		if job.choose() then job.phase="ready" end
 	else
 		shop.batch=nil

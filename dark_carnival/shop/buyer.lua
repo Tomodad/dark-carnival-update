@@ -1615,7 +1615,7 @@ function B.manage_pins(money,reserve)
 		local want_aug_pin, all_weak_or_curse = false, true
 		if not final_s then
 			for _, sc in ipairs(sp.scrolls or {}) do
-				if not sc.is_curse and sc.price and sc.price > 0 then
+				if not sc.is_curse and sc.price and sc.price > 0 and not (sc.needs_active and (not st or (st.charge_sockets or 0)<1)) then
 					local strong = sc.top_scroll or (sc.aug and (sc.aug.worth or 0) >= sc.price * 1.05)
 					if strong and emp > 0 and sc.price > money then
 						want_aug_pin = true
@@ -2738,7 +2738,7 @@ function B.try_auto_socket_loose(sync_only)
 	B.AUG = aug_lib
 	if not (B._gm and Entities.Contains(B._gm)) then B.current_round() end
 	local gm_ent = (B._gm and Entities.Contains(B._gm)) and B._gm or nil
-	local affix_by_item, mgr_slotted, mgr_sock_counts = aug_lib.read_affix_manager(gm_ent)
+	local affix_by_item, mgr_slotted, mgr_sock_counts, mgr_ids = aug_lib.read_affix_manager(gm_ent)
 
 	-- Read current socket state from InventoryAugmentGrid (works even when closed)
 	local gview = read_grid(true)
@@ -3094,6 +3094,14 @@ function B.try_auto_socket_loose(sync_only)
 		-- to the geometrically & mechanically optimal item + socket!
 		local chosen = best_sock
 		local chosen_kind = aug_lib.classify(nil, target_aff.name)
+		if guessed_sock and chosen_kind=="extra_charge" then
+			gview=aug_lib.charge_grid(hero,mgr_sock_counts,affix_by_item,mgr_ids)
+			if #gview.cells==0 then
+				B.loose_open_next=t+0.65
+				return
+			end
+			guessed_sock=false
+		end
 		if gview and not guessed_sock then
 			local v_s = B.stats_view()
 			local prof_s = hero_profile(v_s)
@@ -3110,7 +3118,7 @@ function B.try_auto_socket_loose(sync_only)
 			})
 			if adv_l and adv_l.kind == "place" and adv_l.target then
 				chosen = adv_l.target
-			elseif adv_l and adv_l.kind == "keep" and (chosen_kind == "extra_charge" or chosen_kind == "active_bonus") then
+			elseif chosen_kind == "extra_charge" or (adv_l and adv_l.kind == "keep" and chosen_kind == "active_bonus") then
 				-- Don't waste +1 Item Charge / Active Bonus on passive-only items! Defer until an active item enters inventory.
 				B.deferred_loose = B.deferred_loose or {}
 				B.deferred_loose[target_aff.idx] = true
@@ -3345,6 +3353,13 @@ local function send_purchase(pick, way, forced_part)
 		net.send("dark_carnival_purchase_life", {})
 		return true, nil
 	elseif pick.kind == "scroll" and pick.index ~= nil then
+        if pick.needs_active then
+            -- A craft, swap or manual socket change can invalidate the plan.
+            local aug=B.AUG or use("assets.dc_augments")
+            local by,_,counts,ids=aug.read_affix_manager(B._gm)
+            local _,free=aug.free_sockets(Heroes.GetLocal(),B.read_grid(true),counts,by,ids,ITEM_DATA)
+            if free==0 then return false,"нет свободного гнезда в активном предмете" end
+        end
 		-- the scroll lands as a loose augment; socket_step puts it in the best long-term item
 		buyer.socket = {before = affix_set(), started = os.clock(), until_t = os.clock() + 2.8, aug = pick.aug, final = buyer.final ~= nil}
 		if not buyer.final and way == 2 and pick.panel then
@@ -4034,6 +4049,10 @@ local function auto_buy()
 	local last_life = want_max_life and life and (life.filled or 0) <= 1
 	local saving_last_life = (not final_s) and last_life and life.price and money < life.price
 		and money >= life.price * 0.75 and (life.price - money) <= 1000
+	if pick and pick.scroll_check and buyer.scroll_check~=pick.scroll_check then
+		buyer.scroll_check=pick.scroll_check
+		Log.Write("[Build] Сравнение примочки и сборки (цена/польза) "..pick.scroll_check.." выбор="..(pick.item or pick.kind))
+	end
 	if pick and saving_last_life and pick.kind ~= "life" and pick.kind ~= "craft" then
 		if B.manage_pins(money) then
 			if sh_act then sh_act.shop_active_at = t end

@@ -1811,23 +1811,17 @@ local function inventory_state(prof, v, need_sockets)
 	-- so read_shop() never hammers 9x FindChildTraverse("CellSockets") every second!
 	if need_sockets ~= false and B.read_grid then
 		local esig = (B.inv_signature and B.inv_signature() or "") .. "@" .. tostring(B.socket_changed_at or 0)
-		if B._emp_sock_sig == esig and B._emp_sock_val ~= nil then
-			state.empty_sockets = B._emp_sock_val
+		if B._emp_sock_sig == esig and B._emp_sock_val ~= nil and B._emp_charge~=nil then
+			state.empty_sockets,state.charge_sockets=B._emp_sock_val,B._emp_charge
 		else
-			local emp = 0
-			local gview = B.read_grid(true)
-			if gview and gview.cells then
-				for _, cell in ipairs(gview.cells) do
-					if (cell.slot or 9) <= 5 then
-						for _, sock in ipairs(cell.sockets or {}) do
-							if sock.empty then emp = emp + 1 end
-						end
-					end
-				end
-			end
-			B._emp_sock_sig = esig
-			B._emp_sock_val = emp
-			state.empty_sockets = emp
+			local gview=B.read_grid(true)
+			local aug=B.AUG or use("assets.dc_augments")
+			local by,_,counts,ids=aug.read_affix_manager(B._gm)
+			local emp,charge=aug.free_sockets(hero,gview,counts,by,ids,ITEM_DATA)
+			-- Never memoize a missing panel while Panorama is still opening.
+			B._emp_sock_sig=(gview and gview.cells and #gview.cells>0) and esig or nil
+			B._emp_sock_val,B._emp_charge=emp,charge
+			state.empty_sockets,state.charge_sockets=emp,charge
 		end
 	end
 	-- Pass 2: compute worth on the same scale as shop offers

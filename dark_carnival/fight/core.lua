@@ -4,6 +4,13 @@ local find_widget = scope.find_widget
 -- shared Act 2 fight logic: who to hit, where to aim, which item to press
 local fight = {}
 
+-- Old all-on profiles stored "1" for every spell, including Take Aim.
+-- A separate opt-in survives changes of the base/DC spell name.
+function fight.spell_setting(name)
+    if name=="sniper_take_aim_dc" or name=="sniper_take_aim" then return "opt_in:sniper_take_aim",0 end
+    return "spell:"..name,1
+end
+
 function fight.has_relic(hero,key)
 	local stem="dark_carnival_relic_"..key
 	return NPC.HasModifier(hero,"modifier_item_"..stem) or NPC.HasModifier(hero,"modifier_"..stem)
@@ -136,7 +143,8 @@ fight.ITEMS = {
 	item_phase_boots = {role = "buff", when = "chase"},
 	item_spider_legs = {role = "buff", when = "chase"},
 	item_dc_mistwoods_striders = {role = "buff", when = "chase"},
-	item_slippers_of_the_abyss = {role = "buff", when = "danger"},
+	item_slippers_of_the_abyss = {role = "buff", when = "sprint"},
+	item_dc_slippers_of_the_abyss = {role = "buff", when = "sprint"},
 	item_silver_edge = {role = "buff", when = "big"},
 	item_invis_sword = {role = "buff", when = "big"},
 	item_bloodstone = {role = "buff", when = "bloodstone"},
@@ -154,7 +162,8 @@ fight.ITEMS = {
 	item_bloodslinger = {role = "buff", when = "danger"},
 	item_treads_of_ermacor = {role = "buff", when = "danger", min_cd = 3},
 	item_wraith_pact = {role = "self", when = "danger"},
-	item_mjollnir = {role = "self", when = "danger"},
+	item_mjollnir = {role = "self", when = "static_charge"},
+	item_dc_mjollnir = {role = "self", when = "static_charge"},
 	item_solar_crest = {role = "self", when = "danger"},
 
 	item_armlet = {role = "toggle"},
