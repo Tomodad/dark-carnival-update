@@ -1281,6 +1281,232 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3849()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local D,fight=play.use("assets.dc_dodger"),play.fight
+        hero.name="npc_dota_hero_crystal_maiden_dc"
+        local scepter,channel,rotation=NPC.HasScepter,NPC.IsChannellingAbility,Entity.GetRotation
+        local cast,point=Ability.CastTarget,Ability.CastPosition
+        local staff=ability("item_force_staff",{behavior=B_UNIT,mana_cost=150,cast_point=0,specials={push_length=600,push_time=0.5}})
+        local shard=ability("crystal_maiden_crystal_clone",{behavior=B_POINT,cast_point=0,mana_cost=150,range=-1,
+            specials={hop_distance=275,hop_duration=0.3,frostbite_radius=425}})
+        hero.items={[1]=staff,[staff.name]=staff}
+        hero.mods={modifier_crystal_maiden_freezing_field_dc=true,modifier_item_dark_carnival_relic_arctic_coat=true}
+        local last,target,has=nil,nil,true
+        NPC.HasScepter=function(u) return u==hero and has end
+        NPC.IsChannellingAbility=function(n) return n==hero end
+        Entity.GetRotation=function() return {GetForward=function() return Vector(1,0,0) end} end
+        Ability.CastTarget=function(ab,u) last,target=ab,u return true end
+        Ability.CastPosition=function(ab,p) last,target=ab,p return true end
+        local ctx={diff=5,encounter="combat_04",items=true,cm_mode=fight.cm_field_mode,cm_escape=fight.cm_escape,
+            cm_enabled=play.spell_user_enabled,stop_field=fight.cm_cancel}
+        local function reset()
+            D.reset();H.reset()
+            world.t=world.t+3
+            last,target=nil,nil
+            hero.mana,hero.max_mana,hero.speed,hero.states,hero.move_to=850,900,130,{},nil
+            H.tick(hero)
+            local list=H.active_list()
+            for i=#list,1,-1 do list[i]=nil end
+            list[1]={sh="circle",label="elite_meteoric_target",x=-120,y=0,r=275,t=3,cc=true,dt="magic",
+                t_hit=world.t+0.52,t_exp=world.t+0.77,exact_tti=true,dmax=1500}
+            return list
+        end
+        local list=reset()
+        local def={gt=world.t,hull=24}
+        local q={primary=list[1],min_tti=0.52,count=1}
+        assert(not D.force_escape(hero,hero.pos,def,q,0.04,{safe=true},0.12,true) and not last,"keep staff for real emergencies")
+        list[2]={sh="circle",label="bad_landing",x=600,y=0,r=125,t=3,cc=true,dt="magic",t_hit=world.t+0.52,t_exp=world.t+1.25,exact_tti=true}
+        assert(not D.force_escape(hero,hero.pos,def,q,0.04,nil,0.85,true) and not last,"unsafe staff landing")
+        list[2]=nil
+        assert(not D.force_escape(hero,hero.pos,def,q,0.04,nil,0.85,false) and not last,"ordinary channel is protected")
+        assert(D.tick(hero,ctx) and last==staff and target==hero and D.last_reason=="force_staff","Aghs + Arctic must force self, not cancel")
+        reset()
+        ctx.items=false
+        hero.abilities={[0]=shard,[shard.name]=shard}
+        assert(D.tick(hero,ctx) and last==shard and D.last_reason=="cm_clone_dodge","Arctic + Aghs emergency hop while channelling")
+        assert(target:Length2D()>260 and not hero.move_to)
+        reset()
+        hero.abilities={}
+        assert(D.tick(hero,ctx) and not last and D.last_reason=="stop_freezing_field","release immobile Arctic only when trapped")
+        reset()
+        hero.mods.modifier_item_dark_carnival_relic_arctic_coat=nil
+        D.tick(hero,ctx)
+        assert(not last and D.last_reason~="stop_freezing_field","mobile field must survive a dodge")
+        D.reset();H.reset()
+        NPC.HasScepter,NPC.IsChannellingAbility,Entity.GetRotation=scepter,channel,rotation
+        Ability.CastTarget,Ability.CastPosition=cast,point
+        hero.mods,hero.items,hero.move_to,hero.speed={}, {},nil,390
+    end
+    do
+        local fight,hb=play.fight,api.axe
+        hero.name="npc_dota_hero_crystal_maiden_dc"
+        local r=ability("crystal_maiden_freezing_field_dc",{behavior=B_POINT,range=800,cast_point=0,ult=true})
+        local item=ability("item_dark_carnival_souvenir_activator",{behavior=B_NO})
+        hero.abilities={[0]=r,[r.name]=r}
+        hero.items={[16]=item,[item.name]=item}
+        hero.mods={modifier_item_ultimate_scepter_consumed=true,modifier_item_dark_carnival_relic_arctic_coat=true,
+            modifier_item_dark_carnival_relic_unicycle=true}
+        local ff="modifier_crystal_maiden_freezing_field_dc"
+        local mounted="modifier_item_dark_carnival_relic_unicycle_ride"
+        local pack={unit("npc_dota_dark_carnival_cosmic_horror",320,1500),
+            unit("npc_dota_dark_carnival_cosmic_horror",510,1500),unit("npc_dota_dark_carnival_cosmic_horror",750,1500)}
+        local cp,nt,enemy=Ability.CastPosition,Ability.CastNoTarget,fight.enemies
+        fight.enemies=function() return pack end
+        local last,count
+        Ability.CastPosition=function(ab) last=ab return true end
+        Ability.CastNoTarget=function(ab) last=ab;count=(count or 0)+1;return true end
+        world.t=world.t+2
+        play.ui.fight:Set(true)
+        play.ui.items:Set(true)
+        run.next_order,run.next_think,run.swing,run._is_cm,run.last_move,run.anim=0,0,nil,true,nil,nil
+        local ctx=fight.context(hero,pack,nil,"dc_selfplay",false)
+        ctx.auto_cycle=true
+        assert(fight.cm_cycle_ready(hero)==item,"use souvenir activator in neutral slot")
+        assert(hb.cm(hero,ctx) and last==r and not count,"start with R, no accidental toggle")
+        world.t=world.t+0.12
+        assert(not play.cm_field_step(hero,world.t) and not count,"need a confirmed field")
+        hero.mods[ff]=true
+        world.t=world.t+0.16
+        assert(play.cm_field_step(hero,world.t) and last==item and count==1,"mount on active Freezing Field")
+        hero.mods[mounted]=true
+        world.t=world.t+0.18
+        local n=(orders[Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION] or 0)
+        local steered=play.cm_field_step(hero,world.t)
+        assert(steered and run.cm_cycle.last and run.cm_cycle.last.x>390 and (orders[Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION] or 0)>n,"steer through pack "..tostring(steered).." x="..tostring(run.cm_cycle.last and run.cm_cycle.last.x).." count="..(orders[Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION] or 0).." was "..n)
+        assert(count==1 and not fight.cm_course(hero,hero.pos,pack,world.t,nil,function() return false end),"do not drive into hazards")
+        n=(orders[Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION] or 0)
+        play.shared.dc_dodger_pending={free_window=0}
+        world.t=world.t+0.30
+        assert(not play.cm_field_step(hero,world.t) and (orders[Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION] or 0)==n,"dodge owns steering")
+        play.shared.dc_dodger_pending=nil
+        hero.mods[ff]=nil
+        assert(play.cm_cycle_stop(hero,world.t) and not run.cm_cycle,"dismount our ride")
+        run.cm_cycle={start=world.t,seen=true}
+        assert(not play.cm_cycle_stop(hero,world.t),"leave manual rides alone")
+        Ability.CastPosition,Ability.CastNoTarget,fight.enemies=cp,nt,enemy
+        hero.mods,hero.items,hero.abilities,hb.cm_field={},{},{},nil
+    end
+    do
+        local fight,hb=play.fight,api.axe
+        hero.name="npc_dota_hero_crystal_maiden_dc"
+        local q=ability("crystal_maiden_crystal_nova",{behavior=B_POINT,range=700,cast_point=0.25})
+        hero.abilities={[0]=q,[q.name]=q}
+        local ally=npc("npc_dota_hero_mars",2,3520,0,{hp=900,max_hp=1000})
+        local ally2=npc("npc_dota_hero_axe",2,4150,0,{hp=960,max_hp=1000})
+        local foe=npc("npc_dota_hero_nevermore",3,3500,0,{hp=50,max_hp=1000})
+        local shielded=npc("npc_dota_hero_lina",2,1250,0,{hp=130,max_hp=1200})
+        shielded.mods.modifier_crystal_maiden_glacial_guard_barrier=true
+        local pack={unit("npc_dota_dark_carnival_cosmic_horror",3950,1250)}
+        local heroes,enemies,cp=fight.heroes,fight.enemies,Ability.CastPosition
+        local last,target
+        fight.heroes=function() return {hero,ally,ally2,foe,shielded} end
+        fight.enemies=function() return pack end
+        Ability.CastPosition=function(ab,p) last,target=ab,p return true end
+        local ctx=fight.context(hero,{},nil,"dc_selfplay",false)
+        world.t=world.t+2
+        hero.mods.modifier_item_dark_carnival_relic_frosty_locket=true
+        fight.cm_observe(hero,world.t)
+        assert(not fight.cm_rescue(hero,ctx) and not last,"shielded or healthy")
+        world.t=world.t+0.20
+        ally.hp,ally2.hp=380,520
+        fight.cm_observe(hero,world.t)
+        assert(not fight.cm_rescue(hero,ctx,function() return false end),"Nova checkbox")
+        assert(fight.cm_rescue(hero,ctx) and last==q and target.x>3725 and target.x<3945 and
+            ctx.aim_log:find("locket=2 enemies=1",1,true),"global barrier between allies even without local enemies")
+        world.t=world.t+1
+        assert(not fight.cm_rescue(hero,ctx),"do not refresh an existing shield")
+        hero.mods={}
+        world.t=world.t+2
+        assert(not fight.cm_rescue(hero,ctx),"ordinary Nova is not global")
+        fight.heroes,fight.enemies,Ability.CastPosition=heroes,enemies,cp
+        hero.abilities,hb.cm_team={},nil
+    end
+    do
+        local native=Menu.Create("Miscellaneous","Other","Dark Carnival","Main","Final Boss"):Switch("The Box Inventory Shuffle",false)
+        local panel0,engine=Panorama.GetPanelByName,Engine.RunScript
+        Panorama.GetPanelByName=function() return {IsValid=function() return true end} end
+        local sent=0
+        Engine.RunScript=function() sent=sent+1 return true end
+        local box=npc("npc_dota_cogliacci_summon_box",3,350,0)
+        NPCs.InRadius=function() return {box} end
+        hero.name="npc_dota_hero_crystal_maiden_dc"
+        local agh,force,pipe,blood=ability("item_ultimate_scepter"),ability("item_force_staff"),ability("item_pipe"),ability("item_bloodstone")
+        hero.items={[0]=agh,[1]=force,[2]=pipe,[3]=blood}
+        local ui=s.ui
+        local function swap(dt)
+            world.t=world.t+dt
+            B.update_swap_ui(hero,world.t)
+            B.try_swap_backpack()
+            local p=B.pending_swap
+            if p then hero.items[p.src],hero.items[p.dst]=hero.items[p.dst],hero.items[p.src] end
+            return p
+        end
+        B.update_swap_ui(hero,world.t)
+        assert(B.swap_custom and B.keep_for_fight(hero,agh.name) and not native:Get())
+        assert(B.swap_rows[force.name] and B.swap_rows[force.name].w:Visible())
+        B.swap_rows[force.name].w:Set(2)
+        B.swap_rows[pipe.name].w:Set(1)
+        ui.swap_only:Set(true)
+        assert(swap(0.20).src==1 and hero.items[6]==force)
+        assert(not swap(0.12) and sent==1,"only the item selected for box")
+        ui.swap_mode:Set(1)
+        assert(not native:Get() and not B.swap_custom,"native must wait for restoration")
+        assert(swap(0.08).dst==1)
+        swap(0.14);swap(0.12)
+        assert(hero.items[1]==force and native:Get() and not B.swap_custom)
+        assert(not swap(0.4) and sent==2,"no custom while Umbrella owns box")
+        ui.swap_mode:Set(2)
+        assert(not native:Get() and not swap(0.42) and sent==2)
+        native:Set(true)
+        assert(not swap(0.5) and ui.swap_mode:Get()==1 and not B.swap_custom)
+        ui.swap_mode:Set(0)
+        assert(not native:Get() and B.swap_custom)
+        hero.items[1],hero.items[2]=pipe,force
+        box=npc("npc_dota_cogliacci_summon_box",3,350,0)
+        ui.swap_only:Set(false)
+        assert(swap(0.20).src==2,"preference must follow item")
+        assert(swap(0.08).src==3 and not swap(0.08))
+        assert(hero.items[0]==agh and hero.items[1]==pipe,"Aghs and never move protected")
+        ui.box_swap:Set(false)
+        for i=1,5 do swap(0.15) end
+        assert(hero.items[2]==force and hero.items[3]==blood)
+        hero.items[6],hero.items[1]=pipe,nil
+        assert(not swap(0.3) and not B.pending_swap and hero.items[6]==pipe,"no ordinary swap on protected item")
+        hero.items={}
+        Panorama.GetPanelByName,Engine.RunScript=panel0,engine
+        NPCs.InRadius=function() return {} end
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.49: Freezing Field movement, Force Staff, Unicycle and Frosty Locket OK\n")
+end
+
 local function regressions3848()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -3225,7 +3451,9 @@ local function regressions3836()
     hero.mods.modifier_crystal_maiden_freezing_field_dc=true
     local landing=Vector(275,0,128)
     hero.mods.modifier_item_dark_carnival_relic_arctic_coat=true
-    assert(not fight.cm_escape(hero,shard,landing,"dc_dodger",0.30),"hop while steering field")
+    NPC.HasScepter=function() return false end
+    assert(not fight.cm_escape(hero,shard,landing,"dc_dodger",0.30),"no hop during ordinary channel")
+    NPC.HasScepter=function() return true end
     hero.mods.modifier_item_dark_carnival_relic_arctic_coat=nil
     assert(fight.cm_escape(hero,shard,landing,"dc_dodger",0.30) and hb.cm_clone,"mobile scepter field blocked hop")
     world.t=world.t+0.50
@@ -7983,7 +8211,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

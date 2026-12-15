@@ -2272,6 +2272,7 @@ local function selfplay_on_update_body()
 			dctx.items = ui.items:Get()
 			dctx.exit_shot = run._is_hoodwink and fight.hw_evade or nil
 			dctx.stop_field = run._is_cm and fight.cm_cancel or nil
+		dctx.cm_mode = run._is_cm and fight.cm_field_mode or nil
 			dctx.stop_kisses = run._is_snapfire and scope.stop_kisses or nil
 			local combat_saves=run._ui_fight and not backstage_open()
 			dctx.lifesteal = combat_saves and scope.satanic_step or nil
@@ -2355,6 +2356,7 @@ local function selfplay_on_update_body()
 				ext.resume_after_dodge(t)
 			end
 		end
+		if run._is_cm and run.cm_cycle and scope.cm_cycle_stop(hero,t) then return end
 		if run._is_hoodwink and ui.fight:Get() and not (run.in_airlock or run.minigame or run.dialog)
 			and fight.hw_charge(hero,t,TAG,scope.spell_user_enabled,shared.danger_at) then return end
 		if run._is_snapfire and run.kisses_at and scope.aim_kisses(hero,t,run.in_airlock or backstage_open() or not ui.fight:Get()) then return end
@@ -2472,9 +2474,10 @@ local function selfplay_on_update_body()
 		and Entity.IsAlive(hero) and not hero_restricted(hero) and not fight.busy(hero)
 		and not NPC.HasState(hero, Enum.ModifierState.MODIFIER_STATE_SILENCED) and not NPC.IsStunned(hero) then
 		local mana_ctx=fight.context(hero,{},nil,TAG,false)
-		local fired,cp=fight.cm_mana(hero,mana_ctx,scope.spell_user_enabled)
+		local fired,cp=fight.cm_rescue(hero,mana_ctx,scope.spell_user_enabled)
+			if not fired then fired,cp=fight.cm_mana(hero,mana_ctx,scope.spell_user_enabled) end
 		if fired then
-			think_log("BRAIN","cm_ooc","Arcane Aura"..(mana_ctx.aim_log or ""),0.4)
+			think_log("BRAIN","cm_ooc",(mana_ctx.cast_name or "CM")..(mana_ctx.aim_log or ""),0.4)
 			ext.pt_on_cast(hero, cp or 0)
 			run.next_order, run.last_move = t + (cp or 0) + 0.10, nil
 			return
@@ -2740,7 +2743,7 @@ function selfplay.OnGameEnd()
 	run.plate_unmet_since, run.shop_click_at = nil, nil
 	run.explore_steps, run.plate_settled, run.plate_recheck, run.plate_ready_cnt = 0, nil, nil, 0
 	run.revive_cast,run.revive_step,run.revive_at,run.revive_done_at,run.revive_target=nil,0,nil,nil,nil
-	run.gear_at,run.gear_last,run.cm_action_at,run.cm_exit_at,run.cm_exit_cast=nil,nil,nil,nil,nil
+	run.gear_at,run.gear_last,run.cm_action_at,run.cm_exit_at,run.cm_exit_cast,run.cm_cycle=nil,nil,nil,nil,nil,nil
 	run.book_order,run.book_watch=nil,nil
 	run.next_order, run.next_pickup_scan, run.hazard_hold = 0, 0, nil
 	run.next_think, run.next_ground, run.focus, run.last_shot, run.err_seen = 0, 0, nil, nil, nil

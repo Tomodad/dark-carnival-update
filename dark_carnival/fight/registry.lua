@@ -41,7 +41,7 @@ function hb.reset()
 	hb.last_ac_t = -99
 	hb.last_cane_t = -99
 	hb.chan_stop_t = -99
-	hb.cm_field, hb.cm_clone, hb.cm_observe = nil, nil, nil
+	hb.cm_field, hb.cm_clone, hb.cm_observe, hb.cm_team = nil, nil, nil, nil
 	hb.clone_micro_t = -99
 	hb.clone_atk_t = -99
 	hb.clone_target = {}

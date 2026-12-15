@@ -4522,13 +4522,74 @@ end
 -- Freezing Field can keep a native channel flag on Scepter. With Arctic
 -- Coat MOVE controls the field and the regular attack mover cannot run.
 -- Use only stationary, in-range actions. All emergencies go through D first.
+function scope.cm_cycle_stop(hero,t)
+	local cycle=run.cm_cycle
+	if not cycle then return false end
+	if not Entity.IsAlive(hero) then run.cm_cycle=nil; return false end
+	if fight.cm_field_active(hero) and not run.in_airlock and not run.minigame and not run.backstage_since then return false end
+	run.cm_cycle=nil
+	-- Only dismount a ride initiated by this script.
+	if cycle.auto and (cycle.seen or t-cycle.start<0.7) and fight.cm_riding(hero) and t-cycle.start<13 and not run.minigame and not shared.dc_dodger_pending then
+		return order(ORDER.DOTA_UNIT_ORDER_STOP)~=false
+	end
+	return false
+end
+
+function scope.cm_cycle_step(hero,p,t)
+	local riding=fight.cm_riding(hero)
+	local state=run.cm_cycle
+	if not riding and not state and (not ui.items:Get() or not fight.cm_cycle_ready(hero)) then return false end
+	if not state or t<state.start or t-state.start>13 then
+		state={start=t,auto=false}
+		run.cm_cycle=state
+	end
+	if not riding and (state.auto or state.seen) then
+		if state.seen or t-(state.mount or state.start)>0.7 then state.auto=false; state.seen=true end
+		return false
+	end
+	if state.next and t<state.next then return false end
+	state.next=t+0.16
+	if riding then state.seen=true end
+	if hp_frac(hero)<0.40 or run.backstage_since or run.in_airlock or run.minigame or scope.backstage_open()
+		or shared.dc_dodger_pending or shared.dc_spotlight_active or t<(shared.dodge_until or 0) then return false end
+	local units=fight.enemies(hero,p,1550)
+	local function safe(x,y)
+		local dest=Vector(x,y,p.z)
+		if not GridNav.IsTraversable(dest) or not clear_line(p,dest) then return false end
+		if shared.danger_at then
+			for i=1,3 do
+				if (shared.danger_at(p.x+(x-p.x)*i/3,p.y+(y-p.y)*i/3) or 0)>0 then return false end
+			end
+		end
+		return true
+	end
+	local c=fight.cm_course(hero,p,units,t,state.last,safe)
+	if not c then return false end
+	if not riding then
+		if not ui.items:Get() or not fight.cm_mount(hero,TAG) then return false end
+		state.auto,state.next,state.mount=true,t+0.055,t
+		think_log("ITEM","cm_cycle_start","Freezing Field + Unicycle",0.5)
+		return true
+	end
+	if state.last and t-state.last.t<0.30 and state.last.ux*c.ux+state.last.uy*c.uy>0.95 then return false end
+	local sent,actual,redirected=order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,Vector(c.x,c.y,p.z))
+	if sent and not redirected then
+		state.last=c
+		fight.cm_driven(c)
+		think_log("BRAIN","cm_cycle","Unicycle + Field hits="..c.hits,0.65)
+	end
+	return sent
+end
+
 function scope.cm_field_step(hero,t)
 	if not ui.fight:Get() or run.in_airlock or run.dialog or run.interaction or run.minigame
 		or run.backstage_since or shared.dc_spotlight_active or shared.dc_dodger_pending
 		or not Entity.IsAlive(hero) or scope.ext.control_locked(hero)
 		or not fight.cm_field_actions(hero,t) then return false end
 	local fixed=fight.cm_field_steers(hero)
-	if not fixed and not NPC.IsChannellingAbility(hero) then return false end
+	local riding=fight.cm_riding(hero)
+	if not fixed and not riding and not run.cm_cycle and not NPC.IsChannellingAbility(hero)
+		and not (ui.items:Get() and fight.has_relic(hero,"unicycle")) then return false end
 	if t<(run.next_order or 0) or (run.cm_action_at and t<run.cm_action_at and t>=run.cm_action_at-0.09) then return true end
 	run.cm_action_at=t+0.055
 	local p=Entity.GetAbsOrigin(hero)
@@ -4536,13 +4597,18 @@ function scope.cm_field_step(hero,t)
 	local reach=(NPC.GetAttackRange(hero) or 150)+(NPC.GetAttackRangeBonus(hero) or 0)
 	local swinging,ready=attack_clock(hero,t,p.x,p.y,reach,attack_interval(hero))
 	if swinging then return true end
+	if scope.cm_cycle_step(hero,p,t) then return true end
+	if not fixed and not riding and not NPC.IsChannellingAbility(hero) then return false end
 	local units=fight.enemies(hero,p,math.max(1300,reach+90))
 	local ctx=fight.engagement(hero,units,run.focus,TAG)
-	ctx.caster,ctx.no_dash,ctx.danger_fn=true,fixed,shared.danger_at
+	ctx.caster,ctx.no_dash,ctx.danger_fn=true,fixed or riding,shared.danger_at
 	local fired,cp
 	if not NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_SILENCED) then
 		if #units>0 then fired,cp=fight.hero_brain_step(hero,ctx,combat_spell_enabled)
-		else fired,cp=fight.cm_mana(hero,ctx,combat_spell_enabled) end
+		else
+			fired,cp=fight.cm_rescue(hero,ctx,combat_spell_enabled)
+			if not fired then fired,cp=fight.cm_mana(hero,ctx,combat_spell_enabled) end
+		end
 	end
 	if fired then
 		run.last_move,run.next_order=nil,t+(cp or 0)+0.085
@@ -4561,7 +4627,7 @@ function scope.cm_field_step(hero,t)
 			return true
 		end
 	end
-	return fixed
+	return fixed or riding
 end
 
 -- The exit route owns movement even when surrounded. Only use brief CC
@@ -4639,6 +4705,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	ctx.kiting = opts.kiting == true or on_the_move == true
 	ctx.trapped = opts.trapped == true
 	ctx.skip_solar=opts.exit_rush or opts.breakout
+	ctx.auto_cycle=run._is_cm and ui.items:Get() and not ctx.skip_solar and not run.minigame
 	ctx.max_cast_point = opts.max_cp
 	ctx.snap_in_range,ctx.snap_shot,ctx.snap_volley=opts.snap_in_range,opts.snap_shot,opts.snap_volley
 	ctx.dodge_pending = shared.dc_dodger_pending and true or false

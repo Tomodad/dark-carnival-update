@@ -1855,10 +1855,86 @@ end
 
 -- Crystal Clone is a fixed-distance hop. A walk destination can be safe
 -- while the actual landing point past it is inside a different hazard.
+-- Force Staff pushes along the CURRENT facing direction. A MOVE used to
+-- turn first can instead steer an Arctic Coat field. Only spend a charge
+-- if the whole projected push clears the threat and ends on safe ground.
+function D.force_escape(hero,pos,def,q,lat,walk,walk_time,field)
+	local h=q.primary
+	if not h or h.sh=="tracking" or h.self_host or h.infest or def.tethered
+		or (h.t<TIER_HEAVY and not h.cc) or q.tracking_soon
+		or (NPC.IsChannellingAbility(hero) and not field)
+		or (Enum.ModifierState.MODIFIER_STATE_MUTED and NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_MUTED))
+		or NPC.HasModifier(hero,"modifier_item_forcestaff_active")
+		or NPC.HasModifier(hero,"modifier_item_force_staff_active") then return false end
+	local t=os.clock()
+	local staff=NPC.GetItem(hero,"item_force_staff",false)
+	if not staff or (D.force_next and def.gt<D.force_next and def.gt>D.force_next-1.6)
+		or (last_escape_t>0 and t-last_escape_t<0.20) or not can_cast_ab(staff,NPC.GetMana(hero),t)
+		or (shared.item_buff_active and shared.item_buff_active(hero,staff)) then return false end
+	local fx,fy=hero_forward(hero)
+	if not fx then return false end
+	local length=cookie_value(staff,"push_length",600)
+	local flight=cookie_value(staff,"push_time",0.5)
+	if length<100 or length>1800 or flight<0.05 or flight>1.5 then return false end
+	local start=lat+math.max(0,Ability.GetCastPoint(staff,false) or 0)
+	local eta=q.min_tti or 0
+	if h.landing and h.eta and q.count==1 then eta=math.max(eta,h.eta-def.gt) end
+	local dot=h.sh=="zone" or h.trample or h.burn or h.flame or h.acid
+	if not dot and (eta<=start+0.035 or eta>1.35) then return false end
+	local stuck=stall_streak.n>0 and t-stall_streak.last_t<0.45
+	if not stuck and walk and walk.safe and (walk_time or 99)+lat+0.08<=(eta>0 and eta or flight) then return false end
+	local x,y=pos.x+fx*length,pos.y+fy*length
+	local traversable,clear=check_walkable(pos.x,pos.y,x,y,pos.z)
+	if not traversable or not clear then return false end
+	local function avoid(hz) return hz.sh~="tracking" end
+	local arrival=def.gt+start+flight
+	local land=HAZ.query(x,y,arrival,avoid,24)
+	if land.danger>0 or land.outside_safe then return false end
+	local later=HAZ.query(x,y,arrival+0.24,avoid,24)
+	if later.danger>0 or later.outside_safe then return false end
+	local seg=HAZ.eval_segment(pos.x,pos.y,x,y,def.gt,length/flight,avoid,start)
+	if seg.imminent_mid or seg.end_danger>0 or seg.outside_safe or seg.meteor_late or seg.wheel_hits then return false end
+	if eta>0 and eta<2 then
+		local fraction=math.min(1,(eta-start-0.035)/flight)
+		if fraction<=0 then return false end
+		local at=HAZ.query(pos.x+fx*length*fraction,pos.y+fy*length*fraction,def.gt+eta,avoid,15)
+		if at.danger>0 or at.outside_safe then return false end
+	end
+	local enemies,blockers=collect_enemies(hero,pos,false,def.gt,true)
+	if segment_bodyblocked(x-fx*22,y-fy*22,x,y,def.hull,blockers) then return false end
+	local near=0
+	for _,u in ipairs(enemies or {}) do
+		if (x-u.x)^2+(y-u.y)^2<190^2 then near=near+1 end
+	end
+	if near>=3 then return false end
+	local ok,sent=pcall(Ability.CastTarget,staff,hero,false,false,true,DODGER_TAG)
+	if not ok or sent==false then return false end
+	mark_sent(staff,t)
+	D.force_next,D.cm_until=def.gt+math.max(0.9,start+flight+0.3),arrival+0.04
+	D.commit,D.pending,D.active,D.issued_step,D.state=nil,nil,true,true,"escape"
+	D.last_reason="force_staff"
+	D.last_preview={hx=pos.x,hy=pos.y,hz=pos.z,gx=x,gy=y,gz=pos.z,tag=D.last_reason,col=COL_ESC,t=t}
+	last_move_x,last_move_y=nil,nil
+	if Log and Log.Write then Log.Write(string.format("[DC-Dodger] force_staff (%d,%d) -> (%.0f,%.0f) why=%s eta=%.0fms field=%s",
+		math.floor(pos.x),math.floor(pos.y),x,y,tostring(h.label or h.sh),eta*1000,tostring(field==true))) end
+	return true
+end
+
+function D.end_field(hero,ctx,q)
+	if ctx and ctx.stop_field and ctx.stop_field(hero,"dc_selfplay",false) then
+		D.commit,D.pending,last_move_x,last_move_y=nil,nil,nil,nil
+		D.state,D.last_reason,D.active="escape","stop_freezing_field",true
+		if Log and Log.Write then Log.Write(string.format("[DC-Dodger] stop_freezing_field why=%s eta=%.0fms",
+			tostring(q.primary and q.primary.label or (q.outside_safe and "spotlight" or "unknown")),(q.min_tti or 0)*1000)) end
+		return true
+	end
+	return false
+end
+
 local function cm_evade(hero,pos,def,q,ctx,lat,walk,walk_time)
 	local h=q.primary
 	if not h or q.outside_safe or def.tethered or h.infest or h.self_host or h.break_tether
-		or (h.t<TIER_HEAVY and not h.cc) or NPC.IsChannellingAbility(hero)
+		or (h.t<TIER_HEAVY and not h.cc) or (NPC.IsChannellingAbility(hero) and not (ctx.cm_mode and ctx.cm_mode(hero)))
 		or NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_SILENCED) then return false end
 	local tracking=h.sh=="tracking"
 	local tti=q.min_tti
@@ -1866,8 +1942,9 @@ local function cm_evade(hero,pos,def,q,ctx,lat,walk,walk_time)
 		if h.dodgeable~=true or h.target_ent~=hero or tti>lat+0.20 then return false end
 	else
 		if h.landing and h.eta and q.count==1 then tti=math.max(tti,h.eta-def.gt) end
-		local stuck=h.wheel and stall_streak.n>0 and os.clock()-stall_streak.last_t<0.45
+		local stuck=stall_streak.n>0 and os.clock()-stall_streak.last_t<0.45
 			and (pos.x-stall_streak.x)^2+(pos.y-stall_streak.y)^2<55^2
+		if tti<=0 and (h.sh=="zone" or h.trample or h.flame or h.burn) then tti=lat+0.39 end
 		if tti>1.25 or (not stuck and walk and walk.safe and walk_time+lat+0.05<=tti) then return false end
 	end
 	local t=os.clock()
@@ -1882,6 +1959,7 @@ local function cm_evade(hero,pos,def,q,ctx,lat,walk,walk_time)
 	local function avoid(hz) return hz.sh~="tracking" end
 	local best,rank
 	local enemies,blockers=collect_enemies(hero,pos,false,def.gt,true)
+	enemies=enemies or {}
 	local flying,spawns,ax,ay=collect_wheels(def.gt,true)
 	local pad=meteor(h) and 28 or 14
 	local function check(ux,uy)
@@ -2628,14 +2706,15 @@ function D.tick(hero, ctx)
 	end
 
 	-- With Arctic Coat a MOVE would only steer the storm. Release CM first.
-	if ctx and ctx.stop_field and should_break_channel(q,def) and ctx.stop_field(hero,"dc_selfplay",false) then
-		D.commit, D.pending, last_move_x, last_move_y = nil,nil,nil,nil
-		D.state,D.last_reason,D.active="escape","stop_freezing_field",true
-		return true
+	local mobile_field,steering=false,false
+	if ctx and ctx.cm_mode then mobile_field,steering=ctx.cm_mode(hero) end
+	if not mobile_field then
+		D.field_walk=nil
+		if should_break_channel(q,def) and D.end_field(hero,ctx,q) then return true end
 	end
 
 	-- Channel preservation: don't break hero's Freezing Field / Shriek / Illuminate for non-lethal chip!
-	if (NPC.IsChannellingAbility(hero) or ctx_reason == "pchan") and not should_break_channel(q, def) then
+	if not mobile_field and (NPC.IsChannellingAbility(hero) or ctx_reason == "pchan") and not should_break_channel(q, def) then
 		D.state = "tank"
 		D.last_reason = "keep_channel"
 		D.last_preview = {hx = hx, hy = hy, hz = hz_z, tag = "KEEP CHANNEL", col = COL_TANK, t = os.clock()}
@@ -2834,8 +2913,30 @@ function D.tick(hero, ctx)
 		D.state, D.commit, D.last_preview = "clear", nil, nil
 		return false
 	end
-	if cm and q.danger>0 and not finishing_commit and not predictive_intercept
-		and cm_evade(hero,hpos,def,q,ctx,live_lat,best_pt,t_reach) then return true end
+	if q.danger>0 and not finishing_commit and not predictive_intercept then
+		local walk=best_pt
+		local blocked=false
+		if mobile_field and steering and should_break_channel(q,def) then
+			-- Aghanim + Arctic Coat: try a slow step only with time to verify
+			-- the caster actually moved. Otherwise use a displacement spell.
+			local last=D.field_walk
+			local key=q.primary and (q.primary.id or q.primary.label or q.primary.sh)
+			if not last or def.gt<last.t or def.gt-last.t>0.46 or last.h~=key then
+				last={x=hx,y=hy,t=def.gt,h=key}
+				D.field_walk=last
+			end
+			local moved=(hx-last.x)^2+(hy-last.y)^2
+			blocked=(def.gt-last.t>0.16 and moved<10^2)
+			if blocked or q.min_tti<t_reach+live_lat+0.26 then walk=nil end
+		end
+		if cm and cm_evade(hero,hpos,def,q,ctx,live_lat,walk,t_reach) then return true end
+		if items_allowed and can_walk and not rush_door and ctx_reason=="ok"
+			and D.force_escape(hero,hpos,def,q,live_lat,walk,t_reach,mobile_field) then return true end
+		if mobile_field and steering and should_break_channel(q,def) and (blocked or not walk or not walk.safe)
+			and D.end_field(hero,ctx,q) then return true end
+	elseif mobile_field and steering and q.outside_safe and D.end_field(hero,ctx,q) then
+		return true
+	end
 	local t_escape = t_reach + margin_s
 
 	-- 5) LAZY DODGE & ATTACK-SWING PRESERVATION:
@@ -2977,6 +3078,7 @@ function D.draw_preview()
 end
 
 function D.reset()
+	D.force_next,D.field_walk=nil,nil
 	D.after_control=nil
 	D.cm_until=nil
 	D.cookie_guard,D.cookie_until,D.cookie_poll,D.light_until=nil,nil,nil,nil

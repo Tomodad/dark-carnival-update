@@ -99,12 +99,12 @@ local function frost_line(hero, ctx, ab)
 	return best,point
 end
 
-local function field_plan(hero, ctx, ff)
+local function field_plan(hero, ctx, ff,cycle)
 	local hx,hy = origin(hero)
 	local arctic = has(hb.ab_beh(ff),B_POINT) or fight.has_relic(hero,"arctic_coat")
 	local protected = NPC.HasState(hero,MAGIC_IMMUNE) or hb.has_mod(hero,"modifier_item_glimmer_cape_fade")
 		or hb.has_mod(hero,"modifier_item_crimson_guard_extra")
-	if ctx.dodge_pending or ctx.dodge_only or ctx.exit_rush or (ctx.kiting and not protected and (arctic or not fight.has_scepter(hero)))
+	if ctx.dodge_pending or ctx.dodge_only or ctx.exit_rush or (ctx.kiting and not protected and not cycle and (arctic or not fight.has_scepter(hero)))
 		or (not protected and ctx.hp < (arctic and 0.42 or 0.50))
 		or (ctx.danger_fn and (ctx.danger_fn(hx,hy) or 0) > 0) then return end
 	local radius = value(ff,{"field_radius","radius","freezing_field_radius"},810)
@@ -124,7 +124,7 @@ local function field_plan(hero, ctx, ff)
 			x,y = hx+(bx-hx)*scale,hy+(by-hy)*scale
 			if dist(x,y,bx,by)>radius-45 then return end
 		end
-	elseif hits < (ctx.formation and 6 or 4) then return end
+	elseif hits < (cycle and 3 or (ctx.formation and 6 or 4)) then return end
 	return {x=x,y=y,radius=radius,hits=hits,arctic=arctic,speed=value(ff,{"center_move_speed","field_move_speed","move_speed","movement_speed"},400)}
 end
 
@@ -159,6 +159,11 @@ end
 
 function fight.cm_field_locks(hero)
 	return fight.cm_field_active(hero) and (not fight.has_scepter(hero) or fight.cm_field_steers(hero))
+end
+
+function fight.cm_field_mode(hero)
+	if not fight.cm_field_active(hero) then return false,false end
+	return fight.has_scepter(hero),fight.cm_field_steers(hero)
 end
 
 function fight.cm_field_actions(hero,t)
@@ -197,7 +202,9 @@ function hb.cm_channel(hero,pos,t,tag,push,danger,low)
 	if not fight.cm_field_active(hero) then return false end
 	local f = hb.cm_field
 	if f then f.confirmed=true end
-	if danger or low or (f and f.stopping) then return fight.cm_cancel(hero,tag,push) end
+	-- A mobile caster can cast, attack, push or hop to safety. Let the
+	-- dodger decide when all safe alternatives have actually been exhausted.
+	if (f and f.stopping) or ((danger or low) and not fight.has_scepter(hero)) then return fight.cm_cancel(hero,tag,push) end
 	if not f then return false end
 	if t < f.started or t-f.started > 12 then hb.cm_field=nil return false end
 	if t < f.next_scan then return false end
@@ -205,11 +212,12 @@ function hb.cm_channel(hero,pos,t,tag,push,danger,low)
 	local units = fight.enemies(hero,pos,f.arctic and 2400 or f.radius+120)
 	if #units==0 then
 		f.empty=f.empty or t
-		if t-f.empty > 0.55 then return fight.cm_cancel(hero,tag,push) end
+		if t-f.empty>0.55 and not fight.has_scepter(hero) then return fight.cm_cancel(hero,tag,push) end
 		return false
 	end
 	f.empty=nil
 	if not f.arctic or (f.hold and t<f.hold) then return false end
+	if f.driven_at and t-f.driven_at<0.42 and fight.cm_riding(hero) then return false end
 	local dt=math.max(0,t-f.updated)
 	f.updated=t
 	if f.tx then
@@ -252,7 +260,127 @@ local function watch_clone(hero,ab,p,dest,delay,defensive)
 		at=GameRules.GetGameTime()+delay,defensive=defensive}
 end
 
+-- Frosty Locket is global. Observe allies even between local engagements.
+-- Unit handles are not carried across matches or kept for dead teammates.
+local function watch_team(hero,t)
+	local state=hb.cm_team
+	if not state or state.owner~=hero or t<state.t then
+		state={owner=hero,t=t,rows={}}
+		hb.cm_team=state
+	elseif t-state.t<0.09 then return state.rows end
+	local rows=state.rows
+	local team=Entity.GetTeamNum(hero)
+	state.t=t
+	local function observe(u)
+		if not Entity.IsAlive(u) or Entity.IsDormant(u) or Entity.GetTeamNum(u)~=team or NPC.IsIllusion(u)
+			or NPC.HasState(u,Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then return end
+		local x,y=origin(u)
+		local hp,maxhp=Entity.GetHealth(u),math.max(1,Entity.GetMaxHealth(u))
+		local id=Entity.GetIndex(u)
+		local a=rows[id]
+		if not a or a.unit~=u or t-a.t>0.85 then
+			a={unit=u,vx=0,vy=0,shield=a and a.unit==u and a.shield or nil}
+			rows[id]=a
+		elseif t>a.t then
+			local dt=t-a.t
+			local dx,dy=(x-a.x)/dt,(y-a.y)/dt
+			if dx*dx+dy*dy>800^2 then dx,dy=0,0 end
+			a.vx,a.vy=dx*0.68+a.vx*0.32,dy*0.68+a.vy*0.32
+			local loss=a.hp/a.cap-hp/maxhp
+			if loss>=0.008 and a.cap==maxhp then
+				a.damage=math.min(0.65,loss+((a.hit and t-a.hit<0.50) and a.damage*0.75 or 0))
+				a.hit=t
+			end
+		end
+		a.x,a.y,a.t,a.hp,a.cap=x,y,t,hp,maxhp
+	end
+	observe(hero)
+	if not fight.brawl then
+		for _,u in ipairs(fight.heroes()) do if u~=hero then observe(u) end end
+	end
+	for id,a in pairs(rows) do if a.t~=t then rows[id]=nil end end
+	return rows
+end
+
+function fight.cm_rescue(hero,ctx,allow_fn)
+	if ctx.exit_rush or ctx.dodge_only or ctx.dodge_pending or hb.cm_clone or not fight.has_relic(hero,"frosty_locket") then return false end
+	local nova=hb.find_ab(hero,{"crystal_maiden_crystal_nova_dc","crystal_maiden_crystal_nova"},allow_fn)
+	if not nova or not hb.ready_ok(hero,nova,ctx) then return false end
+	local t=GameRules.GetGameTime()
+	local rows=watch_team(hero,t)
+	local radius=value(nova,{"nova_radius","radius","aoe"},425)
+	local lead=math.min(0.65,(Ability.GetCastPoint(nova,false) or 0.3)+0.05)
+	local allies,threats,seen={},{},{}
+	local function threat(u)
+		if u.npc and u.visible~=false and not (u.attack_only or u.decoy or seen[u.npc]) and (u.hp or 1)>0
+			and Entity.IsAlive(u.npc) and #threats<48 then
+			seen[u.npc]=true
+			threats[#threats+1]={x=u.x+(u.vx or 0)*lead,y=u.y+(u.vy or 0)*lead}
+		end
+	end
+	local hx,hy=origin(hero)
+	for _,a in pairs(rows) do
+		local hp=a.hp/a.cap
+		local damage=(a.hit and t-a.hit<=0.72) and a.damage or 0
+		if (hp<0.68 or (hp<0.89 and damage>=0.075)) and (not a.shield or t-a.shield>2.25)
+			and Entity.IsAlive(a.unit) and not Entity.IsDormant(a.unit)
+			and not hb.has_mod(a.unit,"modifier_crystal_maiden_glacial_guard")
+			and not hb.has_mod(a.unit,"modifier_crystal_maiden_glacial_guard_barrier")
+			and not hb.has_mod(a.unit,"modifier_crystal_maiden_glacial_guard_dc_barrier") then
+			local x,y=a.x+a.vx*lead,a.y+a.vy*lead
+			local urgent=hp<0.30 or (damage>0 and hp-damage*1.35<0.45) or damage>=0.16
+			allies[#allies+1]={x=x,y=y,obs=a,hp=hp,damage=damage,urgent=urgent}
+		end
+	end
+	if #allies==0 then return false end
+	for _,u in ipairs(ctx.units or {}) do threat(u) end
+	for _,a in ipairs(allies) do
+		if #threats==0 or dist(hx,hy,a.x,a.y)>750 then
+			for _,u in ipairs(fight.enemies(hero,Vector(a.x,a.y,0),radius*2.15)) do threat(u) end
+		end
+	end
+	local best
+	local function test(x,y)
+		local urgent,score,n,hits=false,0,0,0
+		for _,a in ipairs(allies) do
+			local d2=(x-a.x)^2+(y-a.y)^2
+			if d2<=(radius-25)^2 then
+				n=n+1
+				urgent=urgent or a.urgent
+				score=score+2.6*(1-a.hp)+a.damage*8+(a.urgent and 8 or 0)-0.25*d2/radius^2
+			end
+		end
+		if n==0 then return end
+		for _,u in ipairs(threats) do
+			if (x-u.x)^2+(y-u.y)^2<=radius^2 then hits=hits+1 end
+		end
+		if not urgent and hits==0 then return end
+		if not urgent and hits<2 and n<2 and #(ctx.units or {})>=3 then return end
+		score=score+math.min(hits,6)*0.82
+		if not best or score>best.score then best={x=x,y=y,score=score,n=n,hits=hits,urgent=urgent} end
+	end
+	for i,a in ipairs(allies) do
+		test(a.x,a.y)
+		for j=i+1,#allies do local b=allies[j]; test((a.x+b.x)/2,(a.y+b.y)/2) end
+		for _,u in ipairs(threats) do
+			if (a.x-u.x)^2+(a.y-u.y)^2<(2*radius-55)^2 then
+				test((a.x+u.x)/2,(a.y+u.y)/2)
+			end
+		end
+	end
+	if not best then return false end
+	ctx.aim_log=string.format(" locket=%d enemies=%d urgent=%d",best.n,best.hits,best.urgent and 1 or 0)
+	local ok,cp,inst=hb.cast_pos(nova,best.x,best.y,ctx)
+	if ok then
+		for _,a in ipairs(allies) do
+			if (a.x-best.x)^2+(a.y-best.y)^2<=(radius-25)^2 then a.obs.shield=t end
+		end
+	end
+	return ok,cp,inst
+end
+
 function fight.cm_observe(hero,t)
+	if fight.has_relic(hero,"frosty_locket") then watch_team(hero,t) else hb.cm_team=nil end
 	local job=hb.cm_observe
 	if not job then return end
 	if t<job.at-1 or t>job.at+1 or job.owner~=Entity.GetIndex(hero) or not Entity.IsAlive(hero) then
@@ -318,7 +446,7 @@ end
 -- A defensive hop never requires Nova. Use the statue opportunistically
 -- only if Nova is available and the dodge has already finished.
 function fight.cm_escape(hero,ab,pt,tag,hold,allow_fn)
-	if not scope.ready(hero,ab) or fight.cm_field_locks(hero) then return false end
+	if not scope.ready(hero,ab) or (fight.cm_field_active(hero) and not fight.has_scepter(hero)) then return false end
 	local p=Entity.GetAbsOrigin(hero)
 	local ok,sent=pcall(Ability.CastPosition,ab,pt,false,false,true,tag)
 	if not ok or sent==false then return false end
@@ -365,6 +493,127 @@ function fight.cm_hold_steer(until_t)
 	if hb.cm_field then hb.cm_field.hold=until_t end
 end
 
+function fight.cm_riding(hero)
+	return NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_unicycle_ride")
+end
+
+function fight.cm_cycle_ready(hero)
+	if fight.cm_riding(hero) or not fight.has_relic(hero,"unicycle") or
+		(Enum.ModifierState.MODIFIER_STATE_MUTED and NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_MUTED)) then return end
+	local name="item_dark_carnival_souvenir_activator"
+	local it=NPC.GetItemByIndex(hero,16)
+	if not it or Ability.GetName(it)~=name then it=NPC.GetItem(hero,name,false) end
+	if not (it and Ability.GetName(it)==name and scope.ready(hero,it)) then return end
+	local mod=NPC.GetModifier and NPC.GetModifier(hero,"modifier_item_dark_carnival_relic_unicycle")
+	local relic=mod and Modifier.GetAbility and Modifier.GetAbility(mod)
+	if relic and Entity.IsAbility(relic) and (Ability.GetCooldown(relic) or 0)>0 then return end
+	return it
+end
+
+function fight.cm_mount(hero,tag)
+	local it=fight.cm_cycle_ready(hero)
+	if not it or Ability.CastNoTarget(it,false,false,true,tag)==false then return false end
+	scope.mark(it)
+	return true
+end
+
+-- A single MOVE can steer both the neutral mount and the field. Rank
+-- directions by coverage at two speeds and by new 100-radius drive-bys.
+-- Never issue a second, conflicting steering order on the same frame.
+function fight.cm_course(hero,p,units,t,last,safe)
+	local f=hb.cm_field
+	local fixed=f and f.arctic
+	local field_x,field_y=fixed and f.x or p.x,fixed and f.y or p.y
+	local radius=(f and f.radius or 810)-65
+	local rate=fixed and f.speed or 750
+	local candidates={}
+	local bodies={}
+	local best_angle,nearest
+	for _,u in ipairs(units) do
+		if u.npc and u.visible~=false and not (u.attack_only or u.decoy)
+			and Entity.IsAlive(u.npc) and (u.hp or 1)>0 then
+			local dx=u.x-p.x+(u.vx or 0)*0.32
+			local dy=u.y-p.y+(u.vy or 0)*0.32
+			local d2=dx*dx+dy*dy
+			if d2<1550^2 then
+				local priority=(u.big or u.hero) and 4 or (u.elite and 2.2 or 1)
+				bodies[#bodies+1]={dx=dx,dy=dy,weight=priority}
+				if not nearest or d2/priority<nearest then
+					nearest,best_angle=d2/priority,math.atan(dy,dx)
+				end
+				if #bodies>=36 then break end
+			end
+		end
+	end
+	if not best_angle then return end
+	local len=410
+	local hp=Entity.GetHealth(hero)/math.max(1,Entity.GetMaxHealth(hero))
+	for i=0,15 do
+		local a=best_angle+math.pi*i/8
+		local ux,uy=math.cos(a),math.sin(a)
+		local x,y=p.x+ux*len,p.y+uy*len
+		local vx,vy=x-field_x,y-field_y
+		local frac=math.min(1,rate*0.52/math.max(1,math.sqrt(vx*vx+vy*vy)))
+		local nx,ny=field_x-p.x+vx*frac,field_y-p.y+vy*frac
+		local score,hits,body=0,0,0
+		for _,b in ipairs(bodies) do
+			local d2=(b.dx-nx)^2+(b.dy-ny)^2
+			if d2<radius^2 then
+				hits=hits+1
+				score=score+b.weight*(1.15-math.abs(d2-425^2)/(radius*radius)*0.36)
+			end
+			local along=b.dx*ux+b.dy*uy
+			if along>=70 and along<=len+85 and math.abs(b.dx*uy-b.dy*ux)<100 and b.weight<3 then
+				score=score+(hp>=0.65 and 1.24 or -0.75)
+			end
+			if (b.dx-ux*len)^2+(b.dy-uy*len)^2<175^2 then body=body+b.weight end
+		end
+		if hits>0 then
+			score=score-body*(hp>=0.65 and 0.30 or 1.05)
+			if last and last.ux and t-last.t<0.7 then score=score+0.78*(last.ux*ux+last.uy*uy) end
+			candidates[#candidates+1]={x=x,y=y,ux=ux,uy=uy,score=score,hits=hits,t=t}
+		end
+	end
+	table.sort(candidates,function(a,b) return a.score>b.score end)
+	for _,c in ipairs(candidates) do
+		if safe(c.x,c.y) then return c end
+	end
+end
+
+function fight.cm_driven(c)
+	local f=hb.cm_field
+	if not f then return end
+	if f.arctic and f.tx then
+		local step=math.max(0,c.t-f.updated)*f.speed
+		local k=math.min(1,step/math.max(1,dist(f.x,f.y,f.tx,f.ty)))
+		f.x,f.y=f.x+(f.tx-f.x)*k,f.y+(f.ty-f.y)*k
+	end
+	f.updated,f.driven_at,f.tx,f.ty=c.t,c.t,c.x,c.y
+end
+
+local function open_field(hero,ctx,allow_fn,t,cycle)
+	local ff=hb.find_ab(hero,{"crystal_maiden_freezing_field_dc","crystal_maiden_freezing_field"},allow_fn)
+	if ff and hb.ready_ok(hero,ff,ctx) and (precious_ok(ctx) or cycle) then
+		local plan=field_plan(hero,ctx,ff,cycle)
+		if plan then
+			local sent,cp,inst
+			if plan.arctic then sent,cp,inst=hb.cast_pos(ff,plan.x,plan.y,ctx)
+			else sent,cp,inst=hb.cast_nt(ff,ctx) end
+			if sent then
+				inst=false
+				plan.cycle=cycle
+				plan.started,plan.updated,plan.next_scan=t,t,t+(cp or 0)
+				plan.await=plan.next_scan+0.38
+				ctx.aim_log=string.format(" field=%d center=%.0f,%.0f coat=%d agh=%d",plan.hits,
+					plan.x,plan.y,plan.arctic and 1 or 0,fight.has_scepter(hero) and 1 or 0)
+				hb.cm_field=plan
+			end
+			return sent,cp,inst
+		end
+	end
+	return false
+end
+
 function hb.cm(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
 	local units = ctx.units
@@ -389,6 +638,19 @@ function hb.cm(hero, ctx, allow_fn)
 	local follow,delay,done=fight.cm_follow(hero,ctx,allow_fn)
 	if follow then return true,delay,done end
 	if hb.cm_clone then return false end
+	local shield,shield_cp,shield_inst=fight.cm_rescue(hero,ctx,allow_fn)
+	if shield then return true,shield_cp,shield_inst end
+
+	-- Already on the wheel, or ready to mount immediately after R.
+	-- Don't spend that window blinking away or topping off a little mana.
+	local riding=fight.cm_riding(hero)
+	local cycle=not active and not ctx.exit_rush and not ctx.dodge_pending and not ctx.dodge_only
+		and (riding or (ctx.auto_cycle and fight.has_scepter(hero) and fight.cm_cycle_ready(hero)~=nil))
+	if cycle then
+		local fired,cp,inst=open_field(hero,ctx,allow_fn,t,true)
+		if fired then return true,cp,inst end
+	end
+	if riding then ctx.no_dash=true end
 	local jumped,jump_cp,jump_inst=clone_start(hero,ctx,allow_fn)
 	if jumped then return true,jump_cp,jump_inst end
 
@@ -415,18 +677,6 @@ function hb.cm(hero, ctx, allow_fn)
 		local lead=Ability.GetCastPoint(nova,false) or 0.3
 		local score
 		nx,ny,score,hits=fight.best_circle(hx,hy,units,radius,rng,lead,ctx.focus,true)
-		if locket then
-			local ally=hb.aid_target(hero,ctx,rng,0.65,false)
-			if ally then
-				local ax,ay=origin(ally)
-				local covered=hb.future_hits(units,ax,ay,radius,lead)
-				local critical=Entity.GetHealth(ally)<0.30*Entity.GetMaxHealth(ally)
-				if critical or (covered>0 and covered>=(hits or 0)) then
-					ctx.aim_log=" barrier="..(NPC.GetUnitName(ally) or "?"):gsub("^npc_dota_hero_","")
-					return hb.cast_pos(nova,ax,ay,ctx)
-				end
-			end
-		end
 		if nx and hits<2 then
 			local important=false
 			for _,u in ipairs(units) do
@@ -457,23 +707,9 @@ function hb.cm(hero, ctx, allow_fn)
 	if line and (line.important>0 or line.hits>=2 or ctx.kiting) then return freeze() end
 	if nx then return hb.cast_pos(nova,nx,ny,ctx) end
 
-	local ff=hb.find_ab(hero,{"crystal_maiden_freezing_field_dc","crystal_maiden_freezing_field"},allow_fn)
-	if not active and ff and hb.ready_ok(hero,ff,ctx) and precious_ok(ctx) then
-		local plan=field_plan(hero,ctx,ff)
-		if plan then
-			local sent,cp,inst
-			if plan.arctic then sent,cp,inst=hb.cast_pos(ff,plan.x,plan.y,ctx)
-			else sent,cp,inst=hb.cast_nt(ff,ctx) end
-			if sent then
-				inst=false
-				plan.started,plan.updated,plan.next_scan=t,t,t+(cp or 0)
-				plan.await=plan.next_scan+0.38
-				ctx.aim_log=string.format(" field=%d center=%.0f,%.0f coat=%d agh=%d",plan.hits,
-					plan.x,plan.y,plan.arctic and 1 or 0,fight.has_scepter(hero) and 1 or 0)
-				hb.cm_field=plan
-			end
-			return sent,cp,inst
-		end
+	if not active and not cycle then
+		local fired,cp,inst=open_field(hero,ctx,allow_fn,t,false)
+		if fired then return true,cp,inst end
 	end
 	if line and ctx.mana>=0.25 then return freeze() end
 	return false

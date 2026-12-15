@@ -125,15 +125,29 @@ do
 		or "Re-download latest replay stats and item builds.")
 
 	local inventory = PAGES.group(PAGES.shop, "Inventory")
-	inventory:ForceLocalization(language_code=="ru" and "Инвентарь" or "Inventory")
+	inventory:ForceLocalization(language_code=="ru" and "Свап предметов" or "Item swaps")
+	local ru=PAGES.is_ru
+	ui.swap_mode=inventory:Find("Swap Controller") or inventory:Combo("Swap Controller",
+		ru and {"Наш свапер","Umbrella · ящик","Выключено"} or {"Custom","Umbrella · box","Off"},0)
+	ui.swap_mode:ForceLocalization(ru and "Кто перекладывает" or "Swap controller")
+	ui.swap_mode:ToolTip(ru and "Umbrella управляет только защитой от ящика. В этом режиме обе наши функции свапа отключены."
+		or "Umbrella controls the box shuffle only. Both custom swaps are disabled in this mode.")
+	ui.swap_status=inventory:Find("Swap Status") or inventory:Label("Swap Status")
 	ui.auto_swap = inventory:Find("Auto Swap Backpack") or inventory:Switch("Auto Swap Backpack", true, "\u{f362}")
-	ui.auto_swap:ForceLocalization(language_code=="ru" and "Автосвап предметов" or "Auto swap backpack")
+	ui.auto_swap:ForceLocalization(language_code=="ru" and "Автосвап из рюкзака" or "Auto swap backpack")
 	ui.auto_swap:ToolTip(language_code=="ru" and "В автоигре заполняет пустые слоты и возвращает более сильные вещи из рюкзака. Защита от кражи настраивается отдельно."
 		or "During autoplay, fill empty slots and equip better items from the backpack. Theft protection is independent.")
 	ui.box_swap = inventory:Find("Protect Items From Cogliacci") or inventory:Switch("Protect Items From Cogliacci", true, "\u{f3ed}")
 	ui.box_swap:ForceLocalization(language_code=="ru" and "Прятать вещи от Кольяччи" or "Protect items from Cogliacci")
 	ui.box_swap:ToolTip(language_code=="ru" and "В автоигре прячет до трёх ценных предметов в свободные ячейки рюкзака. После угрозы возвращает их в исходные слоты, даже если отключить защиту."
 		or "During autoplay, hide up to three valuable items in free backpack slots. Restore their original positions after the threat, even if switched off mid-swap.")
+	ui.swap_only=inventory:Find("Only Prioritized Items") or inventory:Switch("Only Prioritized Items",false,"\u{f0ca}")
+	ui.swap_only:ForceLocalization(ru and "Прятать только выбранные" or "Hide priority items only")
+	ui.swap_only:ToolTip(ru and "От Кольяччи скрываются только предметы с пометкой «Прятать первым». Без отметок ничего не прячется."
+		or "Only hide items marked Hide first against Cogliacci. With no priority items, nothing is hidden.")
+	ui.swap_rules=PAGES.group(PAGES.shop,"Swap rules")
+	ui.swap_rules:ForceLocalization(ru and "Что свапать" or "What to swap")
+	ui.swap_hint=ui.swap_rules:Find("Swap Rules Hint") or ui.swap_rules:Label("Swap Rules Hint")
 	local ab_menu = PAGES.group(PAGES.shop, "Auto-Buy")
 	ab_menu:ForceLocalization(language_code == "ru" and "Автозакупка" or "Auto-buy")
 	-- Hide legacy widgets moved into Overlay Settings gear on hot-reload
@@ -287,6 +301,146 @@ end
 
 local B = {} -- forward declaration so net handlers, read_craftable_specials & refresh_shop can access B at runtime
 ---@type {npc:string, entindex:integer?, opened:number, options_logged?:boolean}?
+-- Track the native toggle without binding callbacks to or replacing Umbrella widgets.
+do
+	local ru=PAGES.is_ru
+	local custom,native,disabled=0,1,2
+	local rows,choices={},ru and {"Авто","Не трогать","Прятать первым"} or {"Auto","Never move","Hide first"}
+	local last_native,initialized,busy,waiting
+	local next_read,next_rows,previous_status,previous_hint=0,0
+	local titles={item_ultimate_scepter="Aghanim's Scepter",item_ultimate_scepter_2="Aghanim's Blessing",
+		item_greater_crit="Daedalus",item_lesser_crit="Crystalys",item_travel_boots="Boots of Travel",
+		item_travel_boots_2="Boots of Travel 2",item_assault="Assault Cuirass",item_sheepstick="Scythe of Vyse",
+		item_boots="Boots of Speed",item_basher="Skull Basher",item_vladmir="Vladmir's Offering"}
+	local function title(name)
+		return titles[name] or (name:gsub("^item_",""):gsub("^dc_",""):gsub("_"," "):gsub("%f[%a]%a",string.upper))
+	end
+	local function invalidate()
+		B._swap_skip_sig=nil
+		B.swap_next=0
+		next_rows=0
+	end
+	local function rule(name)
+		local row=rows[name]
+		if not row then
+			local id="Swap policy "..name
+			local w=ui.swap_rules:Find(id) or ui.swap_rules:Combo(id,choices,0)
+			w:ToolTip(ru and "«Не трогать» исключает вещь из обоих свапов. «Прятать первым» даёт приоритет от ящика, даже для сапог и Аганима. Правило запоминается для предмета во всех матчах."
+				or "Never move excludes this item from both swaps. Hide first overrides box defaults, even for boots or Scepter. Rules follow the item across matches.")
+			w:SetCallback(invalidate)
+			w:ForceLocalization(title(name))
+			row={w=w}
+			rows[name]=row
+		end
+		return row.w:Get()
+	end
+	B.swap_rule=rule
+	B.swap_rows=rows
+	local function refresh_rows(hero)
+		local show=B.swap_custom and (ui.auto_swap:Get() or ui.box_swap:Get())
+		local visible,priority={},0
+		if hero and show then
+			for i=0,8 do
+				local it=NPC.GetItemByIndex(hero,i)
+				local name=it and Ability.GetName(it)
+				if name and not visible[name] then
+					if rule(name)==2 and i<6 then priority=priority+1 end
+					visible[name]=i
+				end
+			end
+		end
+		for name,row in pairs(rows) do
+			local slot=visible[name]
+			if slot~=row.slot or not row.ready then
+				row.w:Visible(slot~=nil)
+				if slot then
+					local prefix=slot>=6 and (ru and "Р" or "B")..(slot-5) or tostring(slot+1)
+					row.w:ForceLocalization(prefix.." · "..title(name))
+				end
+				row.slot,row.ready=slot,true
+			end
+		end
+		local hint
+		if show then
+			if not next(visible) then hint=ru and "Вещи появятся в матче" or "Items appear during play"
+			elseif ui.box_swap:Get() and ui.swap_only:Get() and priority==0 then hint=ru and "Нет выбранных в 1–6" or "No priorities in slots 1–6"
+			else hint=ru and "1–6 · слоты, Р · рюкзак" or "1–6 · slots, B · backpack" end
+		end
+		if previous_hint~=(hint or false) then
+			if hint then ui.swap_hint:ForceLocalization(hint) end
+			ui.swap_hint:Visible(hint~=nil)
+			previous_hint=hint or false
+		end
+	end
+	local function native_widget()
+		local w=PAGES.find("Main","Final Boss","The Box Inventory Shuffle") or PAGES.find("","Final Boss","The Box Inventory Shuffle")
+		if w and w.Get and w.Set then
+			local ok,on=pcall(w.Get,w)
+			if ok and type(on)=="boolean" then return w,on end
+		end
+	end
+	local function sync_mode(changed)
+		if busy then return end
+		busy=true
+		local widget,on=native_widget()
+		local mode=ui.swap_mode:Get()
+		local restoring=B.box_layout or B.pending_swap
+		-- An existing or manually enabled native helper owns the inventory.
+		if widget and not changed and not waiting and on~=last_native then
+			if on then mode=native
+			elseif initialized and last_native==true and mode==native then mode=disabled end
+			if ui.swap_mode:Get()~=mode then ui.swap_mode:Set(mode) end
+		end
+		waiting=mode==native and restoring and not on or false
+		local desired=mode==native and not waiting
+		if widget and on~=desired and (changed or desired) then
+			pcall(widget.Set,widget,desired)
+			widget,on=native_widget()
+		end
+		last_native=on
+		initialized=true
+		local ours=mode==custom and not on
+		if ours~=B.swap_custom then invalidate() end
+		B.swap_custom=ours
+		local text
+		if waiting then text=ru and "Сначала вернём вещи" or "Restoring items first"
+		elseif mode==native and not widget then text=ru and "Umbrella недоступна" or "Umbrella unavailable"
+		elseif (on==true)~=desired then text=ru and "Проверьте Main → Final Boss" or "Check Main → Final Boss"
+		elseif on then text=ru and "Ящик · Umbrella включена" or "Box · Umbrella enabled"
+		elseif ours then text=ru and "Работает в автоигре" or "Runs during autoplay"
+		else text=ru and "Свап выключен" or "Swaps disabled" end
+		if text~=previous_status or changed then
+			ui.swap_status:ForceLocalization(text)
+			ui.auto_swap:Visible(ours)
+			ui.box_swap:Visible(ours)
+			ui.swap_only:Visible(ours and ui.box_swap:Get())
+			previous_status=text
+			invalidate()
+		end
+		busy=false
+	end
+	function B.update_swap_ui(hero,now)
+		now=now or os.clock()
+		if now>=next_read or waiting and not (B.pending_swap or B.box_layout) then
+			next_read=now+0.40
+			sync_mode(false)
+		end
+		if now>=next_rows then
+			next_rows=now+0.32
+			refresh_rows(hero)
+		end
+	end
+	ui.swap_mode:SetCallback(function() sync_mode(true) end)
+	local function visibility()
+		ui.swap_only:Visible(B.swap_custom and ui.box_swap:Get())
+		invalidate()
+	end
+	ui.box_swap:SetCallback(visibility)
+	ui.auto_swap:SetCallback(visibility)
+	ui.swap_only:SetCallback(invalidate)
+	sync_mode(false)
+end
+
 scope.dialog = nil -- {npc = unit name, entindex, opened}
 
 local function on_custom_event(name, data)

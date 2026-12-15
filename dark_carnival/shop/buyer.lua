@@ -299,6 +299,14 @@ local function send_swap(hero,best_bp,worst_main,t)
 end
 
 -- Protect only free backpack slots. Never displace equipped items on return.
+function B.keep_for_fight(hero,name)
+	if name=="item_ultimate_scepter" or name=="item_ultimate_scepter_2" then
+		local key=(NPC.GetUnitName(hero) or ""):gsub("_dc$","")
+		return key=="npc_dota_hero_crystal_maiden" or key=="npc_dota_hero_largo"
+	end
+	return false
+end
+
 local function shelter(hero,t)
 	local dst
 	for i=6,8 do
@@ -312,11 +320,14 @@ local function shelter(hero,t)
 			local name=Ability.GetName(item)
 			local retry=B.swap_retry[Entity.GetIndex(item)]
 			local data=ITEM_DATA[name]
-			if B.is_cap_item(name,item) and not (data and data.boots) and not name:find("boots",1,true)
-				and not name:find("satanic",1,true) and not name:find("armlet",1,true)
-				and (not retry or t>=retry.after) then
+			local rule=B.swap_rule(name)
+			local allowed=rule==2 or (rule==0 and not ui.swap_only:Get() and not (data and data.boots)
+				and not name:find("boots",1,true) and not name:find("satanic",1,true)
+				and not name:find("armlet",1,true) and not B.keep_for_fight(hero,name))
+			if allowed and B.is_cap_item(name,item) and (not retry or t>=retry.after) then
 				local ok,cost=pcall(Item.GetCost,item)
 				local price=B.item_cost(name,(ok and tonumber(cost)) or 0) or 0
+				if rule==2 then price=price+100000 end
 				if price>value then best,value={slot=i,item=item,name=name},price end
 			end
 		end
@@ -379,7 +390,11 @@ local function recover_layout(hero,t)
 end
 
 function B.try_swap_backpack()
-	if not selfplay_on() or shop_open() then return end
+	local enabled=B.swap_custom and selfplay_on()
+	-- Changing modes must still settle the moves started by our controller.
+	if (not enabled and not (B.box_layout or B.pending_swap)) or shop_open() then return end
+	local protect=enabled and ui.box_swap:Get()
+	local auto=enabled and ui.auto_swap:Get()
 	local hero=Heroes.GetLocal()
 	if not hero or not Entity.IsAlive(hero) then return end
 	local t=GameRules.GetGameTime()
@@ -397,7 +412,7 @@ function B.try_swap_backpack()
 			B.box_recovery=nil
 		end
 	end
-	if not (ui.box_swap:Get() or ui.auto_swap:Get() or B.pending_swap or B.box_layout) then return end
+	if not (protect or auto or B.pending_swap or B.box_layout or B.box_recovery) then return end
 	B.swap_last,B.swap_next=t,t+((B.pending_swap or B.box_layout) and 0.045 or 0.14)
 	local free={}
 	for slot=0,5 do
@@ -440,7 +455,7 @@ function B.try_swap_backpack()
 			local name,idx=Ability.GetName(it),Entity.GetIndex(it)
 			local retry=B.swap_retry[idx]
 			local consumable=name=="item_moon_shard" or name=="item_aghanims_shard" or name=="item_ultimate_scepter_roshan"
-			if not consumable and B.is_cap_item(name,it) then
+			if not consumable and B.is_cap_item(name,it) and B.swap_rule(name)~=1 then
 				local ready=not retry or t>=retry.after
 				local candidate={slot=slot,item=it,name=name}
 				for _,dst in ipairs(free) do
@@ -456,7 +471,7 @@ function B.try_swap_backpack()
 	end
 	if NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero) then return end
 	local near,threat=false,false
-	if ui.box_swap:Get() then near,threat=box_near(hero,t) end
+	if protect then near,threat=box_near(hero,t) end
 	if threat then
 		if not B.box_layout then
 			local layout={owned={},guard_last=not reserved or #free<5,hp=Entity.GetMaxHealth(hero),hidden=0}
@@ -477,9 +492,9 @@ function B.try_swap_backpack()
 		return
 	end
 	if B.box_layout then B.box_layout.clear=B.box_layout.clear or t end
-	if ui.box_swap:Get() and t<(B.box_until or 0) then return end
+	if protect and t<(B.box_until or 0) then return end
 	if recover_layout(hero,t) then return end
-	if near or not ui.auto_swap:Get() then return end
+	if near or not auto then return end
 	if not restore and (reserved or #bp_cands==0) then B._swap_skip_sig=nil return end
 	if restore then
 		send_swap(hero,restore.entry,{slot=restore.dst,name="<empty>"},t)
@@ -505,7 +520,7 @@ function B.try_swap_backpack()
 			local is_b = d and d.boots == true
 			if is_b then boots_main = boots_main + 1 end
 			local is_aghs = (nm == "item_ultimate_scepter" or nm == "item_ultimate_scepter_2" or nm == "item_ultimate_scepter_roshan")
-			if nm and not is_aghs then
+			if nm and not is_aghs and B.swap_rule(nm)~=1 then
 				local ok_c, ic = pcall(Item.GetCost, it)
 				local mc = B.item_cost(nm, (ok_c and tonumber(ic)) or 1500)
 				if B.is_raw_component(nm) or (B.SEMI_COMPONENTS and B.SEMI_COMPONENTS[nm] == true)
@@ -591,7 +606,7 @@ function B.try_swap_backpack()
 			local is_weak_or_part = B.is_raw_component(name) or (B.SEMI_COMPONENTS and B.SEMI_COMPONENTS[name] == true)
 				or (B.EARLY_JUNK and B.EARLY_JUNK[name] == true) or (mc < 2600 and (sock_filled[slot] or 0) == 0)
 			local dup_boot_swap = best_bp.boots and is_b and (sock_filled[slot] or 0) == 0
-			if not is_aghs and (is_weak_or_part or dup_boot_swap) then
+			if not is_aghs and B.swap_rule(name)~=1 and (is_weak_or_part or dup_boot_swap) then
 				local k = B.keep_score(name, prof, v, nil) + (sock_bonus[slot] or 0)
 				if best_bp.boots then
 					if is_b and (not worst_main or k < worst_main.keep) then

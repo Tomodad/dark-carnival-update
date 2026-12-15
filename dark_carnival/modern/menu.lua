@@ -47,7 +47,14 @@ function M.prepare()
 		"Self-Play", "What It Does", "Compatibility", "Dodger v4", "Summons", "Auto-Leave", "Run History",
 	})
 	tab(M.pick, "Go to lobby", "\u{f007}", {"Hero Select", "Upgrades", "Achievements", "Telegram & Party"})
-	tab(M.shop, "Go to shop", "\u{f290}", {"Build Helper", "Auto-Buy"})
+	tab(M.shop, "Go to shop", "\u{f290}", {"Build Helper", "Inventory", "Auto-Buy"})
+	local swap = M.group(M.shop, "Inventory")
+	for _, where in ipairs({quick, M.group(M.autoplay, "Self-Play")}) do
+		local button = where:Find("Go to item swaps") or where:Button("Go to item swaps", function() end)
+		button:Icon("\u{f362}")
+		button:ForceLocalization(ru and "Свап предметов" or "Item swaps")
+		button:SetCallback(function() swap:Open() end)
+	end
 	tab(M.fight, "Go to combat", "\u{f05b}", {"Combo", "Sniper"})
 	tab(M.helpers, "Go to helpers", "\u{f06e}", {"Visuals"})
 end

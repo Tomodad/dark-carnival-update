@@ -395,9 +395,10 @@ function B.release_shop()
 end
 
 function build.OnUpdate()
+	B.update_swap_ui(in_mode() and Heroes.GetLocal() or nil)
 	routines.unlock_parts(not ui.enable:Get() or not in_mode())
 	if not ui.enable:Get() or not in_mode() then
-		if in_mode() and (ui.auto_swap:Get() or ui.box_swap:Get() or B.box_layout) then B.try_swap_backpack() end
+		if in_mode() and (B.swap_custom or B.box_layout or B.pending_swap) then B.try_swap_backpack() end
 		if shop.batch or shop.state then B.release_shop() end
 		return
 	end
