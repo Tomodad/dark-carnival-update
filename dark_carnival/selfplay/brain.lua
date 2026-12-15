@@ -968,6 +968,9 @@ local function stage_step(hero)
 			local flood_raw = not free_wave and left < travel + buf
 			local t_fl = now()
 			if flood_raw then
+				if left<=7 and d<=2300 then
+					run.gate_lane={room=run.encounter,t=t_fl,door=exit,via=bend or exit,swarm=overwhelmed or cw>=lim_s*1.6}
+				end
 				run.exit_commit_until = t_fl + 4.0
 			elseif run.exit_commit_until and (
 				(t_fl >= run.exit_commit_until and left > travel + buf + 5.0)
@@ -2329,6 +2332,9 @@ local function selfplay_on_update_body()
 			local door
 			if (run.backstage_since or run.backstage_event) and backstage_open() and ui.objectives:Get() then
 				door=run.arrow or run.last_exit_goal or run.exit_last
+			elseif run.gate_lane and run.gate_lane.room==run.encounter and t>=run.gate_lane.t
+				and t-run.gate_lane.t<=1.5 and ui.objectives:Get() and wants("Survive") then
+				door=run.gate_lane.door
 			end
 			plates.exit_dodge_ctx(dctx,hero,door,run.exit_route,t)
 			-- Attack-swing preservation: report remaining windup time so v4 finishes releasing an almost-done shot!

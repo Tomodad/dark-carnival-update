@@ -233,6 +233,11 @@ local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult, ctx)
 	-- A ready grab is not a cast. Do not retreat back into the room
 	-- while running for the gate. Active slams, charges, Trample and
 	-- the Roshan wavefront still go through their normal hit tests.
+	-- A soft drain does less damage than reversing into a packed wave at the door.
+	if ctx and ctx.exit_lane then
+		if hz.siphon_reach then return false,"exit_siphon_range" end
+		if hz.siphon and ctx.exit_swarm then return false,"exit_swarm" end
+	end
 	if ctx and ctx.exit_run then
 		if hz.precaution and (hz.pulverize or hz.swipe_reach) then return false,"exit_reach" end
 		if ctx.exit_roshan and hz.roshan_body then return false,"exit_steer" end
@@ -1827,6 +1832,14 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			local crowd_pen = is_wheel and (rank==3 and D.melee_pressure(cx,cy,enemies,def.hp_frac) or 0)
 				or creep_crowd_penalty(cx, cy, hx, hy, enemies, is_ranged, def.hp_frac, pack_info, kiting, is_boss)
 			sc = sc + crowd_pen
+			if strictly_safe and not is_wheel and not spot_sz and not seg.cleave_gap and not seg.bounce_gap
+				and ((q.primary and q.primary.bubble_lane) or (ctx and ctx.exit_swarm)) then
+				local risk=D.melee_pressure(cx,cy,enemies,def.hp_frac)
+				if risk< -320 then
+					sc=sc+2*risk
+					rank=math.min(rank,2.86)
+				end
+			end
 
 			-- Spread out from teammates while Sven/Lifestealer is Enraged so 1 fast Cleave/Swipe never wipes the stack!
 			if enr_allies and #enr_allies > 0 and not spot_sz then
@@ -1838,7 +1851,15 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			if ctx and ctx.exit_x and ctx.exit_y and not is_wheel then
 				local d_ex0 = math.sqrt((hx - ctx.exit_x)^2 + (hy - ctx.exit_y)^2)
 				local d_ex1 = math.sqrt((cx - ctx.exit_x)^2 + (cy - ctx.exit_y)^2)
-				sc = sc + math.max(-600, math.min(600, (d_ex0 - d_ex1) * 2.2))
+				local gain=d_ex0-d_ex1
+				if ctx.exit_lane and not spot_sz then
+					sc=sc+math.max(-1800,math.min(1200,gain*4.8))
+					if gain< -95 and strictly_safe and not seg.cleave_gap and not seg.bounce_gap then
+						rank=math.min(rank,2.88)
+					end
+				else
+					sc = sc + math.max(-600, math.min(600, gain * 2.2))
+				end
 			end
 
 			-- Kite-direction harmony: when selfplay is kiting away from a wave, bias dodges ALONG the kite path!

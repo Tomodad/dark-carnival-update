@@ -2756,10 +2756,15 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 		local fx, fy, known = ent_forward(npc)
 		if is_morph_spell(anm) and not known then return false end
 		local swing=anm=="dark_carnival_frog_shaman_swing"
-		local cleave=anm=="dark_carnival_sven_automaton_cleaving_strike"
+		local swipe=anm=="dark_carnival_life_stealer_automaton_swipe"
+		local cleave=swipe or anm=="dark_carnival_sven_automaton_cleaving_strike"
+		if swipe then
+			-- Once the actual cone is known, leave by its nearest edge.
+			active["swipe_reach:"..idx]=nil
+		end
 		if swing then rad=400 end
 		active[id] = {
-			id = id, layer = "cast", sh = "cone", sweep_pad=swing and 115 or cleave and 10 or nil, guarded=swing or cleave or nil,
+			id = id, layer = "cast", sh = "cone", sweep_pad=swing and 115 or swipe and 28 or cleave and 10 or nil, guarded=swing or cleave or nil,
 			t = kv.t, dt = kv.dt or "magic",
 			bkb = kv.bkb == true, cc = kv.cc == true,
 			dmax = kv.dmax or 1000,
@@ -3094,9 +3099,9 @@ function H.swipe_reach(hero,npc,idx,np,hpos,t)
 		-- Between normal swipes leave melee heroes a real window to attack.
 		-- Only preempt a facing boss on low health or a ranged approach.
 		local ab=NPC.GetAbility(npc,abname)
-		if not ab or not dot or dot<0.56 or (hp>=0.48 and not NPC.IsRanged(hero))
+		if not ab or not dot or dot<0.48 or (hp>=0.48 and not NPC.IsRanged(hero))
 			or (Ability.GetLevel(ab) or 0)<=0 or Ability.IsHidden(ab)
-			or (Ability.GetCooldown(ab) or 0)>0.21 or NPC.IsChannellingAbility(npc) then
+			or (Ability.GetCooldown(ab) or 0)>0.36 or NPC.IsChannellingAbility(npc) then
 			active[key]=nil
 			return
 		end
@@ -3113,7 +3118,7 @@ function H.swipe_reach(hero,npc,idx,np,hpos,t)
 	local closing=(h.vx*dx+h.vy*dy)>75*d
 	local flank=rage and NPC.IsRanged(hero) and H.ls_flank(d,dot,closing,hp)
 	h.r=flank and 350 or (rage and 552 or 512)
-	h.lead=rage and 0.43 or 0.27
+	h.lead=rage and 0.43 or (closing and 0.37 or 0.27)
 	h.label=rage and "rage_swipe" or "swipe_reach"
 	h.x,h.y,h.z,h.t0,h.t_exp=np.x,np.y,np.z or 0,t,t+0.20
 end

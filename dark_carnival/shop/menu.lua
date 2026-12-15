@@ -378,7 +378,13 @@ do
 		end
 		local hint
 		if show then
-			if not next(visible) then hint=ru and "Вещи появятся в матче" or "Items appear during play"
+			local check=B.box_recovery
+			local hp=hero and hero==B.swap_hero and check and ui.box_swap:Get() and not B.box_layout
+				and B.swap_report and B.swap_report.peak>0 and GameRules.GetGameTime()>=check.at
+				and GameRules.GetGameTime()-check.at<9 and Entity.GetMaxHealth(hero)
+			if hp and hp<check.hp then
+				hint=string.format(ru and "Макс. HP · %d из %d до свапа" or "Max HP · %d of %d before swap",hp,check.hp)
+			elseif not next(visible) then hint=ru and "Вещи появятся в матче" or "Items appear during play"
 			elseif ui.box_swap:Get() and ui.swap_only:Get() and priority==0 then hint=ru and "Нет выбранных в 1–6" or "No priorities in slots 1–6"
 			elseif ui.box_swap:Get() and capacity==0 then hint=ru and "Рюкзак полон · выберите «Подмена»" or "Full backpack · select Substitute"
 			elseif ui.auto_swap:Get() and ui.equip_only:Get() and equipped==0 then hint=ru and "Выберите вещи «В основу»" or "Mark items as Equip"

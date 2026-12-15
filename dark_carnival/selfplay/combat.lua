@@ -2228,12 +2228,23 @@ local function breakout_safe(hero,pos,dest,hull,t)
 	return spot.point_hazard(dest.x,dest.y,t)<0.8
 end
 
-function scope.breakout_step(hero,pos,near,t,goal)
+function scope.breakout_step(hero,pos,near,t,goal,press)
 	local ms=Enum.ModifierState
 	local phased=(ms.MODIFIER_STATE_NO_UNIT_COLLISION and NPC.HasState(hero,ms.MODIFIER_STATE_NO_UNIT_COLLISION))
 		or NPC.HasModifier(hero,"modifier_item_phase_boots_active") or NPC.HasModifier(hero,"modifier_item_spider_legs_active")
 		or (fight.has_relic and fight.has_relic(hero,"spectral_prowlers"))
 	local hull=NPC.GetHullRadius(hero) or 24
+	-- Watch actual displacement across replans. A new heading is not progress.
+	local jam=run.body_jam
+	if jam and (jam.room~=run.encounter or t<jam.at or t>jam.expires or phased
+		or (pos-jam.pos):Length2D()>=38 or (press and press<2)) then
+		run.body_jam,jam=nil,nil
+	end
+	local pinned=jam and t-jam.at>=0.32 and t<jam.at+0.97
+	if jam and t>=jam.at+0.97 then
+		jam.avoid=jam.dir
+		jam.at,jam.pos=t,pos
+	end
 	local old=run.breakout
 	if old and (t>=old.until_t or (old.t and t<old.t) or old.room~=run.encounter) then
 		run.breakout,old=nil,nil
@@ -2241,7 +2252,7 @@ function scope.breakout_step(hero,pos,near,t,goal)
 	-- A cluster expanding around the hero can switch modes every frame.
 	-- Keep the existing escape if the way is still safe and we are moving.
 	local peel=run.peel
-	if not old and peel and peel.room==run.encounter and t>=peel.at and t<peel.until_t
+	if not pinned and not old and peel and peel.room==run.encounter and t>=peel.at and t<peel.until_t
 		and run.last_move and run.last_move.pos==peel.dest and (peel.dest-pos):Length2D()>78
 		and (t-peel.at<0.24 or (NPC.IsRunning(hero) and (peel.pos-pos):Length2D()>24))
 		and breakout_lane(pos,peel.dest,near,hull,phased) and breakout_safe(hero,pos,peel.dest,hull,t) then
@@ -2255,6 +2266,11 @@ function scope.breakout_step(hero,pos,near,t,goal)
 		local sent,actual=order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,dest)
 		if not sent then return false end
 		dest=actual or dest
+		if not phased and press and press>=2 then
+			jam=jam or {pos=pos,at=t,room=run.encounter}
+			jam.dir,jam.expires=math.atan(dest.y-pos.y,dest.x-pos.x),t+1.25
+			run.body_jam=jam
+		end
 		run.breakout={pos=pos,dest=dest,t=t,until_t=t+0.65,room=run.encounter}
 		run.peel=nil
 		run.flee_lock,run.mv,run.spot,run.swing=nil,nil,nil,nil
@@ -2263,10 +2279,10 @@ function scope.breakout_step(hero,pos,near,t,goal)
 		shared.kiting_until=t+0.35
 		return true
 	end
-	local avoid=old and old.avoid
+	local avoid=(old and old.avoid) or (jam and jam.avoid)
 	if old and old.dest then
 		local stalled=t-old.t>0.26 and fight.dist(pos.x,pos.y,old.pos.x,old.pos.y)<26
-		if not stalled and breakout_lane(pos,old.dest,near,hull,phased)
+		if not pinned and not stalled and breakout_lane(pos,old.dest,near,hull,phased)
 			and breakout_safe(hero,pos,old.dest,hull,t) then
 			set_task("breakout")
 			if t-old.t<0.26 or NPC.IsRunning(hero) then return true end
@@ -2280,6 +2296,8 @@ function scope.breakout_step(hero,pos,near,t,goal)
 	run.breakout=avoid and old or nil
 	local try_phase=not phased and ui.items:Get() and t>=(run.phase_retry_at or 0)
 		and not (ms.MODIFIER_STATE_MUTED and NPC.HasState(hero,ms.MODIFIER_STATE_MUTED))
+		and (NPC.GetItem(hero,"item_phase_boots",false) or NPC.GetItem(hero,"item_spider_legs",false))
+	if pinned and not try_phase then return false,true end
 	local candidates={}
 	local goal_d=goal and (goal-pos):Length2D() or 0
 	local heading=peel and peel.room==run.encounter and t>=peel.at and t<peel.until_t
@@ -2303,7 +2321,7 @@ function scope.breakout_step(hero,pos,near,t,goal)
 	end
 	table.sort(candidates,function(a,b) return a.score>b.score end)
 	for _,c in ipairs(candidates) do
-		if not c.requires_item and breakout_safe(hero,pos,c.dest,hull,t) then return send(c.dest) end
+		if not pinned and not c.requires_item and breakout_safe(hero,pos,c.dest,hull,t) then return send(c.dest) end
 	end
 	-- Cast through the ability API. A submitted cast is not proof that
 	-- unit collision is disabled. Observe the modifier on the next tick.
@@ -2315,10 +2333,11 @@ function scope.breakout_step(hero,pos,near,t,goal)
 				for _,c in ipairs(candidates) do
 					if c.requires_item and breakout_safe(hero,pos,c.dest,hull,t) then opens=true break end
 				end
-				if not opens then return false end
+				if not opens then return false,pinned end
 				local ok,accepted=pcall(Ability.CastNoTarget,item,false,false,true,TAG)
 				run.phase_retry_at=t+0.65
 				if ok and accepted~=false then
+					run.body_jam=nil
 					run.breakout={wait=t+0.15,until_t=t+0.2,room=run.encounter}
 					run.last_move,run.flee_lock=nil,nil
 					set_task("breakout")
@@ -2326,6 +2345,35 @@ function scope.breakout_step(hero,pos,near,t,goal)
 				end
 			end
 		end
+	end
+	return false,pinned
+end
+
+-- A short cast or a real swing during the gap between two escape attempts.
+function scope.make_gap(hero,pos,near,t,range)
+	if shared.dc_dodger_pending or t<(shared.dodge_until or 0) or NPC.IsStunned(hero)
+		or fight.largo_active(hero) or spot.point_hazard(pos.x,pos.y,t)>=0.8
+		or (shared.danger_at and shared.danger_at(pos.x,pos.y)>=0.8) then return false end
+	if fight.busy(hero) then return true end
+	local swinging,ready=attack_clock(hero,t,pos.x,pos.y,range,attack_interval(hero))
+	if swinging then return true end
+	local victim
+	for _,u in ipairs(near) do
+		if u.npc and u.visible~=false and not u.decoy and not u.prio_destroy and not u.attack_only
+			and (u.hp or 0)>0 and Entity.IsAlive(u.npc) and (u.x-pos.x)^2+(u.y-pos.y)^2<=math.min(240,range-6)^2
+			and clear_line(pos,Vector(u.x,u.y,pos.z)) and (not victim or u.hp<victim.hp) then victim=u end
+	end
+	if fight_step(hero,near,true,true,{trapped=true,no_dash=true,local_defense=true,max_cp=0.35}) then
+		run.breakout=nil
+		set_task("fight","breakout_cast")
+		return true
+	end
+	if victim and ready and not NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_DISARMED)
+		and start_swing(hero,victim.npc,t,attack_point(hero),near,false,true) then
+		run.breakout=nil
+		set_task("fight","breakout_hit")
+		log("breakout hit",victim.name,"hp",victim.hp)
+		return true
 	end
 	return false
 end
@@ -3300,9 +3348,11 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			run.breakout,run.largo_walk=nil,nil
 			return true
 		end
-		if scope.breakout_step(hero,pos,close_u,t,retreat_hint or goal or anchor or goal_final) then return true end
+		local moving,pinned=scope.breakout_step(hero,pos,close_u,t,retreat_hint or goal or anchor or goal_final,press)
+		if moving then return true end
+		if pinned and not largo and scope.make_gap(hero,pos,close_u,t,range) then return true end
 	else
-		run.breakout=nil
+		run.breakout,run.body_jam=nil,nil
 	end
 	local trapped=is_rooted or (not exit_rush and not is_tethered and not fight.brawl and boxed)
 	if largo and fight.largo_active(hero) then
@@ -4949,7 +4999,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	ctx.caster = is_caster
 	ctx.kiting = opts.kiting == true or on_the_move == true
 	ctx.trapped = opts.trapped == true
-	ctx.skip_solar=opts.exit_rush or opts.breakout
+	ctx.skip_solar=opts.exit_rush or opts.breakout or opts.local_defense
 	ctx.auto_cycle=run._is_cm and ui.items:Get() and not ctx.skip_solar and not run.minigame
 	ctx.max_cast_point = opts.max_cp
 	ctx.snap_in_range,ctx.snap_shot,ctx.snap_volley=opts.snap_in_range,opts.snap_shot,opts.snap_volley
@@ -4969,7 +5019,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	end
 	ctx.danger_fn = shared.danger_at
 	-- Parallel summon/clone micro (Arc Warden Tempest Double + controllable clones/golems) — never blocks main hero!
-	if not opts.breakout and fight.micro_summons then fight.micro_summons(hero, ctx) end
+	if not (opts.breakout or opts.local_defense) and fight.micro_summons then fight.micro_summons(hero, ctx) end
 	-- Largo swaps to songs while the Rhapsody is up; basic skills hold their full cast point so movement never cancels them!
 	local largo_state, largo_cp
 	if hero_key(hero):lower():find("largo", 1, true) ~= nil and fight.largo_step and not fight.largo_between_rounds(run) then

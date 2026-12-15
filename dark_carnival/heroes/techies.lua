@@ -164,6 +164,32 @@ local function blast(hero,ctx,ab,risk,mana,cap,t)
 	return ok,cp,inst
 end
 
+-- The Shard exposes a slow ground cast. Reserve the entire wind-up and
+-- check the predicted cluster again at detonation, including mana as HP.
+local function mad(hero,ctx,ab,risk,mana,cap,t)
+	if ctx.dodge_pending or ctx.dodge_only or ctx.exit_rush or ctx.kiting or ctx.trapped
+		or risk<0.67 or not has(hb.ab_beh(ab),B_POINT) or not hb.ready_ok(hero,ab,ctx) then return end
+	local cp=math.max(0.7,Ability.GetCastPoint(ab,false) or 1)
+	if (ctx.max_cast_point and cp>ctx.max_cast_point) or (hb.mad_hero==hero and hb.mad_at
+		and t>=hb.mad_at and t<hb.mad_at+cp+0.35) then return end
+	local hx,hy=origin(hero)
+	if (ctx.danger_fn and (ctx.danger_fn(hx,hy) or 0)>0.1) or hb.contact(ctx,250,0.28)>0 then return end
+	local lead=cp+value(ab,"explosion_delay",1.5)
+	local r=math.max(50,value(ab,"radius",400)-48)
+	local range=hb.ab_range(hero,ab,450)
+	local x,y=fight.best_circle(hx,hy,ctx.units,r,range,lead,ctx.focus,false,lead)
+	if not x or dist(hx,hy,x,y)>range or not affordable(mana,cap,ab,risk,true) then return end
+	local major=false
+	for _,u in ipairs(ctx.units) do
+		if u.visible~=false and not u.decoy and not u.attack_only and fight.elite(u) and (u.hp or 0)>500
+			and dist(x,y,u.x+(u.vx or 0)*lead,u.y+(u.vy or 0)*lead)<r-42 then major=true;break end
+	end
+	if not major and hb.future_hits(ctx.units,x,y,r,lead)<3 then return end
+	local ok,delay,instant=hb.cast_pos(ab,x,y,ctx)
+	if ok then hb.mad_hero,hb.mad_at=hero,t end
+	return ok,delay,instant
+end
+
 function hb.techies(hero,ctx,allow_fn)
 	local hx,hy=origin(hero)
 	local t=GameRules.GetGameTime()
@@ -195,6 +221,11 @@ function hb.techies(hero,ctx,allow_fn)
 		local radius=value(sign,"aura_radius",650)
 		local n,elite=hb.contact(ctx,radius-55,0.75)
 		if n>=3 or (elite and n>=1) then return hb.cast_pos(sign,hx,hy,ctx) end
+	end
+	local bomb=hb.find_ab(hero,{"techies_mutually_assured_destruction_dc","techies_mutually_assured_destruction"},allow_fn)
+	if bomb then
+		ok,cp,inst=mad(hero,ctx,bomb,risk,mana,cap,t)
+		if ok then return ok,cp,inst end
 	end
 	local bo=hb.find_ab(hero,{"techies_suicide_dc","techies_suicide"},allow_fn)
 	if bo and hb.ready_ok(hero,bo,ctx) then return blast(hero,ctx,bo,risk,mana,cap,t) end

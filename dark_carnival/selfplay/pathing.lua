@@ -1382,13 +1382,20 @@ end
 -- Roshan's moving body to navigation while a real exit route owns it.
 function plates.exit_dodge_ctx(ctx,hero,door,route,t)
 	ctx.rush_door,ctx.exit_x,ctx.exit_y,ctx.exit_run,ctx.exit_roshan=false,nil,nil,false,false
+	ctx.exit_lane,ctx.exit_swarm=false,false
 	if not door or (route and (route.phase=="inside" or route.wait_inside
 		or (route.farm_at and not route.farm_done))) then return end
 	local p=Entity.GetAbsOrigin(hero)
 	if not p then return end
 	local dist=(door-p):Length2D()
-	ctx.exit_x,ctx.exit_y=door.x,door.y
-	ctx.rush_door=dist<=540 and hp_frac(hero)>0.25
+	local approach=run.gate_lane
+	local recent_lane=approach and approach.room==run.encounter and t>=approach.t and t-approach.t<=1.5
+		and (approach.door-door):Length2D()<180
+	local target=recent_lane and not run.backstage_since and approach.via or door
+	ctx.exit_x,ctx.exit_y=target.x,target.y
+	ctx.exit_lane=dist<=2300 and (run.backstage_since~=nil or recent_lane==true)
+	ctx.exit_swarm=ctx.exit_lane and ((recent_lane and approach.swarm==true) or (run.backstage_since~=nil and hp_frac(hero)<0.54))
+	ctx.rush_door=run.backstage_since~=nil and dist<=540 and hp_frac(hero)>0.25
 	if not (run.backstage_since and route and route.goal and (door-route.goal):Length2D()<180) then return end
 	local recent=route.roshan_at and t>=route.roshan_at and t-route.roshan_at<=0.32
 	ctx.exit_roshan=recent and true or false
