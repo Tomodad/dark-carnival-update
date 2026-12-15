@@ -2,49 +2,64 @@ return function(scope)
 local hb, origin, fight, has = scope.hb, scope.origin, scope.fight, scope.has
 local B_NO_TARGET, B_PASSIVE = scope.B_NO_TARGET, scope.B_PASSIVE
 
--- =============================================================================
--- URSA: Enrage (+ Rampage Paws!) -> Active Fury Swipes (Bear Scout's Sash!) ->
---       Overpower (+ Sharp Shredders!) -> Earthshock (+ Dirty Claws!)
--- =============================================================================
-function hb.ursa(hero, ctx, allow_fn)
-	local hx, hy = origin(hero)
-	local units = ctx.units
-
-	-- 1) Enrage (80% dmg reduction + status resist; Rampage Paws pulses Earthshock!)
-	local enr = hb.find_ab(hero, {"ursa_enrage"}, allow_fn)
-	if enr and hb.ready_ok(hero, enr, ctx) then
-		local paws = hb.has_mod(hero, "modifier_item_dark_carnival_relic_rampage_paws")
-		local n_close = hb.enemies_in(units, hx, hy, 450)
-		local count,elite=hb.contact(ctx,390,0.3)
-		if not hb.has_mod(hero,"modifier_ursa_enrage") and ((ctx.hp<0.54 and n_close>=1)
-			or (paws and (count>=3 or elite)) or (ctx.big and count>=2)) then
-			return hb.cast_nt(enr, ctx)
+local function shock(hero,ctx,es,x,y)
+	if ctx.no_dash or ctx.exit_rush or ctx.kiting or ctx.dodge_pending or ctx.dodge_only then return false end
+	local fx,fy=hb.hero_forward(hero)
+	if not fx then return false end
+	local radius=scope.special(es,{"shock_radius","radius"})
+	local hop=scope.special(es,{"hop_distance"})
+	local delay=scope.special(es,{"hop_duration"})
+	if radius<100 then radius=385 end
+	if hop<=0 then hop=250 end
+	if delay<=0 then delay=0.25 end
+	local px,py=x+fx*hop,y+fy*hop
+	if not fight.safe_dash(ctx,px,py) or (GridNav and GridNav.IsTraversable
+		and not GridNav.IsTraversable(Vector(px,py,Entity.GetAbsOrigin(hero).z))) then return false end
+	local n,major,prime=0,false,false
+	local dirty=fight.has_relic(hero,"dirty_claws")
+	for _,u in ipairs(ctx.units) do
+		if fight.volley_target(u) and scope.dist(px,py,u.x+(u.vx or 0)*delay,u.y+(u.vy or 0)*delay)<=radius-16 then
+			n=n+1
+			if fight.elite(u) then major=true end
+			if dirty and (NPC.HasModifier(u.npc,"modifier_ursa_fury_swipes_damage_increase_dc")
+				or NPC.HasModifier(u.npc,"modifier_ursa_fury_swipes_damage_increase")) then prime=true end
 		end
 	end
+	if major or n>=2 or (prime and ctx.mana>=0.48) then
+		ctx.aim_log=" hop="..math.floor(hop).." targets="..n
+		return hb.cast_nt(es,ctx)
+	end
+	return false
+end
 
-	-- 2) Active Fury Swipes (Bear Scout's Sash souvenir: summons invulnerable bear cubs!)
-	local fs = hb.find_ab(hero, {"ursa_fury_swipes_dc", "ursa_fury_swipes"}, allow_fn)
-	if fs and hb.ready_ok(hero, fs, ctx) and has(hb.ab_beh(fs), B_NO_TARGET) and not has(hb.ab_beh(fs), B_PASSIVE) then
-		if hb.enemies_in(units, hx, hy, 850) >= 1 then
-			return hb.cast_nt(fs, ctx)
+function hb.ursa(hero,ctx,allow_fn)
+	local hx,hy=origin(hero)
+	local count,elite=hb.contact(ctx,390,0.28)
+	local enr=hb.find_ab(hero,{"ursa_enrage"},allow_fn)
+	if enr and not hb.has_mod(hero,"modifier_ursa_enrage") and hb.ready_ok(hero,enr,ctx) then
+		local paws=fight.has_relic(hero,"rampage_paws")
+		if (ctx.hp<0.54 and hb.enemies_in(ctx.units,hx,hy,450)>=1)
+			or (not ctx.kiting and not ctx.dodge_pending and ((paws and (count>=3 or elite)) or (ctx.big and count>=2))) then
+			return hb.cast_nt(enr,ctx)
 		end
 	end
-
-	-- 3) Overpower (keep permanently active in melee/approach; refreshes on kill with Sharp Shredders!)
-	local op = hb.find_ab(hero, {"ursa_overpower"}, allow_fn)
-	if op and hb.ready_ok(hero, op, ctx) and not hb.has_mod(hero, "modifier_ursa_overpower") then
-		if not ctx.kiting and hb.contact(ctx,420,0.35)>=1 then
-			return hb.cast_nt(op, ctx)
-		end
+	if ctx.kiting or ctx.dodge_only or ctx.dodge_pending or ctx.exit_rush then return false end
+	local fs=hb.find_ab(hero,{"ursa_fury_swipes_dc","ursa_fury_swipes"},allow_fn)
+	if fs and fight.has_relic(hero,"bear_scouts_sash") and hb.ready_ok(hero,fs,ctx)
+		and (has(hb.ab_beh(fs),B_NO_TARGET) or has(hb.ab_beh(fs),B_PASSIVE)) and NPC.GetMana(hero)>=50 then
+		local n,big=hb.contact(ctx,820,0.42)
+		if n>=2 or big then return hb.cast_nt(fs,ctx) end
 	end
-
-	-- 4) Earthshock (Dirty Claws adds Fury Swipes burst + spell lifesteal!)
-	local es = hb.find_ab(hero, {"ursa_earthshock"}, allow_fn)
-	if es and hb.ready_ok(hero, es, ctx) then
-		if fight.contact_targets(es, units, hx, hy, 385) >= 1 then
-			return hb.cast_nt(es, ctx)
-		end
+	local es=hb.find_ab(hero,{"ursa_earthshock"},allow_fn)
+	local able=es and hb.ready_ok(hero,es,ctx)
+	if able and (count==0 or fight.has_relic(hero,"dirty_claws")) then
+		local sent,cp,inst=shock(hero,ctx,es,hx,hy)
+		if sent then return sent,cp,inst end
 	end
+	local op=hb.find_ab(hero,{"ursa_overpower"},allow_fn)
+	if op and hb.ready_ok(hero,op,ctx) and not hb.has_mod(hero,"modifier_ursa_overpower")
+		and hb.contact(ctx,420,0.35)>=1 then return hb.cast_nt(op,ctx) end
+	if able and count>0 and not fight.has_relic(hero,"dirty_claws") then return shock(hero,ctx,es,hx,hy) end
 	return false
 end
 

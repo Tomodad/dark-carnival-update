@@ -145,6 +145,7 @@ end
 
 -- Keep generic casts from bypassing a hero-specific safety check.
 local managed = {
+	ursa_earthshock=true, ursa_fury_swipes=true,
 	oracle_fates_edict=true, oracle_rain_of_destiny=true, dazzle_shadow_wave=true,
 	keeper_of_the_light_chakra_magic=true, keeper_of_the_light_spirit_form_illuminate=true,
 	keeper_of_the_light_blinding_light=true,

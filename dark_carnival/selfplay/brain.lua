@@ -763,6 +763,8 @@ local function stage_step(hero)
 					local slack=(fleft and fleft>0 and fleft or 18)-travel
 					local rush=finale_phase==3 or (roshan_live and roshan_dist<1550) or rush_s>5.5 or is_boss_room_now
 					if scope.cm_depart(hero,bend,t_now,dist_exit,slack,rush,false,roshan_pos) then return true end
+				elseif run._is_axe and not carrying_crystal(hero) and dist_exit>480
+					and scope.axe_exit_cover(hero,bend,t_now,0,hp_frac(hero)) then return true
 				end
 				move_to(bend,false)
 				return true
@@ -801,6 +803,8 @@ local function stage_step(hero)
 				return true
 			end
 		end
+		if run._is_axe and dist_exit>480 and not carrying_crystal(hero)
+			and scope.axe_exit_cover(hero,exit_wp,t_now,0,hp) then set_task("backstage"); return true end
 		if t_now>=(route.mobility_at or 0) and plates.use_door_mobility(hero,pos,through_pt,dist_exit,stalled(pos,exit_goal,1.2)) then
 			-- A rejected blink must not consume every tick at a closed corner.
 			route.mobility_at=t_now+0.5
@@ -1068,6 +1072,15 @@ local function stage_step(hero)
 				if scope.cm_depart(hero,via,t_fl,eff_d,left-travel,left<=travel+1.35,false,nil,units,true) then
 					shared.goal={x=via.x,y=via.y,until_t=t_fl+0.65}
 					set_task("to_exit")
+					return true
+				end
+			end
+			if run._is_axe and eff_d>410 and not run.survive_boss and not carrying_crystal(hero)
+				and ((not free_wave and (flood or left<=travel+buf+4)) or retreat_hint or (hp_now<0.44 and cw>=2)) then
+				local via=bend or waypoint(pos,hold) or hold
+				if scope.axe_exit_cover(hero,via,t_fl,left-travel,hp_now,units) then
+					shared.goal={x=via.x,y=via.y,until_t=t_fl+0.65}
+					set_task("to_exit","axe")
 					return true
 				end
 			end
@@ -2414,6 +2427,8 @@ local function selfplay_on_update_body()
 		run._support_key=(support=="oracle" or support=="dazzle" or support=="keeper_of_the_light") and support or nil
 		run.support_next=nil
 		run._is_sb = hkl:gsub("_dc$","")=="spirit_breaker"
+		run._is_axe = hkl:gsub("_dc$","")=="axe"
+		run.axe_exit_until=nil
 		run._is_snapfire = hkl:gsub("_dc$","")=="snapfire"
 		run._is_legion = hkl:find("legion_commander", 1, true) ~= nil
 		run._is_largo = hkl:find("largo", 1, true) ~= nil

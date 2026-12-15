@@ -62,6 +62,8 @@ local function hunger_target(hero,ctx,rng,stew)
 		if dist(hx,hy,a.x,a.y)<=rng and not NPC.HasModifier(a.a,"modifier_axe_battle_hunger_dc") then
 			local near=hb.enemies_in(ctx.units,a.x,a.y,590)
 			local value=a.need+math.min(3,near)*0.043+(a.hp<0.33 and 2 or 0)
+			if a.a==hero and a.hp<0.75 and (ctx.kiting or ctx.trapped or ctx.exit_rush)
+				and near>=2 then value=value+0.54 end
 			local share=0
 			if stew then
 				for _,b in ipairs(candidates) do
@@ -69,7 +71,7 @@ local function hunger_target(hero,ctx,rng,stew)
 				end
 				value=value+share
 			end
-			if (a.hp<0.65 or (stew and share>=0.25 and near>0) or (a.a==hero and near>0 and (a.hp<0.88 or ctx.big or near>=3)))
+			if (a.hp<0.65 or (stew and share>=0.25 and near>0) or (a.a==hero and near>0 and (a.hp<0.88 or (a.hp<0.96 and near>=3))))
 				and (not rank or value>rank) then best,rank=a.a,value end
 		end
 	end
@@ -121,6 +123,62 @@ end
 local function leap_ok(ctx,x,y)
 	return (not GridNav or not GridNav.IsTraversable or GridNav.IsTraversable(Vector(x,y,Entity.GetAbsOrigin(ctx.hero).z)))
 		and fight.safe_dash(ctx,x,y)
+end
+
+-- Culling Blade kills normal creeps outright. During retreat use the next
+-- walkable bend, not the centre of a group behind Axe.
+function fight.axe_escape(hero,ctx,goal,slack,allow_fn)
+	if not goal or ctx.no_dash or ctx.dodge_pending or ctx.dodge_only or fight.brawl then return false end
+	local hx,hy=origin(hero)
+	local dx,dy=goal.x-hx,goal.y-hy
+	local d=math.sqrt(dx*dx+dy*dy)
+	if d<245 then return false end
+	local near=hb.enemies_in(ctx.units,hx,hy,420)
+	local blade=hb.find_ab(hero,{"axe_culling_blade_dc"},allow_fn)
+	if near>0 and (ctx.hp<0.44 or near>=3) and blade and hb.ready_ok(hero,blade,ctx) and has(hb.ab_beh(blade),B_POINT) then
+		local reach=math.min(d-18,hb.ab_range(hero,blade,500)-18)
+		local radius=hb.radius(blade,250)-12
+		local speed=special(blade,{"leap_speed"})
+		if speed<100 then speed=1000 end
+		local t=GameRules.GetGameTime()
+		local best,rank
+		for _,off in ipairs({0,0.42,-0.42,0.76,-0.76}) do
+			local c,s=math.cos(off),math.sin(off)
+			local x=hx+(c*dx-s*dy)*reach/d
+			local y=hy+(c*dy+s*dx)*reach/d
+			local gain=d-dist(x,y,goal.x,goal.y)
+			if gain>=192 and leap_ok(ctx,x,y) then
+				local n,risk=0,0
+				local eta=0.1+reach/speed
+				for _,u in ipairs(ctx.units) do
+					if fight.volley_target(u,true) then
+						local gap=dist(x,y,u.x+(u.vx or 0)*eta,u.y+(u.vy or 0)*eta)
+						if gap<=radius and not (fight.elite(u) or u.caster_boss or NPC.IsBoss(u.npc) or is_dc_boss_name(u.name or "")) then
+							if fight.expected_health(u,Entity.GetHealth(u.npc),t,eta)>0 then n=n+1 end
+						elseif gap<math.min(420,math.max(275,(u.reach or 150)+64)) then
+							risk=risk+(fight.elite(u) and 3 or 1)
+						end
+					end
+				end
+				local score=gain+math.min(n,5)*105-risk*220
+				if risk<=1 and (n>=2 or (ctx.hp<0.46 and n>0) or (ctx.hp<0.30 and risk==0 and near>=2))
+					and (not rank or score>rank) then best,rank={x=x,y=y,gain=gain,n=n},score end
+			end
+		end
+		if best then
+			ctx.aim_log=string.format(" exit kills=%d gain=%.0f",best.n,best.gain)
+			return hb.cast_pos(blade,best.x,best.y,ctx)
+		end
+	end
+	if ctx.hp<0.64 and slack>=0.58 and (not ctx.danger_fn or (ctx.danger_fn(hx,hy) or 0)<0.2)
+		and not hb.has_mod(hero,"modifier_axe_battle_hunger_dc") then
+		local w=hb.find_ab(hero,{"axe_battle_hunger_dc"},allow_fn)
+		if w and hb.ready_ok(hero,w,ctx) then
+			ctx.aim_log=" exit heal=self"
+			return hb.cast_tgt(w,hero,ctx)
+		end
+	end
+	return false
 end
 
 local function cull_execute(hero,ctx,ab,rng,radius,t)
@@ -187,7 +245,7 @@ function hb.axe(hero, ctx, allow_fn)
 	local flags,rng,radius,active,speed
 	if cull and ctx.hp>=0.38 and not ctx.kiting and not ctx.dodge_pending and not ctx.dodge_only and hb.ready_ok(hero,cull,ctx) then
 		flags,rng,radius=hb.ab_beh(cull),hb.ab_range(hero,cull,500),hb.radius(cull,250)
-		if has(flags,B_POINT) and not ctx.formation then
+		if has(flags,B_POINT) then
 			local x,y,why
 			x,y,why,active,speed=cull_execute(hero,ctx,cull,rng,radius,t)
 			if x then
@@ -243,7 +301,7 @@ function hb.axe(hero, ctx, allow_fn)
 
 	if not cull then return false end
 	local stationary=has(flags,B_NO_TARGET) and not has(flags,B_UNIT) and not has(flags,B_POINT)
-	if ctx.formation or not has(flags,B_POINT) then
+	if not has(flags,B_POINT) then
 		local target=hb.cull_target(units,hx,hy,stationary and radius or rng,radius,stationary)
 		if not target or (not stationary and not leap_ok(ctx,target.x,target.y)) then return false end
 		if has(flags,B_UNIT) then return hb.cast_tgt(cull,target.npc,ctx) end

@@ -973,9 +973,57 @@ end
 
 -- Leave a projectile lane on a diagonal leading to the open door.
 -- The normal planner still rejects walls, bodies and other incoming hits.
+-- The warning and the spawned projectile can replace one another during the same sidestep.
+function D.lane_volley(h)
+	return h and (h.bubble_lane or h.ranged_shot or h.ability_name=="ranged_clown_attack"
+		or h.ability_name=="dark_carnival_bubble_cannon" or h.label=="bubble_cannon"
+		or h.label=="ranged_tower_good_linear")
+end
+
+function D.volley_edges(add,x,y,hull,h,ctx)
+	if not (h and h.bubble_lane and h.fx and h.fy and h.x and h.y) then return end
+	local dx,dy=x-h.x,y-h.y
+	local c,s=math.cos(h.ang or 0.262),math.sin(h.ang or 0.262)
+	local margin=(h.sweep_pad or 110)+hull+32
+	-- Project onto the real borders of the fan. A radial offset measured
+	-- from the hero can fall back inside the stream at short range.
+	for _,side in ipairs({1,-1}) do
+		local fx,fy=h.fx*c-h.fy*s*side,h.fy*c+h.fx*s*side
+		local d=math.max(0,math.min(h.r or 700,dx*fx+dy*fy))
+		local bx,by=h.x+fx*d-fy*margin*side,h.y+fy*d+fx*margin*side
+		add(bx,by,390)
+		for _,k in ipairs({-118,128}) do
+			local px,py=bx+fx*k,by+fy*k
+			local toward=ctx and ctx.exit_x and ctx.exit_y and (px-x)*(ctx.exit_x-x)+(py-y)*(ctx.exit_y-y)>0
+			if (px-x)^2+(py-y)^2<535^2 then add(px,py,toward and 400 or 260) end
+		end
+	end
+end
+
+function D.watch_volley(h,gt,x,y,tx,ty,turn,lag)
+	local dx,dy=tx-x,ty-y
+	local d=math.sqrt(dx*dx+dy*dy)
+	if not D.lane_volley(h) or d<48 then D.volley_path=nil; return end
+	local a=D.volley_path
+	if a and gt>=a.at and gt-a.at<0.7 and (a.x-x)^2+(a.y-y)^2<34^2
+		and dx*a.ux+dy*a.uy>d*0.68 then return end
+	D.volley_path={x=x,y=y,ux=dx/d,uy=dy/d,at=gt,wait=math.min(0.42,turn+0.125+math.min(lag,0.12))}
+end
+
+function D.volley_blocked(h,def,x,y,commit)
+	local a=D.volley_path
+	if not a or not D.lane_volley(h) or def.tethered or def.ms<175 or not commit then return false end
+	local age=def.gt-a.at
+	local dx,dy=commit.x-x,commit.y-y
+	local d=math.sqrt(dx*dx+dy*dy)
+	if age<a.wait or age>0.7 or d<44 or dx*a.ux+dy*a.uy<d*0.68 then return false end
+	-- Some collisions move the hero slightly sideways and keep IsRunning true.
+	return (x-a.x)*a.ux+(y-a.y)*a.uy<math.min(24,def.ms*0.06) and (x-a.x)^2+(y-a.y)^2<=72^2
+end
+
 function D.exit_angles(add,hx,hy,hull,p,ctx)
 	if not (p and ctx and (ctx.exit_lane or ctx.exit_flow) and ctx.exit_x and ctx.exit_y) then return end
-	local beam=(p.whoopie or p.ranged_shot or p.flame) and p.ux and p.uy and p.x and p.y
+	local beam=(p.whoopie or D.lane_volley(p) or p.flame) and p.ux and p.uy and p.x and p.y
 	local disk=ctx.exit_flow and (p.pie_size or p.landing=="pie" or p.label=="calldown_marker")
 	if not (beam or disk) then return end
 	local ex,ey=ctx.exit_x-hx,ctx.exit_y-hy
@@ -1054,7 +1102,10 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 	end
 
 	local pri = q.primary
-	if not (spot_sz or tether_anchor) then D.exit_angles(add,hx,hy,hull,pri,ctx) end
+	if not (spot_sz or tether_anchor) then
+		D.exit_angles(add,hx,hy,hull,pri,ctx)
+		D.volley_edges(add,hx,hy,hull,pri,ctx)
+	end
 	D.ball_angles(add,hx,hy,hull,pri)
 	if pri and pri.time_field then HAZ.escape.time_edges(pri,hx,hy,hull,add) end
 	if pri and (pri.swipe_reach or pri.trample or (pri.pulverize and pri.precaution) or ((pri.spire or pri.frost_aura) and pri.vx and pri.vy)) then HAZ.escape.candidates(pri,hx,hy,hull,add) end
@@ -1781,7 +1832,8 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 		cur_ux, cur_uy = hero_forward(hero)
 	end
 
-	local lane_shot=ctx and ctx.exit_lane and q.primary and (q.primary.whoopie or q.primary.ranged_shot)
+	local spray=D.lane_volley(q.primary) and not (spot_sz or is_wheel or has_wheels or q.outside_safe or def.tethered or tether_anchor)
+	local lane_shot=ctx and ctx.exit_lane and q.primary and (q.primary.whoopie or D.lane_volley(q.primary))
 		and not (spot_sz or is_wheel or has_wheels or q.outside_safe or def.tethered or tether_anchor)
 	local rolling=q.primary and q.primary.rolling and not (spot_sz or has_wheels or def.tethered)
 	local swinging=HAZ.escape.cleave(q.primary)
@@ -1856,6 +1908,11 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			local rank = strictly_safe and 3 or (seg.outside_safe and 0 or (seg.end_danger > 0 and 1 or 2))
 			local reach_w = radial and 750 or (spot_sz and q.danger <= 0) and 150 or (is_tether_break and 320 or ((is_wheel or has_wheels) and 520 or (multi_whip and 950 or 1850)))
 			local sc = bonus - t_reach*reach_w - seg.exposure*2000
+			if spray and not seg.cleave_gap and not seg.bounce_gap and q.primary.bubble_lane then
+				local gap=HAZ.escape.cleave_gap(q.primary,cx,cy,def.hull)
+				if gap<0 then rank=math.min(rank,1.94) end
+				sc=sc+math.min(48,math.max(-85,gap))*12-ft*580
+			end
 			if rolling and dist>10 then
 				local h=q.primary
 				local dt=math.min(t_reach+w_lag,h.lead or 1.25)
@@ -2011,7 +2068,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 				or creep_crowd_penalty(cx, cy, hx, hy, enemies, is_ranged, def.hp_frac, pack_info, kiting, is_boss)
 			sc = sc + crowd_pen
 			if strictly_safe and not is_wheel and not spot_sz and not seg.cleave_gap and not seg.bounce_gap
-				and ((q.primary and q.primary.bubble_lane) or (ctx and ctx.exit_swarm)) then
+				and (spray or (ctx and ctx.exit_swarm)) then
 				local risk=D.melee_pressure(cx,cy,enemies,def.hp_frac)
 				if risk< -320 then
 					sc=sc+2*risk
@@ -2082,7 +2139,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 								-- cannot walk it. Prefer any other safe ray after one
 								-- failure. Never demote an in-light route below an exit.
 								if dot_s>0.92 and not spot_sz and not q.outside_safe and not is_wheel then
-									local blocked=stall_streak.n>=2 and q.primary and q.primary.bubble_lane
+									local blocked=stall_streak.n>=2 and spray
 									local cap=blocked and 1.45 or 2.67
 									if rank>cap then rank=cap end
 									strictly_safe=false
@@ -2710,6 +2767,9 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, for
 	if not hold and def and hz and (hz.pulverize or hz.trample) then
 		D.note_escape(hz,def,hx,hy)
 	end
+	if not hold and def and D.lane_volley(hz) then
+		D.watch_volley(hz,def.gt,hx,hy,pt.x,pt.y,face_time(hero,pt.x,pt.y,pt.z or 0),WHEEL_ORDER.lag or 0.08)
+	else D.volley_path=nil end
 	if not hold and D.commit then
 		if D.commit.sent then D.commit.retried=true end
 		D.commit.sent=true
@@ -2733,6 +2793,9 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, for
 			local gap=HAZ.escape.impact_gap(h,hx,hy,pt.x-hx,pt.y-hy,def.gt,turn,d/math.max(1,def.ms),def.hull,WHEEL_ORDER.lag,dot)
 			extra=string.format(" center=(%.0f,%.0f) r=%.0f gap=%s turn=%.0fms v=%.0f",
 				h.x,h.y,h.r or 0,gap and string.format("%.0f",gap) or "?",turn*1000,def.ms)
+		elseif D.lane_volley(h) and def and hx and hy then
+			extra=string.format(" src=(%.0f,%.0f) dir=(%.2f,%.2f) safe=%d v=%.0f",
+				h.x or 0,h.y or 0,h.fx or h.ux or 0,h.fy or h.uy or 0,pt.safe and 1 or 0,def.ms)
 		elseif h and h.wheel and def and hx and hy then
 			local a=face_time(hero,pt.x,pt.y,pt.z or 0)
 			local segment=HAZ.eval_segment(hx,hy,pt.x,pt.y,def.gt,def.ms,filter_fn,a,
@@ -3490,9 +3553,11 @@ function D.tick(hero, ctx)
 		local backwards=(D.commit.progress or smash or D.commit.escape)
 			and remaining>(D.commit.remaining or remaining)+28
 			and (smash or D.commit.escape or q.has_cc) and not def.tethered
-		if remaining < (D.commit.remaining or math.huge) - math.min(16,def.ms*0.08) then
+		local blocked_volley=can_walk and not spot_sz and D.volley_blocked(q.primary,def,hx,hy,D.commit)
+		if not blocked_volley and remaining < (D.commit.remaining or math.huge) - math.min(16,def.ms*0.08) then
 			D.commit.remaining, D.commit.stall_t, D.commit.progress = remaining, t_now, true
-		elseif can_walk and D.commit.sent and t_now-D.commit.stall_t>(backwards and 0.075 or stall_wait) then
+		elseif blocked_volley or (can_walk and D.commit.sent and t_now-D.commit.stall_t>(backwards and 0.075 or stall_wait)) then
+			D.volley_path=nil
 			-- Instant bodyblock breaker: pop Phase Boots / Spider Legs when stalled inside a creep/zombie pack!
 			if items_allowed and not def.tethered and NPC.GetItem then
 				local mana_p = NPC.GetMana(hero) or 0
@@ -3537,7 +3602,8 @@ function D.tick(hero, ctx)
 			-- On open boss arenas (e.g. Cogliacci tree/edge snag with 0 creeps), yielding disables the dodger into lethal AoEs!
 			local can_yield = def.tethered or close_m >= 2
 			local yield_lim = def.tethered and 2 or ((q.max_tier >= TIER_LETHAL and q.min_tti <= 0.60) and 3 or 2)
-			local will_yield = not urgent_step and not spot_sz and can_yield and (stall_streak.n >= yield_lim)
+			local shot=D.lane_volley(q.primary) and q.min_tti<=0.65 and not def.tethered
+				local will_yield = not urgent_step and not shot and not spot_sz and can_yield and (stall_streak.n >= yield_lim)
 			if Log and Log.Write then
 				Log.Write(string.format("[DC-Dodger] STALL #%d at (%.0f,%.0f) toward (%.0f,%.0f) -> %s",
 					stall_streak.n, hx, hy, D.commit.x, D.commit.y,
@@ -3827,7 +3893,7 @@ end
 
 function D.reset()
 	D.motion_sample,WHEEL_ORDER.other_ms,D.turn_checked=nil,nil,nil
-	D.trample_clear=nil
+	D.trample_clear,D.volley_path=nil,nil
 	D.force_next,D.field_walk=nil,nil
 	D.after_control=nil
 	D.cm_until,D.cm_probe,D.edge,D.mass_clock=nil,nil,nil,nil

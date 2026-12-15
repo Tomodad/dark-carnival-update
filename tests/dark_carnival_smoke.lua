@@ -1281,6 +1281,164 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3885()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local D=play.use("assets.dc_dodger")
+        local fan={bubble_lane=true,sh="cone",x=0,y=0,fx=1,fy=0,r=700,sweep_pad=110,ang=math.rad(15)}
+        for _,origin in ipairs({{200,0},{550,80},{50,-20},{-25,0}}) do
+            local sides={}
+            D.volley_edges(function(x,y)
+                assert(H.escape.cleave_gap(fan,x,y,24)>0,"sidestep still inside stream")
+                sides[y>0 and 1 or 2]=true
+            end,origin[1],origin[2],24,fan,{exit_x=1000,exit_y=0})
+            assert(sides[1] and sides[2],"missing fan exit")
+        end
+        local attempt={x=-13273,y=-10100}
+        local def={gt=221.45,ms=380}
+        D.watch_volley(fan,221.40,-13093,-9996,attempt.x,attempt.y,0.07,0.05)
+        assert(not D.volley_blocked(fan,def,-13093,-9992,attempt),"early false stall")
+        local bolt={ability_name="dark_carnival_bubble_cannon"}
+        def.gt=221.69
+        D.watch_volley(bolt,221.60,-13093,-9992,-13241,-10088,0.05,0.05)
+        assert(D.volley_blocked(bolt,def,-13093,-9992,attempt),"fan to projectile reset movement")
+        assert(not D.volley_blocked(bolt,def,-13135,-10010,attempt),"moving normally")
+        assert(not D.volley_blocked(bolt,def,-13093,-9992,{x=-12920,y=-9990}),"new direction inherited stall")
+        local wind={ranged_shot=true}
+        D.watch_volley(wind,353.5,-5854,-10525,-5815,-10679,0.08,0.06)
+        def.gt=353.81
+        assert(D.volley_blocked({ability_name="ranged_clown_attack"},def,-5849,-10533,{x=-5815,y=-10679}))
+        D.reset()
+        assert(not D.volley_path)
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            hb.DISPATCH[key](hero,ctx)
+            return which
+        end
+        local w=ability("axe_battle_hunger_dc",{behavior=B_UNIT,range=700,cast_point=0.3})
+        local r=ability("axe_culling_blade_dc",{behavior=B_POINT,range=500,specials={leap_speed=1000,leap_radius=250,captain_execute_pct=5,damage=150}})
+        local pack={mob(125,20,600),mob(180,-160,600),mob(420,20,1500),mob(540,5,900)}
+        local function retreat(units,slack,overrides,allow)
+            who,where,which=nil,nil,nil
+            world.t=world.t+1
+            local ctx=f.context(hero,units,units[1],"dc_selfplay",false)
+            ctx.max_cast_point,ctx.exit_rush,ctx.kiting=0.36,true,true
+            for k,v in pairs(overrides or {}) do ctx[k]=v end
+            f.axe_escape(hero,ctx,Vector(1300,0,128),slack,allow)
+            return which
+        end
+        equip("axe",w)
+        relic()
+        hero.hp,ally.hp=660,325
+        assert(step(pack,{kiting=true})==w and who==hero,"frontline ally ignored incoming damage")
+        ally.hp=120
+        assert(step(pack,{kiting=true})==w and who==ally,"ignored ally at critical HP")
+        ally.hp,hero.hp=700,275
+        assert(retreat(pack,3)==w and who==hero,"low HP Axe left without Hunger")
+        assert(not retreat(pack,0.3),"stopped for W without time to finish")
+        hero.mods.modifier_axe_battle_hunger_dc=true
+        assert(not retreat(pack,4),"recast Hunger on exit")
+        relic()
+        equip("axe",w,r)
+        assert(retreat(pack,0.3)==r and where.x>380,"no safe escape through wave")
+        world.t=world.t+2
+        run._is_axe=true
+        play.ui.fight:Set(true)
+        assert(play.axe_exit_cover(hero,Vector(1300,0,128),world.t,0.3,0.275,pack),"exit dispatcher")
+        assert(run.next_order>world.t and which==r)
+        run._is_axe=nil
+        assert(not retreat(pack,3,{danger_fn=function() return 1 end}),"landed in danger")
+        assert(not retreat(pack,3,{dodge_pending=true}),"interrupted dodge")
+        assert(not retreat(pack,3,nil,function() return false end),"ignored ability filter")
+        equip("axe",r)
+        hero.hp=1000
+        local captain=mob(450,0,420,true)
+        assert(step({captain},{formation=true})==r,"formation blocked execution")
+        hero.hp=405
+        assert(not retreat({mob(-120,0,100),mob(-90,-50,125)},3),"jumped out to hit an empty area")
+        hero.hp=1000
+        local bear=ability("ursa_fury_swipes_dc",{behavior=B_PASSIVE})
+        local jump=ability("ursa_earthshock",{specials={shock_radius=385,hop_distance=250,hop_duration=0.25}})
+        equip("ursa",bear)
+        assert(not step(pack),"cast ordinary passive")
+        relic("bear_scouts_sash")
+        assert(not step(pack),"cast on unavailable version of passive")
+        bear.behavior=B_NO_TARGET
+        assert(not step({pack[1]}),"spent bear summon on one ordinary creep")
+        assert(step(pack)==bear,"did not use bear summon")
+        local rot=Entity.GetRotation
+        Entity.GetRotation=function() return {GetForward=function() return Vector(1,0,0) end} end
+        relic("dirty_claws")
+        equip("ursa",jump)
+        assert(not step({mob(-180,0,500),mob(-225,0,500)}),"jumped away from targets")
+        assert(not step(pack,{danger_fn=function(x) return x>190 and 1 or 0 end}),"unsafe Earthshock")
+        assert(step({mob(470,0),mob(480,0)})==jump,"missed group at landing")
+        Entity.GetRotation=rot
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.85: Axe retreat, Ursa and blocked lane dodges OK\n")
+end
+
 local function regressions3884()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -15228,7 +15386,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

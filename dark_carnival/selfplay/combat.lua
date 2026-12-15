@@ -5313,6 +5313,29 @@ function scope.cm_depart(hero,goal,t,distance,slack,rush,cross,roshan,units,wait
 	return true
 end
 
+function scope.axe_exit_cover(hero,goal,t,slack,hp,units)
+	if not run._is_axe or not ui.fight:Get() or not goal or hp>=0.76 or fight.brawl
+		or run.in_airlock or run.minigame or run.guard_zone or run.dialog or run.interaction or run.swing
+		or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending
+		or scope.hero_restricted(hero) or NPC.IsStunned(hero) or fight.spell_silenced(hero)
+		or t<(shared.dodge_until or 0) then return false end
+	if run.axe_exit_until and t<run.axe_exit_until and t>=run.axe_exit_until-0.8 then return true end
+	if t<(run.next_order or 0) or fight.busy(hero) or NPC.IsChannellingAbility(hero) then return false end
+	local pos=Entity.GetAbsOrigin(hero)
+	if (goal-pos):Length2D()<245 then return false end
+	units=units or fight.enemies(hero,pos,1100)
+	local ctx=fight.engagement(hero,units,run.focus,TAG)
+	ctx.exit_rush,ctx.kiting,ctx.max_cast_point,ctx.danger_fn=true,true,0.36,shared.danger_at
+	local sent,cp=fight.axe_escape(hero,ctx,goal,slack,combat_spell_enabled)
+	if not sent then return false end
+	local delay=(cp or 0)+0.085
+	if ctx.cast_name=="axe_culling_blade_dc" then delay=math.max(delay,0.33) end
+	run.axe_exit_until,run.next_order,run.last_move=t+delay,t+delay,nil
+	scope.ext.pt_on_cast(hero,cp or 0)
+	think_log("BRAIN","axe_exit","Axe "..ctx.cast_name..(ctx.aim_log or ""),0.25)
+	return true
+end
+
 function scope.cm_exit_cover(hero,units,t,slack,hp)
 	if fight.spell_silenced(hero) then return false end
 	if shared.dc_dodger_pending or shared.dc_spotlight_active or scope.hero_restricted(hero) then return false end
