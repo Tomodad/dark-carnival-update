@@ -120,7 +120,8 @@ end
 -- last position is not a navigation target. Live enemies still take priority.
 function spot.transition_wait(hero,t,boss)
 	local w=run.final_transition
-	if not w and boss and run.encounter=="combat_15_cogliacci"
+	if not w and boss and Entity.IsEntity(boss) and run.encounter=="combat_15_cogliacci"
+		and spot.finale({name=NPC.GetUnitName(boss)})
 		and (Entity.GetHealth(boss)==1 or (NPC.HasState(boss,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
 			and NPC.HasModifier(boss,"modifier_dark_carnival_cogliacci_borrowed_time_fx"))) then
 		w={room=run.encounter,at=t,npc=boss,pos=Entity.GetAbsOrigin(boss)}
@@ -136,7 +137,7 @@ function spot.transition_wait(hero,t,boss)
 		run.final_transition=nil
 		return false
 	end
-	return (Entity.GetAbsOrigin(hero)-w.pos):Length2D()<(w.room=="combat_15_cogliacci" and 1400 or 680)
+	return w.pos~=nil and (Entity.GetAbsOrigin(hero)-w.pos):Length2D()<1400
 end
 
 function spot.formation_focus(hero, units, pos, hp, t, rush)

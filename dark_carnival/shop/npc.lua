@@ -14,14 +14,15 @@ local bounds = scope.bounds
 function B.npc_board_summary()
 	local t = os.clock()
 	local c = B._npc_board_c
-	if c and t < c.until_t then return c.board end
 	local hero = Heroes.GetLocal()
+	if c and c.hero==hero and c.changed==B.socket_changed_at and t<c.until_t then return c.board end
 	local aug_lib = B.AUG or use("assets.dc_augments")
 	B.AUG = aug_lib
 	local v = stats_view()
 	local prof = hero_profile(v)
 	local view = B.read_grid and B.read_grid(true) or B._last_grid_snap
-	local by_item = aug_lib.read_affix_manager(B.game_mode())
+	local by_item,_,counts,ids = aug_lib.read_affix_manager(B.game_mode())
+	view=aug_lib.charge_grid(hero,counts,by_item,ids,view)
 	local board = aug_lib.board_summary(hero, view, {
 		affix_by_item = by_item,
 		keep_score = B.keep_score,
@@ -29,9 +30,9 @@ function B.npc_board_summary()
 		item_data = ITEM_DATA,
 		prof = prof,
 		v = v,
-		state = inventory_state(prof, v),
+		state = inventory_state(prof, v,false),
 	})
-	B._npc_board_c = {until_t = t + 0.5, board = board}
+	B._npc_board_c = {until_t = t + 0.5, board = board,hero=hero,changed=B.socket_changed_at}
 	return board
 end
 

@@ -7,39 +7,6 @@ scope.final_shop = F
 
 -- The normal queue waits for the shop to close. In the last shop use direct
 -- placement only. Closing the inventory grid here can dismiss the whole shop.
-local function board(hero, lib)
-	local view = scope.read_grid(true)
-	local by_item, slotted, counts, ids = lib.read_affix_manager(B.game_mode())
-	local cells, free, occupied = {}, 0, {}
-	for slot = 0, 5 do
-		local item = NPC.GetItemByIndex(hero, slot)
-		if item then
-			local id = Entity.GetIndex(item)
-			local row = {slot=slot,sockets={}}
-			local count = counts[id]
-			local shown = {}
-			for _, cell in ipairs(view and view.cells or {}) do
-				if cell.slot == slot then
-					for _, s in ipairs(cell.sockets or {}) do shown[s.index] = s end
-				end
-			end
-			for i = 0, 6 do
-				local s = shown[i]
-				if (count and i < count) or (not count and s) then
-					local aff = ids[id] and ids[id][i]
-					local name = by_item[id] and by_item[id][i]
-					local empty = not aff and not name and (not s or s.empty)
-					row.sockets[#row.sockets+1] = {index=i,empty=empty,ability=name or (s and s.ability),rarity=s and s.rarity}
-					if empty then free=free+1
-					else occupied[id .. ":" .. i] = aff or true end
-				end
-			end
-			if #row.sockets > 0 then cells[#cells+1] = row end
-		end
-	end
-	return {cells=cells},free,occupied,slotted,by_item,counts
-end
-
 local function allowed(name, hk)
 	local n = name:gsub("^item_dark_carnival_affix_", "")
 	if B.block_auto_affix(n) then return false end
@@ -60,7 +27,7 @@ function F.step(t, money, key)
 	local hero = Heroes.GetLocal()
 	if not hero or not Entity.IsAlive(hero) then return false end
 	local lib = B.AUG or scope.use("assets.dc_augments")
-	local view, free, occupied, slotted, by_item, counts = board(hero, lib)
+	local by_item,slotted,counts,ids=lib.read_affix_manager(B.game_mode())
 	local sig = B.inv_signature()
 	if not retry or retry.hero~=hero or retry.sig~=sig or t<retry.last or t-retry.last>35 then
 		retry={hero=hero,sig=sig,failed={},misses={},slots={}}
@@ -68,13 +35,17 @@ function F.step(t, money, key)
 	retry.last=t
 	local f = buyer.final
 	if not f or f.sig ~= sig then
-		f = {sig=sig, start=t, misses=retry.misses, placed={}}
+		local same=f and f.hero==hero and t>=f.start
+		f = {hero=hero,sig=sig, start=t, misses=retry.misses, placed={},
+			pending=same and f.pending or nil,bought=same and f.bought or nil}
 		buyer.final=f
 	end
 	local pending = f.pending
 	if pending then
-		local value = occupied[pending.dest]
-		if slotted[pending.id] or value == pending.id or (value == true and (B.socket_changed_at or 0) > pending.at) then
+		-- The change event is global and the item may have changed slots.
+		-- Confirm this exact affix on this exact item before moving on.
+		local value=ids[pending.item] and ids[pending.item][pending.socket]
+		if value == pending.id then
 			B.slotted_affixes = B.slotted_affixes or {}
 			B.slotted_affixes[pending.id] = true
 			f.placed[pending.id] = true
@@ -83,6 +54,9 @@ function F.step(t, money, key)
 			retry.slots[pending.slot]=nil
 			f.pending = nil
 			Log.Write("[Build] Финал — подтверждена вставка #" .. pending.id)
+		elseif slotted[pending.id] then
+			-- A manual move or combine owns the destination now.
+			f.pending=nil
 		elseif t-pending.at < 1.15 then return wake(t)
 		else
 			f.misses[pending.id] = (f.misses[pending.id] or 0)+1
@@ -93,8 +67,14 @@ function F.step(t, money, key)
 			Log.Write("[Build] Финал — нет подтверждения вставки #" .. pending.id)
 		end
 	end
+	local view=lib.charge_grid(hero,counts,by_item,ids,scope.read_grid(true))
 	if #view.cells == 0 and t-f.start < 1.2 then return wake(t) end
-	if free == 0 or (retry.stalls or 0)>=3 then return false end
+	local free=false
+	for _,cell in ipairs(view.cells) do
+		for _,sock in ipairs(cell.sockets) do if sock.empty then free=true;break end end
+		if free then break end
+	end
+	if not free or (retry.stalls or 0)>=3 then return false end
 	B.sockets_full_sig = nil
 	local v = B.stats_view()
 	local prof = scope.hero_profile(v)
@@ -133,7 +113,7 @@ function F.step(t, money, key)
 		local dst=target(nil,c.name,c.id)
 		if dst and t-f.start < 12 then
 			local item=Entity.GetIndex(dst.item)
-			f.pending={id=c.id,dest=item..":"..dst.sock.index,slot=dst.slot..":"..dst.sock.index,at=t}
+			f.pending={id=c.id,item=item,socket=dst.sock.index,dest=item..":"..dst.sock.index,slot=dst.slot..":"..dst.sock.index,at=t}
 			scope.net.send("dark_carnival_move_affix", {{"affix",c.id},{"dest_item",item},{"dest_slot",-1},{"dest_socket",dst.sock.index}})
 			Log.Write(string.format("[Build] Финал — вставляю #%d в %s, гнездо %d", c.id,Ability.GetName(dst.item),dst.sock.index))
 			return wake(t)

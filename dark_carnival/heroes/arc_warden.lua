@@ -18,27 +18,14 @@ local lead, fighting_range = scope.lead, scope.fighting_range
 --   * Souvenirs: Double Bubble, Flux Repulsor, Blastfire Wraith (auto-skips passive Spark Wraith), Attunement Core.
 
 function hb.aw_is_my_double(hero, npc)
-	if not npc or npc == hero or not Entity.IsAlive(npc) or Entity.IsDormant(npc) then return false end
+	if not npc or npc == hero or not Entity.IsEntity(npc) or not Entity.IsAlive(npc) or Entity.IsDormant(npc) then return false end
 	if Entity.GetTeamNum(npc) ~= Entity.GetTeamNum(hero) then return false end
 	local un = (NPC.GetUnitName(npc) or ""):lower()
 	if not un:find("arc_warden", 1, true) then return false end
 	-- 1) Check ownership / player control FIRST so we never try to control a teammate's clone
-	local is_mine = false
-	local own = Entity.GetOwner(npc)
-	if own == hero then
-		is_mine = true
-	elseif Entity.OwnedBy then
-		local ok_o, ob = pcall(Entity.OwnedBy, npc, hero)
-		if ok_o and ob then is_mine = true end
-	end
-	if not is_mine then
-		local lp = Players.GetLocal()
-		if lp and Entity.IsControllableByPlayer and Player.GetPlayerID then
-			local ok_c, ctrl = pcall(Entity.IsControllableByPlayer, npc, Player.GetPlayerID(lp))
-			if ok_c and ctrl then is_mine = true end
-		end
-	end
-	if not is_mine and own ~= nil then return false end
+	local lp=Players.GetLocal()
+	local pid=lp and Player.GetPlayerID and Player.GetPlayerID(lp)
+	if not hb.golem.owned(hero,npc,pid) then return false end
 	-- 2) Check Tempest Double / Riftshadow / Illusion identity (handles both vanilla & _dc modifiers!)
 	if optional.isDouble then
 		local ok_td, is_td = pcall(optional.isDouble, npc)
@@ -64,7 +51,7 @@ function hb.aw_is_my_double(hero, npc)
 		end
 	end
 	-- 3) Any owned/controllable Arc Warden clone that isn't a plain Manta illusion
-	if is_mine and not NPC.IsIllusion(npc) then
+	if not NPC.IsIllusion(npc) then
 		return true
 	end
 	return false
@@ -115,7 +102,7 @@ function hb.aw_mf_radius(ab)
 			if ok_v and type(v) == "number" and v >= 150 and v <= 900 then return v end
 		end
 	end
-	return 325
+	return 300
 end
 
 function hb.aw_mf_duration(ab)
@@ -125,7 +112,7 @@ function hb.aw_mf_duration(ab)
 			if ok_v and type(v) == "number" and v >= 2.0 and v <= 20.0 then return v end
 		end
 	end
-	return 5.5
+	return 3+math.max(1,math.min(4,ab and Ability.GetLevel(ab) or 1))
 end
 
 function hb.aw_has_double_bubble(hero, clone, mf_ab)
@@ -264,7 +251,7 @@ function hb.aw_best_field_pos(caster, hero, hero_alive, partner, units, rng, rad
 end
 
 function hb.aw_clone_order(player, clone, ord, target, pos, ab, ctx)
-	if ord==Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET and fight.reflecting(clone,target) then return false end
+	if ord==Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET and not fight.live_target(clone,target) then return false end
 	local push = ctx.push == true
 	local ok,accepted = pcall(Player.PrepareUnitOrders, player, ord, target, pos or Vector(0, 0, 0), ab,
 		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, clone, false, false, push, true, ctx.tag)
@@ -321,7 +308,7 @@ end
 -- Item-safe readiness check (works for regular, neutral, and custom DC items even if Ability.GetLevel == 0)
 function hb.aw_item_ready(unit, it, mana, t)
 	if not (it and hb.valid_ab(it)) then return false end
-	if Ability.IsHidden and Ability.IsHidden(it) then return false end
+	if not scope.item_is_active(it) then return false end
 	if fight.item_buff_active(unit,it) then return false end
 	local idx = Entity.GetIndex(it)
 	local last = sent[idx]
@@ -365,11 +352,11 @@ function hb.aw_debuff_sent(name,npc,t)
 	for _,mod in ipairs(mods) do row[mod]=t end
 end
 
-function hb.aw_pick_debuff_target(cx,cy,units,rng,focus,mods,t)
+function hb.aw_pick_debuff_target(cx,cy,units,rng,focus,mods,t,caster)
 	local function eligible(u)
 		if not (u and u.npc and u.x and u.y and u.visible~=false and not u.decoy and not u.attack_only)
-			or u.immune or (u.hp or 1)<=0 or not Entity.IsEntity(u.npc) or not Entity.IsAlive(u.npc)
-			or Entity.IsDormant(u.npc) or dist(cx,cy,u.x,u.y)>rng then return false end
+			or u.immune or u.prio_destroy or (u.hp or 1)<=0 or dist(cx,cy,u.x,u.y)>rng
+			or not fight.live_target(caster,u.npc) then return false end
 		if not mods then return true end
 		local row=pending_debuffs[u.npc]
 		if row then
@@ -415,6 +402,10 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 
 	local fired = 0
 	local max_fire = 3
+	local function note(it)
+		fired=fired+1
+		cmana=math.max(0,cmana-math.max(0,Ability.GetManaCost(it) or 0))
+	end
 
 	-- Use the same target, charge and effect checks as the main hero.
 	-- The order must go to the double even if the hero has died.
@@ -426,10 +417,10 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 				local ord=tgt and Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET or Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET
 				return hb.aw_clone_order(player,clone,ord,tgt,nil,it,ctx)
 			end}
-		if shield and #units>0 and fight.use_item(shield,item_ctx) then fired=fired+1 end
-		if boots and fight.use_item(boots,item_ctx) then fired=fired+1 end
+		if shield and #units>0 and fight.use_item(shield,item_ctx) then note(shield) end
+		if boots and Ability.IsCastable(boots,cmana) and fight.use_item(boots,item_ctx) then note(boots) end
 	end
-	if #units==0 then return fired end
+	if #units==0 then return fired,cmana end
 
 	-- 0) Clone free DPS toggles (Armlet / Berserker's Sabatons / Revenant's Brooch)
 	for i = 1, #hb.AW_CLONE_TOGGLE_ITEMS do
@@ -439,7 +430,7 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 		if it and hb.aw_item_ready(clone, it, cmana, t) and Ability.GetToggleState and not Ability.GetToggleState(it) then
 			local ok_t = (nm ~= "item_revenants_brooch") or (cmana >= 120)
 			if ok_t and hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TOGGLE, nil, nil, it, ctx) then
-				fired = fired + 1
+				note(it)
 			end
 		end
 	end
@@ -464,7 +455,7 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 			end
 			if not tgt and not NPC.HasModifier(clone, mod) and ((not need_save_only) or chp < 0.42) then tgt = clone end
 			if tgt and hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET, tgt, nil, it, ctx) then
-				fired = fired + 1
+				note(it)
 			end
 		end
 	end
@@ -486,7 +477,7 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 				ok_use = chp < 0.65 or hb.enemies_in(units, cx, cy, 400) >= 2
 			end
 			if ok_use and hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET, nil, nil, it, ctx) then
-				fired = fired + 1
+				note(it)
 			end
 		end
 	end
@@ -496,7 +487,7 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 		local mom = inv["item_mask_of_madness"]
 		if mom and hb.aw_item_ready(clone, mom, cmana, t) and #units >= 1 then
 			if hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET, nil, nil, mom, ctx) then
-				fired = fired + 1
+				note(mom)
 			end
 		end
 	end
@@ -508,7 +499,7 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 			local near = fight.nearest(cx, cy, units)
 			if near and not near.ranged and dist(cx, cy, near.x, near.y) <= 260 and (chp < 0.72 or near.big) then
 				if hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET, near.npc, nil, pike, ctx) then
-					fired = fired + 1
+					note(pike)
 				end
 			end
 		end
@@ -527,7 +518,7 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 				local x, y, sc, hits = fight.best_circle(cx, cy, units, 420, rng, 0.2, focus)
 				if x and (hits >= 1 and (ctx.big or hits >= 2 or sc >= 1.8)) then
 					if hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION, nil, Vector(x, y, cz), it, ctx) then
-						fired = fired + 1
+						note(it)
 					end
 				end
 			end
@@ -542,11 +533,11 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 		if it and hb.aw_item_ready(clone, it, cmana, t) then
 			local rng = hb.ab_range(clone, it, 850)
 			local dmods = hb.AW_DEBUFF_MODS[nm]
-			local u = hb.aw_pick_debuff_target(cx, cy, units, rng, focus, dmods, t)
+			local u = hb.aw_pick_debuff_target(cx, cy, units, rng, focus, dmods, t,clone)
 			if u and (u.big or u.hero or #units >= 2 or nm:find("dagon", 1, true) or nm == "item_ethereal_blade") then
 				if hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET, u.npc, nil, it, ctx) then
 					hb.aw_debuff_sent(nm,u.npc,t)
-					fired = fired + 1
+					note(it)
 				end
 			end
 		end
@@ -560,16 +551,17 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 			local best_m, best_hp = nil, -1
 			for i = 1, #units do
 				local u = units[i]
-				if not u.big and not u.hero and not u.prio_destroy and dist(cx, cy, u.x, u.y) <= rng and (u.hp or 0) > best_hp then
+				if not u.big and not u.hero and fight.volley_target(u) and not fight.reflecting(clone,u.npc)
+					and not Entity.IsDormant(u.npc) and dist(cx, cy, u.x, u.y) <= rng and (u.hp or 0) > best_hp then
 					best_m, best_hp = u, (u.hp or 0)
 				end
 			end
 			if best_m and hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET, best_m.npc, nil, midas, ctx) then
-				fired = fired + 1
+				note(midas)
 			end
 		end
 	end
-	return fired
+	return fired,cmana
 end
 
 -- Find a nearby safe ground rune for the clone to pick up (only if main hero is dead or far away so clone doesn't steal from main!)
@@ -710,7 +702,8 @@ function hb.arc_warden_micro_clone(hero, ctx)
 
 			-- 1) Clone instant items (fires up to 3 instant buffs/shields/debuffs WITHOUT blocking spell cast on the same tick!)
 			if not cast_acted and ctx.items_enabled~=false and (#c_units>0 or NPC.IsRunning(clone)) then
-				hb.aw_clone_use_items(player, clone, hero, hero_alive, c_units, c_focus, ctx, spells_ready_any)
+				local _,left=hb.aw_clone_use_items(player, clone, hero, hero_alive, c_units, c_focus, ctx, spells_ready_any)
+				cmana=left or cmana
 			end
 
 			-- 2) Clone spells (Max-DPS priority: Magnetic Field overlap/stack -> Summon Runes -> Flux -> Spark Wraith)
@@ -958,7 +951,7 @@ function fight.arc_warden_burst_items(hero,ctx,allowed_item)
 	for slot=0,5 do add(NPC.GetItemByIndex(hero,slot)) end
 	add(NPC.GetItemByIndex(hero,16))
 	if not next(inv) then return 0 end
-	local units,t,mana=ctx.units,GameRules.GetGameTime(),NPC.GetMana(hero) or 0
+	local units,t,mana=ctx.units,GameRules.GetGameTime(),fight.order_mana(hero,ctx)
 	local hp=ctx.hp or (Entity.GetHealth(hero)/math.max(1,Entity.GetMaxHealth(hero)))
 	local pos=Entity.GetAbsOrigin(hero)
 	local hx,hy=pos.x,pos.y
@@ -967,6 +960,7 @@ function fight.arc_warden_burst_items(hero,ctx,allowed_item)
 	local d=dist(hx,hy,near.x,near.y)
 	local fired,first=0
 	local function note(it)
+		mana=fight.burst_spent(hero,ctx,it,mana)
 		fired=fired+1
 		first=first or Ability.GetName(it)
 		mark(it)
@@ -994,7 +988,7 @@ function fight.arc_warden_burst_items(hero,ctx,allowed_item)
 		local it=inv[name]
 		if available(it) then
 			local rng=hb.ab_range(hero,it,850)
-			local u=hb.aw_pick_debuff_target(hx,hy,units,rng,focus,hb.AW_DEBUFF_MODS[name],t)
+			local u=hb.aw_pick_debuff_target(hx,hy,units,rng,focus,hb.AW_DEBUFF_MODS[name],t,hero)
 			if u and (u.big or u.hero or #units>=2)
 				and fight.target_order(ctx,it,u.npc)~=false then
 				note(it)
@@ -1010,7 +1004,10 @@ function fight.arc_warden_burst_items(hero,ctx,allowed_item)
 		local td,mf=find("tempest_double"),find("magnetic_field")
 		local function primed(ab) return ab and ready(hero,ab) end
 		if ctx.big and hp>=0.30 and available(ref) and td and (Ability.GetCooldown(td) or 0)>10
-			and not primed(mf) and Ability.CastNoTarget(ref,false,ctx.push==true,true,ctx.tag)~=false then
+			and mana>=(Ability.GetManaCost(ref) or 0)+(Ability.GetManaCost(td) or 0)
+			and Ability.GetLevel(td)>0 and not Ability.IsHidden(td) and (not Ability.IsActivated or Ability.IsActivated(td)~=false)
+			and not primed(mf) and fight.refresh_followup(ctx,td)
+			and Ability.CastNoTarget(ref,false,ctx.push==true,true,ctx.tag)~=false then
 			note(ref)
 		elseif mom and d<=fighting_range(ctx)+140 and not (primed(td) or primed(mf)
 			or primed(find("summon_runes")) or primed(find("flux")) or primed(find("spark_wraith")))
@@ -1033,12 +1030,12 @@ function hb.arc_warden(hero, ctx, allow_fn)
 	local clone1 = clones[1]
 	-- Magnetic Field (100% evasion!) and Tempest Double should NEVER be blocked by mild kiting max_cp (0.22..0.28);
 	-- only respect extreme panic sprint caps (<= 0.12s, e.g. last-second exit rush)!
-	local key_ctx = (ctx.max_cast_point and (ctx.dodge_pending or ctx.max_cast_point <= 0.12)) and ctx or nil
+	local mild_limit = not ctx.dodge_pending and ctx.max_cast_point and ctx.max_cast_point>0.12
 
 	-- 1) Tempest Double FIRST: summon immediately into active Magnetic Field or safe walkable flank!
 	local td = hb.find_ab(hero, {"arc_warden_tempest_double_dc", "arc_warden_tempest_double"}, allow_fn)
 	if td and not ctx.last_hit and not ctx.exit_rush and not ctx.dodge_pending
-		and (not ctx.wave_left or ctx.wave_left>2) and hb.ready_ok(hero,td,key_ctx) and near_d<=1550 then
+		and (not ctx.wave_left or ctx.wave_left>2) and hb.ready_ok(hero,td,ctx,mild_limit) and near_d<=1550 then
 		if has(hb.ab_beh(td), B_NO_TARGET) and not has(hb.ab_beh(td), B_POINT) then
 			return hb.cast_nt(td, ctx)
 		end
@@ -1052,13 +1049,13 @@ function hb.arc_warden(hero, ctx, allow_fn)
 	--    and refreshes seamlessly at <=0.75s remaining (never wasting both bubbles in the same 0.55s window without Double Bubble).
 	local has_b, rem_b, cnt_b = hb.aw_mf_info(hero, t)
 	local mf = hb.find_ab(hero, {"arc_warden_magnetic_field_dc", "arc_warden_magnetic_field"}, allow_fn)
-	if mf and hb.ready_ok(hero, mf, key_ctx) and near_d <= fighting_range(ctx) + 380 then
+	if mf and hb.ready_ok(hero,mf,ctx,mild_limit) and near_d <= fighting_range(ctx) + 380 then
 		local mf_r = hb.aw_mf_radius(mf)
 		local mf_dur = hb.aw_mf_duration(mf)
 		local mf_rng = hb.ab_range(hero, mf, 900)
 		local dbl = hb.aw_has_double_bubble(hero, clone1, mf)
 		local just_cast = (t - (hb.aw_mf_cast_t or -99)) < 0.55
-		local c_has_b = clone1 and hb.aw_mf_info(clone1, t) or true
+		local c_has_b = clone1 and hb.aw_mf_info(clone1, t)
 		local want_mf = false
 		if dbl then
 			-- Double Bubble / multi-charge: aggressively stack up to 2 overlapping bubbles!

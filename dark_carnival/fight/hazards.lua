@@ -781,8 +781,8 @@ local function gt_now()
 	return last_gt > 0 and last_gt or os.clock()
 end
 
-local function safe_uname(ent)
-	if not (ent and Entity.IsEntity(ent)) then return nil end
+local function safe_uname(ent,validated)
+	if not validated and not (ent and Entity.IsEntity(ent)) then return nil end
 	if Entity.IsNPC(ent) then
 		local ok, nm = pcall(NPC.GetUnitName, ent)
 		if ok and type(nm) == "string" and nm ~= "" then return nm end
@@ -858,6 +858,7 @@ end
 local function rebuild_dense(t)
 	local n, sn, light_rank = 0, 0, 0
 	local estimates,markers=false,false
+	local wheel_fx,wheel_shot=false,false
 	for id, hz in pairs(active) do
 		-- Advance homing shots towards the real hero, never towards a candidate point.
 		if hz.sh == "tracking" and hz.target_ent then
@@ -918,12 +919,16 @@ local function rebuild_dense(t)
 			n = n + 1
 			active_list[n] = hz
 			if hz.morph_mark then hz.marker_seen=true end
+			if hz.wheel and hz.sh=="capsule" and hz.x then
+				if hz.layer=="lin" then wheel_shot=true elseif hz.layer=="pt" then wheel_fx=true end
+			end
 			if hz.bounce and hz.landing=="marker" and hz.eta then
 				if hz.layer=="unit" then estimates=true else markers=true end
 			end
 		end
 	end
 	if estimates and markers then n=H.escape.merge_landings(active_list,n) end
+	if wheel_fx and wheel_shot then n=H.escape.merge_wheels(active_list,n,t) end
 	for i = n + 1, #active_list do active_list[i] = nil end
 	for i = sn + 1, #safe_zones do safe_zones[i] = nil end
 end
@@ -1306,6 +1311,7 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	end
 	active[id] = {
 		id=id, layer="lin", sh="capsule", handle=data.handle, wheel=rule and rule.wheel,
+		unknown_range=rule and rule.wheel and not length,
 		whoopie=whoopie, ranged_shot=rule==RANGED_RULE, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray,
 		frog_fan=rule and rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep",
 		ice_aim=rule and rule.pat=="lich_icicle",chain_frost=rule and rule.pat=="chain_frost",volley=rule and rule.volley, gush=rule and rule.ability==GUSH, guarded=rule and (rule.nyx or rule.ability==GUSH or rule.ability=="dark_carnival_sven_automaton_cleave_wave" or rule==RANGED_RULE or rule.volley or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
@@ -1345,6 +1351,7 @@ function H.on_linear_create(data)
 				if prev.pending_wave then refine_waveform(prev,data) end
 				local elapsed=math.sqrt((prev.x-p.x)^2+(prev.y-p.y)^2)
 				prev.no_start,prev.ox,prev.oy=nil,p.x,p.y
+				if linear_range(data.distance) then prev.unknown_range=nil end
 				prev.range=linear_range(data.distance) or prev.range
 				prev.dist=math.max(0,prev.range-elapsed)
 				prev.launch=math.min(prev.launch,prev.t0-elapsed/spd)
@@ -1401,6 +1408,7 @@ local function sync_linear_projectiles(t)
 					end
 					cur.vx,cur.vy,cur.ux,cur.uy,cur.spd = vx,vy,vx/spd,vy/spd,spd
 					if cur.pending_wave then refine_waveform(cur,pr) end
+					if cur.unknown_range and linear_range(pr.max_dist) then cur.unknown_range=nil end
 					cur.range = linear_range(pr.max_dist) or cur.range
 					cur.dist = math.max(0,cur.range-traveled)
 					cur.t0 = t
@@ -2901,6 +2909,8 @@ function H.on_entity_destroy(ent)
 	local ok_i, idx = pcall(Entity.GetIndex, ent)
 	if not ok_i or not idx then return end
 	if H.carriers[idx] and H.carriers[idx].unit==ent then H.carriers[idx]=nil end
+	-- A delayed event can refer to an old occupant of this index.
+	if moving_ents[idx] and moving_ents[idx].ent~=ent then return end
 	if moving_ents[idx] then
 		moving_ents[idx] = nil
 		active["unit:" .. tostring(idx)] = nil
@@ -3417,6 +3427,7 @@ function H.on_unit_animation_end(data)
 	local u = data.unit
 	local ok_i, idx = pcall(Entity.GetIndex, u)
 	if not (ok_i and idx) then return end
+	if moving_ents[idx] and moving_ents[idx].ent~=u then return end
 	local exact_id = "cast:" .. tostring(idx)
 	local slide=active["slide:"..tostring(idx)]
 	if slide and not slide.moved and gt_now()<slide.launch-0.1 then active[slide.id]=nil end
@@ -3459,7 +3470,7 @@ end
 
 function H.carrier_death(npc,idx)
 	local seen=H.carriers[idx]
-	H.carriers[idx]=nil
+	if seen and seen.unit==npc then H.carriers[idx]=nil end
 	if shared.in_airlock or not hero_ref or not hero_team or is_ally_npc(npc) then return end
 	local t=gt_now()
 	if not seen or seen.unit~=npc or t<seen.at or t-seen.at>0.70 then seen=nil end
@@ -3489,6 +3500,7 @@ function H.on_npc_dying(npc)
 	local ok_i, idx = pcall(Entity.GetIndex, npc)
 	if not (ok_i and idx) then return end
 	H.carrier_death(npc,idx)
+	if moving_ents[idx] and moving_ents[idx].ent~=npc then return end
 	if recent_area and recent_area.idx==idx then recent_area=nil end
 	if safe_uname(npc)=="npc_dota_dark_carnival_cosmic_jelly" and not is_ally_npc(npc) then
 		local ok,p=pcall(Entity.GetAbsOrigin,npc)
@@ -3721,7 +3733,8 @@ local function scan_casts_and_units(hero, t)
 	local ok_hp, hpos = pcall(Entity.GetAbsOrigin, hero)
 	if not (ok_hp and hpos) then return end
 	local boss=tostring(shared.boss_active_name or "").." "..tostring(shared.run_stage or "")
-	local scan_range = (boss:find("primal_beast",1,true) or boss:find("lich_automaton",1,true) or boss:find("morphling",1,true) or boss:find("tidehunter",1,true)) and 3300 or 1850
+	local lich_room=boss:find("lich_automaton",1,true)
+	local scan_range = (lich_room or boss:find("primal_beast",1,true) or boss:find("morphling",1,true) or boss:find("tidehunter",1,true)) and 3300 or 1850
 	local ok_n, npcs = pcall(NPCs.InRadius, hpos, scan_range, hero_team or 2, Enum.TeamType.TEAM_ENEMY)
 	if not (ok_n and type(npcs)=="table") then npcs={} end
 	if #npcs > 0 then scanned_live = true end
@@ -3730,11 +3743,13 @@ local function scan_casts_and_units(hero, t)
 		local npc = npcs[i]
 		local idx=scope.live_index(npc)
 		if idx then
-			local un_s=safe_uname(npc)
-			if not moving_ents[idx] then
+			local un_s=safe_uname(npc,true) -- live_index already checked this handle in this update
+			local moving=moving_ents[idx]
+			if not moving or moving.ent~=npc then
+				if moving then moving_ents[idx],active["unit:"..idx]=nil,nil end
 				local _, sp = match_moving_spec(npc,un_s)
 				if sp then register_moving_ent(npc)
-					elseif boss:find("lich_automaton",1,true) and H.lich_shield(npc) then register_moving_ent(npc,true) end
+				elseif lich_room and H.lich_shield(npc) then register_moving_ent(npc,true) end
 			end
 			local ok_p, np = pcall(Entity.GetAbsOrigin, npc)
 			if ok_p and np then
@@ -4296,10 +4311,16 @@ function H.finale_channel_unsafe(hero,t)
 		if (h.finale_center or h.wheel_warning or h.wheel or h.bounce)
 			and h.x and h.y and (not h.t_exp or t<h.t_exp) then
 			local dx,dy=p.x-h.x,p.y-h.y
-			if h.wheel and h.sh=="capsule" and h.ux and h.uy and h.spd then
-				local ahead=dx*h.ux+dy*h.uy-math.max(0,t-h.t0)*h.spd
-				if ahead>=-130 and ahead<h.spd*1.6 and math.abs(dx*h.uy-dy*h.ux)<360 then return true end
-			else
+			local lane=h.wheel and (h.sh=="capsule" and h or H.wheel_forecast(h,t))
+			if lane and lane.ux and lane.uy and lane.spd then
+				local wait=math.max(0,lane.t0-t)
+				local passed=math.max(0,t-lane.t0)*lane.spd
+				local ahead=dx*lane.ux+dy*lane.uy-passed
+				local left=(lane.dist or math.huge)-passed
+				if left>=0 and ahead>=-130 and ahead<=left+130 and ahead<lane.spd*(1.6-wait)
+					and math.abs(dx*lane.uy-dy*lane.ux)<360 then return true end
+			end
+			if h.sh~="capsule" then
 				local reach=h.finale_center and 1740 or (h.bounce and 780 or 950)
 				if dx*dx+dy*dy<reach^2 then return true end
 			end
@@ -4487,7 +4508,7 @@ local function eval_one(hz, px, py, t_eval, hull)
 		local total_d = hz.dist or 1200
 		local is_static = (hz.layer == "cast" and not hz.windup) or hz.static_beam == true
 		local traveled = is_static and 0 or math.max(0, (t_eval - (hz.t0 or t_eval)) * spd)
-		if traveled > total_d + 120 then return false, 99, 0 end
+		if traveled > total_d + (hz.wheel and 0 or 120) then return false, 99, 0 end
 		local rem = math.max(0, total_d - traveled)
 		local cx, cy = hx + ux * traveled, hy + uy * traveled
 		local rx, ry = px - cx, py - cy
@@ -4644,9 +4665,9 @@ function H.imminent_hits(unit,x,y,t,hull)
 			and (not h.t_exp or t<h.t_exp) then
 			local dt
 			if h.sh=="tracking" and h.target_ent==unit and h.impact then dt=h.impact-t
-			elseif h.exact_tti and (h.layer=="lin" or h.sh=="circle") then
+			elseif h.exact_tti and (h.layer=="lin" or h.sh=="circle" or (h.wheel and h.sh=="capsule")) then
 				-- The navigation margin is not part of a projectile's damage radius.
-				local pad=h.layer=="lin" and (h.wheel and H.WHEEL_PAD or 18) or 0
+				local pad=h.wheel and H.WHEEL_PAD or (h.layer=="lin" and 18 or 0)
 				local hit,eta=eval_one(h,x,y,t,hull-pad)
 				if hit then dt=eta end
 			end
@@ -4893,6 +4914,7 @@ local function wheel_phase(x,y,vx,vy,r,dt)
 end
 
 local function wheel_path(x,y,vx,vy,dx,dy,r,life,turn,walk,finish)
+	life=math.min(life,finish)
 	local best,hit = x*x+y*y,nil
 	if turn > 0 then best,hit = wheel_phase(x,y,-vx,-vy,r,math.min(turn,life)) end
 	if life <= turn then return best,hit end
@@ -4946,6 +4968,39 @@ function H.radial_step_gap(x,y,dx,dy,t,turn,walk,hull,lag,horizon)
 	return best
 end
 
+-- Clip to times at which 0 <= offset + slope*t <= upper.
+local function clip_time(lo,hi,offset,slope,upper)
+	if math.abs(slope)<1e-10 then
+		if offset>=0 and offset<=upper then return lo,hi end
+		return
+	end
+	local a,b=-offset/slope,(upper-offset)/slope
+	if slope<0 then a,b=b,a end
+	lo,hi=math.max(lo,a),math.min(hi,b)
+	if lo<=hi then return lo,hi end
+end
+
+-- At each instant, all possible delayed starts fill the segment between
+-- the earliest and latest walkers. The two boundary paths are tested by
+-- wheel_path. In the interior, project the wheel onto the walking line
+-- and keep only times when that projection is reachable with delay [0,lag].
+local function wheel_interior(x,y,vx,vy,dx,dy,r,length2,turn,walk,lag,life)
+	local a,b=-(x*dx+y*dy)/length2,(vx*dx+vy*dy)/length2
+	local lo,hi=clip_time(math.max(0,turn),math.min(life,turn+walk+lag),a,b,1)
+	if not lo then return end
+	lo,hi=clip_time(lo,hi,-turn-a*walk,1-b*walk,lag)
+	if not lo then return end
+	local side,rate=x*dy-y*dx,vy*dx-vx*dy
+	local at=rate~=0 and math.max(lo,math.min(hi,-side/rate)) or lo
+	local d=side+rate*at
+	local d2=d*d/length2
+	if d2>r*r then return d2 end
+	local bound=r*math.sqrt(length2)
+	local start=side+rate*lo
+	if math.abs(start)<=bound or rate==0 then return d2,lo end
+	return d2,((start>0 and bound or -bound)-side)/rate
+end
+
 local function wheel_contact(h,x,y,dx,dy,t,turn,walk,hull,lag,look,transit)
 	local age = math.max(0,t-h.t0)
 	local life = h.dist/h.spd-age
@@ -4964,11 +5019,15 @@ local function wheel_contact(h,x,y,dx,dy,t,turn,walk,hull,lag,look,transit)
 	if math.max(front,back) < -reach or math.min(front,back) > h.spd*math.min(life,finish)+reach then return end
 	local d2,hit = wheel_path(rx,ry,h.vx,h.vy,dx,dy,r,life,turn,walk,finish)
 	-- Delaying a straight walk displaces the hero by at most ms*lag.
-	if lag > 0 and walk > 0 and d2 <= (reach+lag*math.sqrt(dx*dx+dy*dy)/walk)^2 then
-		for i=1,2 do
-			local late,dt = wheel_path(rx,ry,h.vx,h.vy,dx,dy,r,life,turn+lag*i/2,walk,finish)
-			d2 = math.min(d2,late)
-			if dt and (not hit or dt < hit) then hit = dt end
+	if lag>0 and walk>0 and d2<=(reach+lag*math.sqrt(dx*dx+dy*dy)/walk)^2 then
+		local late,dt=wheel_path(rx,ry,h.vx,h.vy,dx,dy,r,life,turn+lag,walk,finish)
+		d2=math.min(d2,late)
+		if dt and (not hit or dt<hit) then hit=dt end
+		local length2=dx*dx+dy*dy
+		if length2>0 and life>turn and (not hit or hit>turn or d2>0) then
+			local inner,eta=wheel_interior(rx,ry,h.vx,h.vy,dx,dy,r,length2,turn,walk,lag,math.min(life,finish))
+			if inner and inner<d2 then d2=inner end
+			if eta and (not hit or eta<hit) then hit=eta end
 		end
 	end
 	if d2 < reach*reach then return hit,math.sqrt(d2)-r end
@@ -4979,13 +5038,22 @@ end
 function H.forecast_crossing(h,x,y,dx,dy,t,turn,walk,hull,lag)
 	local wait = h.t0-t
 	if walk <= 0 or wait >= turn+walk+lag then return false end
-	for i=0,2 do
-		local start = turn+lag*i/2
-		local f = math.max(0,(wait-start)/walk)
-		if f < 1 and wheel_contact(h,x+dx*f,y+dy*f,dx*(1-f),dy*(1-f),h.t0,
-			math.max(0,start-wait),walk*(1-f),hull,0,0) then return true end
+	if wait<=turn then
+		return wheel_contact(h,x,y,dx,dy,math.max(t,h.t0),turn-math.max(0,wait),walk,hull,lag,0)~=nil
 	end
-	return false
+	-- Each edge can already be partway through the walk at launch.
+	-- Keep the original route for interior delays and clip time at launch.
+	for i=0,(lag>0 and 1 or 0) do
+		local start=turn+lag*i-wait
+		local f=math.min(1,math.max(0,-start/walk))
+		if wheel_contact(h,x+dx*f,y+dy*f,dx*(1-f),dy*(1-f),h.t0,
+			math.max(0,start),walk*(1-f),hull,0,0) then return true end
+	end
+	local length2=dx*dx+dy*dy
+	if lag<=0 or length2==0 then return false end
+	local _,eta=wheel_interior(x-h.x,y-h.y,h.vx,h.vy,dx,dy,h.w+hull+H.WHEEL_PAD,
+		length2,turn-wait,walk,lag,h.dist/h.spd)
+	return eta~=nil
 end
 
 -- Exact interval spent inside a circular area. Exiting an existing pool costs

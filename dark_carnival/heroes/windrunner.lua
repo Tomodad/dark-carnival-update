@@ -98,7 +98,7 @@ function hb.windrunner(hero, ctx, allow_fn)
 		end
 		local rng = hb.ab_range(hero, ff, 600)
 		local u = fight.best_unit(hx, hy, units, rng, 0, ctx.focus, false)
-		if u and (u.big or u.hero or (u.hp or 0) >= attack_damage(hero) * 3.0) then
+		if fight.volley_target(u,true) and (u.big or u.hero or (u.hp or 0) >= attack_damage(hero) * 3.0) then
 			return hb.cast_tgt(ff, u.npc, ctx)
 		end
 	end
@@ -119,8 +119,8 @@ function hb.windrunner(hero, ctx, allow_fn)
 		local best_hp=math.huge
 		for _,u in ipairs(units) do
 			if fight.volley_target(u) then
-				local dx,dy=hb.intercept(u,hx,hy,prep,speed,range)
-				if dx then
+				local dx,dy,eta=hb.intercept(u,hx,hy,prep,speed,range)
+				if dx and fight.expected_health(u,Entity.GetHealth(u.npc),GameRules.GetGameTime(),eta)>0 then
 					local p={x=hx+dx,y=hy+dy,npc=u.npc,vx=0,vy=0,hull=u.hull or 24,weight=u.weight or 1}
 					targets[#targets+1]=p
 					if sinew and fight.elite(u) and u.hp and u.hp<best_hp

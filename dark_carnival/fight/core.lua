@@ -526,6 +526,18 @@ function fight.safe_spire(hero,spire,now_t,hold)
 	return dist>=pad+75*lock and (dx+vx*t)^2+(dy+vy*t)^2>=pad^2
 end
 
+-- Apply this before the shared list reaches spells and the parallel
+-- summon tick. At 1 HP the second form is still a valid attack target.
+function fight.transforming(npc,name,hp)
+	local session=scope.routines.session
+	if not session or (session.encounter~="combat_15_cogliacci"
+		and not (session.encounter=="" and session.last_combat_room=="combat_15_cogliacci")) then return false end
+	if not name and not Entity.IsNPC(npc) then return false end
+	name=name or NPC.GetUnitName(npc)
+	if name~="npc_dota_boss_cogliacci" and name~="npc_dota_practice_cogliacci" then return false end
+	return hp==1 or Entity.GetHealth(npc)==1 or NPC.HasModifier(npc,"modifier_dark_carnival_cogliacci_borrowed_time_fx")
+end
+
 function fight.enemies(hero, center, radius)
 	local f = cur_frame()
 	local cx, cy = center.x, center.y
@@ -581,7 +593,9 @@ function fight.enemies(hero, center, radius)
 	for i = 1, #all do
 		local u = all[i]
 		local ux, uy = u.x - cx, u.y - cy
-		if ux * ux + uy * uy <= r2 then out[#out + 1] = u end
+		if ux*ux+uy*uy<=r2 and not (u.big and fight.transforming(u.npc,u.name,u.hp)) then
+			out[#out + 1] = u
+		end
 	end
 	return out
 end

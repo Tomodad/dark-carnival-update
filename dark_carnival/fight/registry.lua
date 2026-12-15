@@ -88,10 +88,10 @@ function hb.find_ab(hero, names, allow_fn)
 	return nil
 end
 
-function hb.ready_ok(hero, ab, ctx)
-	if not ab or not ready(hero, ab) or fight.hold_damage(ab,ctx) then return false end
+function hb.ready_ok(hero, ab, ctx, ignore_cast_limit)
+	if not ab or not ready(hero, ab, ctx) or fight.hold_damage(ab,ctx) then return false end
 	local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
-	if ctx and ctx.max_cast_point and cp > ctx.max_cast_point then return false end
+	if not ignore_cast_limit and ctx and ctx.max_cast_point and cp > ctx.max_cast_point then return false end
 	return true, cp
 end
 
@@ -226,8 +226,7 @@ end
 
 function hb.cast_tgt(ab, tgt, ctx)
 	local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
-	if not tgt or not Entity.IsEntity(tgt) or not Entity.IsAlive(tgt)
-		or fight.reflecting(ctx.hero,tgt) or not cast_route_ok(ctx.tag, ab, Entity.GetAbsOrigin(tgt)) then return rejected(ab,ctx) end
+	if not fight.live_target(ctx.hero,tgt) or not cast_route_ok(ctx.tag, ab, Entity.GetAbsOrigin(tgt)) then return rejected(ab,ctx) end
 	if Ability.CastTarget(ab, tgt, false, ctx.push == true, true, ctx.tag) == false then return rejected(ab,ctx) end
 	mark(ab)
 	ctx.cast_name = Ability.GetName(ab)
@@ -254,8 +253,7 @@ end
 -- sends VECTOR_TARGET_POSITION to landing point (ex, ey), then CAST_TARGET on anchor unit `tgt`.
 function hb.cast_vec_tgt(ab, tgt, ex, ey, ctx)
 	local player = ctx.player or Players.GetLocal()
-	if not player or not tgt or not Entity.IsEntity(tgt) or not Entity.IsAlive(tgt)
-		or fight.reflecting(ctx.hero,tgt) or not cast_route_ok(ctx.tag, ab, Entity.GetAbsOrigin(tgt)) then return rejected(ab,ctx) end
+	if not player or not fight.live_target(ctx.hero,tgt) or not cast_route_ok(ctx.tag, ab, Entity.GetAbsOrigin(tgt)) then return rejected(ab,ctx) end
 	local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
 	local hz = Entity.GetAbsOrigin(ctx.hero).z
 	local ep = Vector(ex, ey, hz)
@@ -384,7 +382,7 @@ function fight.hero_brain_step(hero, ctx, allow_fn)
 	if not hero or not Entity.IsAlive(hero) or NPC.HasState(hero, SILENCED) or #ctx.units == 0 then
 		return false, 0, false
 	end
-	ctx.rejected=nil
+	ctx.rejected,ctx.cast_name,ctx.aim_log=nil,nil,nil
 	fight.ensure_autocasts(hero, ctx, allow_fn)
 	local hname = (NPC.GetUnitName(hero) or ""):lower()
 	local key = hname:gsub("^npc_dota_hero_", ""):gsub("_dc$", "")

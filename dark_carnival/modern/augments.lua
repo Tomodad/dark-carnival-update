@@ -196,7 +196,7 @@ function M.classify(aug, raw_name)
 		return "curse"
 	end
 	if blob:find("extra_charge", 1, true) or blob:find("second charge", 1, true)
-		or blob:find("extra charges", 1, true) or blob:find("второй заряд", 1, true)
+		or blob:find("extra charge", 1, true) or blob:find("второй заряд", 1, true) or blob:find("доп. заряд предмета",1,true)
 		or blob:find("+1 заряд", 1, true) or blob:find("дополнительный заряд", 1, true) then
 		return "extra_charge"
 	end
@@ -246,9 +246,6 @@ function M.read_affix_manager(gm_ent)
 			end
 			local base = it_prefix .. ".m_vecSocketState"
 			local n_sk = tonumber(Entity.GetField(mgr, base)) or 0
-			if it_idx and it_idx > 0 then
-				sock_counts[it_idx] = n_sk
-			end
 			for jj = 0, math.min(n_sk - 1, 6) do
 				local ah = Entity.GetField(mgr, string.format("%s.%04d.m_hAffix", base, jj))
 				local a_ent, ai = nil, nil
@@ -277,6 +274,8 @@ function M.read_affix_manager(gm_ent)
 					end
 				end
 			end
+			-- A failed field read must not turn the unscanned tail into empty sockets.
+			if it_idx and it_idx > 0 then sock_counts[it_idx]=n_sk end
 		end
 	end)
 	return by_item, slotted, sock_counts, ids
@@ -300,20 +299,34 @@ end
 
 -- Grid information can lag behind the source of item sockets. Only infer
 -- an empty socket when its item has a known socket count and no affix handle.
-function M.charge_grid(hero,counts,by_item,ids)
+function M.charge_grid(hero,counts,by_item,ids,panorama)
     local view={cells={}}
+    if not hero then return view end
+    local shown={}
+    for _,cell in ipairs(panorama and panorama.cells or {}) do
+        if cell.slot then shown[cell.slot]=cell.sockets end
+    end
     for slot=0,5 do
         local item=NPC.GetItemByIndex(hero,slot)
         local idx=item and Entity.GetIndex(item)
         local n=idx and counts and counts[idx]
-        if n and n>0 then
-            local sockets={}
-            for i=0,math.min(6,n-1) do
-                local raw=by_item and by_item[idx] and by_item[idx][i]
-                local occupied=raw or (ids and ids[idx] and ids[idx][i])
-                sockets[#sockets+1]={index=i,empty=not occupied,ability=raw}
+        if idx and ((n and n>0) or (not n and shown[slot])) then
+            local visible={}
+            for _,socket in ipairs(shown[slot] or {}) do
+                if socket.index then visible[socket.index]=socket end
             end
-            view.cells[#view.cells+1]={slot=slot,sockets=sockets}
+            local sockets={}
+            for i=0,n and math.min(6,n-1) or 6 do
+                local ui=visible[i]
+                if n or ui then
+                    local raw=by_item and by_item[idx] and by_item[idx][i]
+                    local id=ids and ids[idx] and ids[idx][i]
+                    local empty=not raw and not id and (not ui or ui.empty==true)
+                    sockets[#sockets+1]={index=i,empty=empty,ability=raw or (ui and ui.ability),
+                        rarity=ui and ui.rarity,affix=id}
+                end
+            end
+            if #sockets>0 then view.cells[#view.cells+1]={slot=slot,sockets=sockets,item_idx=idx} end
         end
     end
     return view
@@ -322,10 +335,9 @@ end
 -- Count only usable slots before buying a charge. Read the manager once
 -- per changed inventory, outside the shop's candidate loop.
 function M.free_sockets(hero,view,counts,by_item,ids,item_data)
-    if not (view and view.cells and #view.cells>0) then
-        view=M.charge_grid(hero,counts,by_item,ids)
-    end
-    local empty,active,known=0,0,true
+    if not hero then return 0,0,false,0 end
+    view=M.charge_grid(hero,counts,by_item,ids,view)
+    local empty,active,known,amplifier=0,0,true,0
     -- Zero sockets and a missing snapshot have different meanings.
     for slot=0,5 do
         local it=NPC.GetItemByIndex(hero,slot)
@@ -334,20 +346,18 @@ function M.free_sockets(hero,view,counts,by_item,ids,item_data)
     for _,cell in ipairs(view.cells or {}) do
         local slot=cell.slot
         local it=slot and slot>=0 and slot<=5 and NPC.GetItemByIndex(hero,slot)
-        if it then
-            local idx=Entity.GetIndex(it)
-            local n,aff,handles=counts and counts[idx],by_item and by_item[idx],ids and ids[idx]
+        if it and Ability.GetName(it)~="item_moon_shard" then
             local valid=is_active_item(Ability.GetName(it),item_data)
             for _,sock in ipairs(cell.sockets or {}) do
-                local j=sock.index or 0
-                if sock.empty and (not n or j<n) and not (aff and aff[j]) and not (handles and handles[j]) then
+                if sock.empty then
                     empty=empty+1
                     if valid then active=active+1 end
+                    if #cell.sockets>1 then amplifier=amplifier+1 end
                 end
             end
         end
     end
-    return empty,active,known
+    return empty,active,known,amplifier
 end
 
 local function socket_kind(sock, raw_aff)
@@ -515,6 +525,8 @@ function M.best_socket(view, aug, raw_name, hero, ctx)
 	local best_place, best_place_sc = nil, -math.huge
 	local best_park, best_park_sc = nil, -math.huge
 	local best_swap, best_swap_gain = nil, 0
+	local needs_active=aug_kind=="extra_charge" or aug_kind=="active_bonus"
+	local amplifier=aug_kind=="support_all" or aug_kind=="support_adjacent"
 
 	for _, cell in ipairs(view.cells) do
 		local item = NPC.GetItemByIndex(hero, cell.slot)
@@ -522,14 +534,17 @@ function M.best_socket(view, aug, raw_name, hero, ctx)
 		local iidx = item and Entity.GetIndex(item) or nil
 		local cell_affs = iidx and by_item[iidx] or nil
 		local real_n_sk = iidx and sock_counts[iidx] or nil
-		local keep = (iname and keep_fn) and keep_fn(iname, prof, v, aug) or 0
+		local compatible=iname and iname~="item_moon_shard"
+			and (not needs_active or is_active_item(iname,ctx.item_data))
+			and (not amplifier or (real_n_sk or #cell.sockets)>1)
+		local keep = (compatible and keep_fn) and keep_fn(iname, prof, v, aug) or 0
 		local equipped = (cell.slot or 9) <= 5
 		cell.inactive = false
 
 		for _, sock in ipairs(cell.sockets or {}) do
 			local sidx = sock.index or 0
 			-- Ignore phantom/stale Panorama child indices beyond the server's real m_vecSocketState count
-			if real_n_sk == nil or sidx < real_n_sk then
+			if compatible and (real_n_sk == nil or sidx < real_n_sk) then
 				local sk_key = tostring(cell.slot or 0) .. ":" .. tostring(sidx)
 				local mgr_occupied = cell_affs ~= nil and cell_affs[sidx] ~= nil
 				if sock.empty and not mgr_occupied then
@@ -549,8 +564,11 @@ function M.best_socket(view, aug, raw_name, hero, ctx)
 					end
 				else
 					if not equipped then cell.inactive = true end
-					if equipped and item and iname and new_w and new_w > 0 and aug_kind ~= "curse"
-						and aug_kind~="extra_charge" and (aug_kind~="active_bonus" or is_active_item(iname,ctx.item_data)) then
+					-- An unresolved handle is occupied, but its value is unknown.
+					if equipped and new_w and new_w > 0 and aug_kind ~= "curse" and aug_kind~="extra_charge"
+						and not sock.empty and (not mgr_occupied or cell_affs[sidx]~="")
+						and (not sock.affix or (sock.ability and sock.ability~=""))
+						and not (bad_slots and bad_slots[sk_key]) then
 						local raw_a = cell_affs and cell_affs[sidx] or nil
 						local old_kind = socket_kind(sock, raw_a)
 						local old_rar = sock.rarity or 1
@@ -622,6 +640,7 @@ function M.board_summary(hero, view, ctx)
 				local ns = #socks
 				local emp, fil, charged = 0, 0, false
 				local item_aug_w, item_god, item_weak, item_curse = 0, 0, 0, false
+				local unresolved=false
 
 				for _, sk in ipairs(socks) do
 					if sk.empty and not (cell_affs and cell_affs[sk.index]) then
@@ -629,6 +648,7 @@ function M.board_summary(hero, view, ctx)
 					else
 						fil = fil + 1
 						local raw_a = cell_affs and cell_affs[sk.index] or nil
+						if raw_a=="" or (sk.affix and not sk.ability) then unresolved=true end
 						local sk_kind = socket_kind(sk, raw_a)
 						if sk_kind=="extra_charge" then charged=true end
 						local rar = sk.rarity or 1
@@ -671,7 +691,7 @@ function M.board_summary(hero, view, ctx)
 					end
 				end
 				-- Best item for AugmentTuner Reroll: has curse OR weak low-tier augments AND ZERO god augments!
-				if (item_curse or item_weak >= 1) and item_god == 0 and fil > 0 then
+				if not unresolved and (item_curse or item_weak >= 1) and item_god == 0 and fil > 0 then
 					local tune_sc = (item_curse and 5000 or 0) + item_weak * 900 - item_aug_w * 0.25
 					if tune_sc > out.best_tune_score then
 						out.best_tune_score = tune_sc

@@ -1823,7 +1823,7 @@ function D.wheel_arrival(w,x,y,t,hull)
 	local along=rx*w.ux+ry*w.uy
 	local chord=math.sqrt(r*r-side*side)
 	local tail=w.t0-t+(along+chord)/w.spd
-	if tail<0 or along-chord>w.dist then return end
+	if tail<0 or along-chord>w.dist or (t-w.t0)*w.spd>w.dist then return end
 	return math.max(0,w.t0-t+(along-chord)/w.spd)
 end
 
@@ -3194,11 +3194,13 @@ function D.wheel_pressure(pos,t)
 			local vx,vy=h.vx or 0,h.vy or 0
 			local speed2=vx*vx+vy*vy
 			if speed2>0 then
-				local lead=math.min(1.25,math.max(0,-(dx*vx+dy*vy)/speed2))
-				dx,dy=dx+vx*lead,dy+vy*lead
-			end
-			local reach=speed2>0 and 440 or 880
-			if dx*dx+dy*dy<=reach*reach then return true end
+				local left=h.dist and h.dist/(h.spd or math.sqrt(speed2))-dt or 1.25
+				if left>=0 then
+					local lead=math.min(1.25,left,math.max(0,-(dx*vx+dy*vy)/speed2))
+					dx,dy=dx+vx*lead,dy+vy*lead
+					if dx*dx+dy*dy<=440^2 then return true end
+				end
+			elseif dx*dx+dy*dy<=880^2 then return true end
 		end
 	end
 	return false

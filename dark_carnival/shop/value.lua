@@ -1827,17 +1827,18 @@ local function inventory_state(prof, v, need_sockets)
 		local esig = (B.inv_signature and B.inv_signature() or "") .. "@" .. tostring(B.socket_changed_at or 0)
 		if B._emp_sock_sig == esig and B._emp_sock_val ~= nil and B._emp_charge~=nil and os.clock()<(B._emp_until or 0) then
 			state.empty_sockets,state.charge_sockets=B._emp_sock_val,B._emp_charge
-			state.sockets_known=B._emp_known
+			state.sockets_known,state.amplifier_sockets=B._emp_known,B._emp_amplifier
 		else
 			local gview=B.read_grid(true)
 			local aug=B.AUG or use("assets.dc_augments")
 			local by,_,counts,ids=aug.read_affix_manager(gm)
-			local emp,charge,known=aug.free_sockets(hero,gview,counts,by,ids,ITEM_DATA)
+			local emp,charge,known,amplifier=aug.free_sockets(hero,gview,counts,by,ids,ITEM_DATA)
 			B.run_vector(by)
 			-- Never memoize a missing panel while Panorama is still opening.
 			B._emp_sock_sig=known and esig or nil
 			B._emp_until,B._emp_known=os.clock()+1.5,known
 			B._emp_sock_val,B._emp_charge=emp,charge
+			B._emp_amplifier,state.amplifier_sockets=amplifier,amplifier
 			state.empty_sockets,state.charge_sockets,state.sockets_known=emp,charge,known
 		end
 	end

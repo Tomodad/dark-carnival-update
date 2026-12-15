@@ -2993,11 +2993,9 @@ function selfplay.OnParticleCreate(data)
 			side.on_particle_create(data)
 		end
 	end
-	if run.on and run._ui_spot then
-		local fn = data.fullName
-		if fn and (fn:find("cogliacci_spotlight", 1, true) or fn:find("Cogliacci", 1, true)) then
-			spot.on_particle_create(data)
-		end
+	if data.index and spot.particles[data.index] then spot.on_particle_destroy(data) end
+	if run.on and run._ui_spot and data.index and raw_nm:lower():find("cogliacci_spotlight",1,true) then
+		spot.on_particle_create({index=data.index,fullName=raw_nm})
 	end
 end
 
@@ -3047,7 +3045,7 @@ function selfplay.OnParticleDestroy(data)
 		or (side.globe and side.globe.fx_spots and next(side.globe.fx_spots)) then
 		side.on_particle_destroy(data)
 	end
-	if run._ui_spot and next(spot.particles) then
+	if next(spot.particles) then
 		spot.on_particle_destroy(data)
 	end
 end
@@ -3074,6 +3072,7 @@ function selfplay.OnGameEnd()
 	run.outposts_cleared,run.outpost_room,run.obj_done=nil,nil,nil
 	run.sb_exit_cast,run.sb_check,run.hit_at,run.peel,run.peel_retry=nil,nil,nil,nil,nil
 	run.final_transition,run.boss_path = nil,nil
+	run.last_combat_room,run.cog_wait_objective,run.boss_dps_t=nil,nil,nil
 	run.minigame, run.external_until, run.pt_cycle, run.pt_next = false, nil, nil, 0
     run.pt_press,run.pt_scan=nil,nil
 	run.breakout,run.phase_retry_at,run.boss_stop_at,run.body_trapped_until,run.body_trapped_pos=nil,nil,nil,nil,nil

@@ -209,7 +209,11 @@ function hb.radius(ab,default)
 end
 
 function hb.can_channel(ctx, clearance)
-	if ctx.dodge_pending or ctx.dodge_only or ctx.kiting or ctx.trapped then return false end
+	if ctx.dodge_pending or ctx.dodge_only or ctx.kiting or ctx.trapped or ctx.spotlight or ctx.finale_volley then return false end
+	if ctx.tag=="dc_selfplay" and not scope.fight.brawl then
+		if scope.use("assets.dc_shared").dc_spotlight_active
+			or scope.use("assets.dc_hazard").finale_channel_unsafe(ctx.hero,GameRules.GetGameTime()) then return false end
+	end
 	local x,y = origin(ctx.hero)
 	if ctx.danger_fn and (ctx.danger_fn(x,y) or 0)>0.25 then return false end
 	for _,u in ipairs(ctx.units) do

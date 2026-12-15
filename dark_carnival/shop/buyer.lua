@@ -507,20 +507,23 @@ local function recover_layout(hero,t)
 		return false
 	end
 	local misplaced,missing=false,false
+	-- Snapshot once. The same item can move between two polls, and a
+	-- player may occupy its old slot with an item outside the snapshot.
+	local at,by_id,spare={},{},nil
+	for slot=0,8 do
+		local item=NPC.GetItemByIndex(hero,slot)
+		at[slot]=item
+		if item then by_id[Entity.GetIndex(item)]=slot
+		elseif slot<6 and not layout[slot] and spare==nil then spare=slot end
+	end
 	local choices={}
 	for dst=0,8 do
 		local original=layout[dst]
 		if original then
-			local cur=NPC.GetItemByIndex(hero,dst)
+			local cur=at[dst]
 			if not cur or Entity.GetIndex(cur)~=original.idx or Ability.GetName(cur)~=original.name then
-				local src
-				for slot=0,8 do
-					local item=NPC.GetItemByIndex(hero,slot)
-					if item and Entity.GetIndex(item)==original.idx and Ability.GetName(item)==original.name then
-						src={slot=slot,item=item,name=original.name}
-						break
-					end
-				end
+				local slot=by_id[original.idx]
+				local src=slot and Ability.GetName(at[slot])==original.name and {slot=slot,item=at[slot],name=original.name}
 				if not src then
 					if dst<6 then missing=true end
 				else
@@ -532,6 +535,9 @@ local function recover_layout(hero,t)
 						if not choices.score or score>choices.score then
 							choices={score=score,src=src,dst={slot=dst,item=cur,name=cur and other or "<empty>"}}
 						end
+					elseif dst<6 and src.slot>=6 and spare and not other and layout.seen[original.idx]
+						and (not retry or t>=retry.after) and not choices.score then
+						choices={score=0,src=src,dst={slot=spare,name="<empty>"},redirect=dst}
 					end
 				end
 			end
@@ -540,6 +546,13 @@ local function recover_layout(hero,t)
 	if choices.src then
 		send_swap(hero,choices.src,choices.dst,t)
 		if B.pending_swap then
+			if choices.redirect then
+				local old,new=choices.redirect,choices.dst.slot
+				layout[new],layout[old]=layout[old],nil
+				layout.main[B.pending_swap.idx]=new+1
+				layout.redirected=true
+				Log.Write(string.format("[Build] Слот %d занят вручную, возврат в свободный слот %d",old+1,new+1))
+			end
 			if not layout.return_at then
 				layout.return_at=t
 				Log.Write(string.format("[Build] %.2f начало возврата, без угрозы %.2f с%s",t,t-(layout.clear or t),layout.series and " (серия)" or ""))
@@ -553,7 +566,7 @@ local function recover_layout(hero,t)
 		if layout.hidden>0 or layout.seen_count>0 or layout.orders>0 then
 			local hp=Entity.GetMaxHealth(hero)
 			B.swap_report={hero=hero,at=t,peak=layout.peak,resumes=layout.resumes,
-				items=layout.sheltered,orders=layout.orders,confirmed=layout.hidden,elapsed=t-(layout.clear or t),
+				items=layout.sheltered,orders=layout.orders,confirmed=layout.hidden,elapsed=t-(layout.clear or t),redirected=layout.redirected,
 				locked=math.min(layout.restore_lock or 0,t-(layout.clear or t))}
 			if layout.peak==0 then
 				Log.Write(string.format("[Build] %.2f ящик · ни один перенос не подтверждён, команд %d",t,layout.orders))
@@ -1302,20 +1315,22 @@ local function remember_pin(slot,observed)
 	B.pin_seen[slot]=current
 end
 
-function B.sync_pin(o,t)
+function B.sync_pin(o,t,preview)
 	-- A blank card during Panorama refresh says nothing about the old pin.
 	if not o.item then o.manual_pin=false; return end
 	local i=o.slot
 	B.locked_slots=B.locked_slots or {}
 	B.lock_pending=B.lock_pending or {}
 	local pending=B.lock_pending[i]
+	if preview then o.observed_pin=o.pinned end
 	if pending then
 		if pending.item==o.item and (o.pin_read_at or t)<pending.until_t and o.pinned~=pending.want then
 			o.pinned=pending.want
-		else
+		elseif not preview then
 			B.lock_pending[i]=nil
 		end
 	end
+	if preview then return end
 	if not B.lock_pending[i] and o.item then remember_pin(i,o.pinned and o.item) end
 	if not o.pinned or B.locked_slots[i]~=o.item then B.locked_slots[i]=nil end
 	o.manual_pin=o.pinned and o.item~=nil and B.locked_slots[i]~=o.item
@@ -1658,7 +1673,8 @@ function B.manage_pins(money,reserve)
 		local want_aug_pin, all_weak_or_curse = false, true
 		if not final_s then
 			for _, sc in ipairs(sp.scrolls or {}) do
-				if not sc.is_curse and sc.price and sc.price > 0 and not (sc.needs_active and (not st or (st.charge_sockets or 0)<1)) then
+				if not sc.is_curse and sc.price and sc.price > 0 and not (sc.needs_active and (not st or (st.charge_sockets or 0)<1))
+					and not (sc.needs_neighbors and (not st or (st.amplifier_sockets or 0)<1)) then
 					local strong = sc.top_scroll or (sc.aug and (sc.aug.worth or 0) >= sc.price * 1.05)
 					if strong and emp > 0 and sc.price > money then
 						want_aug_pin = true
@@ -2485,16 +2501,28 @@ local function socket_step()
 	local job = buyer.socket
 	if not job then return end
 	local t = os.clock()
-	-- If loose auto-socketing already moved the just-bought affix into a socket, clear silently without a 2.8s timeout!
-	if job.started and B.socket_changed_at and B.socket_changed_at > job.started + 0.05 and (t - job.started) >= 0.45 then
-		local has_new = false
-		for idx in pairs(affix_set()) do
-			if not job.before[idx] then has_new = true break end
+	if job.pending then
+		local p=job.pending
+		if t<(job.next or 0) then return end
+		local lib=B.AUG or use("assets.dc_augments")
+		local _,slotted,_,ids=lib.read_affix_manager(B.game_mode())
+		if ids[p.item] and ids[p.item][p.socket]==p.id then
+			B.slotted_affixes=B.slotted_affixes or {}
+			B.slotted_affixes[p.id]=true
+			B._emp_sock_sig,B._npc_board_c,B._run_vec_c=nil,nil,nil
+			Log.Write("[Build] Подтверждена вставка примочки #"..p.id)
+		elseif not slotted[p.id] then
+			if t-p.sent<1.15 then
+				job.next=t+0.15
+				return
+			end
+			B.deferred_loose=B.deferred_loose or {}
+			B.deferred_loose[p.id]=true
+			Log.Write("[Build] Вставка #"..p.id.." не подтверждена, повторная проверка после лавки")
 		end
-		if not has_new then
-			buyer.socket = nil
-			return
-		end
+		B.schedule_close_grid(t,0.15)
+		buyer.socket=nil
+		return
 	end
 	if t > job.until_t then
 		local why = job.why or "it never showed up"
@@ -2518,16 +2546,19 @@ local function socket_step()
 		buyer.socket = nil
 		return
 	end
-	local view = read_grid(true)
-	if not view then job.why = "no socket grid" return end
 	local hero = Heroes.GetLocal()
+	if not hero then return end
 	local v = B.stats_view()
 	local prof = hero_profile(v)
-	local aug_hint = job.aug or view.placing
 	local aug_lib = B.AUG or use("assets.dc_augments")
 	B.AUG = aug_lib
-	local by_item, _, sock_counts = aug_lib.read_affix_manager(B.game_mode())
-	local state = inventory_state(prof, v)
+	local by_item, slotted, sock_counts,ids = aug_lib.read_affix_manager(B.game_mode())
+	if slotted[new] then buyer.socket=nil;return end
+	local grid=read_grid(true)
+	local view=aug_lib.charge_grid(hero,sock_counts,by_item,ids,grid)
+	if #view.cells==0 then job.why="no socket grid";return end
+	local aug_hint = job.aug or (grid and grid.placing)
+	local state = inventory_state(prof, v,false)
 	local adv = aug_lib.best_socket(view, aug_hint, cur_aff[new], hero, {
 		affix_by_item = by_item,
 		sock_counts = sock_counts,
@@ -2564,14 +2595,11 @@ local function socket_step()
 	B.sockets_full_sig = nil
 	net.send("dark_carnival_move_affix", {{"affix", new}, {"dest_item", Entity.GetIndex(best.item)},
 		{"dest_slot", -1}, {"dest_socket", best.sock.index}})
-	Log.Write(string.format("[Build] Вставил примочку %d (%s) в %s (сокет %d | %s)",
+	Log.Write(string.format("[Build] Вставляю примочку %d (%s) в %s (сокет %d | %s)",
 		math.floor(new), tostring(adv and adv.aug_kind or "?"), Ability.GetName(best.item), math.floor(best.sock.index), table.concat(seen, " ")))
 	if B.seen_affixes then B.seen_affixes[new] = true end
-	B.slotted_affixes = B.slotted_affixes or {}
-	B.slotted_affixes[new] = true
-	-- Close the InventoryAugmentGrid prompt right after sending move_affix so it doesn't stay stuck open
-	B.schedule_close_grid(t, 0.35)
-	buyer.socket = nil
+	job.pending={id=new,item=Entity.GetIndex(best.item),socket=best.sock.index,sent=t}
+	job.next=t+0.15
 end
 
 -- Auto-socket loose augments obtained outside the shop:
@@ -2579,7 +2607,7 @@ end
 --   * augments dropped from NPC dialogs, chests, floor pickups
 -- Closes InventoryAugmentGrid cleanly once applied or if nothing valid can be placed.
 function B.try_auto_socket_loose(sync_only)
-	if buyer.tool_job then return end
+	if buyer.tool_job or (sync_only and buyer.socket and buyer.socket.pending) then return end
 	local t = os.clock()
 	if t < (B.loose_next or 0) then return end
 	local sh=use("assets.dc_shared")
@@ -2797,6 +2825,9 @@ function B.try_auto_socket_loose(sync_only)
 
 	-- Read current socket state from InventoryAugmentGrid (works even when closed)
 	local gview = read_grid(true)
+	if next(mgr_sock_counts) then
+		gview=aug_lib.charge_grid(hero,mgr_sock_counts,affix_by_item,mgr_ids,gview)
+	end
 	local best_sock, best_keep, filled_total, filled_hero_total = nil, -1e9, 0, 0
 	local filled_by_ab = {}
 	B.bad_sock_slots = B.bad_sock_slots or {}
@@ -2804,7 +2835,6 @@ function B.try_auto_socket_loose(sync_only)
 	if gview and gview.cells then
 		local v_s = B.stats_view()
 		local prof_s = hero_profile(v_s)
-		local fallback_ms_sock = nil
 		for _, cell in ipairs(gview.cells) do
 			local it_c = NPC.GetItemByIndex(hero, cell.slot)
 			local it_nm = it_c and Ability.GetName(it_c) or ""
@@ -2819,9 +2849,7 @@ function B.try_auto_socket_loose(sync_only)
 						local sk_key = tostring(cell.slot) .. ":" .. tostring(sidx)
 						if it_c and cell.slot <= 5 and not B.bad_sock_slots[sk_key] then
 							local ks = B.keep_score(it_nm, prof_s, v_s, nil)
-							if it_nm == "item_moon_shard" then
-								if not fallback_ms_sock then fallback_ms_sock = {item = it_c, slot = cell.slot, sock = sk} end
-							elseif ks > best_keep then
+							if it_nm~="item_moon_shard" and ks > best_keep then
 								best_keep = ks
 								best_sock = {item = it_c, slot = cell.slot, sock = sk}
 							end
@@ -2840,39 +2868,21 @@ function B.try_auto_socket_loose(sync_only)
 				end
 			end
 		end
-		if not best_sock and fallback_ms_sock then
-			best_sock = fallback_ms_sock
-		end
 	end
 
-	-- Finalize any in-flight direct dark_carnival_move_affix using on_affix_socket_changed + filled_total delta
+	-- The global event can accompany an unrelated craft. Only the exact
+	-- destination confirms the command, even when Panorama has not opened.
 	local pm = B.pending_loose_move
 	if pm then
 		local elapsed = t - (pm.sent_at or t)
-		if pm.acked and elapsed >= 0.16 then
+		if mgr_ids[pm.item_idx] and mgr_ids[pm.item_idx][pm.sock_idx]==pm.affix then
+			B.pending_loose_move,B.no_grid_sock_try,B.need_hud_loose_click=nil,nil,nil
+			B.slotted_affixes[pm.affix]=true
+			B._emp_sock_sig,B._npc_board_c,B._run_vec_c=nil,nil,nil
+			Log.Write("[Build] Подтверждена авто-вставка #"..pm.affix)
+		elseif mgr_slotted[pm.affix] then
 			B.pending_loose_move = nil
-			if gview and filled_total > (pm.filled_before or 0) then
-				B.slotted_affixes[pm.affix] = true
-				B.need_hud_loose_click = nil
-				Log.Write(string.format("[Build] Подтверждена авто-вставка примочки #%d (%s) — занятых сокетов: %d -> %d",
-					math.floor(pm.affix), tostring(pm.short or "?"), math.floor(pm.filled_before or 0), math.floor(filled_total)))
-				B.no_grid_sock_try = nil
-			elseif not gview then
-				B.slotted_affixes[pm.affix] = true
-				B.need_hud_loose_click = nil
-				Log.Write(string.format("[Build] Подтверждена авто-вставка примочки #%d (%s) (on_affix_socket_changed)",
-					math.floor(pm.affix), tostring(pm.short or "?")))
-				B.no_grid_sock_try = nil
-			else
-				-- on_affix_socket_changed fired (e.g. item craft/combine) WITHOUT increasing filled_total:
-				-- do NOT falsely mark this affix as slotted! Allow Panorama HUD fallback instead.
-				B.bad_affixes[pm.affix] = t
-				B.deferred_loose = B.deferred_loose or {}
-				if cur[pm.affix] then B.deferred_loose[pm.affix] = true end
-				B.need_hud_loose_click = true
-				B.loose_open_next = t + 0.35
-			end
-		elseif elapsed >= 0.80 then
+		elseif elapsed >= 1.15 then
 			B.pending_loose_move = nil
 			B.bad_affix_fails = B.bad_affix_fails or {}
 			B.perm_bad_affixes = B.perm_bad_affixes or {}
@@ -2943,8 +2953,10 @@ function B.try_auto_socket_loose(sync_only)
 		if #fresh_batch > 0 and #fresh_batch <= gained then
 			local fset = {}
 			for _, fidx in ipairs(fresh_batch) do
-				B.slotted_affixes[fidx] = true
-				fset[fidx] = true
+				if mgr_slotted[fidx] then
+					B.slotted_affixes[fidx] = true
+					fset[fidx] = true
+				end
 			end
 			local nq = {}
 			for _, qidx in ipairs(B.loose_queue or {}) do
@@ -3006,7 +3018,7 @@ function B.try_auto_socket_loose(sync_only)
 		local prof_s = hero_profile(v_s)
 		for sl = 0, 5 do
 			local it_c = NPC.GetItemByIndex(hero, sl)
-			if it_c then
+			if it_c and Ability.GetName(it_c)~="item_moon_shard" then
 				local ks = B.keep_score(Ability.GetName(it_c), prof_s, v_s, nil)
 				if ks > best_keep then
 					best_keep = ks
@@ -3148,8 +3160,8 @@ function B.try_auto_socket_loose(sync_only)
 		-- to the geometrically & mechanically optimal item + socket!
 		local chosen = best_sock
 		local chosen_kind = aug_lib.classify(nil, target_aff.name)
-		local needs_active=chosen_kind=="extra_charge" or chosen_kind=="active_bonus"
-		if guessed_sock and needs_active then
+		local restricted=chosen_kind=="extra_charge" or chosen_kind=="active_bonus" or chosen_kind=="support_all" or chosen_kind=="support_adjacent"
+		if guessed_sock and restricted then
 			gview=aug_lib.charge_grid(hero,mgr_sock_counts,affix_by_item,mgr_ids)
 			if #gview.cells==0 then
 				B.loose_open_next=t+0.65
@@ -3168,12 +3180,12 @@ function B.try_auto_socket_loose(sync_only)
 				item_data = ITEM_DATA,
 				prof = prof_s,
 				v = v_s,
-				state = inventory_state(prof_s, v_s),
+				state = inventory_state(prof_s, v_s,false),
 				bad_slots = B.bad_sock_slots,
 			})
 			if adv_l and adv_l.kind == "place" and adv_l.target then
 				chosen = adv_l.target
-			elseif needs_active then
+			elseif restricted then
 				-- Don't waste +1 Item Charge / Active Bonus on passive-only items! Defer until an active item enters inventory.
 				B.deferred_loose = B.deferred_loose or {}
 				B.deferred_loose[target_aff.idx] = true
@@ -3184,7 +3196,7 @@ function B.try_auto_socket_loose(sync_only)
 				end
 				B.loose_queue = nq
 				B.loose_open_next = t + 2.0
-				Log.Write(string.format("[Build] Отложил примочку #%d (%s) — ждём активный предмет!", math.floor(target_aff.idx), chosen_kind))
+				Log.Write(string.format("[Build] Отложил примочку #%d (%s) до появления подходящего гнезда", math.floor(target_aff.idx), chosen_kind))
 				return
 			end
 		end
@@ -3195,14 +3207,12 @@ function B.try_auto_socket_loose(sync_only)
 		local short_nm = target_aff.name:gsub("^item_dark_carnival_affix_", "")
 		B.pending_loose_move = {
 			affix = target_aff.idx,
-			short = short_nm,
+			item_idx = Entity.GetIndex(chosen.item),
 			slot = chosen.slot,
 			sock_idx = sock_idx,
 			is_hero = (hero_pref ~= nil and target_aff.name:sub(1, #hero_pref) == hero_pref),
 			queued = target_aff.queued == true,
-			filled_before = filled_total,
 			sent_at = t,
-			acked = false,
 			guessed_sock = guessed_sock,
 		}
 		B.loose_open_next = t + 0.55
@@ -3441,12 +3451,13 @@ local function send_purchase(pick, way, forced_part)
 		net.send("dark_carnival_purchase_life", {})
 		return true, nil
 	elseif pick.kind == "scroll" and pick.index ~= nil then
-        if pick.needs_active then
+        if pick.needs_active or pick.needs_neighbors then
             -- A craft, swap or manual socket change can invalidate the plan.
             local aug=B.AUG or use("assets.dc_augments")
             local by,_,counts,ids=aug.read_affix_manager(B.game_mode())
-            local _,free=aug.free_sockets(Heroes.GetLocal(),B.read_grid(true),counts,by,ids,ITEM_DATA)
-            if free==0 then return false,"нет свободного гнезда в активном предмете" end
+            local _,free,_,multi=aug.free_sockets(Heroes.GetLocal(),B.read_grid(true),counts,by,ids,ITEM_DATA)
+            if pick.needs_active and free==0 then return false,"нет свободного гнезда в активном предмете" end
+            if pick.needs_neighbors and (multi or 0)==0 then return false,"нет соседнего гнезда для усилителя" end
         end
 		-- the scroll lands as a loose augment; socket_step puts it in the best long-term item
 		buyer.socket = {before = affix_set(), started = os.clock(), until_t = os.clock() + 2.8, aug = pick.aug, final = buyer.final ~= nil}

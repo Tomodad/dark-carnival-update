@@ -12,8 +12,22 @@ function fight.reflecting(hero,target)
 		and hero and Entity.GetTeamNum(hero)~=Entity.GetTeamNum(target)
 end
 
+-- A cached target can leave play between selection and the actual order.
+function fight.live_target(hero,target)
+	if not target or not Entity.IsEntity(target) or not Entity.IsAlive(target) or Entity.IsDormant(target) then return false end
+	local st=Enum.ModifierState
+	if st.MODIFIER_STATE_OUT_OF_GAME and NPC.HasState(target,st.MODIFIER_STATE_OUT_OF_GAME) then return false end
+	if hero and Entity.GetTeamNum(hero)~=Entity.GetTeamNum(target) then
+		if (Entity.GetHealth(target) or 0)<=0 or fight.transforming(target) or (st.MODIFIER_STATE_INVULNERABLE and NPC.HasState(target,st.MODIFIER_STATE_INVULNERABLE))
+			or (st.MODIFIER_STATE_UNTARGETABLE and NPC.HasState(target,st.MODIFIER_STATE_UNTARGETABLE))
+			or (st.MODIFIER_STATE_UNTARGETABLE_ENEMY and NPC.HasState(target,st.MODIFIER_STATE_UNTARGETABLE_ENEMY))
+			or fight.reflecting(hero,target) then return false end
+	end
+	return true
+end
+
 function fight.target_order(ctx,ab,target)
-	if fight.reflecting(ctx.hero,target) then return false end
+	if not fight.live_target(ctx.hero,target) then return false end
 	return Ability.CastTarget(ab,target,false,ctx.push==true,true,ctx.tag)
 end
 
@@ -110,7 +124,23 @@ function fight.spell_silenced(hero)
 	return NPC.HasState(hero,SILENCED) or NPC.HasModifier(hero,"modifier_item_mask_of_madness_berserk")
 end
 
-local function ready(hero, ability)
+-- Instant item bursts can precede a spell in the same decision. The network
+-- mana sample may lag behind accepted orders, or already include the deduction.
+function fight.order_mana(hero,ctx)
+	local live=NPC.GetMana(hero) or 0
+	if ctx and ctx.burst_owner==hero and ctx.burst_at==GameRules.GetGameTime() then
+		return math.min(live,ctx.burst_left)
+	end
+	return live
+end
+
+function fight.burst_spent(hero,ctx,item,before)
+	local left=math.max(0,before-math.max(0,Ability.GetManaCost(item) or 0))
+	ctx.burst_owner,ctx.burst_at,ctx.burst_left=hero,GameRules.GetGameTime(),left
+	return math.min(left,NPC.GetMana(hero) or 0)
+end
+
+local function ready(hero, ability, ctx)
 	if not ability or Ability.GetLevel(ability) <= 0 or Ability.IsHidden(ability)
 		or (Ability.IsActivated and Ability.IsActivated(ability)==false) then return false end
 	if not (Ability.GetName(ability) or ""):find("^item_") and fight.spell_silenced(hero) then return false end
@@ -132,7 +162,7 @@ local function ready(hero, ability)
 			end
 		end
 	end
-	return Ability.IsCastable(ability, NPC.GetMana(hero))
+	return Ability.IsCastable(ability, fight.order_mana(hero,ctx))
 end
 
 -- a chakram keeps burning mana until called back; where ours landed
@@ -269,9 +299,11 @@ local function leaves_ult_mana(hero, ability, ctx)
 	if not ctx.big then return true end
 	for i = 0, 15 do
 		local ult = NPC.GetAbilityByIndex(hero, i)
-		if ult and ult ~= ability and (not Entity.IsAbility or (pcall(Entity.IsAbility, ult) and Entity.IsAbility(ult)))
-			and Ability.IsUltimate(ult) and Ability.GetLevel(ult) > 0 and Ability.GetCooldown(ult) < 3 then
-			if NPC.GetMana(hero) - (Ability.GetManaCost(ability) or 0) < (Ability.GetManaCost(ult) or 0) then return false end
+		if ult and ult~=ability and scope.hb.valid_ab(ult) and Ability.IsUltimate(ult)
+			and Ability.GetLevel(ult)>0 and not Ability.IsHidden(ult) and Ability.GetCooldown(ult)<3
+			and (not Ability.IsActivated or Ability.IsActivated(ult)~=false)
+			and (not ctx.enabled or ctx.enabled(ult)) then
+			if fight.order_mana(hero,ctx) - (Ability.GetManaCost(ability) or 0) < (Ability.GetManaCost(ult) or 0) then return false end
 		end
 	end
 	return true
@@ -345,7 +377,7 @@ end
 function fight.cast_spell(ability, ctx)
 	if ctx.rejected and ctx.rejected[ability] then return false end
 	local hero = ctx.hero
-	if not ready(hero, ability) or NPC.HasState(hero, SILENCED) or #ctx.units == 0 then return false end
+	if not ready(hero, ability,ctx) or NPC.HasState(hero, SILENCED) or #ctx.units == 0 then return false end
 	-- Timbersaw Chakrams are owned strictly by hb.timber (never bypassed by generic caster or dodge_cast)
 	local ab_nm_chk = Ability.GetName(ability) or ""
 	if (ab_nm_chk=="kunkka_tidal_wave" or ab_nm_chk=="kunkka_tidal_wave_dc") and fight.kunkka_wave_blocked(hero) then return false end

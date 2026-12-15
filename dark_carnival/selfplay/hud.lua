@@ -101,6 +101,15 @@ function shared.backstage_update_window(check_only)
 	return run.airlock_at
 end
 
+-- Encounter 46 continues encounter 20 in the same arena. Its first HUD
+-- poll can still contain the completed objective of the previous form.
+local function stage_clear()
+	local room=run.encounter
+	if room=="combat_16_cogliacci_transformed" or room=="combat_15_aghanim" then
+		shared.final_boss_killed,shared.match_final_clear=true,true
+	end
+end
+
 local function read_hud()
 	local was_airlock = run.in_airlock
 	local game_hud = hud_panel("DarkCarnivalGameHUD")
@@ -238,6 +247,7 @@ local function read_hud()
 		for _, class in ipairs(game_hud and game_hud:GetClassList() or {}) do
 			if class:find("^combat_") or class:find("^bonus_") or class:find("^sideshow_") or class:find("^minigame_") then
 				run.encounter = class
+				if class=="combat_16_cogliacci_transformed" then break end
 			end
 		end
 		shared.run_stage = run.encounter
@@ -250,7 +260,20 @@ local function read_hud()
 		end
 		if run.encounter ~= "" then
 			shared.final_boss_killed = nil
-			if prev_enc ~= "" then
+			local prior=run.last_combat_room or prev_enc
+			run.last_combat_room=run.encounter
+			run.cog_wait_objective=run.encounter=="combat_16_cogliacci_transformed"
+				and (prior=="combat_15_cogliacci" or run.cog_wait_objective) or nil
+			if prior~=run.encounter and (run.encounter=="combat_16_cogliacci_transformed"
+				or run.encounter=="combat_15_cogliacci" or run.encounter=="combat_15_aghanim") then
+				shared.match_final_clear,shared.boss_killed=nil,nil
+				run.had_boss_obj,run.had_survive_obj=false,false
+				run.boss_dps_t,run.cog_chase,run.final_transition=nil,nil,nil
+				run.focus,run.swing,run.last_move,run.redirect_move=nil,nil,nil,nil
+				run._boss_st,run._boss_aoe,run._unit_stat_c=nil,nil,nil
+				if scope.spot then scope.spot._any_boss,scope.spot.boss,scope.spot.boss_next=nil,nil,0 end
+			end
+			if prev_enc ~= "" or (prior~="" and prior~=run.encounter) then
 				run.exit_cache,run.exit_last,run.arrow,run.backstage_since = nil,nil,nil,nil
 				run.in_vestibule,run.finale_commit_until,run.backstage_event = nil,nil,nil
 				run.backstage_open,run.boss_killed,run.boss_killed_at = false,false,nil
@@ -285,7 +308,7 @@ local function read_hud()
 		run._obj_hud_next = t_hud + 0.25
 		local list = hud_panel("StageObjectiveList")
 		local out = {}
-		if list then
+		if list and list:IsVisible() then
 			for i = 0, list:GetChildCount() - 1 do
 				local entry = list:GetChild(i)
 				if entry and entry:IsVisible() then
@@ -323,21 +346,36 @@ local function read_hud()
 		if run.in_airlock and out.OpenEliteChest==true and not run.chest_opened then
 			run.chest_opened,run.chest_loot_until,run.next_pickup_scan=now(),now()+18,0
 		end
+		-- A completed row in form one means transformation. Only an
+		-- explicit exit signal can open the backstage path at this point.
+		local room=run.encounter~="" and run.encounter or run.last_combat_room
+		if room=="combat_15_cogliacci" and not run.backstage_event and not run.in_airlock
+			and not run.arrow and (out.DefeatBoss==true or (run.had_boss_obj and out.GetBackstage==false)) then
+			out.DefeatBoss=false
+		end
+		if run.cog_wait_objective and room=="combat_16_cogliacci_transformed" then
+			if (out.DefeatBoss==false and run.encounter==room) or run.backstage_event or run.in_airlock then
+				run.cog_wait_objective=nil
+			else
+				out.DefeatBoss=false
+			end
+		end
 		run.objectives = out
 	end
 	local out = run.objectives or {}
 	if out.Survive ~= nil or out.DefeatBoss ~= nil then run.timed_stage = true end
-	if out.DefeatBoss == false then run.had_boss_obj = true end
+	if out.DefeatBoss == false then
+		run.had_boss_obj = true
+		if run.encounter=="combat_16_cogliacci_transformed" and not run.backstage_event then
+			shared.boss_killed,shared.final_boss_killed,shared.match_final_clear=nil,nil,nil
+		end
+	end
 	if out.Survive == false then run.had_survive_obj = true end
 	if out.DefeatBoss == true then
 		if not run.boss_killed then run.boss_killed_at = now() end
 		run.boss_killed = true
 		shared.boss_killed = true
-		local enc_bk = (run.encounter or ""):lower()
-		if enc_bk:find("cogliacci", 1, true) or enc_bk:find("aghanim", 1, true) or enc_bk:find("ringmaster", 1, true) or enc_bk:find("finale", 1, true)
-			or enc_bk:find("combat_15", 1, true) or enc_bk:find("combat_16", 1, true) then
-			shared.final_boss_killed, shared.match_final_clear = true, true
-		end
+		stage_clear()
 		run.backstage_open = true
 	elseif run.had_boss_obj and out.DefeatBoss == nil and out.Survive == nil and out.GetBackstage == false then
 		-- Boss objective row was replaced by GetBackstage after boss kill: gate is OPEN!
@@ -552,11 +590,7 @@ local function on_event(name, data)
 			if not run.boss_killed then run.boss_killed_at = now() end
 			run.boss_killed = true
 			shared.boss_killed = true
-			local enc_bk2 = (run.encounter or ""):lower()
-			if enc_bk2:find("cogliacci", 1, true) or enc_bk2:find("aghanim", 1, true) or enc_bk2:find("ringmaster", 1, true) or enc_bk2:find("finale", 1, true)
-				or enc_bk2:find("combat_15", 1, true) or enc_bk2:find("combat_16", 1, true) then
-				shared.final_boss_killed, shared.match_final_clear = true, true
-			end
+			stage_clear()
 			ACH.commit_pending_souvenirs()
 		end
 	elseif name == "ui_notification" and data.notification_type == 0 then

@@ -21,11 +21,22 @@ fight.brain_resets[1] = function()
 	shell_mem.self_at, shell_mem.ally, shell_mem.last_seen = -99, {}, 0
 end
 
--- the ultimate (or any long cooldown) is down, so Refresher gets it back
-local function refresh_worth(hero)
+-- The normal item path and Arc Warden's instant burst share this check.
+function fight.refresh_followup(ctx,ab)
+	if ctx.enabled and not ctx.enabled(ab) then return false end
+	if not ctx.refresh_boss then return true end
+	return not (ctx.kiting or ctx.exit_rush or ctx.spotlight or ctx.dodge_only or ctx.dodge_pending)
+		and ctx.refresh_boss(ctx,ab)
+end
+
+local function refresh_worth(hero,item,ctx)
+	local left=fight.order_mana(hero,ctx)-(Ability.GetManaCost(item) or 0)
 	for i = 0, 5 do
 		local ab = NPC.GetAbilityByIndex(hero, i)
-		if ab and Ability.IsUltimate(ab) and Ability.GetLevel(ab) > 0 and Ability.GetCooldown(ab) > 10 then return true end
+		if ab and scope.hb.valid_ab(ab) and Ability.IsUltimate(ab) and Ability.GetLevel(ab)>0
+			and not Ability.IsHidden(ab) and (not Ability.IsActivated or Ability.IsActivated(ab)~=false)
+			and Ability.GetCooldown(ab)>10 and left>=(Ability.GetManaCost(ab) or 0)
+			and fight.refresh_followup(ctx,ab) then return true end
 	end
 	return false
 end
@@ -405,7 +416,7 @@ function fight.use_item(item, ctx)
 	local hero = ctx.hero
 	local spec, name = fight.item_spec(item)
 	if spec and spec.when=="static_charge" then scope.use("assets.dc_shared").static_watch=GameRules.GetGameTime()+2 end
-	if not spec or NPC.HasState(hero, MUTED) or not Ability.IsCastable(item, NPC.GetMana(hero)) then return false end
+	if not spec or NPC.HasState(hero, MUTED) or not Ability.IsCastable(item, fight.order_mana(hero,ctx)) then return false end
 	local active, beh = item_is_active(item)
 	if not active or (ctx.dodge_only and not safe_moving_item(item,name,spec,beh)) then return false end
 	if (name=="item_mask_of_madness" or name=="item_dc_mask_of_madness") and not can_berserk(hero,ctx) then return false end
@@ -426,7 +437,7 @@ function fight.use_item(item, ctx)
 	local target = ctx.focus or fight.best_unit(hx, hy, ctx.units, 99999, 0, nil, false)
 	if not gate(spec, ctx, target, item) then return false end
 	local role = spec.role
-	local range = Ability.GetCastRange(item) + NPC.GetCastRangeBonus(hero)
+	local range = (Ability.GetCastRange(item) or 0) + (NPC.GetCastRangeBonus(hero) or 0)
 
 	if role == "blink" then
 		-- ESCAPE-ONLY (user: blinking face-first into the pack got the hero killed).
@@ -492,9 +503,10 @@ function fight.use_item(item, ctx)
 		return cast_point(item, x, y, ctx)
 	elseif role == "midas" then
 		local best_u, best_hp = nil, -1
-		local lim = math.max(range, 550) + 120
+		local lim = range>0 and range or 550
 		for _, c in ipairs(ctx.units) do
-			if not c.big and not c.hero and not c.immune and dist(hx, hy, c.x, c.y) <= lim and (c.hp or 0) > best_hp then
+			if not c.big and not c.hero and fight.volley_target(c) and not fight.reflecting(hero,c.npc)
+				and dist(hx, hy, c.x, c.y) <= lim and (c.hp or 0) > best_hp then
 				best_u, best_hp = c, c.hp or 0
 			end
 		end
@@ -511,26 +523,34 @@ function fight.use_item(item, ctx)
 			mark(item)
 			return true
 		end
-		---@type table?
-		local u = target
-		if role ~= "nuke" and not (u and (u.big or u.hero)) then
-			-- lockdown items are for the dangerous ones; find one in reach
-			u = nil
-			for _, c in ipairs(ctx.units) do
-				if c.big and (not u or c.weight > u.weight) then u = c end
+		-- An unreachable or reflecting focus must not hide a second legal target.
+		-- A positive distance allowance here can make the hero walk into a hazard.
+		if role=="pull" and (ctx.dodge_pending or ctx.no_dash or ctx.exit_rush or ctx.kiting or ctx.spotlight) then return false end
+		local function eligible(u)
+			if not u or u.visible==false or u.decoy or u.immune or u.attack_only or u.prio_destroy
+				or (u.hp or 0)<=0 or (role~="nuke" and not (u.big or u.hero or u.elite))
+				or (spec.when=="hero" and not u.hero) or not fight.live_target(hero,u.npc) then return false end
+			local x,y=origin(u.npc)
+			local d=dist(hx,hy,x,y)
+			if d>range then return false end
+			if role=="disable" then return not disabled(u.npc) and not (u.hero and fight.bex_is_mad(u.npc)) end
+			if role=="pull" then return d>fighting_range(ctx) and fight.safe_dash(ctx,x,y) end
+			return u.big or u.hp>attack_damage(hero)*1.2
+		end
+		local u=target
+		if not eligible(u) then
+			u=nil
+			for _,v in ipairs(ctx.units) do
+				if v~=target and (not u or (v.weight or 1)>(u.weight or 1)) and eligible(v) then u=v end
 			end
 		end
-		if not u or u.immune or dist(hx, hy, u.x, u.y) > range + 150 then return false end
-		-- don't stack a lockdown on one that is already locked down or Mad (hitting their own team)
-		if role == "disable" and (disabled(u.npc) or (u.hero and fight.bex_is_mad(u.npc))) then return false end
-		if role == "nuke" and not u.big and u.hp <= attack_damage(hero) * 1.2 then return false end
-		if role == "pull" and dist(hx, hy, u.x, u.y) <= fighting_range(ctx) then return false end
+		if not u then return false end
 		if not cast_route_ok(ctx.tag, item, Entity.GetAbsOrigin(u.npc)) then return false end
 		if fight.target_order(ctx,item,u.npc)==false then return false end
 		mark(item)
 		return true
 	elseif role == "refresh" then
-		if not ctx.big or not refresh_worth(hero) then return false end
+		if not ctx.big or not refresh_worth(hero,item,ctx) then return false end
 		if Ability.CastNoTarget(item, false, ctx.push == true, true, ctx.tag)==false then return false end
 		mark(item)
 		return true
@@ -577,10 +597,9 @@ end
 --   2 = summons/clones, 3 = defensive buffs/saves/shells, 4 = debuffs & setups (Vacuum/Maledict/Ancient Seal/Boomerang/Gale/Plague/Call),
 --   5 = single-target nukes/lockdowns, 6 = AoE/ground bursts, 7-8 = heavy ultimates.
 function fight.combo_order(hero)
-	local idx = Entity.GetIndex(hero)
-	local tc = os.clock()
+	local tc = GameRules.GetGameTime()
 	local c = fight._combo_order
-	if c and c.idx == idx and tc < c.until_t then return c.out end
+	if c and c.hero==hero and tc>=c.at and tc<c.until_t then return c.out end
 	local raw = fight.hero_spells(hero)
 	local scored = {}
 	for i, ab in ipairs(raw) do
@@ -628,19 +647,18 @@ function fight.combo_order(hero)
 	end)
 	local flat = {}
 	for _, e in ipairs(scored) do flat[#flat + 1] = e.ab end
-	fight._combo_order = {idx = idx, until_t = tc + 0.5, out = flat}
+	fight._combo_order = {hero=hero, at=tc, until_t = tc + 0.5, out = flat}
 	return flat
 end
 
 function fight.hero_spells(hero)
-	local idx = Entity.GetIndex(hero)
-	local tc = os.clock()
+	local tc = GameRules.GetGameTime()
 	local c = fight._hspells
-	if c and c.idx == idx and tc < c.until_t then return c.out end
+	if c and c.hero==hero and tc>=c.at and tc<c.until_t then return c.out end
 	local out = {}
 	for i = 0, 23 do
 		local ab = NPC.GetAbilityByIndex(hero, i)
-		if ab and (not Entity.IsAbility or (pcall(Entity.IsAbility, ab) and Entity.IsAbility(ab))) then
+		if ab and scope.hb.valid_ab(ab) then
 			local ok_n, name = pcall(Ability.GetName, ab)
 			if ok_n and type(name) == "string" and not name:find("^special_bonus") and not name:find("^seasonal_") and not Ability.IsAttributes(ab) and not fight.skipped(name)
 				and not (Ability.IsInnate(ab) and Ability.IsHidden(ab)) then
@@ -655,7 +673,7 @@ function fight.hero_spells(hero)
 			end
 		end
 	end
-	fight._hspells = {idx = idx, until_t = tc + 0.2, out = out}
+	fight._hspells = {hero=hero, at=tc, until_t = tc + 0.2, out = out}
 	return out
 end
 
@@ -667,7 +685,7 @@ function fight.busy(hero)
 		or NPC.HasModifier(hero,"modifier_spirit_breaker_charge_of_darkness_dc") then return true end
 	for i = 0, 15 do
 		local ab = NPC.GetAbilityByIndex(hero, i)
-		if ab and (not Entity.IsAbility or (pcall(Entity.IsAbility, ab) and Entity.IsAbility(ab))) and Ability.IsInAbilityPhase(ab) then return true end
+		if ab and scope.hb.valid_ab(ab) and Ability.IsInAbilityPhase(ab) then return true end
 	end
 	return false
 end

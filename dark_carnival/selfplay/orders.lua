@@ -40,6 +40,7 @@ end
 local function attackable(target)
 	return target and Entity.IsEntity(target) and Entity.IsAlive(target)
 		and not Entity.IsDormant(target) and (Entity.GetHealth(target) or 0)>0
+		and not scope.fight.transforming(target)
 end
 
 local function order(kind, target, pos, ability, skip_clip)

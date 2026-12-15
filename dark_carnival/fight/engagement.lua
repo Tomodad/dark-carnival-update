@@ -28,7 +28,8 @@ end
 function fight.volley_target(u,physical)
 	if not (u and u.npc and u.visible~=false and (u.hp or 1)>0)
 		or u.decoy or u.attack_only or u.prio_destroy or (not physical and u.immune)
-		or not Entity.IsEntity(u.npc) or not Entity.IsAlive(u.npc) then return false end
+		or not Entity.IsEntity(u.npc) or not Entity.IsAlive(u.npc) or Entity.IsDormant(u.npc)
+		or (Entity.GetHealth(u.npc) or 0)<=0 or fight.transforming(u.npc,u.name) then return false end
 	local st=Enum.ModifierState
 	return not ((st.MODIFIER_STATE_INVULNERABLE and NPC.HasState(u.npc,st.MODIFIER_STATE_INVULNERABLE))
 		or (st.MODIFIER_STATE_OUT_OF_GAME and NPC.HasState(u.npc,st.MODIFIER_STATE_OUT_OF_GAME))
@@ -153,6 +154,7 @@ local managed = {
 	lina_light_strike_array=true, lina_dragon_slave=true, gyrocopter_call_down=true,
 	mars_arena_of_blood=true, legion_commander_gladiators_unite=true, legion_commander_overwhelming_odds=true,
 	kunkka_torrent_storm=true, kunkka_tidal_wave=true, snapfire_scatterblast=true,
+	arc_warden_magnetic_field=true, arc_warden_summon_runes=true, arc_warden_flux=true, arc_warden_spark_wraith=true,
 	arc_warden_tempest_double=true, muerta_the_calling=true, muerta_dead_shot=true, muerta_spectral_blast=true, dazzle_nothl_projection=true,
 	oracle_false_promise=true, dazzle_shallow_grave=true, void_spirit_dissimilate=true,
 	kez_switch_weapons=true, hoodwink_acorn_shot=true,

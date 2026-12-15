@@ -473,6 +473,9 @@ do
 			local tip=result_help
 			if report then
 				local lines={}
+				if report.redirected then
+					lines[#lines+1]=ru and "Исходный слот занят, предмет возвращён в свободный" or "Original slot occupied, item equipped in a free slot"
+				end
 				for slot=1,6 do
 					local name=report.items and report.items[slot]
 					if name then lines[#lines+1]=slot.." · "..title(name) end
@@ -643,7 +646,6 @@ function build.OnPostReceivedNetMessage(msg)
 			B.socket_changed_at = now
 			B.sockets_full_sig = nil
 			if B.pending_loose_move then
-				B.pending_loose_move.acked = true
 				B.loose_next = math.min(B.loose_next or (now + 0.18), now + 0.18)
 			end
 		end

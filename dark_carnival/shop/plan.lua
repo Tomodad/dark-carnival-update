@@ -178,16 +178,19 @@ function B.scroll_option(entry, prof, v, init_state)
 	entry.cost = entry.price
 	local kind=(B.AUG or use("assets.dc_augments")).classify(entry.aug)
 	local active=kind=="extra_charge" or kind=="active_bonus"
+	local amplifier=kind=="support_all" or kind=="support_adjacent"
 	local is_curse = kind=="curse" or B.block_auto_card(entry.aug)
 	local w, _, top_scroll = augment_worth(entry.aug, nil, prof, v, init_state)
 	if is_curse then w = math.min(w or -1500, -1500); top_scroll = false end
 	entry.aug.worth = w
 	entry.top_scroll = top_scroll
 	entry.needs_active=active
+	entry.needs_neighbors=amplifier
 	entry.is_curse = is_curse
 	entry.tag = is_curse and "curse_scroll" or (top_scroll and "top_scroll" or "scroll")
 	entry.worth = function(state)
 		if is_curse or (active and (not state or (state.charge_sockets or 0)<1)) then return -9999 end
+		if amplifier and (not state or (state.amplifier_sockets or 0)<1) then return -9999 end
 		if state and state.sockets_known and (state.empty_sockets or 0)==0 then return 0 end
 		if state and #state.equipped == 0 then return 0 end
 		local emp = state and (state.empty_sockets or 0) or 0
@@ -244,9 +247,11 @@ function B.scroll_option(entry, prof, v, init_state)
 	-- augments only work in equipped items; pick the highest keep-score item
 	entry.apply = function(state,trial)
 		if active and state then state.charge_sockets=math.max(0,(state.charge_sockets or 0)-1) end
+		if amplifier and state then state.amplifier_sockets=math.max(0,(state.amplifier_sockets or 0)-1) end
 		if state and (state.empty_sockets or 0) > 0 then
 			state.empty_sockets = state.empty_sockets - 1
 			if state.charge_sockets then state.charge_sockets=math.min(state.empty_sockets,state.charge_sockets) end
+			if state.amplifier_sockets then state.amplifier_sockets=math.min(state.empty_sockets,state.amplifier_sockets) end
 		end
 		local best, best_k
 		for _, e in ipairs(state.equipped) do
@@ -831,8 +836,9 @@ local function prepare_shop(job)
 		local offer=job.cards[i]
 		if offer then
 			offer.slot = i
-			-- Sync with direct dark_carnival_lock_item toggle memory (never double-toggle a pinned card!)
-			B.sync_pin(offer, os.clock())
+			-- Preview outstanding toggles. A discarded scan cannot change
+			-- the stored owner or acknowledge an in-flight command.
+			B.sync_pin(offer, os.clock(),true)
 			if offer.item then
 				if need_plan then
 					offers[#offers + 1] = card_option(offer, prof, v, state)
@@ -896,6 +902,10 @@ local function score_shop(job)
 end
 
 local function publish_shop(job)
+	for _,offer in ipairs(job.offers) do
+		offer.pinned=offer.observed_pin
+		B.sync_pin(offer,os.clock())
+	end
 	shop.prof,shop.view,shop.state=job.prof,job.view,job.state
 	shop.counts={}
 	for name,n in pairs(job.state.counts) do shop.counts[name]=n end

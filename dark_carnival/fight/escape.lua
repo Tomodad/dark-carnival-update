@@ -114,7 +114,8 @@ function E.finale(active,hero,npc,idx,p,t,spell,hit)
 				local elapsed=math.max(0,t-(w.t0 or t))
 				local dx=w.x+(w.vx or 0)*elapsed-p.x
 				local dy=w.y+(w.vy or 0)*elapsed-p.y
-				if dx*dx+dy*dy<=820^2 then
+				local spent=w.wheel and w.sh=="capsule" and w.spd and w.dist and elapsed*w.spd>w.dist
+				if not spent and dx*dx+dy*dy<=820^2 then
 					volley=true
 					break
 				end
@@ -517,34 +518,98 @@ function E.ball_landing(m,p,base,t,dt,vx,vy)
 		t_exp=math.min(t+0.21,eta+0.09)}
 end
 
--- Match each observed landing to at most one estimate.
--- The particle supplies the actual position and time.
-function E.merge_landings(list,n)
-    local skip={}
-    for i=1,n do
-        local a=list[i]
-        if a.bounce and a.landing=="marker" and a.layer~="unit" and a.x and a.y and a.eta then
-            local best,cost
-            for j=1,n do
-                local b=list[j]
-                if b.label=="ball_landing" and b.eta and not skip[j] then
-                    local same=a.ball_index and a.ball_index==b.source_idx
-                    local dt=math.abs(a.eta-b.eta)
-                    local d2=(a.x-b.x)^2+(a.y-b.y)^2
-                    if (same and dt<=0.32) or (not a.ball_index and dt<=0.16 and d2<=115^2) then
-                        local score=d2+(dt*550)^2
-                        if not cost or score<cost then best,cost=j,score end
-                    end
-                end
-            end
-            if best then skip[best]=true end
-        end
-    end
+-- Only compact the frame snapshot. The particle and linear handle have
+-- independent lifetimes. If one disappears, the other still supplies a lane.
+local function compact(list,n,skip)
     local count=0
     for i=1,n do
         if not skip[i] then count=count+1;list[count]=list[i] end
     end
     return count
+end
+
+-- Each CP and projectile pair is stable across most updates. Reuse its
+-- association only while both observations still agree in world space.
+local function wheel_separation(a,b,x,y,t)
+    if math.abs(a.spd-b.spd)>a.spd*0.02 or a.ux*b.ux+a.uy*b.uy<=0.9998 then return end
+    local age=math.max(0,t-b.t0)
+    local d2=(x-b.x-b.vx*age)^2+(y-b.y-b.vy*age)^2
+    if d2<=28^2 then return d2 end
+end
+
+function E.merge_wheels(list,n,t)
+    local skip={}
+    local last
+    for i=1,n do
+        local b=list[i]
+        if b.wheel and b.layer=="pt" and b.sh=="capsule" and b.x then
+            b.fx_slot,b.fx_next=i,last
+            last=i
+        end
+    end
+    for i=1,n do
+        local a=list[i]
+        if a.wheel and a.layer=="lin" and a.x and a.vx then
+            local dt=math.max(0,t-a.t0)
+            local x,y=a.x+a.vx*dt,a.y+a.vy*dt
+            local best=a.wheel_fx
+            if not (best and best.fx_slot and best.fx_slot<=n and list[best.fx_slot]==best
+                and wheel_separation(a,best,x,y,t)) then
+                best=nil
+                local j,cost=last,nil
+                while j do
+                    local b=list[j]
+                    if b.fx_slot then
+                        local d2=wheel_separation(a,b,x,y,t)
+                        if d2 and (not cost or d2<cost) then best,cost=b,d2 end
+                    end
+                    j=b.fx_next
+                end
+                a.wheel_fx=best
+            end
+            if best then
+                if a.unknown_range then
+                    -- The generic projectile fallback ends after 1400u.
+                    skip[i]=true
+                else
+                    a.ax,a.ay=best.ax,best.ay
+                    skip[best.fx_slot]=true
+                end
+                best.fx_slot=nil
+            end
+        end
+    end
+    return compact(list,n,skip)
+end
+
+-- Reserve identified balls before assigning anonymous markers. An old
+-- entity index by itself cannot associate impacts at opposite ends of
+-- the arena. Allow 320ms at the observed 583u/s plus sampling error.
+function E.merge_landings(list,n)
+    local skip={}
+    for pass=1,2 do
+        for i=1,n do
+            local a=list[i]
+            if a.bounce and a.landing=="marker" and a.layer~="unit" and a.x and a.y and a.eta
+                and ((pass==1)==(a.ball_index~=nil)) then
+                local best,cost
+                for j=1,n do
+                    local b=list[j]
+                    if b.label=="ball_landing" and b.eta and not skip[j] then
+                        local same=a.ball_index and a.ball_index==b.source_idx
+                        local dt=math.abs(a.eta-b.eta)
+                        local d2=(a.x-b.x)^2+(a.y-b.y)^2
+                        if (same and dt<=0.32 and d2<=220^2) or (not a.ball_index and dt<=0.16 and d2<=115^2) then
+                            local score=d2+(dt*550)^2
+                            if not cost or score<cost then best,cost=j,score end
+                        end
+                    end
+                end
+                if best then skip[best]=true end
+            end
+        end
+    end
+    return compact(list,n,skip)
 end
 
 -- Limit drawing to the part of the arena the hero can reach. Navigation
@@ -573,6 +638,13 @@ function E.impact_gap(h,x,y,dx,dy,t,turn,walk,hull,lag,dot)
 	if dot and dot>0.97 and turn<0.05 then lag=math.min(0.03,lag) end
 	if dot and dot<0 then turn=math.max(turn,-dot*0.19) end
 	local f=math.max(0,math.min(1,(eta-turn-lag-0.045)/math.max(0.001,walk)))
+	-- The latest possible start is conservative only when leaving the
+	-- impact. On approach the faster walk can be the dangerous one.
+	if h.bounce and walk>0 and dx*dx+dy*dy>0 then
+		local first=math.min(1,(eta-turn)/walk)
+		local closest=-(rx*dx+ry*dy)/(dx*dx+dy*dy)
+		f=math.max(f,math.min(first,closest))
+	end
 	local px,py=rx+dx*f,ry+dy*f
 	return math.sqrt(px*px+py*py)-edge
 end

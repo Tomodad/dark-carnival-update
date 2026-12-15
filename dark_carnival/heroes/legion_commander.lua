@@ -23,7 +23,7 @@ end
 
 function fight.legion_burst_items(hero, ctx, allow_fn, spell_enabled)
 	if not hero or not ctx or not ctx.units or #ctx.units == 0 then return 0, nil end
-	if NPC.HasState(hero, MUTED) then return 0, nil end
+	if ctx.items_enabled==false or ctx.dodge_only or NPC.IsStunned(hero) or NPC.HasState(hero, MUTED) then return 0, nil end
 	local hx, hy = origin(hero)
 	local units = ctx.units
 	local focus = ctx.focus or fight.nearest(hx, hy, units)
@@ -34,12 +34,13 @@ function fight.legion_burst_items(hero, ctx, allow_fn, spell_enabled)
 	if n950 == 0 and d_foc > 1150 then return 0, nil end
 
 	local fired, first_nm = 0, nil
+	local mana=fight.order_mana(hero,ctx)
 	local function can_use(iname, panic)
 		local it = NPC.GetItem(hero, iname, true)
 		if not it then return nil end
 		local spec = fight.item_spec(it)
 		if allow_fn and spec and not allow_fn(iname, spec, panic) then return nil end
-		if not ready(hero, it) or fight.item_buff_active(hero,it) then return nil end
+		if not ready(hero,it,ctx) or fight.item_buff_active(hero,it) or (Ability.IsPassive and Ability.IsPassive(it)) then return nil end
 		return it
 	end
 	local function fire_nt(iname, panic)
@@ -48,6 +49,7 @@ function fight.legion_burst_items(hero, ctx, allow_fn, spell_enabled)
 		if not it then return false end
 		if Ability.CastNoTarget(it, false, ctx.push == true, true, ctx.tag)==false then return false end
 		mark(it)
+		mana=fight.burst_spent(hero,ctx,it,mana)
 		fired = fired + 1
 		if not first_nm then first_nm = iname end
 		return true
@@ -59,6 +61,7 @@ function fight.legion_burst_items(hero, ctx, allow_fn, spell_enabled)
 		if not it or (Ability.GetToggleState and Ability.GetToggleState(it)) then return false end
 		if Ability.Toggle(it, false, ctx.push == true, true, ctx.tag)==false then return false end
 		mark(it)
+		mana=fight.burst_spent(hero,ctx,it,mana)
 		fired = fired + 1
 		if not first_nm then first_nm = iname end
 		return true
@@ -107,18 +110,21 @@ function fight.legion_burst_items(hero, ctx, allow_fn, spell_enabled)
 		fire_nt("item_watchers_gaze")
 	end
 	-- Harpoon: instant gap-close pull onto priority target/boss out of melee range
-	if fired < 3 and not ctx.kiting and (ctx.hp or 1) >= 0.40 and focus and not focus.immune
+	if fired < 3 and not ctx.kiting and not ctx.dodge_pending and not ctx.exit_rush and not ctx.spotlight
+		and (ctx.hp or 1) >= 0.40 and fight.volley_target(focus) and fight.safe_dash(ctx,focus.x,focus.y)
 		and d_foc >= 270 and d_foc <= 720 then
 		local harp = can_use("item_harpoon")
-		if harp and focus.npc and cast_route_ok(ctx.tag, harp, Entity.GetAbsOrigin(focus.npc))
+		if harp and d_foc<=hb.ab_range(hero,harp,720) and cast_route_ok(ctx.tag, harp, Entity.GetAbsOrigin(focus.npc))
 			and fight.target_order(ctx,harp,focus.npc)~=false then
 			mark(harp)
+			mana=fight.burst_spent(hero,ctx,harp,mana)
 			fired = fired + 1
 			if not first_nm then first_nm = "item_harpoon" end
 		end
 	end
 	-- Mask of Madness: ONLY when PTA, Overwhelming Odds & Gladiators Unite are all on CD/unavailable
-	if fired < 3 and (n350 >= 1 or d_foc <= 320) and (ctx.hp or 1) >= 0.48 and not ctx.kiting
+	if fired < 3 and not ctx.dodge_pending and not ctx.exit_rush and not ctx.trapped and not ctx.spotlight
+		and (n350 >= 1 or d_foc <= 320) and (ctx.hp or 1) >= 0.48 and not ctx.kiting
 		and NPC.GetItem(hero, "item_mask_of_madness", true) then
 		local pta_m = hb.find_ab(hero, {"legion_commander_press_the_attack"}, spell_enabled)
 		local oo_m = hb.find_ab(hero, {"legion_commander_overwhelming_odds_dc", "legion_commander_overwhelming_odds"}, spell_enabled)

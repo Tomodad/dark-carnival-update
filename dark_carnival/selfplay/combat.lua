@@ -286,88 +286,70 @@ local function size_up(units, hero)
 	local sc = run._unit_stat_c
 	if not sc or sc.n > 450 then sc = {n = 0}; run._unit_stat_c = sc end
 
-	-- Smart Final-Boss Coffin / Summon-Box evaluation (applies to ALL 32 heroes, clones, summons & spells!):
-	--   1) Count live non-clone allied heroes (`alive_allies`) and measure real boss DPS/TTK (`boss_ttk`).
-	--   2) LOW/CHIPPED COFFINS (<= 38% HP, <= 3.5 hits, or <= 52% within 700u): ALWAYS finish them off
-	--      (prio_destroy 1340..1420, lowest HP% first) even when the full squad is alive!
-	--   3) SOLO (`alive_allies == 0`) OR SHORT-HANDED / LOW BOSS DPS (`alive_allies <= 1` with `boss_ttk > 14s`,
-	--      or full squad with `boss_ttk > 28s` and `boss_hp > 30%`): actively break coffins one-by-one
-	--      (focusing lowest HP% / closest coffin via prio_destroy 1260..1425, inside spotlight) because solo/low-DPS
-	--      cannot kill Cogliacci before coffins spawn lethal clowns!
-	--   4) Full high-DPS squad (3-4 alive melting boss fast): ignores full-HP coffins and bursts Cogliacci,
-	--      only finishing coffins that are already chipped low.
-	local hx_s, hy_s = 0, 0
-	local alive_allies = 0
-	if hero then
-		local hpo = Entity.GetAbsOrigin(hero)
-		hx_s, hy_s = hpo.x, hpo.y
-		local hteam = Entity.GetTeamNum(hero)
-		for _, ah in ipairs(fight.heroes()) do
-			if ah ~= hero and Entity.IsAlive(ah) and not Entity.IsDormant(ah)
-				and Entity.GetTeamNum(ah) == hteam and not NPC.IsIllusion(ah) then
-				local is_td = false
+	-- Only the actual Puppet King supplies the damage sample. An ancient
+	-- clown or a high-health respawn box can be the first entry in units.
+	local boss_u_s
+	local final=spot.cog_room()
+	for _,u in ipairs(units) do
+		if spot.finale(u) and u.npc and u.visible~=false and not u.decoy and (u.hp or 0)>0
+			and Entity.IsEntity(u.npc) and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc)
+			and not NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
+			and not fight.transforming(u.npc,u.name,u.hp) then
+			boss_u_s,final=u,true
+			break
+		end
+	end
+	local alive_allies=0
+	if final and hero then
+		local team=Entity.GetTeamNum(hero)
+		for _,ah in ipairs(fight.heroes()) do
+			if ah~=hero and Entity.IsEntity(ah) and Entity.IsAlive(ah) and not Entity.IsDormant(ah)
+				and Entity.GetTeamNum(ah)==team and not NPC.IsIllusion(ah) then
+				local double=false
 				if optional.isDouble then
-					local ok_td, v_td = pcall(optional.isDouble, ah)
-					if ok_td and v_td then is_td = true end
+					local ok,v=pcall(optional.isDouble,ah)
+					double=ok and v
 				end
-				if not is_td then alive_allies = alive_allies + 1 end
+				if not double then alive_allies=alive_allies+1 end
 			end
 		end
 	end
-	local is_solo = (hero ~= nil) and (alive_allies == 0)
-	local enc_lo_s = (run.encounter or ""):lower()
-	local is_final_boss_enc = enc_lo_s:find("cogliacci", 1, true) ~= nil or enc_lo_s:find("ringmaster", 1, true) ~= nil
-	local boss_u_s, boss_hp_frac, boss_ttk = nil, 1.0, 99.0
-	for i = 1, #units do
-		local u = units[i]
-		if u.big and not u.hero and u.npc then
-			local un_l = (u.name or ""):lower()
-			if un_l:find("cogliacci", 1, true) or un_l:find("ringmaster", 1, true) or spot.is_boss_unit(u.name, u.npc) then
-				if un_l:find("cogliacci", 1, true) or un_l:find("ringmaster", 1, true) then is_final_boss_enc = true end
-				boss_u_s = u
-				break
-			end
-		end
-	end
-	if boss_u_s and boss_u_s.npc then
-		local b_hp = boss_u_s.hp or Entity.GetHealth(boss_u_s.npc) or 0
-		local b_max = math.max(1, Entity.GetMaxHealth(boss_u_s.npc) or b_hp)
-		boss_hp_frac = b_hp / b_max
-		local spa_h = (hero and NPC.GetSecondsPerAttack and NPC.GetSecondsPerAttack(hero, false)) or 0.65
-		if spa_h < 0.15 or spa_h > 3.0 then spa_h = 0.65 end
-		local pe_s = hero and HERO_PLAN[hero_key(hero)] or nil
-		local self_dps = (hero_hit / spa_h) * ((pe_s and pe_s.attacker) and 1.15 or 1.6)
-		local squad_mult = is_solo and 1.0 or (1.0 + alive_allies * 0.75)
-		local bt = run.boss_dps_t
-		if not bt or bt.npc ~= boss_u_s.npc then
-			bt = {npc = boss_u_s.npc, last_hp = b_hp, last_t = t_now, dps = math.max(350, self_dps * squad_mult)}
-			run.boss_dps_t = bt
+	local is_solo = hero~=nil and alive_allies==0
+	local boss_hp_frac,boss_ttk=1,math.huge
+	if boss_u_s then
+		local b_hp=boss_u_s.hp
+		local b_max=math.max(1,Entity.GetMaxHealth(boss_u_s.npc) or b_hp)
+		boss_hp_frac=b_hp/b_max
+		local spa=(hero and NPC.GetSecondsPerAttack and NPC.GetSecondsPerAttack(hero,false)) or 0.65
+		if spa<0.15 or spa>3 then spa=0.65 end
+		local plan=hero and HERO_PLAN[hero_key(hero)]
+		local self_dps=hero_hit/spa*((plan and plan.attacker) and 1.15 or 1.6)
+		local bt=run.boss_dps_t
+		if not bt or bt.npc~=boss_u_s.npc or bt.room~=run.encounter or t_now<bt.seen or t_now-bt.seen>3
+			or b_max~=bt.cap or b_hp-bt.last_hp>b_max*0.25 then
+			bt={npc=boss_u_s.npc,room=run.encounter,cap=b_max,last_hp=b_hp,last_t=t_now,
+				dps=math.max(350,self_dps*(1+alive_allies*0.75))}
+			run.boss_dps_t=bt
 		else
-			-- If teammates just died and we became solo, immediately cap estimated DPS down so solo coffin break triggers fast!
-			if is_solo and bt.dps > self_dps * 2.2 then
-				bt.dps = self_dps * 1.4
+			local dt=t_now-bt.last_t
+			if dt>=1.2 then
+				-- Include intervals without damage. A single burst must not
+				-- justify ignoring boxes for the rest of the encounter.
+				local net=math.max(0,bt.last_hp-b_hp)/dt
+				local keep=0.55^(dt/1.2)
+				bt.dps=bt.dps*keep+net*(1-keep)
+				bt.last_hp,bt.last_t=b_hp,t_now
 			end
-			local dt_b = t_now - bt.last_t
-			if dt_b >= 1.2 then
-				if b_hp < bt.last_hp then
-					local inst_dps = (bt.last_hp - b_hp) / dt_b
-					bt.dps = bt.dps * 0.55 + inst_dps * 0.45
-				end
-				bt.last_hp = b_hp
-				bt.last_t = t_now
-			end
+			if is_solo and bt.dps>self_dps*2.2 then bt.dps=self_dps*1.4 end
 		end
-		boss_ttk = b_hp / math.max(200, bt.dps or 800)
+		bt.seen=t_now
+		boss_ttk=b_hp/math.max(1,bt.dps)
 	end
-	local boss_race_ok = boss_u_s ~= nil and (
-		(boss_hp_frac <= 0.14 and boss_ttk <= 6.5)
-		or ((boss_u_s.hp or 999999) <= 12000 and boss_ttk <= 5.0)
-	)
-	local need_clear_coffins = is_final_boss_enc and (not boss_race_ok) and (
-		is_solo
-		or (alive_allies <= 1 and boss_hp_frac > 0.20 and boss_ttk > 12.0)
-		or (boss_hp_frac > 0.30 and boss_ttk > 24.0)
-	)
+	local boss_race_ok=boss_u_s and ((boss_hp_frac<=0.14 and boss_ttk<=6.5)
+		or (boss_u_s.hp<=12000 and boss_ttk<=5))
+	local need_clear_coffins=final and not boss_race_ok and (is_solo
+		or (alive_allies<=1 and boss_hp_frac>0.20 and boss_ttk>12)
+		or (boss_hp_frac>0.30 and boss_ttk>24))
 	local function is_coffin_name(lname)
 		if lname:find("cogliacci_box", 1, true) and not lname:find("clown", 1, true) then return true end
 		for _, k in ipairs(DECOY_KEYS) do
@@ -382,7 +364,7 @@ local function size_up(units, hero)
 	if need_clear_coffins then
 		for i = 1, #units do
 			local u = units[i]
-			if u.visible ~= false and (not u.prio_destroy or u.is_coffin) then
+			if u.visible ~= false and (u.hp or 1)>0 and (not u.prio_destroy or u.is_coffin) then
 				local lname = (u.name or NPC.GetUnitName(u.npc) or ""):lower()
 				if is_coffin_name(lname) and (not use_sp_c or spot.point_inside(u.x, u.y, 44)) then
 					local cd = hero and fight.dist(hx_s, hy_s, u.x, u.y) or 0
@@ -405,7 +387,7 @@ local function size_up(units, hero)
 		-- Stamp spawn boxes / revival coffins (never overwrite static prio_destroy wards like undying_clown_tombstone!).
 		local lname = name and name:lower() or ""
 		if u.is_coffin then
-			u.prio_destroy = nil
+			u.prio_destroy,u.attack_only = nil,nil
 			u.is_coffin = false
 		end
 		u.decoy = false
@@ -417,12 +399,20 @@ local function size_up(units, hero)
 				local cfr = chp / cmax
 				local chtk = (cmax <= 30) and chp or (chp / math.max(45, hero_hit))
 				local cd = hero and fight.dist(hx_s, hy_s, u.x, u.y) or 9999
-				local in_sp_ok = (not use_sp_c) or spot.point_inside(u.x, u.y, 44)
+				local in_sp_ok = u.visible~=false and chp>0 and ((not use_sp_c) or spot.point_inside(u.x, u.y, 44))
+				local rescue=in_sp_ok and final and not boss_race_ok and cd<=math.min(1200,max_coffin_d)
+					and lname=="npc_dota_cogliacci_summon_box"
+					and NPC.HasModifier(npc,"modifier_dark_carnival_cogliacci_respawn_box")
 				local finish_low = in_sp_ok and cd <= max_coffin_d and (
 					(not boss_race_ok and (cfr <= 0.38 or chtk <= 3.5 or (cfr <= 0.52 and cd <= 750)))
 					or (boss_race_ok and boss_hp_frac > 0.05 and (cfr <= 0.22 or chtk <= 2.5) and cd <= 850)
 				)
-				if finish_low then
+				if rescue then
+					-- The respawn modifier identifies a trapped player. HP alone
+					-- cannot distinguish this box from the moving summons.
+					u.prio_destroy=1490+math.floor((1-cfr)*80)
+					u.attack_only=cmax<=30
+				elseif finish_low then
 					-- Low/chipped coffin: ALL heroes immediately converge & finish it off before it hatches!
 					u.decoy = false
 					u.prio_destroy = 1340 + math.floor((1 - cfr) * 80)
@@ -443,7 +433,14 @@ local function size_up(units, hero)
 		end
 		-- Priority-destroy boss summons (Ice Spire, Nether Ward, Homing Missile, Tidehunter Anchor, Tonic Vessel, Tombstone, Eggs, active Coffins...):
 		-- NEVER generate kite/repulsion pressure so the bot walks straight into attack range and shreds them!
-		if u.prio_destroy then
+		if u.is_coffin and not u.prio_destroy then
+			-- A dormant box is not a melee attacker. The dodge layer handles
+			-- the chase hit independently from combat target selection.
+			u.decoy=true
+			u.reach,u.aoe_r,u.threat,u.raw_threat,u.hits_to_kill=0,0,0,0,math.huge
+			u.on_me,u.closing,u.ally_engaged,u.aggro_w,u.fdot_me=false,false,false,0,0
+			u.ranged,u.caster,u.boss_prof,u.boss_state,u.boss_style,u.caster_boss=false,false,nil,nil,nil,false
+		elseif u.prio_destroy then
 			local uhp_p = u.hp or Entity.GetHealth(npc) or 100
 			local umax_p = math.max(1, Entity.GetMaxHealth(npc) or uhp_p)
 			u.hits_to_kill = (u.attack_only and umax_p <= 30) and uhp_p or (u.attack_only and 4 or math.max(1, uhp_p / hero_hit))
@@ -645,7 +642,37 @@ function spot.reset()
 	spot.lights, spot.tracks, spot.particles, spot.hooks = {}, {}, {}, {}
 	spot.active, spot.aim, spot.best, spot.logged_far, spot.last_phase = false, nil, nil, 0, 0
 	spot._any_boss = nil
-	run.cog_chase=nil
+	run.cog_chase,run.boss_dps_t=nil,nil
+end
+
+function spot.cog_room()
+	return run.encounter=="combat_15_cogliacci" or run.encounter=="combat_16_cogliacci_transformed"
+		or (run.encounter or ""):find("ringmaster",1,true)~=nil
+end
+
+local function room_boss(name)
+	if spot.cog_room() then return name=="npc_dota_boss_cogliacci" or name=="npc_dota_practice_cogliacci" end
+	if run.encounter=="combat_15_aghanim" then return name=="npc_dota_boss_aghanim" end
+	return true
+end
+
+-- A cached boss or an add is insufficient evidence for spending a reset.
+-- Only inspect the current snapshot when a reset is actually ready.
+function spot.refresh_boss(ctx,ult)
+	local hero=ctx.hero
+	local here=Entity.GetAbsOrigin(hero)
+	local range=Ability.GetCastRange(ult) or 0
+	if range>0 then range=range+(NPC.GetCastRangeBonus(hero) or 0)
+	else range=(NPC.GetAttackRange(hero) or 0)+(NPC.GetAttackRangeBonus(hero) or 0) end
+	for _,u in ipairs(ctx.units) do
+		if room_boss(u.name) and spot.is_stage_boss(u.npc,u.name) and fight.volley_target(u)
+			and fight.live_target(hero,u.npc) and (not NPC.IsVisible or NPC.IsVisible(u.npc)) then
+			local p=Entity.GetAbsOrigin(u.npc)
+			if p and here and (p.x-u.x)^2+(p.y-u.y)^2<320^2
+				and (p.x-here.x)^2+(p.y-here.y)^2<=range^2 then return true end
+		end
+	end
+	return false
 end
 
 function spot.is_boss_unit(name, npc)
@@ -711,9 +738,10 @@ function spot.find_any_boss(hero, pos)
 	local t_now = now()
 	local inv_s = Enum.ModifierState and Enum.ModifierState.MODIFIER_STATE_INVULNERABLE or 8
 	local c = spot._any_boss
-	if c then
+	if c and c.room==run.encounter and c.stage==run.stage_start_at and t_now>=c.at and t_now<c.next_scan then
 		local cb = c.npc
-		if cb and Entity.IsEntity(cb) and Entity.IsAlive(cb) and not Entity.IsDormant(cb) then
+		if cb and Entity.IsEntity(cb) and Entity.IsAlive(cb) and not Entity.IsDormant(cb)
+			and not Entity.IsSameTeam(hero,cb) and room_boss(NPC.GetUnitName(cb)) then
 			local o = Entity.GetAbsOrigin(cb)
 			if o and math.abs((o.z or pos.z) - pos.z) <= 520 and (o - pos):Length2D() <= 16000 then
 				local inv = NPC.HasState(cb, inv_s) or (NPC.IsVisible and not NPC.IsVisible(cb))
@@ -729,11 +757,11 @@ function spot.find_any_boss(hero, pos)
 	local want_boss = wants("DefeatBoss") or run.had_boss_obj
 	local best, best_pos, best_inv, best_d = nil, nil, false, math.huge
 	for _, npc in ipairs(fight.world()) do
-		if npc ~= hero and Entity.IsAlive(npc) and not Entity.IsDormant(npc)
-			and not NPC.IsHero(npc) and Entity.GetTeamNum(npc) ~= my_team then
-			local un = NPC.GetUnitName(npc) or ""
-			local is_b = spot.is_boss_unit(un, npc)
-			if not is_b and want_boss then
+		if npc~=hero and scope.live_index(npc) and not NPC.IsHero(npc) and Entity.GetTeamNum(npc)~=my_team then
+			local un=NPC.GetUnitName(npc) or ""
+			local allowed=room_boss(un)
+			local is_b=allowed and spot.is_boss_unit(un,npc)
+			if allowed and not is_b and want_boss then
 				local mh = Entity.GetMaxHealth(npc) or 0
 				if mh >= 18000 and un ~= "npc_dota_thinker" and not un:find("rescue_prison", 1, true)
 					and not un:find("cogliacci_",1,true) and not un:find("summon_box",1,true) then
@@ -752,7 +780,7 @@ function spot.find_any_boss(hero, pos)
 			end
 		end
 	end
-	spot._any_boss = {npc = best, next_scan = t_now + (want_boss and 0.25 or 0.50)}
+	spot._any_boss={npc=best,room=run.encounter,stage=run.stage_start_at,at=t_now,next_scan=t_now+(want_boss and 0.25 or 0.50)}
 	if best_pos then
 		run.last_boss_pos = Vector(best_pos.x, best_pos.y, best_pos.z)
 		run.last_boss_seen = t_now
@@ -761,7 +789,8 @@ function spot.find_any_boss(hero, pos)
 end
 
 function spot.on_particle_create(data)
-	if not data or not data.fullName then return end
+	if not data or not data.fullName or data.index==nil then return end
+	spot.hooks[data.index],spot.particles[data.index]=nil,nil
 	local fn = data.fullName:lower()
 	if fn:find("cogliacci_spotlight_hook", 1, true) then
 		spot.particles[data.index] = {kind = "hook", created = now()}
@@ -878,38 +907,42 @@ end
 
 function spot.scan(hero, t)
 	for k, h in pairs(spot.hooks) do
-		if t > h.ends then spot.hooks[k] = nil end
+		if t<h.t0 or t>h.ends then spot.hooks[k]=nil end
 	end
 	for k, p in pairs(spot.particles) do
-		if p.kind == "light" and t - (p.seen or p.created or t) > 6.0 then
+		if p.created and t<p.created then spot.particles[k]=nil
+		elseif p.kind == "light" and t - (p.seen or p.created or t) > 6.0 then
 			spot.particles[k] = nil
 		elseif p.kind == "hook" and t - (p.created or t) > 4.0 then
 			spot.particles[k] = nil
 		end
 	end
 
-	if not (ui.spotlight and ui.spotlight:Get()) then
-		spot.lights, spot.active, spot.best, spot.aim = {}, false, nil, nil
-		return
+	-- Boss identification is needed by movement, protection and diagnostics
+	-- even when the optional spotlight controller is turned off.
+	local boss=spot.boss
+	if boss and (not Entity.IsEntity(boss) or not Entity.IsAlive(boss) or Entity.IsDormant(boss)
+		or Entity.IsSameTeam(hero,boss) or not room_boss(NPC.GetUnitName(boss))) then
+		spot.boss,spot.boss_next=nil,0
 	end
-
-	-- Keep lightweight boss handle to read exact spotlight radius
-	local boss = spot.boss
-	if not (boss and Entity.IsEntity(boss) and Entity.IsAlive(boss)) then
-		spot.boss = nil
-		if t >= spot.boss_next then
-			spot.boss_next = t + 0.8
-			for _, npc in ipairs(fight.world()) do
-				if Entity.IsAlive(npc) and not Entity.IsDormant(npc) and not Entity.IsSameTeam(hero, npc)
-					and spot.is_boss_unit(NPC.GetUnitName(npc), npc) then
-					spot.boss = npc
-					local ab = NPC.GetAbility(npc, "dark_carnival_cogliacci_spotlight")
-					local rv = ab and Ability.GetLevelSpecialValueFor(ab, "radius") or 0
-					if rv and rv >= 100 and rv <= 700 then spot.radius = rv end
+	if not spot.boss and (t>=spot.boss_next or t<spot.boss_next-0.8) then
+		spot.boss_next=t+0.8
+		for _,npc in ipairs(fight.world()) do
+			if npc~=hero and scope.live_index(npc) and not Entity.IsSameTeam(hero,npc) then
+				local name=NPC.GetUnitName(npc)
+				if room_boss(name) and spot.is_boss_unit(name,npc) then
+					spot.boss=npc
+					local ab=NPC.GetAbility(npc,"dark_carnival_cogliacci_spotlight")
+					local rv=ab and Ability.GetLevelSpecialValueFor(ab,"radius") or 0
+					if rv and rv>=100 and rv<=700 then spot.radius=rv end
 					break
 				end
 			end
 		end
+	end
+	if not (ui.spotlight and ui.spotlight:Get()) then
+		spot.lights,spot.active,spot.best,spot.aim={},false,nil,nil
+		return
 	end
 
 	local lights, live_keys = {}, {}
@@ -3236,6 +3269,7 @@ function spot.follow_cog(hero,boss,inv,units,pos,t)
 		return
 	end
 	local p=Entity.GetAbsOrigin(boss)
+	if not p then run.cog_chase=nil; return end
 	local d=(p-pos):Length2D()
 	local range=(NPC.GetAttackRange(hero) or 150)+(NPC.GetAttackRangeBonus(hero) or 0)
 	local contact=range+(NPC.GetHullRadius(hero) or 24)+(NPC.GetHullRadius(boss) or 24)
@@ -3247,16 +3281,20 @@ function spot.follow_cog(hero,boss,inv,units,pos,t)
 	local nearby=0
 	for _,u in ipairs(units) do
 		if u.npc~=boss and u.visible~=false and (u.hp or 0)>0 and not u.decoy then
-			if u.prio_destroy or u.name=="npc_dota_cogliacci_summon_box" and inv and
-				NPC.HasModifier(u.npc,"modifier_dark_carnival_cogliacci_respawn_box") then return end
+			if u.prio_destroy or (u.name=="npc_dota_cogliacci_summon_box" and u.npc and
+				(u.x-pos.x)^2+(u.y-pos.y)^2<=1200^2 and
+				NPC.HasModifier(u.npc,"modifier_dark_carnival_cogliacci_respawn_box")) then
+				run.cog_chase=nil
+				return
+			end
 			if (u.x-pos.x)^2+(u.y-pos.y)^2<345^2 then nearby=nearby+1 end
 		end
 	end
 	if nearby>=2 or (nearby>0 and hp_frac(hero)<0.64) then return end
 	if run.swing and attack_clock(hero,t,pos.x,pos.y,range,attack_interval(hero)) then return true end
 	local w=run.cog_chase
-	if not w or w.npc~=boss or t<w.at or t-w.at>0.62 then
-		w={npc=boss,at=t,sx=p.x,sy=p.y,vx=0,vy=0,here=pos,progress=t,side=1}
+	if not w or w.npc~=boss or w.room~=run.encounter or t<w.at or t-w.at>0.62 then
+		w={npc=boss,room=run.encounter,at=t,sx=p.x,sy=p.y,vx=0,vy=0,here=pos,progress=t,side=1}
 		run.cog_chase=w
 	end
 	if t-w.at>=0.075 then
@@ -3277,18 +3315,45 @@ function spot.follow_cog(hero,boss,inv,units,pos,t)
 	if side~=0 then forward=math.min(forward,210) end
 	local dest=Vector(pos.x+ux*forward-uy*side+(-uy)*(ux*w.vy-uy*w.vx)*lead,
 		pos.y+uy*forward+ux*side+ux*(ux*w.vy-uy*w.vx)*lead,pos.z)
-	if w.last and t-w.sent<0.24 and (w.last-dest):Length2D()<125 then return true end
-	local function dangerous(pt)
-		return spot.point_hazard(pt.x,pt.y,t)>0.25 or (shared.danger_at and shared.danger_at(pt.x,pt.y)>0.25)
+	-- Recheck before reusing a chase. A moving wheel can cross the
+	-- first step while the old destination and midpoint are still clear.
+	local hazards=use("assets.dc_hazard")
+	local ms=math.max(1,NPC.GetMoveSpeed(hero) or 300)
+	local dx,dy=dest.x-pos.x,dest.y-pos.y
+	local len=math.max(1,math.sqrt(dx*dx+dy*dy))
+	local reach=math.min(len,math.max(320,ms*1.15))
+	if #hazards.active_list()>0 then
+		local fraction=reach/len
+		local path=hazards.eval_segment(pos.x,pos.y,pos.x+dx*fraction,pos.y+dy*fraction,t,ms,
+			nil,0,{hull=NPC.GetHullRadius(hero) or 24,safe_only=true})
+		if path.imminent_mid or path.outside_safe or path.end_danger>0 then
+			run.cog_chase=nil
+			return
+		end
 	end
-	if dangerous(dest) or dangerous(pos+(dest-pos)*0.5) then return end
+	if shared.danger_at or shared.proj_hazards then
+		local steps=math.min(24,math.ceil(reach/48))
+		for i=1,steps do
+			local f=reach*i/(steps*len)
+			if spot.point_hazard(pos.x+dx*f,pos.y+dy*f,t)>0.25 then run.cog_chase=nil; return end
+		end
+		if reach<len and (spot.point_hazard(dest.x,dest.y,t)>0.25
+			or spot.point_hazard(pos.x+dx*0.5,pos.y+dy*0.5,t)>0.25) then run.cog_chase=nil; return end
+	end
+	if w.last and w.order==run.last_move and t>=w.sent and t-w.sent<0.24 and (w.last-dest):Length2D()<125 then return true end
+	local previous=run.last_move
 	set_task("approach","cogliacci")
 	if clear_line(pos,dest) and plates.clear_line_wide(pos,dest,20) then
 		move_to(dest,false)
 	else
 		walk_to(dest,false)
 	end
-	w.last,w.sent=dest,t
+	if not run.last_move or run.last_move==previous then
+		if scope.approaching(hero,dest,t) then return true end
+		run.cog_chase=nil
+		return
+	end
+	w.last,w.sent,w.order=dest,t,run.last_move
 	return true
 end
 
@@ -5424,6 +5489,10 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 		end
 	end
 	ctx.formation = ui.formation:Get() and not fight.brawl
+	ctx.enabled,ctx.spotlight,ctx.exit_rush=spell_user_enabled,spot.active or shared.dc_spotlight_active,opts.exit_rush
+	if not fight.brawl and (wants("DefeatBoss") or spot.cog_room() or run.encounter=="combat_15_aghanim") then
+		ctx.refresh_boss=spot.refresh_boss
+	end
 	ctx.caster = is_caster
 	ctx.kiting = opts.kiting == true or on_the_move == true
 	ctx.trapped = opts.trapped == true
