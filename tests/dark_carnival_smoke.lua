@@ -1281,6 +1281,174 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3881()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local D=play.use("assets.dc_dodger")
+        local scan,rotation,reach=NPCs.InRadius,Entity.GetRotation,hero.attack_range
+        local giant=npc("npc_dota_giant_melee_clown",3,350,0)
+        local ab=ability("giant_clown_melee_smash",{behavior=B_POINT,range=350,cast_point=0,cd_len=3})
+        giant.abilities={[0]=ab,[ab.name]=ab}
+        NPCs.InRadius=function() return {giant} end
+        hero.attack_range=600
+        local function tick(dt)
+            world.t=world.t+dt
+            H.tick(hero)
+            return H.query(hero.pos.x,hero.pos.y,world.t)
+        end
+        D.reset();H.reset()
+        local q=tick(0.35)
+        assert(q.primary and q.primary.smash_ready and q.precaution_only,"ready smash not anticipated")
+        assert(D.tick(hero,{items=false,diff=5}),"ranged hero waited inside smash range")
+        D.reset()
+        assert(not D.tick(hero,{items=false,diff=5,exit_run=true}),"ready attack reversed the exit")
+        ab.cd=world.t+2
+        assert(not tick(0.08).primary,"idle guard survived cooldown")
+        ab.cd=0
+        hero.ranged=false
+        assert(not tick(0.08).primary,"melee hero kited an idle giant")
+        hero.ranged=true
+        giant.pos=Vector(565,0,128)
+        assert(not tick(0.08).primary,"cannot shoot giant from safe range")
+        local lich=npc("npc_dota_lich_automaton",3,-720,0)
+        local ice=ability("dark_carnival_lich_automaton_icicle",{phase=true,behavior=B_POINT,range=2500,cast_point=0.8})
+        lich.abilities={[0]=ice,[ice.name]=ice}
+        NPCs.InRadius=function() return {lich} end
+        Entity.GetRotation=function(e)
+            if e==lich then return {GetForward=function() return Vector(1,0,0) end} end
+            return rotation(e)
+        end
+        D.reset();H.reset()
+        q=tick(0.38)
+        assert(q.primary and q.primary.ice_direct,"Lich direct windup missing")
+        ice.phase=false
+        H.on_unit_animation_end({unit=lich})
+        assert(not tick(0.11).primary,"early cancellation created a phantom ice bolt")
+        local function shot(callback)
+            ice.phase=true
+            tick(0.25)
+            for i=1,5 do tick(0.15) end
+            ice.phase=false
+            if callback then H.on_unit_animation_end({unit=lich}) end
+            local q=tick(0.08)
+            assert(q.primary and q.primary.layer=="predict" and q.primary.ice_direct,"lost bolt at release")
+            assert(q.min_tti>0.38 and q.min_tti<0.56,"wrong flight deadline")
+            assert(not H.query(0,180,world.t).primary,"ice lane too wide")
+            assert(D.tick(hero,{items=false,diff=5}) and D.commit and math.abs(D.commit.y)>145,"no icicle sidestep")
+        end
+        shot(true)
+        H.on_linear_create({handle=8111,name="lich_icicle",source=lich,origin=lich.pos,velocity=Vector(1200,0,0)})
+        q=tick(0.06)
+        assert(q.count==1 and q.primary.layer=="lin" and q.primary.ice_aim,"real bolt duplicated preview")
+        assert(not tick(0.81).primary,"bolt already passed")
+        D.reset();H.reset()
+        shot(false)
+        assert(not tick(0.81).primary,"predicted bolt stayed behind")
+        D.reset();H.reset()
+        ice.phase=true
+        tick(0.35)
+        for i=1,5 do tick(0.15) end
+        local poll=LinearProjectiles.GetAll
+        local bolt={handle=8112,name="untyped_ice",source=lich,origin=lich.pos,start_position=lich.pos,position=Vector(-624,0,128),velocity=Vector(1200,0,0)}
+        LinearProjectiles.GetAll=function() return {bolt} end
+        H.on_linear_create(bolt)
+        q=tick(0.08)
+        assert(q.count==1 and q.primary.layer=="lin" and q.primary.ice_aim,"stale phase recreated completed windup")
+        ice.phase=false
+        H.on_unit_animation_end({unit=lich})
+        bolt.position=Vector(-552,0,128)
+        assert(tick(0.06).count==1,"lost measured bolt on animation end")
+        LinearProjectiles.GetAll=poll
+        assert(tick(0.12).count==0,"removed projectile survived the next scan")
+        NPCs.InRadius,Entity.GetRotation,hero.attack_range=scan,rotation,reach
+        D.reset();H.reset()
+    end
+    do
+        local D,p=play.use("assets.dc_dodger"),play.plates
+        local ctx={diff=5,items=false}
+        local room=run.encounter
+        local door,turn,next_turn=Vector(-4310,-876,128),Vector(0,510,128),Vector(-410,520,128)
+        local pos=hero.pos
+        local detour={path={turn,next_turn,door},index=1,seen=world.t,pos=pos}
+        run.gate_lane={room=room,t=world.t,door=door,via=turn,path=detour,final=false,swarm=true,until_t=world.t+4}
+        assert(p.exit_approach(world.t+3.1)==run.gate_lane)
+        p.exit_dodge_ctx(ctx,hero,door,nil,world.t+3.1)
+        assert(ctx.exit_flow and ctx.exit_y==510 and not ctx.exit_lane and not ctx.exit_swarm and not ctx.exit_run,
+            "lost approach in a dodge chain / disabled threats far from door")
+        hero.pos=Vector(0,514,128)
+        p.exit_dodge_ctx(ctx,hero,door,nil,world.t+3.2)
+        assert(ctx.exit_x==next_turn.x and detour.index==1,"did not look ahead to next bend")
+        hero.pos=pos
+        assert(not p.exit_approach(world.t+4.1))
+        p.exit_dodge_ctx(ctx,hero,door,nil,world.t+4.1)
+        assert(not ctx.exit_flow and ctx.exit_x==door.x)
+        run.encounter="other"
+        assert(not p.exit_approach(world.t+1))
+        run.encounter=room
+        run.backstage_since=world.t
+        local route={goal=door,phase="approach",bend=detour}
+        p.exit_dodge_ctx(ctx,hero,door,route,world.t+0.3)
+        assert(ctx.exit_flow and ctx.exit_y==turn.y and not ctx.rush_door)
+        route.farm_at=world.t
+        p.exit_dodge_ctx(ctx,hero,door,route,world.t+0.4)
+        assert(not ctx.exit_flow and not ctx.exit_x,"interrupted exit farm")
+        route.farm_done,route.phase=true,"inside"
+        p.exit_dodge_ctx(ctx,hero,door,route,world.t+0.6)
+        assert(not ctx.exit_flow and not ctx.exit_x,"walked back through gate")
+        route.phase,route.bend="approach",nil
+        p.exit_dodge_ctx(ctx,hero,door,route,world.t+0.65)
+        assert(ctx.exit_x==door.x and ctx.exit_flow)
+        local h={sh="capsule",x=-495,y=15,ux=1,uy=0,dist=750,w=110,flame=true,
+            layer="cast",label="flamethrower",static_beam=true,t=2,dt="magic",dmax=720,
+            t0=world.t,t_hit=world.t+1.4,t_exp=world.t+3,guarded=true,exact_tti=false}
+        local exits=0
+        D.exit_angles(function(x,y)
+            if x<0 and H.fire_gap(h,x,y,24)>0 then exits=exits+1 end
+        end,0,0,24,h,ctx)
+        assert(exits>=2,"no forward diagonals out of cone")
+        local count=0
+        D.exit_angles(function(x,y)
+            count=count+1
+            assert((x-door.x)^2+(y-door.y)^2<door.x^2+door.y^2)
+        end,0,0,24,{r=215,landing="pie"},ctx)
+        assert(count>=3,"pie only offered a retreat")
+        D.reset();H.reset();H.tick(hero)
+        local list=H.active_list()
+        list[1]=h
+        assert(D.tick(hero,ctx) and D.commit,"no movement under a beam")
+        assert(D.commit.x<0 and H.fire_gap(h,D.commit.x,D.commit.y,24)>0,"exit lost to beam")
+        run.gate_lane,run.backstage_since=nil,nil
+        D.reset();H.reset()
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.81: evacuation under fire and movement delays OK\n")
+end
+
 local function regressions3880()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -14537,7 +14705,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

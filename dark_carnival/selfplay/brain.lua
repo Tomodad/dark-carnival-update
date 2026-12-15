@@ -1038,7 +1038,7 @@ local function stage_step(hero)
 				retreat_hint=bend or (corridor and waypoint(pos,hold)) or hold
 			end
 			if free_wave then
-				run.exit_commit_until,run.to_exit_lock,run.hold_override=nil,nil,nil
+				run.exit_commit_until,run.to_exit_lock,run.hold_override,run.gate_lane=nil,nil,nil,nil
 			end
 			local flood_raw = not free_wave and left < travel + buf
 			local t_fl = now()
@@ -1046,9 +1046,14 @@ local function stage_step(hero)
 				run.cm_gate=left<=14 and d<=2300 and {at=t_fl,room=run.encounter,left=left} or nil
 			end
 			if flood_raw then
-				if left<=7 and d<=2300 then
-					run.gate_lane={room=run.encounter,t=t_fl,door=exit,via=bend or exit,swarm=overwhelmed or cw>=lim_s*1.6}
-				end
+				-- Remember the route for the full retreat commitment. A long
+				-- chain of dodges can postpone the next objective update.
+				if not (run.guard_zone or run.minigame or run.dialog or run.interaction or run.in_airlock
+					or fight.brawl or run.survive_boss or carrying_crystal(hero)) then
+					run.gate_lane={room=run.encounter,t=t_fl,door=exit,via=bend or exit,
+						path=bend and run.hold and run.hold.bend or nil,until_t=t_fl+math.min(4,math.max(1.5,left+0.6)),
+						final=left<=7,swarm=overwhelmed or cw>=lim_s*1.6}
+				else run.gate_lane=nil end
 				run.exit_commit_until = t_fl + 4.0
 			elseif run.exit_commit_until and (
 				(t_fl >= run.exit_commit_until and left > travel + buf + 5.0)
@@ -2484,9 +2489,10 @@ local function selfplay_on_update_body()
 			local door
 			if (run.backstage_since or run.backstage_event) and backstage_open() and ui.objectives:Get() then
 				door=run.arrow or run.last_exit_goal or run.exit_last
-			elseif run.gate_lane and run.gate_lane.room==run.encounter and t>=run.gate_lane.t
-				and t-run.gate_lane.t<=1.5 and ui.objectives:Get() and wants("Survive") then
-				door=run.gate_lane.door
+			elseif run.gate_lane and ui.objectives:Get() and wants("Survive") and not (run.guard_zone or run.minigame
+				or run.dialog or run.interaction or run.in_airlock or run.survive_boss or carrying_crystal(hero)) then
+				local approach=plates.exit_approach(t)
+				if approach then door=approach.door end
 			end
 			plates.exit_dodge_ctx(dctx,hero,door,run.exit_route,t)
 			-- Attack-swing preservation: report remaining windup time so v4 finishes releasing an almost-done shot!

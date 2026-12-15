@@ -1152,6 +1152,12 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	local length=linear_range(data.distance) or linear_range(data.max_dist)
 	-- A spire relay sometimes has no projectile name. Accept the measured
 	-- speed only from Lich or a source explicitly identified as his spire.
+	if not rule and source=="npc_dota_lich_automaton" and math.abs(spd-1200)<=15 then
+		local precursor=active["cast:"..Entity.GetIndex(data.source)] or active["ice_lane:"..Entity.GetIndex(data.source)]
+		if precursor and precursor.ice_direct and (precursor.x-start.x)^2+(precursor.y-start.y)^2<=180^2 then
+			rule=match_rule(LINEAR_RULES,"lich_icicle")
+		end
+	end
 	if not rule and math.abs(spd-700)<=14 and (source=="npc_dota_lich_automaton"
 		or source:find("lich_ice_spire",1,true)) then
 		rule=match_rule(LINEAR_RULES,"chain_frost")
@@ -1205,6 +1211,22 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 			end
 		end
 	end
+	-- Keep the measured projectile and retire only its own preview. The
+	-- eight rays emitted at an Ice Bomb are classified separately above.
+	if rule and rule.pat=="lich_icicle" and not previous then
+		local src=data.source and Entity.IsEntity(data.source) and Entity.GetIndex(data.source)
+		local best,d=nil,180^2
+		for k,v in pairs(active) do
+			if v.ice_direct and (not src or src==v.source_idx) and math.abs(launch-v.launch)<0.48 then
+				local gap=(v.x-start.x)^2+(v.y-start.y)^2
+				if gap<d and (src or (v.ux*ux+v.uy*uy)>0.88) then best,d=k,gap end
+			end
+		end
+		if best then
+			cast_seen["lich_shot:"..active[best].source_idx]=t
+			active[best]=nil
+		elseif src and source=="npc_dota_lich_automaton" then cast_seen["lich_shot:"..src]=t end
+	end
 	if rule and rule.nyx then
 		local src=data.source and Entity.IsEntity(data.source) and Entity.GetIndex(data.source)
 		local best,d=nil,160^2
@@ -1237,7 +1259,7 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 		id=id, layer="lin", sh="capsule", handle=data.handle, wheel=rule and rule.wheel,
 		whoopie=whoopie, ranged_shot=rule==RANGED_RULE, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray,
 		frog_fan=rule and rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep",
-		chain_frost=rule and rule.pat=="chain_frost",volley=rule and rule.volley, gush=rule and rule.ability==GUSH, guarded=rule and (rule.nyx or rule.ability==GUSH or rule.ability=="dark_carnival_sven_automaton_cleave_wave" or rule==RANGED_RULE or rule.volley or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
+		ice_aim=rule and rule.pat=="lich_icicle",chain_frost=rule and rule.pat=="chain_frost",volley=rule and rule.volley, gush=rule and rule.ability==GUSH, guarded=rule and (rule.nyx or rule.ability==GUSH or rule.ability=="dark_carnival_sven_automaton_cleave_wave" or rule==RANGED_RULE or rule.volley or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
 		launch=launch, ox=start.x, oy=start.y, range=range, classified=rule~=nil, pending_wave=pending_wave,
 		t=(rule and rule.t) or TIER_HEAVY, dt=(rule and rule.dt) or "magic",
 		bkb=rule and rule.bkb==true or false, cc=rule and rule.cc==true or false,
@@ -2304,6 +2326,27 @@ function H.clown_jump(npc,idx,p,t,start,impact)
 	return true
 end
 
+-- Stay just outside the point-target slam start range if we can keep
+-- shooting from there. A real landing marker always owns the dodge.
+function H.giant_ready(hero,npc,idx,p,me,t,casting)
+	local id="smash_ready:"..idx
+	active[id]=nil
+	if casting or (p.x-me.x)^2+(p.y-me.y)^2>620^2 or not NPC.IsRanged(hero) then return end
+	local range=(NPC.GetAttackRange(hero) or 0)+(NPC.GetAttackRangeBonus(hero) or 0)
+	if range<475 or NPC.IsStunned(npc) or NPC.IsChannellingAbility(npc)
+		or NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_HEXED)
+		or NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_SILENCED) then return end
+	local ab=NPC.GetAbility(npc,"giant_clown_melee_smash")
+	if not ab or (Ability.GetLevel(ab) or 0)<=0 or Ability.IsHidden(ab)
+		or (Ability.GetCooldown(ab) or 0)>0.25 then return end
+	for _,h in pairs(active) do
+		if h.landing=="smash" and h.source_idx==idx and t<h.t_exp then return end
+	end
+	active[id]={id=id,layer="guard",sh="zone",label="smash_ready",smash_ready=true,source_idx=idx,
+		x=p.x,y=p.y,z=p.z or 0,r=math.min(435,range-50),t=TIER_HEAVY,dt="phys",bkb=true,dmax=0,cc=false,
+		guarded=true,precaution=true,t0=t,t_hit=0,t_exp=t+0.18,exact_tti=false}
+end
+
 function H.clown_ready(hero,npc,idx,p,me,t,casting)
 	local id="jump_ready:"..idx
 	active[id]=nil
@@ -2453,6 +2496,7 @@ function H.on_modifier_create(npc, mod, updating)
 		smash,radius=rule.pat,rule.r
 	end
 	if smash then
+		if smash=="giant_clown_melee_smash" and caster then active["smash_ready:"..Entity.GetIndex(caster)]=nil end
 		-- An unrelated marker can share this position. Keep the thinker
 		-- independent and actionable through the damage frame.
 		local id = "th:" .. tostring(Entity.GetIndex(npc)) .. ":" .. rule.pat
@@ -2958,7 +3002,9 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 		-- over at release with the full KV range.
 		local bomb=anm=="dark_carnival_lich_automaton_icicle_bomb"
 		local chain=anm=="dark_carnival_lich_automaton_chain_frost_linear"
-		local ice=chain or bomb or anm=="dark_carnival_lich_automaton_icicle"
+		local direct=anm=="dark_carnival_lich_automaton_icicle"
+		if direct and t-(cast_seen["lich_shot:"..idx] or -99)<0.25 then return false end
+		local ice=chain or bomb or direct
 		-- Lich can start his first cast outside vision of the normal 1800-unit scan.
 		local dist = (kv.d and kv.d >= 120) and math.min(kv.d, (chain or is_morph_spell(anm)) and 3000 or ice and 2500 or 1800) or (r >= 120 and r or 750)
 		local fx, fy, known = ent_forward(npc)
@@ -2972,10 +3018,12 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 			ux = fx, uy = fy,
 			dist = dist, w = bomb and math.max(275,r) or chain and math.max(75,r)+32 or (kv.w and kv.w > 0) and kv.w or 140, ew = kv.ew,
 			ice_aim=ice,chain_frost=chain,guarded=ice or anm==GUSH,gush=anm==GUSH,
+			ice_direct=direct,windup=direct,launch=direct and t0+cp or nil,
+			ox=direct and np.x or nil,oy=direct and np.y or nil,
 			spd = kv.spd or 1200,
 			src_ent = npc,
 			exact_tti = exact_cast,
-			t0 = t0,
+			t0 = direct and t0+cp or t0,
 			t_hit = (in_ch and 0) or (t0 + math.max(0.25, cp)),
 			t_exp = t + 0.45,
 			label = short_label(anm), ability_name = anm, source_idx = idx,
@@ -3067,6 +3115,23 @@ function H.on_unit_animation(data)
 	end
 end
 
+-- A completed windup is followed by a moving icicle even when the
+-- projectile callback is late. Early interruptions create no shot.
+function H.release_icicle(idx,t)
+	local key="cast:"..idx
+	local h=active[key]
+	if not (h and h.ice_direct) then return end
+	active[key]=nil
+	if t<h.launch-0.11 or t>h.launch+0.38 or not Entity.IsEntity(h.src_ent)
+		or not Entity.IsAlive(h.src_ent) or t-(cast_seen["lich_shot:"..idx] or -99)<0.25 then return end
+	h.id,h.layer="ice_lane:"..idx,"predict"
+	h.vx,h.vy=h.ux*h.spd,h.uy*h.spd
+	h.radial_ray=true
+	h.t_hit,h.t_exp=0,h.launch+h.dist/math.max(h.spd,1)+0.1
+	h.src_ent=nil
+	active[h.id]=h
+end
+
 function H.on_unit_animation_end(data)
 	if not (data and data.unit) then return end
 	local u = data.unit
@@ -3076,6 +3141,7 @@ function H.on_unit_animation_end(data)
 	local slide=active["slide:"..tostring(idx)]
 	if slide and not slide.moved and gt_now()<slide.launch-0.1 then active[slide.id]=nil end
 	local pref = exact_id .. ":"
+	local release_ice=false
 	for id, hz in pairs(active) do
 		if hz.layer == "cast" and (id == exact_id or id:sub(1, #pref) == pref) then
 			local still_busy = false
@@ -3089,9 +3155,11 @@ function H.on_unit_animation_end(data)
 					end
 				end
 			end
-			if not still_busy and not ((hz.sh=="donut" or hz.ability_name==RAVAGE) and gt_now()>=hz.t0-0.05) then active[id] = nil end
+			if not still_busy and hz.ice_direct then release_ice=true
+			elseif not still_busy and not ((hz.sh=="donut" or hz.ability_name==RAVAGE) and gt_now()>=hz.t0-0.05) then active[id] = nil end
 		end
 	end
+	if release_ice then H.release_icicle(idx,gt_now()) end
 end
 
 function H.on_npc_dying(npc)
@@ -3375,6 +3443,8 @@ local function scan_casts_and_units(hero, t)
 				if (un_s=="npc_dota_boss_cogliacci" or un_s=="npc_dota_practice_cogliacci") and not is_ally_npc(npc) then
 					H.escape.finale(active,hero,npc,idx,np,t,volley)
 				end
+				if not cast_hit and un_s=="npc_dota_lich_automaton" then H.release_icicle(idx,t) end
+				if un_s=="npc_dota_giant_melee_clown" and not is_ally_npc(npc) then H.giant_ready(hero,npc,idx,np,hpos,t,cast_hit) end
 				if un_s=="npc_dota_giga_melee_clown" and not is_ally_npc(npc) then H.clown_ready(hero,npc,idx,np,hpos,t,cast_hit) end
 				if un_s=="npc_dota_sven_automaton" and not is_ally_npc(npc) then H.sven_ready(hero,npc,idx,np,hpos,t,cast_hit) end
 				if not cast_hit and (un_s=="npc_dota_dark_carnival_stun_frog" or un_s=="npc_dota_dark_carnival_frog_shaman") then H.clear_tendrils(idx) end

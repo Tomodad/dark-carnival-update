@@ -269,7 +269,7 @@ local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult, ctx)
 		if hz.siphon and ctx.exit_swarm then return false,"exit_swarm" end
 	end
 	if ctx and ctx.exit_run then
-		if hz.precaution and (hz.pulverize or hz.swipe_reach or hz.flop_ready or hz.jump_ready) then return false,"exit_reach" end
+		if hz.precaution and (hz.pulverize or hz.swipe_reach or hz.flop_ready or hz.jump_ready or hz.smash_ready) then return false,"exit_reach" end
 		if ctx.exit_roshan and hz.roshan_body then return false,"exit_steer" end
 	end
 	if hz.finale_center and #HAZ.safe_zones()>0 then return false,"keep_spotlight" end
@@ -974,23 +974,33 @@ end
 -- Leave a projectile lane on a diagonal leading to the open door.
 -- The normal planner still rejects walls, bodies and other incoming hits.
 function D.exit_angles(add,hx,hy,hull,p,ctx)
-	if not (p and (p.whoopie or p.ranged_shot) and p.ux and p.uy and p.x and p.y
-		and ctx and ctx.exit_lane and ctx.exit_x and ctx.exit_y) then return end
+	if not (p and ctx and (ctx.exit_lane or ctx.exit_flow) and ctx.exit_x and ctx.exit_y) then return end
+	local beam=(p.whoopie or p.ranged_shot or p.flame) and p.ux and p.uy and p.x and p.y
+	local disk=ctx.exit_flow and (p.pie_size or p.landing=="pie" or p.label=="calldown_marker")
+	if not (beam or disk) then return end
 	local ex,ey=ctx.exit_x-hx,ctx.exit_y-hy
 	local dist=math.sqrt(ex*ex+ey*ey)
 	if dist<110 then return end
-	local nx,ny=-p.uy,p.ux
-	local off=(hx-p.x)*nx+(hy-p.y)*ny
-	local pad=(p.w or p.r or 140)+hull+48
-	local sign=ex*p.ux+ey*p.uy>=0 and 1 or -1
-	for _,side in ipairs({1,-1}) do
-		local cut=pad*side-off
-		for _,run in ipairs({85,171,275}) do
-			local f=math.min(dist,run)*sign
-			local dx,dy=nx*cut+p.ux*f,ny*cut+p.uy*f
-			if dx*dx+dy*dy<465^2 and (ex-dx)^2+(ey-dy)^2<dist*dist then
-				add(hx+dx,hy+dy,370)
+	if beam then
+		local nx,ny=-p.uy,p.ux
+		local off=(hx-p.x)*nx+(hy-p.y)*ny
+		local along=(hx-p.x)*p.ux+(hy-p.y)*p.uy
+		local sign=ex*p.ux+ey*p.uy>=0 and 1 or -1
+		for _,side in ipairs({1,-1}) do
+			for _,advance in ipairs({85,171,275}) do
+				local f=math.min(dist,advance)*sign
+				local half=p.flame and HAZ.fire_width(p,along+f) or p.w or p.r or 140
+				local cut=(half+hull+48)*side-off
+				local dx,dy=nx*cut+p.ux*f,ny*cut+p.uy*f
+				if dx*dx+dy*dy<(p.flame and 580^2 or 465^2) and (ex-dx)^2+(ey-dy)^2<dist*dist then
+					add(hx+dx,hy+dy,370)
+				end
 			end
+		end
+	elseif disk then
+		local step=math.min(dist*0.68,math.max(190,math.min(425,(p.r or 215)+hull+44)))
+		for _,side in ipairs({-1,1}) do
+			add(hx+(0.8*ex-0.6*ey*side)*step/dist,hy+(0.8*ey+0.6*ex*side)*step/dist,270)
 		end
 	end
 	for _,d in ipairs({130,240,345}) do
@@ -2020,9 +2030,9 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 				local d_ex0 = math.sqrt((hx - ctx.exit_x)^2 + (hy - ctx.exit_y)^2)
 				local d_ex1 = math.sqrt((cx - ctx.exit_x)^2 + (cy - ctx.exit_y)^2)
 				local gain=d_ex0-d_ex1
-				if ctx.exit_lane and not spot_sz then
+				if (ctx.exit_lane or ctx.exit_flow) and not spot_sz then
 					sc=sc+math.max(-1800,math.min(1200,gain*4.8))
-					if lane_shot and strictly_safe and gain< -40 and not seg.cleave_gap and not seg.bounce_gap then
+					if (lane_shot or ctx.exit_flow) and strictly_safe and gain< -40 and not seg.cleave_gap and not seg.bounce_gap then
 						rank=math.min(rank,2.83)
 					elseif gain< -95 and strictly_safe and not seg.cleave_gap and not seg.bounce_gap then
 						rank=math.min(rank,2.88)

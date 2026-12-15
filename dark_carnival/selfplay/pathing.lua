@@ -1380,19 +1380,44 @@ end
 -- Only a newly observed arrow or a real change of destination replaces it.
 -- Shared by the order filter and the main dodge tick. Only hand off
 -- Roshan's moving body to navigation while a real exit route owns it.
+function plates.exit_approach(t)
+	local lane=run.gate_lane
+	if lane and lane.room==run.encounter and t>=lane.t and t<=(lane.until_t or lane.t+1.5) then return lane end
+end
+
+-- Read the corridor path without advancing the engine's navigation state
+-- or rebuilding it on every dodge frame. Skip a bend already reached.
+local function next_exit_turn(b,p,t)
+	if not (b and b.path and b.index and b.seen and t>=b.seen and t-b.seen<=4) then return end
+	local i=b.index
+	while i<=#b.path and (b.path[i]-p):Length2D()<=78 do i=i+1 end
+	if i>#b.path then return end
+	local step=b.path[i]
+	if i==b.index and b.pos and (p-b.pos):Length2D()>110 then
+		local dx,dy=step.x-b.pos.x,step.y-b.pos.y
+		if dx*(p.x-step.x)+dy*(p.y-step.y)>0 and b.path[i+1] then step=b.path[i+1] end
+	end
+	return step
+end
+
 function plates.exit_dodge_ctx(ctx,hero,door,route,t)
 	ctx.rush_door,ctx.exit_x,ctx.exit_y,ctx.exit_run,ctx.exit_roshan=false,nil,nil,false,false
-	ctx.exit_lane,ctx.exit_swarm=false,false
+	ctx.exit_lane,ctx.exit_swarm,ctx.exit_flow=false,false,false
 	if not door or (route and (route.phase=="inside" or route.wait_inside
 		or (route.farm_at and not route.farm_done))) then return end
 	local p=Entity.GetAbsOrigin(hero)
 	if not p then return end
 	local dist=(door-p):Length2D()
-	local approach=run.gate_lane
-	local recent_lane=approach and approach.room==run.encounter and t>=approach.t and t-approach.t<=1.5
-		and (approach.door-door):Length2D()<180
-	local target=recent_lane and not run.backstage_since and approach.via or door
+	local approach=plates.exit_approach(t)
+	if approach and (approach.door-door):Length2D()>=180 then approach=nil end
+	local recent_lane=approach and approach.final~=false and t-approach.t<=1.5
+	local on_route=run.backstage_since~=nil and route and route.goal and (door-route.goal):Length2D()<180
+	local bend=on_route and route.phase=="approach" and route.bend or (not run.backstage_since and approach and approach.path)
+	local target=next_exit_turn(bend,p,t) or (approach and not run.backstage_since and not bend and approach.via) or door
 	ctx.exit_x,ctx.exit_y=target.x,target.y
+	-- Directional preference only. The gate's special threat filters
+	-- remain short-lived and limited to the actual door approach.
+	ctx.exit_flow=dist>110 and (on_route or approach~=nil) and true or false
 	ctx.exit_lane=dist<=2300 and (run.backstage_since~=nil or recent_lane==true)
 	ctx.exit_swarm=ctx.exit_lane and ((recent_lane and approach.swarm==true) or (run.backstage_since~=nil and hp_frac(hero)<0.54))
 	ctx.rush_door=run.backstage_since~=nil and dist<=540 and hp_frac(hero)>0.25
