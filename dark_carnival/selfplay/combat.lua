@@ -3187,6 +3187,30 @@ function scope.guard_eggs(units,pos,hp)
 	return out
 end
 
+-- At 1 HP the first form can be marked targetable for another tick.
+-- Keep real adds available, including ones beside the inactive boss.
+function scope.phase_targets(units,t)
+	if run.encounter~="combat_15_cogliacci" then return units end
+	local rest
+	for i,u in ipairs(units) do
+		if spot.finale(u) and not u.decoy and u.visible~=false
+		and (u.hp==1 or (u.npc and Entity.GetHealth(u.npc)==1)) then
+			if not rest then
+				rest={}
+				for j=1,i-1 do rest[j]=units[j] end
+			end
+			if not run.final_transition or run.final_transition.npc~=u.npc then
+				run.final_transition={at=t,room=run.encounter,npc=u.npc,pos=Vector(u.x,u.y,u.z or 0)}
+			end
+			if run.focus==u.npc then run.focus=nil end
+		else
+			if spot.finale(u) and not u.decoy and u.visible~=false and (u.hp or 0)>1 then run.final_transition=nil end
+			if rest then rest[#rest+1]=u end
+		end
+	end
+	return rest or units
+end
+
 function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, door_left, retreat_hint)
 	local t = now()
 	local pos = Entity.GetAbsOrigin(hero)
@@ -3204,6 +3228,13 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			run.spot = nil
 			local dv = Vector(dest.x, dest.y, pos.z)
 			move_to(dv,false)
+			return true
+		end
+	end
+	if run.encounter=="combat_15_cogliacci" and #units>0 then
+		units=scope.phase_targets(units,t)
+		if #units==0 then
+			set_task("hold","boss transition")
 			return true
 		end
 	end
@@ -3282,16 +3313,6 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		end
 	end
 
-	if run.encounter=="combat_15_cogliacci" then
-		for _,u in ipairs(units) do
-			if spot.finale(u) and not u.decoy and u.visible~=false then
-				if u.hp==1 then
-					run.final_transition={at=t,room=run.encounter,npc=u.npc,pos=Vector(u.x,u.y,pos.z)}
-				elseif (u.hp or 0)>1 then run.final_transition=nil end
-				break
-			end
-		end
-	end
 	spot.formation_focus(hero, units, pos, hp, t, exit_rush or (goal and (pull or 0) >= 1.4))
 	if run.guard_zone and not goal and (pos - run.guard_zone.center):Length2D() > run.guard_zone.radius - 115 then
 		goal, pull = run.guard_zone.center, 1.3

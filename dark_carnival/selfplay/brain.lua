@@ -425,6 +425,22 @@ end
 
 -- Keep a short intercept alive across the usual 170-unit return threshold.
 -- Release control to the normal return route as soon as the time budget runs out.
+-- A distant group just outside the old 650-unit crowd metric can cross
+-- the road before the next cast finishes. Finish the approach, then defend.
+function plates.exit_pressure(pos,units,distance,left,travel)
+	if distance<=490 or left>math.min(14,math.max(10,travel+4)) or #units<4 then return false end
+	local n,weight=0,0
+	for _,u in ipairs(units) do
+		if u.visible~=false and not (u.decoy or u.attack_only or u.prio_destroy)
+		and (u.hp or 1)>0 and (u.x-pos.x)^2+(u.y-pos.y)^2<=1050^2 then
+			n=n+1
+			weight=weight+math.max(1,u.weight or 1)
+			if n>=8 or (n>=4 and weight>=9) then return true end
+		end
+	end
+	return false
+end
+
 function plates.defend_exit(hero,units,hold,left,distance,speed,pull,open)
 	if open or #units==0 or distance>360 or pull<1.15 then return false end
 	if distance>170 and left<=1.3+1.25*distance/speed then return false end
@@ -985,6 +1001,22 @@ local function stage_step(hero)
 				and scope.sb_exit_cover(hero,pos,bend or hold,t_fl) then
 				set_task("to_exit")
 				return true
+			end
+			if not free_wave and not bend and run.hold and not carrying_crystal(hero) then
+				local approach=run.hold.crowd_approach
+				if approach and (t_fl<approach or t_fl-approach>1.3 or left>14 or eff_d<=490) then
+					run.hold.crowd_approach=nil
+				end
+				if plates.exit_pressure(pos,units,eff_d,left,travel) then run.hold.crowd_approach=t_fl end
+				if run.hold.crowd_approach and not stalled(pos,hold,1.1) then
+					set_task("to_exit","pack")
+					local via=waypoint(pos,hold) or hold
+					shared.goal={x=via.x,y=via.y,until_t=t_fl+0.65}
+					if run._is_cm and ui.fight:Get() and cw>=3
+					and scope.cm_exit_cover(hero,units,t_fl,left-travel,hp_now) then return true end
+					walk_to(hold,false)
+					return true
+				end
 			end
 			if bend and not free_wave and eff_d>600 and left<=travel+buf+4 then
 				run.progress,run.walk_detour,run.walk_direct,run.walk_osc=nil,nil,nil,nil
@@ -2386,7 +2418,7 @@ local function selfplay_on_update_body()
 				if run._is_largo and ui.fight:Get() and not largo_paused and not dd.issued_step and not fight.busy(hero)
 					and fight.largo_beat_tick(hero,TAG,false,true,run.task=="backstage",scope.spell_user_enabled) then return end
 				-- Cast-While-Stepping: fire instant no-turn items/spells only once moving (never race frame-0 move!)
-				if shared.dc_spotlight_active or dd.last_reason=="release_sharpshooter" or dd.last_reason=="stop_shriek" or (dd.cm_until and t<dd.cm_until) or dd.last_reason=="stop_freezing_field" or dd.last_reason=="spotlight_stop_kisses" or (dd.cookie_until and t<dd.cookie_until) then return end
+				if dd.last_reason=="edge_clear" or shared.dc_spotlight_active or dd.last_reason=="release_sharpshooter" or dd.last_reason=="stop_shriek" or (dd.cm_until and t<dd.cm_until) or dd.last_reason=="stop_freezing_field" or dd.last_reason=="spotlight_stop_kisses" or (dd.cookie_until and t<dd.cookie_until) then return end
 				if ui.fight:Get() and t >= (run.next_dodge_cast or 0) and NPC.IsRunning(hero) then
 					run.next_dodge_cast = t + 0.16
 					dodge_cast(hero)

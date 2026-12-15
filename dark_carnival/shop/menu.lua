@@ -166,8 +166,8 @@ do
 		or "Hiding these slots can lower maximum HP. Bonuses may take about 6 s after the item returns. Based on recognized item bonuses, excluding augments.")
 	ui.swap_result=ui.swap_rules:Find("Last Box Pass") or ui.swap_rules:Label("Last Box Pass")
 	ui.swap_lock=ui.swap_rules:Find("Swap Delay") or ui.swap_rules:Label("Swap Delay")
-	ui.swap_lock:ToolTip(ru and "Часть времени возврата, когда герой был оглушён или поддерживал способность. Входит в общее время возврата."
-		or "Time spent stunned or channeling while restoring. Included in the total restore time.")
+	ui.swap_lock:ToolTip(ru and "Показывает время оглушения или поддержания способности во время возврата. Если задержки не было, показывает, сколько раз новая угроза прервала возврат."
+		or "Time spent stunned or channeling while restoring. When unblocked, shows how often a new threat interrupted the restore.")
 	ui.swap_result:ToolTip(ru and "Последний проезд. Сколько вещей одновременно было в рюкзаке и за сколько секунд после опасности они вернулись в свои слоты. Игровая задержка бонусов считается отдельно."
 		or "Last pass. Peak number of sheltered items and time to restore their slots after the threat. Item bonuses can reactivate later.")
 	ui.swap_plan:ToolTip(ru and "Показаны номера слотов в порядке переноса от ящика. Доступны свободные места и разрешённые подмены. При равной цене первым идёт меньший номер."
@@ -432,6 +432,8 @@ do
 					result=ru and "Возвращаю в слоты" or "Restoring slots"
 				elseif B.pending_swap then
 					result=ru and "Жду подтверждения" or "Waiting for confirmation"
+				elseif layout.resumes then
+					result=ru and "Новая угроза при возврате" or "New threat during restore"
 				end
 			elseif last and last.hero==hero and GameRules.GetGameTime()>=last.at then
 				if last.timeout then
@@ -448,8 +450,12 @@ do
 			local layout,last=B.box_layout,B.swap_report
 			if layout then
 				if layout.locked_since then lock=ru and "Ждём конца оглушения или каста" or "Waiting for stun or channel" end
-			elseif last and last.hero==hero and last.peak>0 and (last.locked or 0)>=0.05 and GameRules.GetGameTime()>=last.at then
-				lock=string.format(ru and "Из них под контролем · %.2f с" or "Stun or channel · %.2fs",last.locked)
+			elseif last and last.hero==hero and last.peak>0 and GameRules.GetGameTime()>=last.at then
+				if (last.locked or 0)>=0.05 then
+					lock=string.format(ru and "Из них под контролем · %.2f с" or "Stun or channel · %.2fs",last.locked)
+				elseif last.resumes then
+					lock=string.format(ru and "Прерываний возврата · %d" or "Restores interrupted · %d",last.resumes)
+				end
 			end
 		end
 		if previous_lock~=(lock or false) then

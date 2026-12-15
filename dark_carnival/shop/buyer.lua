@@ -263,6 +263,10 @@ local function box_near(hero,t)
 				end
 				if mine and (d<=720 or chasing) then
 					w.mine_at=t
+					if not w.reported or t-w.reported>0.5 then
+						Log.Write(string.format("[Build] %.2f угроза ящика #%d, дистанция %.0f, сближение %.0f, возраст %.2f с",t,key,d,w.closing,t-w.start))
+					end
+					w.reported=t
 					threat=true
 				elseif w.mine_at and t-w.mine_at<0.33 and d<=720 and w.closing>=-50 then
 					-- Nearby teammates can alternate as the nearest hero on consecutive frames.
@@ -509,14 +513,20 @@ local function recover_layout(hero,t)
 	end
 	if choices.src then
 		send_swap(hero,choices.src,choices.dst,t)
-		if B.pending_swap then B.pending_swap.restore=true end
+		if B.pending_swap then
+			if not layout.return_at then
+				layout.return_at=t
+				Log.Write(string.format("[Build] %.2f начало возврата, без угрозы %.2f с",t,t-(layout.clear or t)))
+			end
+			B.pending_swap.restore=true
+		end
 		return true
 	end
 	if not misplaced and not missing then
 		if t<(layout.grace or 0) and next(layout.late) then return true end
 		if layout.hidden>0 or layout.seen_count>0 or layout.orders>0 then
 			local hp=Entity.GetMaxHealth(hero)
-			B.swap_report={hero=hero,at=t,peak=layout.peak,elapsed=t-(layout.clear or t),
+			B.swap_report={hero=hero,at=t,peak=layout.peak,resumes=layout.resumes,elapsed=t-(layout.clear or t),
 				locked=math.min(layout.restore_lock or 0,t-(layout.clear or t))}
 			if layout.peak==0 then
 				Log.Write(string.format("[Build] %.2f ящик · ни один перенос не подтверждён, команд %d",t,layout.orders))
@@ -524,8 +534,8 @@ local function recover_layout(hero,t)
 				Log.Write(string.format("[Build] %.2f раскладка восстановлена, переносов в рюкзак %d, возврат %.2f с, максимум HP %d/%d",
 					t,layout.hidden,t-(layout.clear or t),hp,layout.hp))
 			end
-			Log.Write(string.format("[Build] Ящик · команд %d, подтверждено %d, в рюкзаке замечено %d, одновременно %d, контроль %.2f с, всего %.2f с",
-				layout.orders,layout.hidden,layout.seen_count,layout.peak,layout.locked,t-layout.started))
+			Log.Write(string.format("[Build] Ящик · команд %d, подтверждено %d, в рюкзаке замечено %d, одновременно %d, контроль %.2f с, всего %.2f с, блокировка возврата %.2f с, повторных угроз при возврате %d",
+				layout.orders,layout.hidden,layout.seen_count,layout.peak,layout.locked,t-layout.started,B.swap_report.locked,layout.resumes or 0))
 			if hp<layout.hp and layout.peak>0 then B.box_recovery={at=t,hp=layout.hp} end
 		end
 		B.box_layout=nil
@@ -641,7 +651,14 @@ function B.try_swap_backpack()
 	if protect or B.box_layout then near,threat=box_near(hero,t) end
 	if B.box_layout then
 		local layout=B.box_layout
-		if threat then layout.restore_lock=0 end
+		if threat then
+			if layout.return_at then
+				Log.Write(string.format("[Build] %.2f ящик при возврате через %.2f с, в рюкзаке %d",t,t-layout.return_at,layout.current))
+				layout.return_at=nil
+				layout.resumes=(layout.resumes or 0)+1
+			end
+			layout.restore_lock=0
+		end
 		if blocked then
 			layout.locked_since=layout.locked_since or t
 			if threat then

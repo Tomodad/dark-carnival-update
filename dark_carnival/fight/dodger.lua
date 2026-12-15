@@ -2297,6 +2297,7 @@ local function cm_evade(hero,pos,def,q,ctx,lat,walk,walk_time)
 	end
 	mark_sent(ab,t)
 	D.cm_until=def.gt+hold
+	D.cm_probe={ab=ab,x=pos.x,y=pos.y,check=def.gt+start+0.12}
 	D.commit,D.active,D.issued_step,D.state=nil,true,true,"escape"
 	D.last_reason=tracking and "cm_clone_disjoint" or "cm_clone_dodge"
 	if Log and Log.Write then Log.Write(string.format("[DC-Dodger] %s why=%s eta=%.0fms",D.last_reason,tostring(h.label or h.sh),tti*1000)) end
@@ -2406,6 +2407,38 @@ local function humanizer_ready(t)
 end
 
 -- Rate-limited dodge move order (NEVER spam at 60-144Hz when stationary -> avoids Umbrella Humanizer spam-filter drops!)
+-- An accepted order can get lost between two heavy hits. A real hop
+-- either starts its cooldown, enters cast phase or displaces the hero.
+function D.clone_failed(t,x,y)
+	local p=D.cm_probe
+	if not p or t<p.check or (x-p.x)^2+(y-p.y)^2>24^2 then return false end
+	if not Entity.IsAbility(p.ab) then return true end
+	return (Ability.GetCooldown(p.ab) or 0)<=0 and not Ability.IsInAbilityPhase(p.ab)
+end
+
+-- Don't let a combat order step back through the edge just crossed.
+-- This guard never takes precedence over a fresh danger or a safe zone.
+function D.edge_window(p,t)
+	local e=D.edge
+	if not e then return false end
+	if t<e.at or t>=e.until_t then D.edge=nil;return false end
+	if e.wheel then return D.wheel_pressure(p,t) end
+	return (p.x-e.x)^2+(p.y-e.y)^2<=e.pad^2
+end
+
+function D.note_escape(h,def)
+	if not h then return end
+	local t=def.gt
+	if h.wheel then
+		D.edge={at=t,until_t=t+0.40,wheel=true}
+	elseif h.landing and h.x and h.y and h.r and (h.cc or (h.t or 0)>=TIER_HEAVY) then
+		local impact=h.eta or h.t_hit
+		if impact and impact>t-0.05 then
+			D.edge={at=t,until_t=math.min(t+0.61,impact+0.09),x=h.x,y=h.y,pad=h.r+(def.hull or 24)+110}
+		end
+	end
+end
+
 function D.try_shukuchi(hero,pt,hx,hy,def,q,ctx)
 	if not (ctx and ctx.items and ctx.shukuchi and pt and def and q and q.primary and hx and hy)
 		or q.precaution_only or def.tethered or (def.ms or 550)>=530 or (q.danger or 0)<=0
@@ -2430,6 +2463,7 @@ function D.try_shukuchi(hero,pt,hx,hy,def,q,ctx)
 end
 
 local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, forecast, ctx)
+	if not hold and forecast and def then D.note_escape(forecast.primary,def) end
 	if forecast and forecast.primary and forecast.primary.chain_frost then HAZ.chain_hold=def.gt end
 	if ctx and ctx.exit_shot and ctx.exit_shot(hero,def.gt,"dc_selfplay") then
 		last_move_x,last_move_y=nil,nil
@@ -2800,11 +2834,11 @@ function D.tick(hero, ctx)
 
 	-- 1) Primary threat query at hero's current position
 	if D.cm_until then
-		if def.gt<D.cm_until and def.gt>D.cm_until-1 then
+		if def.gt<D.cm_until and def.gt>D.cm_until-1 and not D.clone_failed(def.gt,hx,hy) then
 			D.active,D.state=true,"escape"
 			return true
 		end
-		D.cm_until=nil
+		D.cm_until,D.cm_probe=nil,nil
 	end
 	local cm=ctx and ctx.cm_enabled and ctx.cm_escape and can_walk and ctx_reason=="ok" and not rush_door
 	local q = HAZ.query(hx, hy, def.gt, filter_fn, 0)
@@ -3087,6 +3121,10 @@ function D.tick(hero, ctx)
 		return true
 	end
 	if q.danger <= 0 and not q.outside_safe and not q.spread and not spotlight_drift then
+		if not rush_door and can_walk and not spot_sz and D.edge_window(hpos,def.gt) then
+			D.active,D.state,D.last_reason=true,"step","edge_clear"
+			return true
+		end
 		D.commit = nil
 		last_move_x, last_move_y, last_move_defer_t = nil, nil, 0
 		stall_streak.yield_until, stall_streak.yield_hazard = 0, nil
@@ -3486,7 +3524,7 @@ function D.reset()
 	D.trample_clear=nil
 	D.force_next,D.field_walk=nil,nil
 	D.after_control=nil
-	D.cm_until=nil
+	D.cm_until,D.cm_probe,D.edge=nil,nil,nil
 	D.cookie_guard,D.cookie_until,D.cookie_poll,D.light_until=nil,nil,nil,nil
 	D.issued_step = false
 	D.running = false
