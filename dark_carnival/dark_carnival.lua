@@ -1,6 +1,6 @@
 
-local DC_VERSION = "3.6"
-local DC_BUILD_ID = "aa4c3e516c17fd2368e66f211a66b78527efcf5c30a506a514d73ba8b199772b"
+local DC_VERSION = "3.6.1"
+local DC_BUILD_ID = "cc5befd23cefd86d9159cdcb3c9bf26613725b6fca94a01c1bd3da3faac5ea46"
 
 local __loaders, __loaded = {}, {}
 local function __require(name)
@@ -51367,7 +51367,8 @@ do
 		local line = string.format("[Build Helper Perf] %s read avg %.2f max %.2f ms (%d), draw avg %.2f max %.2f ms (%d), Lua %s",
 			reason, p.read_total * 1000 / math.max(1,p.read_count), p.read_peak * 1000, p.read_count,
 			p.draw_total * 1000 / math.max(1,p.draw_count), p.draw_peak * 1000, p.draw_count, memory)
-		if shared.push_log then shared.push_log(line) end
+		local sh = __require("assets.dc_shared")
+		if sh and sh.push_log then pcall(sh.push_log, line) end
 	end
 
 	local function profile_start()
