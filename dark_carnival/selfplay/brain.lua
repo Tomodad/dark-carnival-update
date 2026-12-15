@@ -441,6 +441,43 @@ function plates.exit_pressure(pos,units,distance,left,travel)
 	return false
 end
 
+-- At distance the last seconds belong to travelling. An easy attack is
+-- only free once the hero has reached the entrance. The estimate already
+-- includes the longer of the direct and navigable routes.
+function plates.exit_deadline(left,travel,distance,hp,weight)
+	if distance<=490 or not left or left>22 then return false end
+	local reserve=hp<0.44 and 4 or weight>=6 and 2.8 or 1.25
+	return left<=travel+reserve
+end
+
+-- Don't release the route back to farming just because a unit blocks
+-- the path. Try a short, checked lane (or phase) before another order.
+function plates.exit_unjam(hero,pos,units,goal,t)
+	local watch=run.exit_jam
+	if not watch or watch.room~=run.encounter or t<watch.last or t-watch.last>0.65
+		or (watch.pos-pos):Length2D()>62 then
+		run.exit_jam={room=run.encounter,since=t,last=t,pos=pos}
+		return false
+	end
+	watch.last=t
+	if t-watch.since<0.40 or t<(watch.next_try or 0) or NPC.IsStunned(hero)
+		or NPC.IsChannellingAbility(hero) or shared.dc_spotlight_active or shared.dc_dodger_pending then return false end
+	local close={}
+	for _,u in ipairs(units) do
+		if u.visible~=false and not (u.decoy or u.attack_only) and (u.hp or 1)>0
+			and (pos.x-u.x)^2+(pos.y-u.y)^2<=290^2 then close[#close+1]=u end
+	end
+	if #close<2 then return false end
+	watch.next_try=t+0.38
+	local moved=scope.breakout_step(hero,pos,close,t,goal,#close)
+	if moved then
+		run.last_move,run.walk_direct,run.walk_detour,run.path=nil,nil,nil,nil
+		watch.since=t
+		return true
+	end
+	return false
+end
+
 function plates.defend_exit(hero,units,hold,left,distance,speed,pull,open)
 	if open or #units==0 or distance>360 or pull<1.15 then return false end
 	if distance>170 and left<=1.3+1.25*distance/speed then return false end
@@ -870,6 +907,8 @@ local function stage_step(hero)
 				end
 				-- Only take a single anti-bodyblock swing if a mob is ACTUALLY in front of our movement vector
 				-- (never stop for 3.5s attacking side/rear mobs when we're actually routing around a wall!)
+				if finale_phase<3 and ui.fight:Get() and #units>=2 and not (roshan_live and roshan_dist<1200)
+					and plates.exit_unjam(hero,pos,units,exit_wp,t_now) then return true end
 				if finale_phase < 3 and stalled(pos, exit_goal, 1.8) and t_now >= (run.rush_blk_at or 0) and not NPC.IsStunned(hero) then
 					local fdx, fdy = exit_wp.x - pos.x, exit_wp.y - pos.y
 					local flen = math.sqrt(fdx * fdx + fdy * fdy)
@@ -1008,10 +1047,12 @@ local function stage_step(hero)
 					run.hold.crowd_approach=nil
 				end
 				if plates.exit_pressure(pos,units,eff_d,left,travel) then run.hold.crowd_approach=t_fl end
-				if run.hold.crowd_approach and not stalled(pos,hold,1.1) then
-					set_task("to_exit","pack")
+				local late=plates.exit_deadline(left,travel,eff_d,hp_now,cw)
+				if late or (run.hold.crowd_approach and not stalled(pos,hold,1.1)) then
+					set_task("to_exit",late and "deadline" or "pack")
 					local via=waypoint(pos,hold) or hold
 					shared.goal={x=via.x,y=via.y,until_t=t_fl+0.65}
+					if late and ui.fight:Get() and cw>=2 and plates.exit_unjam(hero,pos,units,via,t_fl) then return true end
 					if run._is_cm and ui.fight:Get() and cw>=3
 					and scope.cm_exit_cover(hero,units,t_fl,left-travel,hp_now) then return true end
 					walk_to(hold,false)
@@ -2165,10 +2206,17 @@ end
 -- Only the active egg disables movement. Possessing the passive or
 -- breaking the egg early must not impose a six-second timer on the hero.
 function ext.supernova_wait(hero,t)
-	if Entity.IsAlive(hero) and NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_supernova_egg") then
+	local ms=Enum.ModifierState
+	local egg=NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_supernova_egg")
+	-- The egg modifier can be attached to a separate unit. Only suspend
+	-- orders to a hero that the game itself has taken out of play.
+	local removed=not egg and ms and ((ms.MODIFIER_STATE_OUT_OF_GAME and NPC.HasState(hero,ms.MODIFIER_STATE_OUT_OF_GAME))
+		or (ms.MODIFIER_STATE_INVULNERABLE and NPC.HasState(hero,ms.MODIFIER_STATE_INVULNERABLE)
+			and ms.MODIFIER_STATE_COMMAND_RESTRICTED and NPC.HasState(hero,ms.MODIFIER_STATE_COMMAND_RESTRICTED)))
+	if (egg or (removed and fight.has_relic(hero,"supernova"))) and Entity.IsAlive(hero) then
 		if run.supernova~=hero then
 			if run._dodger and run._dodger.running then run._dodger.reset() end
-			run.supernova,run.swing,run.last_move,run.progress=hero,nil,nil,nil
+			run.supernova,run.swing,run.last_move,run.progress,run.exit_jam=hero,nil,nil,nil,nil
 			ext.resume_after_dodge(t)
 			set_task("hold","Supernova")
 		end
@@ -2459,11 +2507,11 @@ local function selfplay_on_update_body()
 			if fight.largo_hold(hero,t) then return end
 		elseif run._is_invoker and fight.invoker_fast_tick then
 			fight.invoker_fast_tick(hero, TAG, false)
-		elseif run._is_bex and fight.bex_shrieking(hero) then
+		elseif run._is_bex and fight.bex_shrieking(hero,shared.dc_spotlight_active or spot.active) then
 			local pos_b = Entity.GetAbsOrigin(hero)
 			if run.in_airlock or run.minigame or backstage_open() or run.task=="to_exit" or run.task=="backstage"
-				or (wants("Survive") and (phase_left() or 90)<=5) then
-				fight.bex_evade(hero,t,TAG)
+				or shared.dc_spotlight_active or spot.active or (wants("Survive") and (phase_left() or 90)<=5) then
+				fight.bex_evade(hero,t,TAG,shared.dc_spotlight_active or spot.active)
 			else
 				fight.bex_check_shriek_stop(hero, fight.enemies(hero, pos_b, 1190+(NPC.GetCastRangeBonus(hero) or 0)), TAG, false, shared.danger_at)
 			end

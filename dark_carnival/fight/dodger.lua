@@ -269,7 +269,7 @@ local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult, ctx)
 		if hz.siphon and ctx.exit_swarm then return false,"exit_swarm" end
 	end
 	if ctx and ctx.exit_run then
-		if hz.precaution and (hz.pulverize or hz.swipe_reach or hz.flop_ready) then return false,"exit_reach" end
+		if hz.precaution and (hz.pulverize or hz.swipe_reach or hz.flop_ready or hz.jump_ready) then return false,"exit_reach" end
 		if ctx.exit_roshan and hz.roshan_body then return false,"exit_steer" end
 	end
 	if hz.finale_center and #HAZ.safe_zones()>0 then return false,"keep_spotlight" end
@@ -288,6 +288,7 @@ local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult, ctx)
 	end
 	-- Compute real post-mitigation damage vs current HP early (used by barrier, rush_door, and chip trade!)
 	-- A shield sufficient for one tick does not cover a full Trample or a burning patch.
+	if hz.jump_ready then return true,"jump_ready" end
 	if hz.gush then return true,"gush" end
 	if HAZ.escape.urgent(hz) then return true,"escape" end
 	local d_idx = math.max(1, math.min(5, tonumber(diff) or 3))

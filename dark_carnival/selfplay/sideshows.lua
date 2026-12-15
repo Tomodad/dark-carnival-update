@@ -4546,10 +4546,11 @@ end
 -- writes everything we know about the room to the log so it can be pasted back into chat.
 -- One hero line + every entity within 3800u with class/unit/model/mods/pos. Entry-only, read-only.
 local function sideshow_dump(hero, kind)
-	if not side.dump_force and side.dump_kind == kind and side.dump_stage == run.stage_start_at
+	if not side.dump_force and side.dump_kind == kind and side.dump_stage == shared.round_num and side.dump_game == run.gamemode
 		and side.dump_encounter == run.encounter then return end
 	side.dump_force, side.dump_kind = false, kind
-	side.dump_stage, side.dump_encounter = run.stage_start_at, run.encounter
+	-- A cannon shot can move the hero over 950 units and reset stage_start_at.
+	side.dump_stage, side.dump_encounter, side.dump_game = shared.round_num, run.encounter, run.gamemode
 	local pos = Entity.GetAbsOrigin(hero)
 	local round_txt, phase_txt = "?", "?"
 	if run.gamemode and Entities.Contains(run.gamemode) then

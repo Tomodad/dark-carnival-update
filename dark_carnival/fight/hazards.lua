@@ -685,7 +685,7 @@ local THINKER_MOD_RULES = {
 	-- Shared modifier. H.smash_info resolves 225/230/250 from the spell or caster.
 	{pat = "giant_clown_melee_smash", sh = "circle",  t = TIER_HEAVY,  dt = "phys",  bkb = true, cc = true, r = 250, dly = 1.0, dmax = 900, ability = "giant_clown_melee_smash"},
 	{pat = "giga_clown_melee_smash",  sh = "circle",  t = TIER_LETHAL, dt = "phys",  bkb = true, cc = true, r = 250, dly = 0.98, dmax = 1500, ability = "giga_clown_melee_smash"},
-	{pat = "giga_clown_jump_smash",   sh = "circle",  t = TIER_LETHAL, dt = "phys",  bkb = true, cc = true, r = 375, dly = 1.05, dmax = 1800},
+	{pat = "giga_clown_jump_smash",   sh = "circle",  t = TIER_LETHAL, dt = "phys",  bkb = true, cc = true, r = 375, dly = 1.05, dmax = 4200, ability = "giga_clown_jump_smash"},
 	{pat = "giga_clown_earth_shock",  sh = "circle",  t = TIER_LETHAL, dt = "phys",  bkb = true, cc = true, r = 235, dly = 0.85, dmax = 1800, ability = "giga_clown_earth_shock"},
 	{pat = "giga_frog_melee_smash",   sh = "circle",  t = TIER_HEAVY,  dt = "phys",  bkb = true, cc = true, r = 230, dly = 0.95, dmax = 1100, ability = "giga_frog_melee_smash"},
 	{pat = "giga_frog_rock_throw",    sh = "circle",  t = TIER_LETHAL,  dt = "phys",  cc = true, r = 225, dly = 0.95, dmax = 4000, ability = "giga_frog_rock_throw"},
@@ -1558,6 +1558,20 @@ function H.sven_hammer(npc,idx,np,t,kv)
 	return true
 end
 
+-- An attack can be marked on the ground well before the projectile
+-- exposes CP5. Only upgrade the exact 275-unit telegraph in Lich's room.
+function H.lich_room()
+	return tostring(shared.boss_active_name or ""):find("lich_automaton",1,true)
+		or tostring(shared.run_stage or ""):find("lich_automaton",1,true)
+end
+
+function H.ice_mark(hz,r)
+	if hz.landing~="marker" or hz.label~="calldown_marker" or math.abs(r-275)>3 or not H.lich_room() then return r end
+	hz.icicle_warning,hz.guarded,hz.t,hz.dmax=true,true,TIER_LETHAL,1350
+	hz.ability_name,hz.linger="dark_carnival_lich_automaton_icicle_bomb",0.25
+	return hz.icicle_burst and 275 or 655
+end
+
 function H.sven_mark(hz,t)
 	if not hz.x or not hz.y or not hz.r or math.abs(hz.r-275)>4 then return end
 	local h=H.last_hammer
@@ -1699,13 +1713,17 @@ function H.on_particle_create(data)
 	local calling=rule.pat=="muerta_calling"
 	local center=calling and low:find("calling_aoe",1,true)
 	local marker=rule.pat=="calldown_marker" and (tostring(shared.boss_active_name or ""):find("morphling",1,true)
-		or tostring(shared.boss_active_name or ""):find("sven_automaton",1,true))
+		or tostring(shared.boss_active_name or ""):find("sven_automaton",1,true) or H.lich_room())
 	if rule.nether_pre or rule.pat=="morphling_automaton_ion_shell" then
 		local stem = (low:match("([^/]+)$") or low):gsub("%.vpcf_c$", ""):gsub("%.vpcf$", "")
 		if stem~=rule.pat and not (shell and (stem==rule.pat.."_fallback_low" or stem==rule.pat.."_fallback_mid")) then return end
 	end
 	local ent = data.entity or data.entityForModifiers
-	if ent and is_ally_npc(ent) then return end
+	if ent and is_ally_npc(ent) then
+		-- The target can own the attachment. CP5 alone identifies the impact.
+		if not (rule.icicle_warning and H.lich_room()) then return end
+		ent=nil
+	end
 	if rule.enemy_only then
 		if ent then
 			if is_ally_npc(ent) then return end
@@ -1970,6 +1988,7 @@ local function on_pt_cp(data)
 						if (hz.dmax or 0) > (ohz.dmax or 0) then ohz.dmax = hz.dmax end
 						if hz.lob then H.bubble_impact(ohz,hz) end
 						if hz.icicle_warning then
+							ohz.x,ohz.y,ohz.z=hz.x,hz.y,hz.z
 							ohz.icicle_warning,ohz.ability_name,ohz.source_idx=true,hz.ability_name,hz.source_idx
 							ohz.guarded,ohz.t_exp=true,math.max(ohz.t_exp,hz.t_exp)
 						end
@@ -1991,6 +2010,7 @@ local function on_pt_cp(data)
 						if (ohz.dmax or 0) > (hz.dmax or 0) then hz.dmax = ohz.dmax end
 						if ohz.lob then H.bubble_impact(hz,ohz) end
 						if ohz.icicle_warning then
+							hz.x,hz.y,hz.z=ohz.x,ohz.y,ohz.z
 							hz.icicle_warning,hz.ability_name,hz.source_idx=true,ohz.ability_name,ohz.source_idx
 							hz.guarded,hz.t_exp=true,math.max(hz.t_exp,ohz.t_exp)
 						end
@@ -2063,7 +2083,9 @@ local function on_pt_cp(data)
 		end
 		if nr then
 			-- Add edge clearance on Cogliacci Whip AoE (+18u), Cogliacci Bounce markers (+32u), and keep Pugna Decrepify >= 680u!
-			if hz.lob then
+			if hz.icicle_warning then
+				nr=hz.icicle_burst and 275 or 655
+			elseif hz.lob then
 				nr=math.max(275,nr)
 			elseif hz.label == "elite_meteoric_target" then
 				-- Do not shrink the blast to the animated marker's initial size.
@@ -2089,7 +2111,7 @@ local function on_pt_cp(data)
 			elseif hz.label and hz.label:find("icicle_bomb", 1, true) then
 				nr = math.max(nr, hz.icicle_burst and 275 or 655)
 			end
-			hz.r = nr
+			hz.r = H.ice_mark(hz,nr)
 			if hz.landing then update_landing(hz, cp, p) end
 		end
 		return
@@ -2256,6 +2278,56 @@ local function thinker_rule(mod,mn)
 	end
 end
 
+-- Jump Smash is self-centred. Its cast point can be zero, so the
+-- active-ability scan alone can miss the whole 175% physical hit.
+function H.clown_jump(npc,idx,p,t,start,impact)
+	local id="clown_jump:"..idx
+	local old=active[id]
+	if old and old.src_ent==npc and old.t_exp>t then
+		start=math.min(old.t0,start)
+		impact=math.min(old.t_hit,impact)
+	end
+	local name="giga_clown_jump_smash"
+	active["jump_ready:"..idx]=nil
+	active[id]={id=id,layer="cast",sh="circle",label=name,ability_name=name,source_idx=idx,
+		x=p.x,y=p.y,z=p.z or 0,r=KV_ABILITIES[name].r,src_ent=npc,
+		t=TIER_LETHAL,dt="phys",bkb=true,dmax=4200,cc=true,guarded=true,
+		landing="smash",jump_smash=true,eta=impact,t0=start,t_hit=impact,t_exp=impact+0.14,exact_tti=false}
+	return true
+end
+
+function H.clown_ready(hero,npc,idx,p,me,t,casting)
+	local id="jump_ready:"..idx
+	active[id]=nil
+	if (p.x-me.x)^2+(p.y-me.y)^2>810^2 then return end
+	local jump=active["clown_jump:"..idx]
+	if jump and jump.src_ent==npc and t<jump.t_exp then
+		jump.x,jump.y=p.x,p.y
+		return
+	end
+	local ab=NPC.GetAbility(npc,"giga_clown_jump_smash")
+	if not ab or (Ability.GetLevel(ab) or 0)<=0 or Ability.IsHidden(ab) then return end
+	local cd=math.max(0,Ability.GetCooldown(ab) or 0)
+	if cd>0.38 then
+		-- An ability entering cooldown between two scans can have no
+		-- visible cast phase. Respect the remaining part of that swing.
+		local length=Ability.GetCooldownLength and Ability.GetCooldownLength(ab) or 0
+		local age=length-cd
+		if length>1 and age>=0 and age<0.92 then
+			return H.clown_jump(npc,idx,p,t,t-age,t-age+1)
+		end
+		return
+	end
+	if casting or NPC.IsStunned(npc) or NPC.IsChannellingAbility(npc) or
+		NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_HEXED) or
+		NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_SILENCED) then return end
+	-- Only ranged heroes can continue to attack from outside this circle.
+	if not NPC.IsRanged(hero) or (NPC.GetAttackRange(hero) or 0)<425 then return end
+	active[id]={id=id,layer="cast",sh="circle",label="jump_ready",jump_ready=true,source_idx=idx,
+		x=p.x,y=p.y,z=p.z or 0,r=387,t=TIER_HEAVY,dt="phys",bkb=true,dmax=0,cc=false,
+		guarded=true,precaution=true,t0=t,t_hit=t+0.54+cd,t_exp=t+0.19,exact_tti=false}
+end
+
 function H.on_modifier_create(npc, mod, updating)
 	if not (npc and mod) or shared.in_airlock then return end
 	if not updating then
@@ -2279,6 +2351,18 @@ function H.on_modifier_create(npc, mod, updating)
 		return
 	end
 	local un = safe_uname(npc)
+	if un=="npc_dota_giga_melee_clown" and not is_ally_npc(npc) then
+		local ok,mn=pcall(Modifier.GetName,mod)
+		if ok and type(mn)=="string" and mn:find("giga_clown_jump_smash",1,true)
+			and not mn:find("cooldown",1,true) and not mn:find("passive",1,true) then
+			local t=gt_now()
+			local got,expiry=pcall(Modifier.GetDieTime,mod)
+			if got and type(expiry)=="number" and expiry>t and expiry<=t+1.6 then
+				H.clown_jump(npc,Entity.GetIndex(npc),Entity.GetAbsOrigin(npc),t,t,expiry)
+			end
+		end
+		return
+	end
 	if un ~= "npc_dota_thinker" and un ~= "npc_dota_explosive_barrel" then return end
 	local ok_m, mn = pcall(Modifier.GetName, mod)
 	if ok_m and type(mn)=="string" and mn:find("explosive_barrel",1,true)
@@ -2357,13 +2441,16 @@ function H.on_modifier_create(npc, mod, updating)
 		return
 	end
 	local smash, radius = H.smash_info(mod, mn)
+	if rule.pat=="giga_clown_jump_smash" then
+		smash,radius=rule.pat,rule.r
+	end
 	if smash then
 		-- An unrelated marker can share this position. Keep the thinker
 		-- independent and actionable through the damage frame.
 		local id = "th:" .. tostring(Entity.GetIndex(npc)) .. ":" .. rule.pat
 		local impact = has_die and die_t or (t + 1.0)
 		active[id] = {
-			id=id, layer="think", sh="circle", t=TIER_HEAVY, dt="phys", bkb=true, cc=true,
+			id=id, layer="think", sh="circle", t=rule.t or TIER_HEAVY, dt="phys", bkb=true, cc=true,
 			x=p.x, y=p.y, z=p.z or 0, r=radius, t0=t, t_hit=impact, t_exp=impact+0.15,
 			exact_tti=false, landing="smash", guarded=true, eta=impact, label=smash, ability_name=smash, source_idx=caster and Entity.GetIndex(caster) or nil,
 		}
@@ -2734,6 +2821,7 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 	if anm=="dark_carnival_sven_automaton_storm_hammer" then return H.sven_hammer(npc,idx,np,t,kv) end
 	if anm=="dark_carnival_bubble_cannon" then return H.bubble_lane(npc,idx,np,t,in_ch) end
 	if anm=="jester_arrow_barrage" then return H.archer_lane(npc,idx,np,t,in_ch) end
+	if anm=="giga_clown_jump_smash" then return H.clown_jump(npc,idx,np,t,t,t+1) end
 	if anm=="dark_carnival_flamethrower" then return H.flame_lane(npc,idx,np,t,in_ch) end
 	if not (kv and kv.sh ~= "buff" and kv.sh ~= "passive" and kv.sh ~= "summon") then return false end
 	local ck = tostring(idx) .. ":" .. anm
@@ -3275,6 +3363,7 @@ local function scan_casts_and_units(hero, t)
 				if (un_s=="npc_dota_boss_cogliacci" or un_s=="npc_dota_practice_cogliacci") and not is_ally_npc(npc) then
 					H.escape.finale(active,hero,npc,idx,np,t,volley)
 				end
+				if un_s=="npc_dota_giga_melee_clown" and not is_ally_npc(npc) then H.clown_ready(hero,npc,idx,np,hpos,t,cast_hit) end
 				if un_s=="npc_dota_sven_automaton" and not is_ally_npc(npc) then H.sven_ready(hero,npc,idx,np,hpos,t,cast_hit) end
 				if not cast_hit and (un_s=="npc_dota_dark_carnival_stun_frog" or un_s=="npc_dota_dark_carnival_frog_shaman") then H.clear_tendrils(idx) end
 				if not cast_hit and (un_s=="npc_dota_dark_carnival_whoopie_clown" or un_s=="npc_dota_ranged_clown") then

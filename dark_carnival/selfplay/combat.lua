@@ -5252,6 +5252,10 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	end
 	-- Bex & Bogg: exact combo brain (Eldritch Grasp -> Tendril -> Cosmic Horrors -> Howling Mass -> Shriek -> Engorge)
 	if is_bex and fight.bex_step then
+		ctx.exit_rush=opts.exit_rush or run.task=="backstage" or run.task=="to_exit"
+		ctx.breakout=opts.breakout
+		ctx.spotlight=spot.active or shared.dc_spotlight_active
+		if ctx.spotlight and run._dodger and run._dodger.recentering then return false end
 		local bex_state, bex_cp = fight.bex_step(hero, ctx)
 		if bex_state == "cast" then
 			scope.ext.pt_on_cast(hero,bex_cp or 0)

@@ -108,7 +108,7 @@ local function blood_pact(hero)
 end
 
 local function shriek_cast(hero,ctx,ab,mass,t)
-	if ctx.dodge_pending then return false end
+	if ctx.dodge_pending or ctx.exit_rush or ctx.spotlight or ctx.breakout then return false end
 	local leech=ctx.leech==true
 	if not leech and ((ctx.hp or 1)<=0.26 or (ctx.kiting and (ctx.hp or 1)<0.40)) then return false end
 	local behavior=Ability.GetBehavior(ab,false) or 0
@@ -232,11 +232,17 @@ end
 
 -- Shriek has a channel time but lacks the CHANNELLED flag. Move orders
 -- steer the beam until the linked Stop spell has actually replaced E.
-local function active_stop(hero)
+local function active_stop(hero,spotlight)
 	local stop=bex_get_ab(hero,"bex_shriek_stop")
 	if not stop or Ability.IsHidden(stop) or (Ability.GetLevel(stop) or 0)<=0 then return end
 	-- During Howling Mass the radial pulses follow a mobile hero.
-	if not NPC.IsChannellingAbility(hero) and bex_in_mass(hero) then return end
+	if not NPC.IsChannellingAbility(hero) and bex_in_mass(hero) then
+		-- An instant radial Shriek has no channel. Only use Stop when
+		-- the game has actually switched the ability or applied its effect.
+		if not spotlight then return end
+		local cur=bex_get_ab(hero,"bex_shriek")
+		if not (NPC.HasModifier(hero,"modifier_bex_shriek") or (cur and Ability.IsHidden(cur))) then return end
+	end
 	local beam=bex_mem.beam
 	if beam and beam.hero==hero then
 		local age=GameRules.GetGameTime()-bex_mem.shriek_t
@@ -247,9 +253,9 @@ local function active_stop(hero)
 	if ab and Ability.IsHidden(ab) then return stop end
 end
 
-function fight.bex_shrieking(hero)
+function fight.bex_shrieking(hero,spotlight)
 	return hero and Entity.IsAlive(hero) and (NPC.GetUnitName(hero) or ""):find("bex",1,true)
-		and active_stop(hero)~=nil
+		and active_stop(hero,spotlight)~=nil
 end
 
 local function end_beam(hero,stop,tag,push,reason)
@@ -261,9 +267,9 @@ local function end_beam(hero,stop,tag,push,reason)
 	return true
 end
 
-function fight.bex_evade(hero,t,tag)
+function fight.bex_evade(hero,t,tag,spotlight)
 	if not hero or not Entity.IsAlive(hero) or not (NPC.GetUnitName(hero) or ""):find("bex",1,true) then return false end
-	return end_beam(hero,active_stop(hero),tag,false,"escape")
+	return end_beam(hero,active_stop(hero,spotlight),tag,false,"escape")
 end
 
 function fight.bex_check_shriek_stop(hero, units, tag, push, danger_fn)
@@ -318,6 +324,7 @@ local function grasp_cast(hero,ctx,grasp,horrors,t)
 	local radius=value(grasp,"tentacle_range",375+lvl*50)
 	local duration=value(grasp,"duration",3)
 	local delay=Ability.GetCastPoint(grasp,false) or 0
+	local bonds=fight.has_relic(hero,"fatal_bonds")
 	local fertile=horrors and Ability.GetLevel(horrors)>0 and fight.has_relic(hero,"fertile_wraps")
 	local dot=value(grasp,"damage_per_second",5+5*lvl)
 	local pull=value(grasp,"pull_damage",30+30*lvl)
@@ -342,6 +349,9 @@ local function grasp_cast(hero,ctx,grasp,horrors,t)
 		local hp=Entity.GetHealth(a)/math.max(1,Entity.GetMaxHealth(a))
 		if a==hero then hp=math.min(hp,ctx.hp or 1) end
 		if hp<0.35 or (a==hero and (ctx.kiting or ctx.exit_rush)) then return end
+		-- Grasp links every slowed target. Prefer a larger safe cluster
+		-- over putting one extra debuff on the current focus.
+		if bonds and n>=2 then s=s+0.15*n*(n-1) end
 		if hp<0.56 then s=s*0.56 end
 		if not score or s>score then best,score,hits,spawns=a,s,n,k end
 	end
@@ -354,7 +364,7 @@ local function grasp_cast(hero,ctx,grasp,horrors,t)
 		if dist(u.x,u.y,p.x,p.y)<=radius then captured[u.npc]=true end
 	end
 	bex_mem.grasp={anchor=best,at=t+duration+delay,latch=value(grasp,"latch_range",600+lvl*50),targets=captured}
-	return issued(ctx,grasp,string.format(" anchor=%s hits=%d fragile=%d",best==hero and "self" or "ally",hits,spawns))
+	return issued(ctx,grasp,string.format(" anchor=%s hits=%d fragile=%d%s",best==hero and "self" or "ally",hits,spawns,bonds and " bonds" or ""))
 end
 
 local function horrors_cast(hero,ctx,ab,t)

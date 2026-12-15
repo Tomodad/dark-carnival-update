@@ -218,6 +218,21 @@ end
 -- items can have different socket contents, so a name alone is not an ID.
 -- Only the four chase boxes can steal. A lingering box, an ally's box
 -- and a respawn box must not stall recovery for the whole summoning phase.
+-- Several boxes can reach one hero in a staggered wave. A single
+-- quiet scan between boxes is too short to restore even three slots.
+-- Track only threats that targeted this hero, not every nearby summon.
+local function box_clearance(t)
+    local since=B.box_layout and B.box_layout.started or t
+	local count=0
+	for _,w in pairs(B.box_tracks) do
+		if w.mine_at and w.mine_at>=since and t>=w.mine_at and t-w.mine_at<=0.62 then
+			count=count+1
+			if count>=2 then return 0.72 end
+		end
+	end
+	return 0.27
+end
+
 local function box_near(hero,t)
 	local h=Entity.GetAbsOrigin(hero)
 	local team=Entity.GetTeamNum(hero)
@@ -338,7 +353,7 @@ end
 -- same result without retaining past items or game objects.
 local hp_slots={}
 local hp_keys={"bonus_health","bonus_hp","bonus_strength","bonus_all_stats","bonus_str"}
-local health_gear={item_octarine_core=true,item_bloodstone=true,item_heart=true,
+local health_gear={item_octarine_core=true,item_bloodstone=true,item_heart=true,item_dc_trident=true,
 	item_ultimate_scepter=true,item_skadi=true,item_satanic=true,item_black_king_bar=true}
 function B.swap_hp_bonus(slot,item,name)
 	if health_gear[name] then return true end
@@ -516,7 +531,7 @@ local function recover_layout(hero,t)
 		if B.pending_swap then
 			if not layout.return_at then
 				layout.return_at=t
-				Log.Write(string.format("[Build] %.2f начало возврата, без угрозы %.2f с",t,t-(layout.clear or t)))
+				Log.Write(string.format("[Build] %.2f начало возврата, без угрозы %.2f с%s",t,t-(layout.clear or t),layout.series and " (серия)" or ""))
 			end
 			B.pending_swap.restore=true
 		end
@@ -649,6 +664,14 @@ function B.try_swap_backpack()
 	if blocked and not B.box_layout then return end
 	local near,threat=false,false
 	if protect or B.box_layout then near,threat=box_near(hero,t) end
+	if threat then
+		local delay=box_clearance(t)
+		-- Once a series starts, keep the same delay for the tail of the
+		-- last box. Ignore a stale track from a previous layout.
+		if B.box_layout and delay>0.27 then B.box_layout.series=true end
+		if B.box_layout and B.box_layout.series then delay=0.72 end
+		B.box_until=math.max(B.box_until or 0,t+delay)
+	end
 	if B.box_layout then
 		local layout=B.box_layout
 		if threat then
@@ -662,7 +685,7 @@ function B.try_swap_backpack()
 		if blocked then
 			layout.locked_since=layout.locked_since or t
 			if threat then
-				layout.expires,layout.clear,B.box_until=t+15,nil,t+0.27
+				layout.expires,layout.clear=t+15,nil
 			else layout.clear=layout.clear or t end
 			return
 		end
@@ -678,7 +701,7 @@ function B.try_swap_backpack()
 	-- already in our care until the theft window closes.
 	if threat and not protect and B.box_layout then
 		B.box_layout.expires,B.box_layout.clear=t+15,nil
-		B.box_until,B.swap_next=t+0.27,t+0.045
+		B.swap_next=t+0.045
 		return
 	end
 	if threat then
@@ -689,7 +712,8 @@ function B.try_swap_backpack()
 				baseline=math.max(baseline,check.hp)
 			end
 			local layout={owned={},guard_last=not reserved or #free<5,hp=baseline,hidden=0,
-				main={},sent={},seen={},late={},orders=0,seen_count=0,peak=0,current=0,locked=0,started=t}
+				main={},sent={},seen={},late={},orders=0,seen_count=0,peak=0,current=0,locked=0,started=t,
+			series=B.box_until>t+0.28}
 			for i=0,5 do
 				local original=B.swap_origin[i]
 				if original and t-original.seen<=0.4 then
@@ -701,7 +725,6 @@ function B.try_swap_backpack()
 			watch_pack(hero,layout,t)
 		end
 		B.box_layout.expires,B.box_layout.clear=t+15,nil
-		B.box_until=t+0.27
 		B.swap_next=t+0.045
 		-- An empty MAIN slot does not consume any backpack capacity.
 		if #free<5 or (#free==5 and B.box_layout.guard_last) then shelter(hero,t) end
