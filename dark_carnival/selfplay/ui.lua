@@ -171,6 +171,10 @@ do
 	end
 
 	ui.fight = switch(tasks, "Fight", true, "\u{f71d}", S.fight, S.fight_tip)
+	ui.chicken = switch(tasks, "Focus Bonus Chicken", true, "\u{f51e}",
+		ru and "Фокус золотой курицы" or "Focus bonus chicken",
+		ru and "Бить курицу ради золота, когда она в радиусе атаки и нет срочной угрозы."
+		or "Prefer the bonus chicken for gold when in attack range and safe.")
 	hide_old(tasks, {"Combat Style", "Level Spells", "Optional Objectives", "Party Roles", "Boss Spotlight", "Loot Boss Coins"})
 	local fight_gear = ui.fight:Gear("Combat Settings")
 	ui.formation = switch(fight_gear, "Arena Tactics", true, "\u{f132}",
@@ -193,8 +197,8 @@ do
 	ui.party_roles = switch(obj_gear, "Party Roles", true, "\u{f0c0}", S.party_roles, S.party_roles_tip)
 	ui.exit_farm = switch(obj_gear, "Farm Open Gate", true, "\u{f51e}",
 		ru and "Фарм у открытого выхода" or "Farm at the open exit",
-		ru and "До 5 секунд бьёт крипов с места, если Рошан далеко, путь свободен, здоровье от 75% и мана от 35%."
-		or "Attack creeps without chasing for up to 5s with Roshan far away, a clear exit, 75% health and 35% mana.")
+		ru and "Бьёт с места, пока хватает времени уйти от Рошана. Отступает при угрозе, здоровье ниже 75% или мане ниже 35%."
+		or "Attack in place while there is time to escape Roshan. Retreat under threat or below 75% health or 35% mana.")
 	ui.boss_coins = switch(obj_gear, "Loot Boss Coins", true, "\u{f51e}", S.boss_coins, S.boss_coins_tip)
 
 	ui.sideshows = switch(tasks, "Sideshows", true, "\u{f630}", S.sideshows, S.sideshows_tip)

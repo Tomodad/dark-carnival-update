@@ -1511,6 +1511,7 @@ local function snap_volley(hero,t)
 	-- Короткое окно до появления модификатора после принятого каста.
 	return (run.snap_shred_t and t>=run.snap_shred_t and t-run.snap_shred_t<1.20)
 		or NPC.HasModifier(hero,"modifier_snapfire_lil_shredder_buff")
+		or NPC.HasModifier(hero,"modifier_snapfire_lil_shredder_buff_dc")
 		or NPC.HasModifier(hero,"modifier_snapfire_lil_shredder")
 end
 
@@ -1620,6 +1621,36 @@ local function attack_clock(hero,t,hx,hy,range,spa)
 end
 
 -- what to shoot in reach: heroes (FFA), then ranged, then same-lane enemies that die soonest
+function scope.aim_kisses(hero,t,leaving)
+	if not run.kisses_at then return false end
+	local age=t-run.kisses_at
+	local active=NPC.HasModifier(hero,"modifier_snapfire_mortimer_kisses")
+		or NPC.HasModifier(hero,"modifier_snapfire_mortimer_kisses_dc")
+	if not active then
+		if age>=0 and age<0.45 and not leaving then return true end
+		run.kisses_at,run.kisses_aim,run.kisses_next=nil,nil,nil
+		return false
+	end
+	local pos=Entity.GetAbsOrigin(hero)
+	if leaving or shared.dc_dodger_pending or spot.active or shared.dc_spotlight_active
+		or hp_frac(hero)<0.40 or spot.point_hazard(pos.x,pos.y,t)>=0.5 then
+		return scope.stop_kisses(hero,t)
+	end
+	if t<(run.kisses_next or 0) then return true end
+	run.kisses_next=t+0.14
+	local ult=NPC.GetAbility(hero,"snapfire_mortimer_kisses") or NPC.GetAbility(hero,"snapfire_mortimer_kisses_dc")
+	if not ult then return scope.stop_kisses(hero,t) end
+	local units=fight.enemies(hero,pos,math.max(2400,Ability.GetCastRange(ult) or 0)+400)
+	local x,y=fight.kisses_aim(hero,units,ult,true)
+	if not x then return scope.stop_kisses(hero,t) end
+	local aim=Vector(x,y,pos.z)
+	if not run.kisses_aim or (run.kisses_aim-aim):Length2D()>95 then
+		-- Only an active modifier turns a move into steering. Never move after it expires.
+		if order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,aim,nil,true) then run.kisses_aim=aim end
+	end
+	return true
+end
+
 local function kisses_active(hero,t)
 	return NPC.HasModifier(hero,"modifier_snapfire_mortimer_kisses")
 		or NPC.HasModifier(hero,"modifier_snapfire_mortimer_kisses_dc")
@@ -1633,7 +1664,8 @@ function scope.stop_kisses(hero,t)
 	run.kisses_at,run.kisses_stop_until=nil,t+0.35
 	run.swing,run.anim,run.last_move,run.mv=nil,nil,nil,nil
 	run.next_order,run.next_think=t,t
-	log("stop Mortimer Kisses for spotlight")
+	run.kisses_next,run.kisses_aim=nil,nil
+	log("stop Mortimer Kisses")
 	return true
 end
 
@@ -1688,6 +1720,10 @@ function scope.satanic_step(hero,pos,t,light,units)
 		log("item item_satanic on attack",NPC.GetUnitName(best.npc),light and "spotlight" or "combat")
 	end
 	return true
+end
+
+local function bonus_chicken(u)
+	return u.name=="npc_dota_creature_bonus_chicken" and ui.chicken:Get() and not u.decoy
 end
 
 local function target_in_range(hero, units, hx, hy, range, z)
@@ -1745,6 +1781,10 @@ local function target_in_range(hero, units, hx, hy, range, z)
 					score=score-1000
 				elseif cone and not run.guard_zone and not (team_prio and team_prio.prio_destroy) then
 					score=score-fight.cleave_score(cone,units,u,hx,hy)
+				end
+				if bonus_chicken(u) and not (fight.brawl or want_boss or run.guard_zone or run.minigame)
+					and hp_frac(hero)>=0.55 and not (team_prio and team_prio.prio_destroy) then
+					score=-13+d/2000
 				end
 				if focus_npc == u.npc then score = score - 0.5 end
 				if snap_lock and snap_lock == u.npc and not u.decoy then score = score - 1.6 end
@@ -2335,7 +2375,7 @@ function plates.exit_farm(hero,route,roshan,rpos,t,left)
 	local distance=(gate-pos):Length2D()
 	local gap=math.min((pos-rpos):Length2D(),(gate-rpos):Length2D())
 	local speed=NPC.GetMoveSpeed(hero)
-	if speed<=0 or distance>700 or gap<1900 or (route.farm_at and t-route.farm_at>=5)
+	if speed<=0 or distance>700 or gap<1900 or (route.farm_hp and hp_frac(hero)<route.farm_hp-0.09)
 		or not clear_line(pos,gate) or spot.point_hazard(pos.x,pos.y,t)>=0.5
 		or spot.point_hazard(gate.x,gate.y,t)>=0.5
 		or spot.point_hazard((gate.x+pos.x)/2,(gate.y+pos.y)/2,t)>=0.5 then return false end
@@ -2345,30 +2385,36 @@ function plates.exit_farm(hero,route,roshan,rpos,t,left)
 	local nearby,close,best,score=0,0
 	for _,u in ipairs(fight.enemies(hero,pos,math.max(800,range))) do
 		local d=fight.dist(pos.x,pos.y,u.x,u.y)
-		if u.big or u.hero or u.prio_destroy or fight.elite(u) then return false end
+		if u.npc~=roshan and (u.big or u.hero or u.prio_destroy or fight.elite(u)) then return false end
 		if d<550 then nearby=nearby+1 end
 		if d<260 then close=close+1 end
 		if close>=3 or nearby>=6 then return false end
 		if u.npc and u.npc~=roshan and u.visible~=false and not u.decoy and not u.attack_only
-			and u.hp>0 and d<=range-8 and clear_line(pos,Vector(u.x,u.y,u.z or pos.z)) then
-			local cost=u.hp+0.15*d
+			and u.hp>0 and d<=range-8 and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) and clear_line(pos,Vector(u.x,u.y,u.z or pos.z)) then
+			local cost=bonus_chicken(u) and -1 or u.hp+0.15*d
 			if not score or cost<score then best,score=u.npc,cost end
 		end
 	end
 	if not best then return false end
 	-- Нулевой таймер завершённого раунда не является таймером следующей фазы.
-	local need=(distance+180)/speed+point+face_time(hero,best)+0.85
-	if (left and left>0 and left<=need+1) or gap<900+need*math.max(450,NPC.GetMoveSpeed(roshan)) then return false end
+	-- Budget the doorway crossing and one full attack. Account for accelerated Roshan.
+	local approach=math.max(450,NPC.GetMoveSpeed(roshan) or 0)
+	if route.gap_at and t>route.gap_at and t-route.gap_at<0.7 then
+		approach=math.max(approach,(route.gap-gap)/(t-route.gap_at))
+	end
+	route.gap_at,route.gap=t,gap
+	local need=(distance+260)/speed+point+face_time(hero,best)+0.85
+	if (left and left>0 and left<=need+1) or gap<900+need*approach then return false end
 	local swinging,ready=attack_clock(hero,t,pos.x,pos.y,range,attack_interval(hero))
 	if not swinging and ready then
 		if not start_swing(hero,best,t,point,nil,false,true) then return false end
 		-- Доджер уже заменил атаку движением. Не перезаписываем его в этом тике.
 		if not run.swing then route.farm_done=true; return true end
-	elseif not swinging and (not route.farm_at or NPC.IsRunning(hero)) then
+	elseif not swinging and NPC.IsRunning(hero) then
 		return false
 	end
 	if not route.farm_at then
-		route.farm_at=t
+		route.farm_at,route.farm_hp=t,hp_frac(hero)
 		log("exit farm",string.format("gate=%.0f roshan=%.0f need=%.1f",distance,gap,need))
 	end
 	route.progress=t
@@ -2719,7 +2765,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 				math.floor(team_focus.hp or 0), #units), 4.5)
 	end
 	local nearest = fight.nearest(hx, hy, units)
-	if not door_left and run.priority and not (target and target.prio_destroy) and not (team_focus and team_focus.prio_destroy) then
+	if not door_left and run.priority and not (target and (target.prio_destroy or bonus_chicken(target))) and not (team_focus and team_focus.prio_destroy) then
 		team_focus = run.priority
 		if target and not run.swing and not goal and not fight.elite(target)
 			and not (run.snap_physical and not run.priority.prio_destroy and not fight.elite(run.priority))
@@ -2848,7 +2894,18 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	local snap = run.snap_physical and target and hp>=0.58 and not (exit_rush or kiting_now or shield
 		or shared.dc_dodger_pending or shared.dc_spotlight_active or spot.active or run.survive_boss)
 		and t>=(shared.dodge_until or 0) and spot.point_hazard(hx,hy,t)<0.7
-	local volley = snap and snap_volley(hero,t)
+	local volley = run.snap_physical and snap_volley(hero,t)
+	-- Keep the attack order during reloads, even when formation suggests a sidestep.
+	if volley and target and hp>=0.48 and not (exit_rush or shield or run.survive_boss or run.minigame
+		or shared.dc_dodger_pending or shared.dc_spotlight_active or spot.active or NPC.IsStunned(hero))
+		and (not door_left or door_left>1.5) and t>=(shared.dodge_until or 0)
+		and spot.point_hazard(hx,hy,t)<0.5 and (not kiting_now or hp>=0.75)
+		and (not goal or (pull or 0)<1.4) then
+		run.mv,run.spot,run.flee_lock=nil,nil,nil
+		set_task("fight")
+		if ready then start_swing(hero,target.npc,t,point,nil,false,true) end
+		return true
+	end
 	if snap and not ready and run.anim then
 		cast_max_cp = math.min(cast_max_cp or 2,math.max(0,run.anim.t+spa-t-0.15))
 	end

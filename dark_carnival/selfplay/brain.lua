@@ -625,7 +625,7 @@ local function stage_step(hero)
 			run.finale_commit_until=route.phase=="inside" and t_now+0.25 or nil
 			-- Only the confirmed interior can wait or interact with the next room.
 			if run.objectives.StandOnPressurePlate==false and stand_on_plate(hero,exit_goal,550) then return true end
-			if run.objectives.GetBackstage~=true and run.objectives.StandOnPressurePlate~=true
+			if not route.wait_inside and run.objectives.GetBackstage~=true and run.objectives.StandOnPressurePlate~=true
 				and #fight.enemies(hero, pos, 360)==0 then
 				local _, rpeers, team_c = plates.ally_info(hero)
 				local inner_tgt=nil
@@ -661,7 +661,7 @@ local function stage_step(hero)
 					return true
 				end
 			end
-			if route.phase=="inside" then
+			if route.phase=="inside" or route.wait_inside then
 				run.barrier_cache, run.barrier_locked, run.barrier_tgt, run.explore_pt = nil, nil, nil, nil
 				if NPC.IsRunning(hero) and t_now >= (run.curtain_hold_t or 0) then
 					run.curtain_hold_t = t_now + 0.60
@@ -669,6 +669,17 @@ local function stage_step(hero)
 					order(ORDER.DOTA_UNIT_ORDER_HOLD_POSITION)
 				end
 				set_task("backstage", "wait")
+				return true
+			end
+		end
+		if route.phase=="approach" and not (roshan_live and roshan_dist<900) then
+			local bend=NAV.exit_bend(route,pos,exit_goal,t_now)
+			if bend then
+				route.progress=t_now
+				run.walk_direct,run.walk_detour,run.exit_push,run.walk_osc=nil,nil,nil,nil
+				set_task("backstage")
+				shared.goal={x=bend.x,y=bend.y,until_t=t_now+0.6}
+				move_to(bend,false)
 				return true
 			end
 		end
@@ -891,7 +902,9 @@ local function stage_step(hero)
 			hold = hold_spot(exit, pos)
 			if run.hold_override and now() >= run.hold_override.until_t then run.hold_override = nil end
 			local d = (hold - pos):Length2D()
-			local plen = path_length(pos, hold)
+			local bend,remaining
+			if left<=35 then bend,remaining=NAV.exit_bend(run.hold,pos,hold,now()) end
+			local plen = remaining or path_length(pos, hold)
 			-- Detect corridor/maze ("кишка") stages both by detour ratio (plen > d * 1.22 around houses/walls)
 			-- AND by long lane distance (>2600u with <45s left) or teammates already pushed far ahead toward the exit!
 			local allies_ahead = 0
@@ -936,6 +949,13 @@ local function stage_step(hero)
 				run.exit_commit_until = nil
 			end
 			local flood = flood_raw or (run.exit_commit_until ~= nil)
+			if bend and not free_wave and eff_d>600 and left<=travel+buf+4 then
+				run.progress,run.walk_detour,run.walk_direct,run.walk_osc=nil,nil,nil,nil
+				set_task("to_exit")
+				shared.goal={x=bend.x,y=bend.y,until_t=t_fl+0.6}
+				move_to(bend,false)
+				return true
+			end
 			local escort_live = spot.escort_active and (spot.escort_active(hero) ~= nil) or false
 			if ui.optional:Get() and (carrying_crystal(hero) or escort_live) and optional_safe(hero) and optional_step(hero) then return true end
 			-- Never start walking 2000u away to an optional capture point when within 8s of the exit-flood window!
@@ -2257,6 +2277,7 @@ local function selfplay_on_update_body()
 			local took = dd.tick(hero, dctx)
 			if took and dd.state=="lifesteal" then return end
 			if took then
+				if run._is_snapfire and run.kisses_at and dd.issued_step then scope.stop_kisses(hero,t) end
 				ext.dodge_step(t,dd.issued_step)
 				if not run._was_dc_dodge then
 					-- Give our Frame-0 dodge move exclusive Humanizer priority for the first 0.12s!
@@ -2278,6 +2299,7 @@ local function selfplay_on_update_body()
 				ext.resume_after_dodge(t)
 			end
 		end
+		if run._is_snapfire and run.kisses_at and scope.aim_kisses(hero,t,run.in_airlock or backstage_open() or not ui.fight:Get()) then return end
 		if run._is_largo and ui.fight:Get() and not largo_paused and not run.dialog
 			and (not run.minigame or run.encounter=="bonus_player_battle") then
 			if not fight.busy(hero) then fight.largo_beat_tick(hero,TAG,false,false,run.task=="backstage",scope.spell_user_enabled) end
@@ -2632,6 +2654,7 @@ function selfplay.OnGameEnd()
 	shared.stage_boss, shared.is_stage_boss, shared.dodge_resume_at, shared.boss_active_name = nil,nil,nil,nil
 	run._dctx, run._dodger, run.exit_route, run.light_stop_at = nil, nil, nil, nil
 	run.kisses_at,run.kisses_stop_until,run.satanic_t,run._is_snapfire=nil,nil,nil,nil
+	run.kisses_next,run.kisses_aim=nil,nil
 	side.uni_watch = nil
 	run._in_mode_t, run._is_largo_idx, run._is_largo, run._is_invoker, run._is_bex, run._draw_c = nil, nil, nil, nil, nil, nil
 	run._hero_idx, run._ui_en, run._ui_fight, run._ui_items, run._rd_opts, run._ui_debug, run._ui_side_or_obj, run._ui_spot = nil, nil, nil, nil, nil, nil, nil, nil

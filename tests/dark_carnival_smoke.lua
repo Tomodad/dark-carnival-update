@@ -1280,6 +1280,135 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3839()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{ }
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,1150
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local hero,play,run,s=world.hero,api.play,api.match,api.storefront
+    hero.name,hero.items,hero.pos="npc_dota_hero_snapfire",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged=550,true
+    local fight,B=play.fight,s.B
+    local O=Enum.UnitOrder
+    local function creep(x,y,name)
+        name=name or "npc_dota_dark_carnival_frog_melee_creep"
+        return {npc=npc(name,3,x,y),name=name,x=x,y=y,vx=0,vy=0,hp=600,hull=24,visible=true,weight=1}
+    end
+    local r=ability("snapfire_mortimer_kisses",{behavior=B_POINT,range=2400})
+    local pack={}
+    for i=1,5 do pack[i]=creep(1100+i*24,0) end
+    assert(fight.kisses_aim(hero,pack,r,false)>1050,"missed large pack")
+    pack[5].npc.alive=false
+    assert(not fight.kisses_aim(hero,pack,r,false),"Kisses counts dead units")
+    pack[1].big,pack[1].hp,pack[1].npc.hp=true,3600,3600
+    pack[1].name="npc_dota_pugna_automaton"
+    assert(fight.kisses_aim(hero,pack,r,false),"Kisses ignored durable boss")
+    pack[1].big=false
+    assert(not fight.kisses_aim(hero,{creep(310,0),creep(320,15)},r,true),"aimed underfoot")
+    hero.abilities={[0]=r,[r.name]=r}
+    local enemies=fight.enemies
+    fight.enemies=function() return pack end
+    run.kisses_at=world.t-0.8
+    hero.mods.modifier_snapfire_mortimer_kisses=true
+    assert(play.aim_kisses(hero,world.t,false) and hero.move_to.x>1050,"steering failed")
+    for i=2,5 do pack[i].npc.alive=false end
+    world.t=world.t+0.2
+    assert(play.aim_kisses(hero,world.t,false) and not run.kisses_at and orders[O.DOTA_UNIT_ORDER_STOP],"did not end wasted volley")
+    fight.enemies=enemies
+    hero.mods,hero.abilities,hero.move_to={},{},nil
+    local q=ability("snapfire_scatterblast_dc",{behavior=B_POINT,range=820})
+    hero.abilities={[0]=q,[q.name]=q}
+    local weak=creep(255,0)
+    weak.hp=5
+    local ctx=fight.context(hero,{weak},nil,"manual",false)
+    assert(not fight.hero_brain_step(hero,ctx) and not fight.cast_spell(q,ctx),"manual solo Q")
+    local a,b=creep(690,156),creep(690,-156)
+    b.immune=true
+    assert(not fight.hero_brain_step(hero,fight.context(hero,{a,b},nil,"manual",false)),"immune counted")
+    b.immune=false
+    assert(fight.hero_brain_step(hero,fight.context(hero,{a,b},nil,"manual",false)),"cone overlap")
+    local gold=creep(440,80,"npc_dota_creature_bonus_chicken")
+    hero.abilities,hero.mods={}, {modifier_snapfire_lil_shredder_buff=true}
+    local moves=orders[O.DOTA_UNIT_ORDER_MOVE_TO_POSITION]
+    world.t=world.t+2
+    play.combat_step(hero,{weak,gold},nil,nil,nil,nil,false)
+    assert(hero.attack==gold.npc,"bonus chicken priority")
+    run.anim={t=world.t,point=0.1}
+    world.t=world.t+0.24
+    play.combat_step(hero,{weak,gold},nil,nil,nil,nil,false)
+    assert(orders[O.DOTA_UNIT_ORDER_MOVE_TO_POSITION]==moves,"moved between Shredder shots")
+    play.ui.chicken:Set(false)
+    world.t,run.focus,run.snap_target,run.anim,run.swing=world.t+2,nil,nil,nil,nil
+    play.combat_step(hero,{weak,gold},nil,nil,nil,nil,false)
+    assert(hero.attack==weak.npc,"disabled chicken focus")
+    local nav=play.NAV
+    local owner,start,goal={},hero.pos,Vector(1250,0,128)
+    local corner=Vector(-500,0,128)
+    local second=Vector(-500,850,128)
+    local old=GridNav.BuildPath
+    GridNav.BuildPath=function() return {start,corner,second,Vector(1250,850,128),goal} end
+    run.path=nil
+    local p,len=nav.exit_bend(owner,start,goal,world.t)
+    assert(p==corner and len>=3900,"cut through wall")
+    for i=1,5 do
+        assert(nav.exit_bend(owner,Vector(-80*i,0,128),goal,world.t+0.52*i)==corner,"reversed on bridge")
+    end
+    assert(nav.exit_bend(owner,corner,goal,world.t+3)==second,"missed turn")
+    nav.exit_bend(owner,corner,goal,world.t+3.5)
+    assert(not nav.exit_bend(owner,corner,goal,world.t+4.1),"route stuck indefinitely")
+    GridNav.BuildPath=function() return nil end
+    run.encounter,run.path,owner="combat_1_bubble_frogs",nil,{}
+    for i=0,8 do
+        assert(nav.exit_bend(owner,Vector(-100*i,0,128),goal,world.t+5+0.5*i)==goal,"split bridge reversed")
+    end
+    for i=1,3 do p=nav.exit_bend(owner,Vector(-800,0,128),goal,world.t+9+i*0.4) end
+    assert(not p,"split bridge failed to release blocked order")
+    run.encounter=nil
+    GridNav.BuildPath=old
+    local door=Vector(9216,4713,128)
+    run.stage_start_pos,run.objectives=Vector(9216,1200,128),{GetBackstage=false}
+    hero.pos=Vector(9280,5264,128)
+    local route=play.plates.exit_plan(hero,door,world.t)
+    assert(route.wait_inside and route.phase=="cross","missing backstage wait")
+    for i=1,10 do
+        hero.pos=Vector(9152,5274,128)
+        assert(play.plates.exit_plan(hero,door,world.t+i).step==0,"curtain oscillation")
+    end
+    hero.pos=Vector(9216,4830,128)
+    assert(not play.plates.exit_plan(hero,door,world.t+11).wait_inside,"stuck after displacement")
+    local card={slot=0,item="item_bracer",pinned=true,cost=505,parts_sum=505,
+        parts={{item="item_circlet",index=0,price=155}},mult=0.1,defer="relic_delay"}
+    B.sync_pin(card,1)
+    assert(B.keep_pin(card),"lost manual pin")
+    s.shop.offers,s.shop.counts,s.shop.state={card},{},{free=6,items={},counts={}}
+    local cap,pair,owned=B.cap_allows,B.owned_pair_upgrade,B.effective_owned_parts
+    B.cap_allows=function() return true end
+    B.owned_pair_upgrade=function() end
+    B.effective_owned_parts=function() return 0 end
+    assert(B.manual_choice(505,false)==card,"ignored manual build")
+    local pick,save=B.manual_choice(400,false)
+    assert(not pick and save==card,"spent reserved gold")
+    assert(not select(2,B.manual_choice(400,true)),"saved gold after last shop")
+    s.ui.manual_pin:Set(false)
+    assert(not B.keep_pin(card) and not B.manual_choice(505,false),"manual switch")
+    s.ui.manual_pin:Set(true)
+    B.locked_slots[0]=card.item
+    B.sync_pin(card,2)
+    assert(not B.keep_pin(card),"mistook automatic lock for manual")
+    card.pinned=false
+    B.sync_pin(card,3)
+    card.pinned=true
+    B.sync_pin(card,4)
+    assert(B.keep_pin(card),"could not re-pin by hand")
+    card.item,card.pinned="item_boots",false
+    B.sync_pin(card,5)
+    assert(not B.keep_pin(card),"pin leaked across reroll")
+    B.cap_allows,B.owned_pair_upgrade,B.effective_owned_parts=cap,pair,owned
+    io.stdout:write("3.8.39: Snapfire Q/E/R, chicken, bridge and manual pins OK\n")
+end
+
 local function regressions3838()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -2379,7 +2508,9 @@ local function regressions3830()
     run.anim={t=854.24,point=0.12}
     hero.mods.modifier_snapfire_lil_shredder_buff=nil
     step(854.61,{b})
-    assert(q.cd>world.t,"Snapfire: use Q between attacks")
+    assert(q.cd==0,"Snapfire: Q wasted on one creep")
+    step(854.73,{b,enemy(455)})
+    assert(q.cd>world.t,"Snapfire: use Q between attacks on a pack")
     play.shared.dc_dodger_pending={free_window=0.01}
     step(855.4,{b})
     assert(orders[atk]==3,"Snapfire: attack into pending dodge")
@@ -2438,9 +2569,14 @@ local function regressions3830()
     play.ui.exit_farm:Set(false)
     assert(not farm(858.2),"exit farm: disabled")
     play.ui.exit_farm:Set(true)
-    assert(not farm(862.1) and orders[atk]==shots,"exit farm: bounded")
+    assert(farm(862.1) and orders[atk]>shots,"exit farm: still safe after five seconds")
+    hero.hp=hero.max_hp*0.89
+    assert(not farm(862.12),"exit farm: taking burst damage")
+    hero.hp=hero.max_hp
+    rosh.pos=Vector(-3700,0,128)
+    assert(not farm(862.2),"exit farm: fast closing Roshan")
     play.fight.enemies=enemies
-    io.stdout:write("3.8.30: exit farm, Roshan, resources, path, dodge, timeout OK\n")
+    io.stdout:write("3.8.30: exit farm, Roshan, resources, path, dodge, extended farming OK\n")
     io.stdout:write("3.8.30: Snapfire movement, Shredder, focus, attack timing, dodge OK\n")
 end
 
@@ -6289,7 +6425,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

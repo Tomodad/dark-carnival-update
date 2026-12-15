@@ -829,6 +829,27 @@ end
 -- Auto-pin/unpin needed build cards (partially crafted, core targets, direct upgrade steps) and strong augments
 -- Direct Valve server net-event for toggling shop card pin/lock (verified via dc_action_dumper):
 -- CClientMsg_CustomGameEvent (280) "dark_carnival_lock_item" { item_index = <0-based slot> }
+-- Only toggles sent by this client belong to the automatic planner.
+function B.sync_pin(o,t)
+	local i=o.slot
+	B.locked_slots=B.locked_slots or {}
+	B.lock_pending=B.lock_pending or {}
+	local pending=B.lock_pending[i]
+	if pending then
+		if pending.item==o.item and t<pending.until_t and o.pinned~=pending.want then
+			o.pinned=pending.want
+		else
+			B.lock_pending[i]=nil
+		end
+	end
+	if not o.pinned or B.locked_slots[i]~=o.item then B.locked_slots[i]=nil end
+	o.manual_pin=o.pinned and o.item~=nil and B.locked_slots[i]~=o.item
+end
+
+function B.keep_pin(o)
+	return o.pinned and o.manual_pin and ui.manual_pin:Get()
+end
+
 function B.send_lock_item(slot_idx, item_name, want_lock)
 	if slot_idx == nil then return false end
 	local idx = math.floor(slot_idx)
@@ -981,7 +1002,7 @@ function B.manage_pins(money)
 
 	for _, o in ipairs(shop.offers or {}) do
 		local m = meta[o]
-		if m and o.item and o.slot ~= nil then
+		if m and o.item and o.slot ~= nil and not B.keep_pin(o) then
 			local want_pin = want_map[o] == true
 			local hard_invalid = o.defer or m.already_have or m.is_banned or m.is_curse_noncore
 				or (final_s and ((o.cost or 0) > money))
@@ -2793,6 +2814,26 @@ local function pick_key(pick)
 	return (pick.item or (pick.aug and pick.aug.ability) or pick.kind or "?") .. ":" .. tostring(pick.slot or pick.index or 0)
 end
 
+-- Respect the player's choice even when the ordinary build score is low.
+function B.manual_choice(money,final_s)
+	if not ui.manual_pin:Get() then return end
+	local save
+	for _,o in ipairs(shop.offers or {}) do
+		if B.keep_pin(o) and not buyer.skip[pick_key(o)] and not B.NEVER_BUY[o.item]
+			and not B.purchase_block(o.item) and B.count_owned(o.item)==0
+			and B.all_parts_buyable(o) and B.slots_can_fit(o) then
+			local owned=math.max(B.card_part_counts(o),B.effective_owned_parts(o,shop.counts))
+			local pair=B.owned_pair_upgrade(o.item,shop.counts or {},shop.view)~=nil
+			local cost=math.max(o.cost or 0,o.parts_sum or 0)
+			if cost>0 and B.cap_allows(o.item,owned,shop.state,o.is_core,cost,pair,true,shop.view) then
+				if cost<=money then return o end
+				if not final_s then save=save or o end
+			end
+		end
+	end
+	return nil,save
+end
+
 local function finish_shopping(reason)
 	routines.unlock_parts(true)
 	buyer.done = true
@@ -3091,6 +3132,10 @@ local function auto_buy()
 			return
 		end
 		local offer = B.find_offer(act.slot, act.item)
+		if act.manual_pin and offer and not B.keep_pin(offer) then
+			buyer.active=nil
+			return
+		end
 		if not offer then
 			Log.Write("[Build] Карточка завершена/закрыта: " .. tostring(act.item))
 			buyer.active = nil
@@ -3222,6 +3267,14 @@ local function auto_buy()
 		if sh_act and sh_act.think_log then
 			sh_act.think_log("BUILD", "life:" .. tostring(life_why),
 				string.format("Покупаю жизнь (%dg, золото=%dg, режим=%s)", math.floor(life.price or 0), math.floor(money), tostring(life_why)), 2.0)
+		end
+	end
+	if not pick then
+		local save
+		pick,save=B.manual_choice(money,final_s)
+		if save then
+			finish_shopping("копим на закреплённый вручную "..save.item)
+			return
 		end
 	end
 	if not pick then
@@ -3448,6 +3501,7 @@ local function auto_buy()
 			last_part_idx = nil,
 			wait_ui_until = 0,
 			partial = is_part_step,
+			manual_pin = B.keep_pin(pick),
 		}
 		local first_part = B.next_unowned_part(pick, nil, is_part_step and money or nil)
 		buyer.last_part_name = first_part and (first_part.item or ("part#" .. tostring(first_part.index))) or pick.item

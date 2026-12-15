@@ -1330,8 +1330,12 @@ function plates.exit_plan(hero,goal,t)
 		or (entered and depth>=260 and not pending)
 	local crossing = dist<=(r.phase=="cross" and 450 or 330) or (depth>0 and lateral<240 and dist<650)
 	local phase=inside and "inside" or (crossing and "cross" or "approach")
+	-- A late room event can leave us at the far end of the doorway.
+	-- Do not keep changing lanes while the barrier is still closed.
+	r.wait_inside=phase=="cross" and pending and depth>=(r.wait_inside and 400 or 465)
+		and lateral<200 and not run.arrow
 	local score=phase=="cross" and (-depth+0.35*lateral) or dist
-	if phase~=r.phase or not r.best or score<r.best-24 or NPC.IsStunned(hero) then
+	if r.wait_inside or phase~=r.phase or not r.best or score<r.best-24 or NPC.IsStunned(hero) then
 		r.progress,r.best=t,score
 	elseif phase~="inside" and t-r.progress>(phase=="cross" and 0.60 or 1.25) then
 		r.step=(r.step+1)%4

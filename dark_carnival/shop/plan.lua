@@ -749,27 +749,8 @@ local function prepare_shop(job)
 		if offer then
 			offer.slot = i
 			-- Sync with direct dark_carnival_lock_item toggle memory (never double-toggle a pinned card!)
-			B.locked_slots = B.locked_slots or {}
-			B.lock_pending = B.lock_pending or {}
-			local tracked = B.locked_slots[i]
-			local pend = B.lock_pending[i]
-			local now_rs = os.clock()
-			if pend and now_rs >= (pend.until_t or 0) then
-				B.lock_pending[i] = nil
-				pend = nil
-			end
+			B.sync_pin(offer, os.clock())
 			if offer.item then
-				if pend and pend.item == offer.item then
-					-- Trust our just-sent lock/unlock until server round-trip updates Panorama classes
-					offer.pinned = pend.want
-					if pend.want then B.locked_slots[i] = offer.item else B.locked_slots[i] = nil end
-				elseif offer.pinned then
-					B.locked_slots[i] = offer.item
-				elseif tracked == offer.item then
-					offer.pinned = true
-				elseif tracked ~= nil and tracked ~= offer.item then
-					B.locked_slots[i] = nil
-				end
 				if need_plan then
 					offers[#offers + 1] = card_option(offer, prof, v, state)
 					options[#options + 1] = offer

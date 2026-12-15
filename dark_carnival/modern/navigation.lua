@@ -573,9 +573,69 @@ function M.ensure_path(pos, goal, force)
 		end
 	end
 	local ttl = points and 2.2 or 2.0
-	c = {goal = goal, until_t = t + ttl, built_at = t, points = points, idx = 1, len = plen, walls = run.wall_version or 0, native = native_ok}
+	c = {goal = goal, until_t = t + ttl, built_at = t, points = points, idx = 1, len = plen, walls = run.wall_version or 0, native = native_ok, engine = native_ok and native_path or nil}
 	run.path = c
 	return c
+end
+
+-- Follow the engine polyline in order. On switchbacks, distance to the
+-- curtain can grow for several seconds while remaining path length shrinks.
+function M.exit_bend(owner,pos,goal,t)
+	if not owner or (goal-pos):Length2D()<420 then return end
+	local r=owner.bend
+	if r and ((r.goal-goal):Length2D()>64 or t-r.seen>0.75 or (pos-r.pos):Length2D()>480) then
+		owner.bend,r=nil,nil
+	end
+	if not r then
+		if t<(owner.retry_bend or 0) then return end
+		local c=M.ensure_path(pos,goal,false)
+		local path=c and c.engine
+		-- The static grid can be split at the rope bridges even though the
+		-- game's movement order can cross them. Let that order finish a detour.
+		if not path or #path<2 or (path[#path]-goal):Length2D()>240 then
+			if run.encounter~="combat_1_bubble_frogs" then return end
+			path={pos,goal}
+		end
+		local length=(goal-path[#path]):Length2D()
+		for i=#path,2,-1 do length=length+(path[i]-path[i-1]):Length2D() end
+		length=length+(pos-path[1]):Length2D()
+		local direct=(goal-pos):Length2D()
+		if length<direct+math.max(130,direct*0.08) then
+			if run.encounter~="combat_1_bubble_frogs" or direct<=650 then return end
+			r={goal=goal,native_order=true,mark=pos,last=t,seen=t,pos=pos}
+		else
+			r={goal=goal,path=path,index=1,last=t,seen=t,pos=pos}
+		end
+		owner.bend=r
+	end
+	r.pos,r.seen=pos,t
+	if r.native_order then
+		local d=(goal-pos):Length2D()
+		if d<=650 then owner.bend=nil; return end
+		if (pos-r.mark):Length2D()>60 then r.last,r.mark=t,pos end
+		if t-r.last>1.05 then
+			owner.bend,run.path,run.last_move=nil,nil,nil
+			owner.retry_bend=t+1.4
+			return
+		end
+		return goal,d*1.65
+	end
+	while r.index<=#r.path and (pos-r.path[r.index]):Length2D()<=78 do
+		r.index,r.best,r.last=r.index+1,nil,t
+	end
+	local p=r.path[r.index]
+	if not p then owner.bend=nil; run.path=nil; return end
+	local d=(p-pos):Length2D()
+	if not r.best or d<r.best-22 then
+		r.best,r.last=d,t
+	elseif t-r.last>0.95 then
+		owner.bend,run.path,run.last_move=nil,nil,nil
+		owner.retry_bend=t+0.65
+		return
+	end
+	local remain=d+(goal-r.path[#r.path]):Length2D()
+	for i=r.index+1,#r.path do remain=remain+(r.path[i]-r.path[i-1]):Length2D() end
+	return p,remain
 end
 
 function M.path_length(pos, goal)
