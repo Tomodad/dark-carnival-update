@@ -63,6 +63,8 @@ function ext.reset()
 	ext.leave_next_poll = 0
 	ext.leave_dc_cooldown = 0
 	run.manual_until = nil
+	run.bex_mobile_next = nil
+	shared.shop_work = nil
 	shared.dodge_until = 0
 end
 

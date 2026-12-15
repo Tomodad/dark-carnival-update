@@ -415,6 +415,12 @@ function B.craft_option(entry, prof, v, init_state)
 	entry.is_craft = true
 	entry.is_upgrade = true
 	local item = entry.item
+	if B.purchase_block(item) then
+		entry.defer=true
+		entry.worth=function() return -9999 end
+		entry.apply=function() end
+		return entry
+	end
 	local consumed = entry.consumed or {}
 	if entry.unknown_craft then
 		entry.tag = "craft_recipe"
@@ -500,7 +506,7 @@ local function plan_shop(options, money, state, prof, job)
 	-- with 0 stats instead of buying affix scrolls / tools / rerolls!
 	local allow_synth_parts = part_slots_free > 0 and ((not final_s) or active_slots_free > 0)
 	for _, o in ipairs(options) do
-		if allow_synth_parts and not o.defer and o.kind == nil and o.parts and o.slot ~= nil and (o.cost or 0) > money then
+		if allow_synth_parts and not o.defer and o.kind == nil and B.allow_partial_aura(o,money) and o.parts and o.slot ~= nil and (o.cost or 0) > money then
 			local _, owned_real_sy = B.card_part_counts(o)
 			-- At 6/6 items, NEVER start nibbling a brand-new unowned sibling item (e.g. 200g Fluffy Hat for 2200g Force Staff
 			-- when only 699g left) — reserve that gold for direct boot/item upgrades, Shard, and empty sockets!
@@ -849,7 +855,9 @@ end
 
 function B.scan_ttl(job)
 	local dt=math.max(shop.frame_dt or 0,job.slow_dt or 0)
-	return math.min(8,math.max(2.5,dt*6))
+	-- At 1 FPS a scan could restart indefinitely after just six frames.
+	-- All prices, cards, money and layout still have to match at commit.
+	return math.min(24,math.max(2.5,dt*18))
 end
 
 local function valid_batch(job,final)
@@ -910,9 +918,9 @@ function B.advance_shop()
 	local job=shop.batch
 	if not job then return false end
 	local dt=shop.frame_dt or 0
-	local budget=dt>=0.075 and math.min(0.014,dt*0.037) or 0
+	local budget=dt>=0.075 and math.min(0.008,dt*0.037) or 0
 	local deadline=os.clock()+budget
-	if dt>=0.25 and not job.slow_dt then
+	if dt>=0.25 and dt>(job.slow_dt or 0) then
 		job.slow_dt=dt
 		if job.plan and (not shop.slow_note or os.clock()-shop.slow_note>16) then
 			shop.slow_note=os.clock()

@@ -256,6 +256,7 @@ local function reset_connection()
 	set_tg_status(S.unlinked)
 end
 ui.network:SetCallback(function()
+	scope.refresh_reports()
 	reset_connection()
 	if not ui.network:Get() then gc_party.tick_auto_accept_restore(math.huge) end
 end)
@@ -314,6 +315,7 @@ if ui.party_size then ui.party_size:SetCallback(function()
 	render_status()
 end) end
 ui.test_log:SetCallback(function()
+	if not ui.network:Get() or not ui.log_matches:Get() then return end
 	save_creds()
 	local sid = get_steam_info()
 	post_json("/api/match/log", {

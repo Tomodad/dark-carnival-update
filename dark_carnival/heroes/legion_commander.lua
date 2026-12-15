@@ -162,6 +162,7 @@ function fight.legion_rescue(hero, ctx, allow_fn)
 	local range = hb.ab_range(hero, pta, 700)
 	local team = Entity.GetTeamNum(hero)
 	local best, score, urgent
+	local pyre=fight.has_relic(hero,"pyrebrand") and not ctx.exit_rush and not ctx.dodge_pending
 	local function consider(mate)
 		if not Entity.IsAlive(mate) or Entity.IsDormant(mate) or Entity.GetTeamNum(mate) ~= team
 			or NPC.IsIllusion(mate) or NPC.HasState(mate, Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then return end
@@ -169,9 +170,20 @@ function fight.legion_rescue(hero, ctx, allow_fn)
 		if dist(hx, hy, x, y) > range then return end
 		local hp = Entity.GetHealth(mate) / math.max(1, Entity.GetMaxHealth(mate))
 		local cc = control(mate)
-		if cc == 0 and (hp > 0.65 or hb.has_mod(mate, "modifier_legion_commander_press_the_attack")) then return end
+		if cc==0 and hb.has_mod(mate,"modifier_legion_commander_press_the_attack") then return end
 		local pressure = ctx.units and hb.enemies_in(ctx.units,x,y,420) or 0
+		local burn=0
+		if pyre and ctx.units then
+			local contact=hb.enemies_in(ctx.units,x,y,600)
+			if contact>=2 or (contact==1 and ctx.focus and (ctx.focus.big or stage_boss(ctx.focus))
+				and dist(x,y,ctx.focus.x,ctx.focus.y)<=600) then
+				local regen=math.max(0,NPC.GetHealthRegen and NPC.GetHealthRegen(mate) or 0)
+				burn=(regen+0.01*Entity.GetMaxHealth(mate))*math.min(6,contact)
+			end
+		end
+		if cc==0 and hp>0.65 and (burn==0 or (ctx.mana or 1)<0.28) then return end
 		local rank = cc * 2 + (hp <= 0.25 and 3 or 0) + 1 - hp + math.min(pressure,3)*0.04
+		if hp>0.65 and cc==0 then rank=0.28*burn/(burn+80) end
 		if not best or rank > score then best, score, urgent = mate, rank, cc > 0 or hp <= 0.25 end
 	end
 	consider(hero)
@@ -222,8 +234,8 @@ function hb.legion(hero, ctx, allow_fn)
 	if saved then return true, cp, instant end
 	if not units or #units == 0 then return false end
 	local t = GameRules.GetGameTime()
-	local active = fight.lc_arena and t < fight.lc_arena.until_t
-	local ult = hb.find_ab(hero, {"legion_commander_gladiators_unite"}, allow_fn)
+	local active = fight.lc_arena and fight.lc_arena.owner==hero and t < fight.lc_arena.until_t
+	local ult = hb.find_ab(hero, {"legion_commander_gladiators_unite","legion_commander_gladiators_unite_dc"}, allow_fn)
 	-- Establish the arena before using AoE, so kills can earn permanent damage.
 	if #units>=4 and ult and not active and not ctx.exit_rush and not ctx.dodge_pending
 		and not ctx.kiting and (not ctx.wave_left or ctx.wave_left>1.5) and ready(hero,ult) then
@@ -240,7 +252,7 @@ function hb.legion(hero, ctx, allow_fn)
 				if ok then
 					fight.lc_arena = {owner=hero, x=x, y=y, r=r, radius=r,
 						center=Vector(x,y,Entity.GetAbsOrigin(hero).z), until_t=t+delay+duration,
-						ability=ult, verify_at=t+delay+0.65}
+						ability=ult, started=t, verify_at=t+delay+0.65}
 					return true, cast, inst
 				end
 			end
@@ -277,7 +289,12 @@ function hb.legion(hero, ctx, allow_fn)
 			end
 		end
 		if tgt then
-			return hb.cast_tgt(duel, tgt.npc, ctx)
+			local ok,cast,inst=hb.cast_tgt(duel,tgt.npc,ctx)
+			if ok then
+				local duration=special(duel,{"duration"})
+				fight.lc_duel={owner=hero,npc=tgt.npc,at=t,until_t=t+(duration>0 and math.min(duration,10) or 5.5)}
+			end
+			return ok,cast,inst
 		end
 	end
 

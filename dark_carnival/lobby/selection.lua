@@ -18,6 +18,120 @@ local function is_unlocked(name)
 	return gc.unlocked[hero.unlock] == true
 end
 
+local hero_plans=scope.use("assets.dc_hero_plan")
+local items=scope.use("assets.dc_build_data").ITEM_DATA
+
+-- Recipes without a unique hero requirement. Prefer the actual build,
+-- then its components and compatible heroes for less common relics.
+local fits={
+	item_dc_apex={axe=true,legion_commander=true,gyrocopter=true,ursa=true,invoker=true},
+	item_dc_arcanists_armor={largo=true,oracle=true,dazzle=true,dark_seer=true,keeper_of_the_light=true},
+	item_dc_vermillion_robe={axe=true,shredder=true,dark_seer=true,mars=true,bex=true},
+	item_dc_vindicators_axe={troll_warlord=true,ursa=true,legion_commander=true,marci=true},
+	item_dc_trickster_cloak={oracle=true,dazzle=true,largo=true,keeper_of_the_light=true},
+	item_dc_vambrace={axe=true,mars=true,dawnbreaker=true,spirit_breaker=true},
+	item_dc_force_boots={crystal_maiden=true,oracle=true,dazzle=true,techies=true,sniper=true},
+	item_dc_minotaur_horn={axe=true,mars=true,shredder=true,spirit_breaker=true},
+	item_dc_penta_edged_sword={kunkka=true,legion_commander=true,dawnbreaker=true,kez=true,ursa=true},
+	item_dc_princes_knife={hoodwink=true,windrunner=true,sniper=true,gyrocopter=true},
+	item_dc_elven_tunic={muerta=true,windrunner=true,gyrocopter=true,mirana=true,troll_warlord=true},
+	item_dc_khanda={lina=true,sniper=true,mirana=true,arc_warden=true},
+	item_necronomicon_4={largo=true,venomancer=true,invoker=true,oracle=true,dark_seer=true},
+	item_dc_devils_will={techies=true,void_spirit=true,lina=true,oracle=true,invoker=true},
+}
+local relic_fit={}
+local function fit_for(hero)
+	if relic_fit[hero] then return relic_fit[hero] end
+	local paths,parts={},{}
+	local function visit(n,depth)
+		if depth>2 or not n or n:find("^item_recipe_") or parts[n] then return end
+		parts[n]=true
+		for _,p in ipairs(items[n] and items[n].parts or {}) do visit(p,depth+1) end
+	end
+	for _,name in ipairs((hero_plans[hero] or {}).items or {}) do
+		visit(name,0)
+		if ACH.is_relic(name) then paths[name]=12 end
+	end
+	for name in pairs(ACH.RELIC_ITEMS) do
+		if not paths[name] then
+			local score=fits[name] and fits[name][hero] and 4 or 0
+			for _,p in ipairs(items[name] and items[name].parts or {}) do
+				if parts[p] and items[p] and (items[p].c or 0)>=900 then score=score+1 end
+			end
+			if score>0 then paths[name]=math.min(7,score) end
+		end
+	end
+	-- These branches require an attack build and are excluded by the shop.
+	if hero=="largo" or hero=="venomancer" or hero=="snapfire" then
+		paths.item_slippers_of_the_abyss,paths.item_dc_vindicators_axe=nil,nil
+	end
+	relic_fit[hero]=paths
+	return paths
+end
+
+local function collection_order(names,mode)
+	if mode<4 or mode>6 then return names end
+	local ages,rank={},{}
+	for i,n in ipairs(ACH.collection_recent) do ages[n]=i end
+	for i,hero in ipairs(names) do
+		local unique,rel,score=0,0,0
+		if mode~=5 then
+			for _,key in ipairs(scope.collection_souvenirs[hero] or {}) do
+				if not ACH.has_souvenir(key) then unique=unique+1 end
+			end
+		end
+		if mode~=4 then
+			for name,w in pairs(fit_for(hero)) do
+				if not ACH.has_relic(name) then rel=rel+1;score=score+w end
+			end
+		end
+		rank[#rank+1]={hero=hero,index=i,age=ages[hero] or 32,unique=unique,relics=rel,
+			score=unique*8+score,goals=(unique>0 and 1 or 0)+(rel>0 and 1 or 0)}
+	end
+	table.sort(rank,function(a,b)
+		if (a.goals>0)~=(b.goals>0) then return a.goals>0 end
+		if a.age~=b.age then return a.age>b.age end
+		if a.goals~=b.goals then return a.goals>b.goals end
+		if a.score~=b.score then return a.score>b.score end
+		return a.index<b.index
+	end)
+	local out={}
+	for i,r in ipairs(rank) do out[i]=r.hero end
+	return out,rank
+end
+
+local function diff5_active()
+	local mode=ui.pick_mode:Get()
+	return mode==3 or mode==7 or (mode<3 and ACH.diff5_mode())
+end
+
+local function ranked(order)
+	local names=event.rank(order,diff5_active())
+	return collection_order(names,ui.pick_mode:Get())
+end
+
+local function remember_selection(hero)
+	if not hero or not HEROES[hero] then return end
+	pick.last_picked=hero
+	if ui.pick_mode:Get()<4 or ui.pick_mode:Get()>6 or ACH.collection_recent[1]==hero then return end
+	local recent={hero}
+	for _,h in ipairs(ACH.collection_recent) do
+		if h~=hero and HEROES[h] then recent[#recent+1]=h end
+	end
+	ACH.collection_recent=recent
+	ACH.save()
+end
+
+local function pool_status(text)
+	if pick.pool_status==text then return end
+	pick.pool_status=text
+	if text then
+		ui.pool_status:ForceLocalization(text)
+		Log.Write("[DCAutoplay] "..text)
+	end
+	ui.pool_status:Visible(text~=nil)
+end
+
 local function hero_order()
 	-- Respect exact order of enabled heroes in the MultiSelect widget (incl. drag-reordering if supported)
 	local out = {}
@@ -36,7 +150,7 @@ local function hero_order()
 			end
 		end
 	end
-	if ACH.diff5_mode() and #out > 1 then
+	if diff5_active() and #out > 1 then
 		local need, done = {}, {}
 		for _, name in ipairs(out) do
 			if ACH.has_diff5(name) then done[#done + 1] = name else need[#need + 1] = name end
@@ -63,12 +177,14 @@ local function affordable_levels(level, cogs)
 end
 
 local function chosen_hero()
+	if pick.done and pick.last_picked then return pick.last_picked end
 	if pick.current then return pick.current end
-	local o = event.rank(hero_order(), ACH.diff5_mode())
+	local o = ranked(hero_order())
 	for _, name in ipairs(o) do
 		if is_unlocked(name) then return name end
 	end
 	-- GC data may be stale or partial; the user's ticked list wins over our reconstruction
+	if (diff5_active() and ui.diff5_only:Get()) or ui.pick_mode:Get()>=4 then return nil end
 	if o[1] then return o[1] end
 	return "gyrocopter"
 end
@@ -219,16 +335,18 @@ local function has_unlocked_diff5_target()
 end
 
 local function next_unlock()
-	local ord = event.rank(hero_order(), ACH.diff5_mode())
+	local ord = ranked(hero_order())
 	-- When Diff 5+ rotation is active, prioritize unlocking locked heroes that haven't beaten Diff 5+ yet!
-	if ACH and ACH.diff5_mode and ACH.diff5_mode() then
+	if diff5_active() then
 		for _, name in ipairs(ord) do
 			local hero = HEROES[name]
 			if hero and hero.unlock and gc.unlocked[hero.unlock] ~= true and not ACH.has_diff5(name) then
 				return name
 			end
 		end
-		-- Also check remaining heroes in full roster if user's ticked list only had completed ones
+		-- The roster extension is opt-in. The achievement option alone
+		-- cannot buy an already completed hero, even when the pool is empty.
+		if ui.diff5_only:Get() or ui.pick_mode:Get()==7 then return nil end
 		for _, name in ipairs(ORDER) do
 			local hero = HEROES[name]
 			if hero and hero.unlock and gc.unlocked[hero.unlock] ~= true and not ACH.has_diff5(name) then
@@ -254,7 +372,7 @@ local function upgrade_step()
 		return
 	end
 	if event.waiting() then return end
-	local want_diff5_buy = ACH and ACH.diff5_mode and ACH.diff5_mode() and ACH.mode_diff5_autobuy and not has_unlocked_diff5_target()
+	local want_diff5_buy = diff5_active() and ACH.mode_diff5_autobuy and not has_unlocked_diff5_target()
 	if (ui.unlock:Get() or want_diff5_buy) and gc.cogs >= UNLOCK_COST then
 		local name = next_unlock()
 		if name and HEROES[name] and (HEROES[name].id or 0) > 0 then
@@ -274,7 +392,9 @@ local function upgrade_step()
 		end
 	end
 	if ui.apply:Get() and not gc.saved and gc.level > 0 then
-		local ids = plan_for(chosen_hero(), gc.level)
+		local selected=chosen_hero()
+		if not selected then return end
+		local ids = plan_for(selected, gc.level)
 		if #ids > 0 then
 			send_gc("CMsgClientToGCDarkCarnivalSaveActivatedBlessings", {blessings = {blessing_ids = ids}}, MSG.save, MSG.save_reply)
 		else
@@ -463,7 +583,9 @@ end
 
 local function rotated_order(order)
 	-- Deterministic-per-match shuffle cached for this hero-select session; avoids repeating last match's hero
-	if pick.rot_order and #pick.rot_order == #order then return pick.rot_order end
+	local signature=table.concat(order,",")
+	if pick.rot_order and pick.rot_signature==signature then return pick.rot_order end
+	pick.rot_signature=signature
 	local fresh, last_h = {}, nil
 	for _, nm in ipairs(order) do
 		if nm == pick.last_picked then last_h = nm else fresh[#fresh + 1] = nm end
@@ -482,7 +604,8 @@ local function try_pick()
 	local cur_hid = selected_hero_id()
 	if cur_hid > 0 then
 		pick.done = true
-		if HERO_BY_ID[cur_hid] then pick.last_picked = HERO_BY_ID[cur_hid] end
+		remember_selection(HERO_BY_ID[cur_hid])
+		pool_status(nil)
 		return
 	end
 	-- Wait briefly if we just triggered an auto-unlock for a Diff 5+ hero so we pick the newly unlocked hero!
@@ -509,28 +632,29 @@ local function try_pick()
 		local re_hid = selected_hero_id()
 		if re_hid > 0 then
 			pick.done = true
-			if HERO_BY_ID[re_hid] then pick.last_picked = HERO_BY_ID[re_hid] end
+			remember_selection(HERO_BY_ID[re_hid])
+			pool_status(nil)
 			pick.current = nil
 			return
 		end
 	end
 	pick.current = nil
 	local mode_idx = (ui.pick_mode and ui.pick_mode:Get()) or 0
-	local diff5_rot = (mode_idx == 3) or (ACH and ACH.diff5_mode and ACH.diff5_mode())
-	if mode_idx == 3 and ACH and not ACH.mode_diff5 then
+	local diff5_rot = diff5_active()
+	if (mode_idx==3 or mode_idx==7) and ACH and not ACH.mode_diff5 then
 		sync_diff5_from_mode()
 	end
 	-- If Diff 5+ mode is active, put un-cleared heroes first (append remaining unlocked un-cleared heroes too)
 	-- and rank un-cleared heroes by Diff 5 role/WR strength so the bot picks viable heroes first!
 	local taken, picked_names = teammate_picked_info()
-	if diff5_rot then
+	if diff5_rot and mode_idx~=7 then
 		local in_ord, need_d5, done_d5 = {}, {}, {}
 		for _, n in ipairs(order) do
 			in_ord[n] = true
 			if ACH.has_diff5(n) then done_d5[#done_d5 + 1] = n else need_d5[#need_d5 + 1] = n end
 		end
 		for _, n in ipairs(ORDER) do
-			if not in_ord[n] and not ACH.has_diff5(n) and is_unlocked(n) then
+			if not ui.diff5_only:Get() and not in_ord[n] and not ACH.has_diff5(n) and is_unlocked(n) then
 				need_d5[#need_d5 + 1] = n
 			end
 		end
@@ -543,7 +667,7 @@ local function try_pick()
 	end
 	local mode_tag = "list"
 	if diff5_rot then
-		mode_tag = "diff5"
+		mode_tag = ui.diff5_only:Get() and "diff5/list" or "diff5"
 	elseif mode_idx == 1 and #order >= 2 then
 		local need_role
 		order, need_role = role_ranked_order(order, picked_names)
@@ -552,18 +676,46 @@ local function try_pick()
 		order = rotated_order(order) or order
 		mode_tag = "rotate"
 	end
-	order = event.rank(order, diff5_rot)
+	local detail
+	order,detail=ranked(order)
+	if mode_idx==7 then
+		-- The list is a separate tier. Re-ranking the merged list would put
+		-- an unchecked support ahead of an available favorite in a public team.
+		mode_tag="diff5/list+auto"
+		local listed,open,done={},{},{}
+		for _,n in ipairs(order) do listed[n]=true end
+		for _,n in ipairs(ORDER) do
+			local h=HEROES[n]
+			if h and not listed[n] and not taken[h.id] and is_unlocked(n) then
+				local pool=ACH.has_diff5(n) and done or open
+				pool[#pool+1]=n
+			end
+		end
+		local merged={}
+		for _,n in ipairs(order) do merged[#merged+1]=n end
+		for _,pool in ipairs({open,done}) do
+			if #pool>1 then pool=role_ranked_order(pool,picked_names) end
+			for _,n in ipairs(pool) do merged[#merged+1]=n end
+		end
+		order=merged
+	elseif mode_idx>=4 then mode_tag=({"souvenirs","relics","collection"})[mode_idx-3] or "list" end
 	local sig = mode_tag .. "|" .. table.concat(order, ",")
 	if pick.last_order ~= sig then
 		pick.last_order = sig
 		Log.Write(string.format("[DCAutoplay] Порядок пика (slot=%d/%d, mode=%s): %s",
 			slot, team_sz, mode_tag, #order > 0 and table.concat(order, ",") or "(пусто)"))
 	end
-	for pass = 1, 2 do
-		for _, name in ipairs(order) do
+	local strict=(diff5_rot and ui.diff5_only:Get()) or mode_idx>=4
+	for pass = 1, (strict and gc.known) and 1 or 2 do
+		for index, name in ipairs(order) do
 			local hid = HEROES[name] and HEROES[name].id or 0
 			local by_ally = (hid > 0 and taken[hid] == true)
 			if not pick.tried[name] and not by_ally and (pass == 2 or is_unlocked(name)) then
+				pool_status(nil)
+				if detail and detail[index] then
+					local row=detail[index]
+					Log.Write(string.format("[DCAutoplay] %s · именные сувениры %d, подходящие реликвии %d",name,row.unique,row.relics))
+				end
 				pick.current, pick.since = name, now()
 				gc.saved = false
 				Log.Write(string.format("[DCAutoplay] Авто-пик героя: %s (slot=%d/%d, mode=%s%s)",
@@ -574,7 +726,17 @@ local function try_pick()
 			end
 		end
 	end
+	if strict then
+		if #order==0 and mode_idx~=7 then
+			pool_status(PAGES.is_ru and "Отметьте героев в списке" or "Check heroes in Hero Priority")
+		else
+			pool_status(PAGES.is_ru and "Нет доступных героев · выберите вручную" or "No available picks · select manually")
+		end
+	end
 end
+
+scope.collection={rank=collection_order,remember=remember_selection,pick=try_pick,next_unlock=next_unlock,
+	order=hero_order,chosen=chosen_hero,fit=fit_for}
 
 local READY_BTN_JS = [[
 (function(){
@@ -783,6 +945,8 @@ function autoplay.OnFrame()
 	if not routines.play_switch or not routines.play_switch:Get() then was_selecting = false; return end
 	local selecting = state == STATE_HERO_SELECTION or state == STATE_STRATEGY
 	if selecting and not was_selecting then
+		pool_status(nil)
+		pick.last_order,pick.check_at=nil,nil
 		gc.known, gc.saved, gc.pending = false, false, nil
 		gc.inventory, gc.tokens = nil, nil
 		ask_event_points()
@@ -794,12 +958,23 @@ function autoplay.OnFrame()
 		pick.ready_sent, pick.ready_at, pick.ready_tries = false, 0, 0
 	end
 	was_selecting = selecting
+	if not selecting or not ui.auto_pick:Get() then pool_status(nil) end
 	if not selecting then return end
+	if ui.auto_pick:Get() and not pick.done and state==STATE_STRATEGY then
+		local name=HERO_BY_ID[selected_hero_id()]
+		if name then
+			remember_selection(name)
+			pick.done=true
+			pool_status(nil)
+		end
+	end
 
 	if ui.apply:Get() or ui.buy_points:Get() or ui.unlock:Get() or (ACH and ACH.diff5_mode and ACH.diff5_mode() and ACH.mode_diff5_autobuy) then
 		upgrade_step()
 	end
-	if state == STATE_HERO_SELECTION and ui.auto_pick:Get() and (gc.known or t - gc.asked_at > 4) then
+	if state == STATE_HERO_SELECTION and ui.auto_pick:Get() and (gc.known or t - gc.asked_at > 4)
+		and (not pick.check_at or t>=pick.check_at or t<pick.check_at-0.18) then
+		pick.check_at=t+0.12
 		try_pick()
 	end
 	if ui.ready:Get() and selected_hero_id() > 0 then

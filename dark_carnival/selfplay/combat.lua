@@ -3214,6 +3214,61 @@ function scope.phase_targets(units,t)
 	return rest or units
 end
 
+-- Arena kills have to happen inside the ring. Route before generic breakout,
+-- side targets and team focus can turn the owner away from an active arena.
+function scope.legion_guard(hero,units,pos,t,hp,range,rooted)
+	local ring=run.guard_zone
+	if not ring or ring~=fight.lc_arena or ring.owner~=hero or not run.priority
+		or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending
+		or t<(shared.dodge_until or 0) or run.survive_boss or hp<=0.3
+		or (hp<0.49 and burst_pressure(t,hp)) or spot.point_hazard(pos.x,pos.y,t)>=0.8
+		or (shared.danger_at and shared.danger_at(pos.x,pos.y)>=0.8) then return false end
+	local victim=run.priority
+	local inside=ring.targets or {victim}
+	local distance=fight.dist(pos.x,pos.y,ring.x,ring.y)
+	local in_zone=distance<ring.r-25
+	local function hittable(u)
+		return fight.dist(pos.x,pos.y,u.x,u.y)<=range+(u.hull or 24)-5
+			and (not spot.is_stage_boss(u.npc,u.name) or boss_attack_safe(hero,u,pos,hp,false))
+			and clear_line(pos,Vector(u.x,u.y,pos.z))
+	end
+	local can_hit=in_zone and hittable(victim)
+	if in_zone and not can_hit then
+		for _,u in ipairs(inside) do
+			if hittable(u) then victim,can_hit=u,true; break end
+		end
+	end
+	run.focus,ring.victim=victim.npc,victim.npc
+	run.breakout,run.peel,run.flee_lock,run.body_jam=nil,nil,nil,nil
+	shared.goal={x=ring.x,y=ring.y,until_t=t+0.2}
+	local swinging,ready=attack_clock(hero,t,pos.x,pos.y,range,attack_interval(hero))
+	if swinging or NPC.IsStunned(hero) or fight.busy(hero) then return true end
+	sustain(hero)
+	if fight_step(hero,inside,false,true,{no_dash=true,trapped=rooted,kiting=false}) then return true end
+	if can_hit then
+		set_task("fight","legion_arena")
+		if ready then start_swing(hero,victim.npc,t,attack_point(hero),inside) end
+		return true
+	end
+	if rooted then return true end
+	local dx,dy=victim.x-ring.x,victim.y-ring.y
+	local f=math.min(1,(ring.r-92)/math.max(1,math.sqrt(dx*dx+dy*dy)))
+	for i=0,2 do
+		local scale=f*(1-i*0.5)
+		local dest=Vector(ring.x+dx*scale,ring.y+dy*scale,pos.z)
+		if (dest-pos):Length2D()>32 and spot.point_hazard(dest.x,dest.y,t)<0.6
+			and (not shared.danger_at or shared.danger_at(dest.x,dest.y)<0.6)
+			and clear_line(pos,dest) then
+			set_task("approach","legion_arena")
+			if not scope.approaching(hero,dest,t) and not scope.combat_move_active(hero,run.last_move,dest,t) then
+				move_to(dest,false)
+			end
+			return true
+		end
+	end
+	return false
+end
+
 function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, door_left, retreat_hint)
 	local t = now()
 	local pos = Entity.GetAbsOrigin(hero)
@@ -3316,7 +3371,22 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		end
 	end
 
+	local duel=fight.lc_duel
+	if duel then
+		if duel.owner~=hero or t<duel.at or t>=duel.until_t or not Entity.IsEntity(duel.npc)
+			or not Entity.IsAlive(duel.npc) or (t>duel.at+0.65 and not NPC.HasModifier(hero,"modifier_legion_commander_duel")
+			and not NPC.HasModifier(duel.npc,"modifier_legion_commander_duel")) then
+			fight.lc_duel=nil
+		elseif not (exit_rush or shared.dc_dodger_pending or spot.active or shared.dc_spotlight_active) then
+			-- A true Duel already forces attacks. Moving or retargeting here can cancel the approach.
+			run.focus=duel.npc
+			set_task("fight","duel")
+			return true
+		end
+	end
 	spot.formation_focus(hero, units, pos, hp, t, exit_rush or (goal and (pull or 0) >= 1.4))
+	if run.guard_zone and not (is_tethered or exit_rush or (door_left and door_left<3))
+		and scope.legion_guard(hero,units,pos,t,hp,range,is_rooted) then return true end
 	if run.guard_zone and not goal and (pos - run.guard_zone.center):Length2D() > run.guard_zone.radius - 115 then
 		goal, pull = run.guard_zone.center, 1.3
 	end
@@ -5255,6 +5325,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	end
 	-- Bex & Bogg: exact combo brain (Eldritch Grasp -> Tendril -> Cosmic Horrors -> Howling Mass -> Shriek -> Engorge)
 	if is_bex and fight.bex_step then
+		ctx.pressure=run.pressure and run.pressure.room==run.encounter and now()<(run.pressure.until_t or 0)
 		ctx.exit_rush=opts.exit_rush or run.task=="backstage" or run.task=="to_exit"
 		ctx.breakout=opts.breakout
 		ctx.spotlight=spot.active or shared.dc_spotlight_active

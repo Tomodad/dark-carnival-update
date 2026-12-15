@@ -1579,7 +1579,7 @@ end
 -- When the same saved card is already pinned, spending on a useful part
 -- reduces the balance due by exactly the same amount. Leave room to combine.
 function B.pinned_start(o,money,cost,cur_cap,free)
-	if not o or not o.pinned or o.aug_fit=="curse" or o.defer or not o.item or not o.parts or #o.parts<2
+	if not o or not B.allow_partial_aura(o,money) or not o.pinned or o.aug_fit=="curse" or o.defer or not o.item or not o.parts or #o.parts<2
 		or (cost or 0)<=money or money<math.max(420,cost*0.36) or (cur_cap or 6)>3 or (free or 0)<3
 		or B.NEVER_BUY[o.item] or B.purchase_block(o.item) or not B.slots_can_fit(o) then return false end
 	local pt=B.next_unowned_part(o,nil,money)
@@ -1618,7 +1618,7 @@ function B.pick_partial_craft(money)
 	local active_started, active_next_need = nil, 0
 	if not final_s then
 		for _, o in ipairs(shop.offers or {}) do
-			if not o.defer and o.item and o.parts and B.count_owned(o.item) == 0 then
+			if not o.defer and o.item and o.parts and not B.purchase_block(o.item) and B.allow_partial_aura(o,money) and B.count_owned(o.item) == 0 then
 				local _, or_n, miss_n = B.card_part_counts(o)
 				local is_st = (or_n > 0) or (buyer.crafted_items and buyer.crafted_items[o.item] == true)
 				if miss_n > 0 and (is_st or o.pinned or (st_item ~= nil and o.item == st_item)) then
@@ -1643,7 +1643,7 @@ function B.pick_partial_craft(money)
 	local best_offer, best_part, best_score
 	for _, o in ipairs(shop.offers or {}) do
 		local k = (o.item or "?") .. ":" .. tostring(o.slot or 0)
-		if not o.defer and o.parts and #o.parts>=2 and o.slot~=nil and not buyer.skip[k] and B.count_owned(o.item)==0 then
+		if not o.defer and o.parts and #o.parts>=2 and o.slot~=nil and not buyer.skip[k] and not B.purchase_block(o.item) and B.allow_partial_aura(o,money) and B.count_owned(o.item)==0 then
 			local owned_n, owned_real, _, non_rec_miss = B.card_part_counts(o)
 			local is_curse_noncore = (o.aug_fit == "curse") and not o.is_core
 			local is_save_card = (st_item ~= nil and o.item == st_item) or (active_started ~= nil and o.item == active_started.item)
@@ -3149,6 +3149,7 @@ end
 local function send_purchase(pick, way, forced_part)
 	-- A teammate may have completed the aura since the cards were scored.
 	local blocked=B.purchase_block(pick.item,true) or (forced_part and B.purchase_block(forced_part.item,true))
+	if not blocked and pick.kind=="part" and not B.allow_partial_aura(pick,shop.money) then return false end
 	if blocked then
 		if blocked=="ally_aura" then Log.Write("[Build] Покупка отменена, аура уже у союзника: "..tostring(pick.item)) end
 		return false
@@ -3347,12 +3348,38 @@ function B.manual_choice(money,final_s)
 	return nil,save
 end
 
+-- Keep the airlock and the Panorama buyer on the same visit, including
+-- multi-frame planning and the delay between a life and the first gear buy.
+function B.shop_heartbeat(t)
+	local sh=use("assets.dc_shared")
+	if not sh or not scope.dialog or not buyer.visit or buyer.done then return end
+	local a=sh.shop_work
+	if not a or a.visit~=buyer.visit or a.done or t<a.at then
+		a={visit=buyer.visit,started=t,ent=scope.dialog.entindex or sh.shop_entindex}
+		sh.shop_work=a
+	end
+	a.at,sh.shop_active_at=t,t
+	return a
+end
+
+function B.last_shop_check(t,money,final_s)
+	if not final_s or money<1500 or buyer.rechecked==buyer.visit then return false end
+	buyer.rechecked=buyer.visit
+	buyer.plan_logged,buyer.next,shop.next=false,t+0.38,0
+	shop.batch,shop.plan_tick,B._gold_panel=nil,nil,nil
+	scope.cached["Currency"],scope.cached["ShopFrame"],scope.cached["BasicItemsContainer"]=nil,nil,nil
+	Log.Write(string.format("[Build] Перед финалом ещё раз читаю лавку, золото %d, карточек %d, кадр %.0f мс, этап %s %.1f мс",
+		money,#(shop.offers or {}),(shop.frame_dt or 0)*1000,shop.peak_phase or "-",shop.peak_ms or 0))
+	return true
+end
+
 local function finish_shopping(reason)
 	routines.unlock_parts(true)
 	buyer.done = true
 	buyer.active = nil
 	B.shop_done_at = os.clock()
 	local sh = use("assets.dc_shared")
+	if sh and sh.shop_work then sh.shop_work.done=true end
 	local eid = (scope.dialog and scope.dialog.entindex) or (sh and sh.shop_entindex) or -1
 	Config.WriteString("dc_shared", "shop_done", tostring(eid))
 	local extra = reason and (" (" .. reason .. ")") or ""
@@ -3429,6 +3456,7 @@ end
 
 local function auto_buy()
 	local t = os.clock()
+	local work=B.shop_heartbeat(t)
 	-- a bought augment or socket tool gets applied before the next purchase
 	if buyer.socket then
 		local sh_s = use("assets.dc_shared")
@@ -3542,6 +3570,13 @@ local function auto_buy()
 				buyer.next = t + 0.45
 				return
 			end
+			if work then
+				work.money=money
+				if bought_life then
+					buyer.plan_logged=false
+					work.planned=false
+				else work.gear=true end
+			end
 			if buyer.final and buyer.last_kind == "scroll" and not buyer.active and buyer.key then
 				buyer.skip[buyer.key] = true
 			end
@@ -3648,6 +3683,11 @@ local function auto_buy()
 			buyer.next = t + 0.35
 			return
 		end
+		if B.purchase_block(act.item,true) then
+			buyer.active,buyer.plan_logged,buyer.next=nil,false,t+0.12
+			Log.Write("[Build] Остановлена начатая сборка "..tostring(act.item).." (повторная проверка)")
+			return
+		end
 		local offer = B.find_offer(act.slot, act.item)
 		if act.manual_pin and offer and not B.keep_pin(offer) then
 			buyer.active=nil
@@ -3752,6 +3792,7 @@ local function auto_buy()
 	end
 	if not force_read_shop(t) then return end
 	money = shop.money or gold()
+	if work then work.planned,work.money=true,money end
 	log_shop_plan(money)
 
 	local cur_sig = B.inv_signature()
@@ -4011,6 +4052,7 @@ local function auto_buy()
 				buyer.reroll_blocked = true
 			end
 		end
+		if B.last_shop_check(t,money,final_s) then return end
 		local why = shop.save_target
 			and string.format("копим на %s (%d%s)", (shop.save_target.item or "?"):gsub("^item_", ""),
 				math.floor(shop.save_target.cost or 0), shop.save_target.pinned and ", закреплён" or "")

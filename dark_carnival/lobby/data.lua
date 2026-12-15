@@ -101,11 +101,45 @@ local HEROES = {
 	arc_warden = {id = 113, unlock = 12017, attacker = true},
 	invoker = {id = 74, unlock = 12008},
 	largo = {id = 155, unlock = 12013},
-	-- Dark Carnival Act II roster = 31 heroes (8 free starters + Timbersaw free; Bex & Bogg free since 7.42b).
-	-- Dawnbreaker (100 cogs, new in the 7.42b Act II Finale) has no GC id recorded yet:
-	-- try_pick only — the selection command fails on a locked one and the bot moves on.
-	bex = {id = 0},
+	-- Selection IDs from npc_dota_hero_*.txt. An unknown unlock code
+	-- is handled by the normal bounded pick retry.
+	bex = {id = 150},
 	dawnbreaker = {id = 135, attacker = true},
+}
+
+-- Hero-specific souvenirs only. The other drops do not depend on the pick.
+scope.collection_souvenirs={
+	arc_warden={"flux_repulsor","double_bubble","blastfire_wraith","attunement_core"},
+	axe={"raging_rotor","red_mist_war_drum","executioners_whetstone","bloody_stew"},
+	bex={"bloated_bilesac","fertile_wraps","curse_whistle","engorgers_orb"},
+	crystal_maiden={"frosty_locket","miniature_igloo","chilling_cane","arctic_coat"},
+	dark_seer={"damathryx_belt","quantum_knuckles","ishkafels_kaleidoscope","pocket_mirror"},
+	dawnbreaker={"gleaming_hammer","sunward_armor","pulsar_explosion","solar_battery"},
+	dazzle={"dezun_charm","gravediggers_cloak","hexbloom_orchid","nothl_sigil"},
+	gyrocopter={"rocket_rig","aviators_radio","napalm_array","wingmans_badge"},
+	hoodwink={"seed_repeater","bandits_net","conifer_caltrops","squirrel_scope"},
+	invoker={"frostbound_compass","resounding_gong","emberfall_gauntlets","meteoric_lodestone","solar_mirror"},
+	keeper_of_the_light={"celestial_saddle","sanctified_shroud","prayer_beads","wizards_staff"},
+	kez={"adepts_talon","kraws_old_faithful","resonant_uchigatana","shadowhawks_charm"},
+	kunkka={"sea_legs","captains_wheel","claddish_cutlass","tiny_boat"},
+	largo={"bottomless_gullet","frogling_flippers","swan_song_score","stomping_metronome"},
+	legion_commander={"pyrebrand","bronze_legion_emblem","stonehall_gauntlet","commanders_warhorn"},
+	lina={"dancing_dragon","brightest_core","smoldering_soul","splintered_bolt"},
+	marci={"porters_gauntlets","springstep_boots","royal_escort_sash","tempest_wraps"},
+	mars={"boomstick","total_rebuke","legion_standard","colosseum"},
+	mirana={"starcallers_sight","moonlit_fletching","moonstrider_saddle","sunburst_quiver"},
+	muerta={"revenant_charm","deadeye_flintlocks","restless_round","veilwalkers_shroud"},
+	oracle={"wheel_of_fortune","fatespinners_threads","pyromancers_flint","false_prophets_manuscripts"},
+	shredder={"warped_saw","barbed_plate","whirlwind_rig","lifeline_chain"},
+	snapfire={"spread_shooter","sugarsnaps","autocannon","dragon_shells"},
+	sniper={"drum_magazine","sawed_off_barrel","training_scope","flak_bombs"},
+	spirit_breaker={"frenzied_whistle","imperators_regalia","heavy_dice","planeshifting_gauntlets"},
+	techies={"medic_spring","spare_coil","cluster_charge","bombastic_ordnance"},
+	troll_warlord={"trick_hatchets","berserkers_kit","rage_band","hypnotic_salts"},
+	ursa={"rampage_paws","bear_scouts_sash","dirty_claws","sharp_shredders"},
+	venomancer={"miasma_fang","serpent_locket","nesting_urn","spiteblood_gland"},
+	void_spirit={"dimensional_blade","rift_aid_kit","reverberating_gloves","aether_echoes"},
+	windrunner={"sunbreeze_twine","behemoths_sinew","bladed_fletchettes","scattering_prism"},
 }
 
 local ORDER = {

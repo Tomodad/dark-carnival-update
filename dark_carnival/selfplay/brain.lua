@@ -51,6 +51,10 @@ local function airlock_step(hero)
 	-- The moment the 180s backstage timer starts (`phase_left() ~= nil`), the barrier opens:
 	-- purge any barrier-induced stalls/timeouts/bans/wall cells so we immediately walk cleanly to the shop!
 	local al_left = phase_left()
+	if run.in_airlock and (not al_left or al_left>8) and ext.shop_working() then
+		set_task("shop","pending")
+		return true
+	end
 	local waiting_barrier = false
 	if run.in_airlock then
 		if run.airlock_clock_seen == nil then
@@ -2595,6 +2599,31 @@ local function selfplay_on_update_body()
 		end
 	end
 	if book_lock or t < run.next_order then return end
+	-- Movement tasks can bypass combat_step for the entire duration of Howling Mass.
+	-- Spend a single short cast, then yield to the same route. Evade/manual always run first.
+	if run._is_bex and ui.fight:Get() and t>=(run.bex_mobile_next or 0)
+		and not (run.in_airlock or run.minigame or run.dialog or run.interaction or run.swing
+			or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending)
+		and Entity.IsAlive(hero) and not hero_restricted(hero) then
+		run.bex_mobile_next=t+0.09
+		local rush=run.task=="to_exit" or run.task=="backstage" or backstage_open()
+		local left=rush and phase_left()
+		if (not left or left>1.3) and fight.bex_mass_active(hero) and not fight.busy(hero) then
+			local units=fight.enemies(hero,Entity.GetAbsOrigin(hero),1180+(NPC.GetCastRangeBonus(hero) or 0))
+			local ctx=fight.context(hero,units,units[1],TAG,false)
+			ctx.exit_rush,ctx.breakout,ctx.kiting=rush,run.task=="breakout",run.task=="kite"
+			ctx.pressure=run.pressure and run.pressure.room==run.encounter and t<(run.pressure.until_t or 0)
+			ctx.danger_fn=shared.danger_at
+			if rush or ctx.breakout then ctx.max_cast_point=0.36 end
+			local sent,cp=fight.bex_step(hero,ctx)
+			if sent=="cast" then
+				ext.pt_on_cast(hero,cp or 0)
+				run.next_order,run.last_move=t+math.max(0.10,(cp or 0.2)+0.08),nil
+				think_log("BRAIN","hb:bex:"..ctx.cast_name,"bex применил "..ctx.cast_name.." в форме ("..tostring(run.task)..")"..(ctx.aim_log or ""),0.25)
+				return
+			end
+		end
+	end
 	-- An ally can need a dispel even with no enemy in Legion's attack radius.
 	if run._is_largo and not in_combat_tick and ui.fight:Get() and not fight.largo_between_rounds(run)
 		and not run.minigame and not run.dialog and not run.interaction and not run.swing
@@ -2757,7 +2786,12 @@ function selfplay.OnPrepareUnitOrders(data)
 	elseif id == "" and ui.yield_manual:Get() and (Input.IsKeyDown(Enum.ButtonCode.KEY_MOUSE1)
 		or Input.IsKeyDown(Enum.ButtonCode.KEY_MOUSE2)) then
 		local t = now()
-		if not run.manual_until or t >= run.manual_until then run.manual_until = t + 0.55 end
+		if run.in_airlock or (run.dialog and run.dialog.npc==SHOPKEEPER)
+			or run.task=="plate_go" or run.task=="plate" then
+			-- A second manual move renews control, even inside the first grace period.
+			run.manual_until=t+2.6
+			run.path,run.last_move,run.walk_direct,run.plate_arrive=nil,nil,nil,nil
+		elseif not run.manual_until or t>=run.manual_until then run.manual_until=t+0.55 end
 	end
 	return true
 end

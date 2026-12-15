@@ -126,7 +126,7 @@ local aura_family={
 local function family(name)
 	if type(name)~="string" then return end
 	if name:sub(1,8)=="item_dc_" then name="item_"..name:sub(9) end
-	return aura_family[name]
+	return aura_family[name] or aura_family[(name:gsub("_dc$",""))]
 end
 
 -- Only pursue the optional mask route after the normal build is established.
@@ -150,6 +150,16 @@ local function safe_slippers()
 	return false
 end
 
+-- Once an ally commits to this aura, unfinished pieces may later auto-combine
+-- on a different shop action. In a team buy Vladmir only as a complete card.
+function B.allow_partial_aura(o,money)
+	if not o or family(o.item)~="vladmir" then return true end
+	local has,n=B.scan_ally_auras()
+	if has.vladmir then return false end
+	local total=math.max(o.cost or 0,o.parts_sum or 0)
+	return n<2 or (total>0 and (money or 0)>=total)
+end
+
 function B.purchase_block(name,refresh)
 	if B.largo_crit(name) then return "largo_crit" end
 	if type(name)~="string" then return end
@@ -163,6 +173,10 @@ function B.purchase_block(name,refresh)
 	end
 	local group=family(name)
 	if group and B.scan_ally_auras(refresh)[group] then return "ally_aura" end
+	if name:find("^item_dc_craft_%d+$") and B.scan_ally_auras(refresh).vladmir
+		and (B.count_owned("item_lifesteal")>0 or B.count_owned("item_buckler")>0 or B.count_owned("item_vladmir")>0) then
+		return "unverified_aura"
+	end
 end
 
 function B.target_relic(name)
@@ -174,7 +188,7 @@ function B.scan_ally_auras(refresh)
 	local c = B._ally_aura_c
 	local hero = Heroes.GetLocal()
 	if not refresh and c and c.hero==hero and t < c.until_t then return c.has, c.team_size end
-	local has_map, team_sz = {}, 1
+	local has_map, team_sz, owners = {}, 1, {}
 	if hero and Entity.IsEntity(hero) then
 		local my_team = Entity.GetTeamNum(hero)
 		local ok_h, all_h = pcall(Heroes.GetAll)
@@ -182,14 +196,17 @@ function B.scan_ally_auras(refresh)
 			for _, h in ipairs(all_h) do
 				if h and h ~= hero and Entity.IsEntity(h) and Entity.GetTeamNum(h) == my_team and not (NPC.IsIllusion and NPC.IsIllusion(h)) then
 					team_sz = team_sz + 1
-					for slot = 0, 8 do
+					for slot = 0, 14 do
 						local it = NPC.GetItemByIndex(h, slot)
 						if it then
 							local ok_n, inm = pcall(Ability.GetName, it)
 							if ok_n and type(inm) == "string" and inm ~= "" then
 								has_map[inm] = (has_map[inm] or 0) + 1
 								local group=family(inm)
-								if group then has_map[group]=true end
+								if group then
+									has_map[group]=true
+									owners[group]=(NPC.GetUnitName(h) or "?").."/"..inm
+								end
 							end
 						end
 					end
@@ -197,7 +214,20 @@ function B.scan_ally_auras(refresh)
 			end
 		end
 	end
-	B._ally_aura_c = {hero=hero,until_t = t + 0.5, has = has_map, team_size = team_sz}
+	-- A live aura is also evidence when the carrier is swapping slots.
+	if hero and Entity.IsEntity(hero) and not has_map.vladmir then
+		local upgraded=NPC.HasModifier(hero,"modifier_item_ristuls_devotion_aura")
+		if (upgraded or NPC.HasModifier(hero,"modifier_item_vladmir_aura")) then
+			local own=false
+			for i=0,8 do
+				local it=NPC.GetItemByIndex(hero,i)
+				local id=it and Ability.GetName(it)
+				if family(id)=="vladmir" and (not upgraded or id:find("ristuls",1,true)) then own=true;break end
+			end
+			if not own then has_map.vladmir=true;owners.vladmir=upgraded and "Ristul (aura)" or "Vladmir (aura)" end
+		end
+	end
+	B._ally_aura_c = {hero=hero,until_t = t + 0.5, has = has_map, team_size = team_sz, owners=owners}
 	return has_map, team_sz
 end
 

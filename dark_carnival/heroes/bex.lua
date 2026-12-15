@@ -108,12 +108,27 @@ local function blood_pact(hero)
 end
 
 local function shriek_cast(hero,ctx,ab,mass,t)
-	if ctx.dodge_pending or ctx.exit_rush or ctx.spotlight or ctx.breakout then return false end
+	if ctx.dodge_pending or ctx.spotlight then return false end
 	local leech=ctx.leech==true
-	if not leech and ((ctx.hp or 1)<=0.26 or (ctx.kiting and (ctx.hp or 1)<0.40)) then return false end
 	local behavior=Ability.GetBehavior(ab,false) or 0
 	local radial=mass or (has(behavior,B_NO_TARGET) and not has(behavior,B_POINT))
 		or value(ab,"permanent_radial_shriek",0)>0
+	-- Only the directional beam roots Bex. Never start it into a closing surround.
+	if not radial then
+		if ctx.exit_rush or ctx.breakout or ctx.pressure
+			or (not leech and ((ctx.hp or 1)<=0.26 or (ctx.kiting and (ctx.hp or 1)<0.40))) then return false end
+		local hx,hy=origin(hero)
+		local close,ring=0,0
+		for _,u in ipairs(ctx.units) do
+			if not disabled(u.npc) and not bex_is_mad(u.npc) then
+				local px,py=forecast(u,0.35)
+				local d=math.min(dist(hx,hy,u.x,u.y),dist(hx,hy,px,py))
+				if d<265 then close=close+1 end
+				if d<370 then ring=ring+1 end
+				if close>=3 or ring>=5 then return false end
+			end
+		end
+	end
 	local range=radial and value(ab,"radial_blast_radius",550) or reach(ab,NPC.GetCastRangeBonus(hero) or 0,1100)
 	local start_w,end_w=value(ab,"projectile_width_start",80),value(ab,"projectile_width_end",300)
 	local speed=value(ab,radial and "radial_blast_speed" or "projectile_speed",radial and 750 or 1500)
@@ -225,7 +240,7 @@ local function shriek_cast(hero,ctx,ab,mass,t)
 	end
 	if accepted==false then return false end
 	bex_mem.shriek_t,bex_mem.shriek_mass,bex_mem.shriek_dx,bex_mem.shriek_dy=t,radial,dx,dy
-	bex_mem.beam={hero=hero,tag=ctx.tag,ability=ab,windup=math.max(cp,0.30)+0.14,
+	bex_mem.beam={hero=hero,tag=ctx.tag,ability=ab,hp=Entity.GetHealth(hero),windup=math.max(cp,0.30)+0.14,
 		range=range,start_w=start_w,end_w=end_w,whistle=whistle,
 		until_age=0.85+math.min(10,value(ab,"AbilityDuration",4))}
 	return issued(ctx,ab,detail)
@@ -298,7 +313,12 @@ function fight.bex_check_shriek_stop(hero, units, tag, push, danger_fn)
 	local hp=Entity.GetHealth(hero)/math.max(1,Entity.GetMaxHealth(hero))
 	local now=GameRules.GetGameTime()
 	local reason
-	if (hp<=0.26 and not blood_pact(hero)) or (danger_fn and (danger_fn(x,y) or 0)>0) then
+	local beam=bex_mem.beam
+	if beam and beam.hero==hero and not bex_mem.shriek_mass and beam.hp
+		and now>=(bex_mem.shriek_t or now) and now-bex_mem.shriek_t<=beam.until_age
+		and beam.hp-Entity.GetHealth(hero)>=Entity.GetMaxHealth(hero)*0.18 then
+		reason="losing_hp"
+	elseif (hp<=0.26 and not blood_pact(hero)) or (danger_fn and (danger_fn(x,y) or 0)>0) then
 		reason="danger"
 	else
 		local age=now-(bex_mem.shriek_t or 0)
@@ -366,7 +386,7 @@ local function grasp_cast(hero,ctx,grasp,horrors,t)
 		-- An anchor draws survivors inward at the end of the tether.
 		local hp=Entity.GetHealth(a)/math.max(1,Entity.GetMaxHealth(a))
 		if a==hero then hp=math.min(hp,ctx.hp or 1) end
-		if hp<0.35 or (a==hero and (ctx.kiting or ctx.exit_rush)) then return end
+		if (a~=hero or not ctx.mass) and (hp<0.35 or (a==hero and (ctx.kiting or ctx.exit_rush))) then return end
 		-- Grasp links every slowed target. Prefer a larger safe cluster
 		-- over putting one extra debuff on the current focus.
 		if bonds and n>=2 then s=s+0.15*n*(n-1) end
@@ -476,6 +496,38 @@ local function tendril_cast(hero,ctx,ab)
 	return issued(ctx,ab," coverage="..hits)
 end
 
+-- R is replaced in-place. The victims, not Bex, are untargetable until the spit.
+local function engorge(hero,ctx,t,orb,allow)
+	local ab=can_use(hero,ctx,"bex_engorge",allow)
+	if not ab or bex_mem.eaten or not bex_allowed(bex_get_ab(hero,"bex_howling_mass"),"bex_howling_mass",allow) then return end
+	local radius=value(ab,"radius",350)
+	local cp=Ability.GetCastPoint(ab,false) or 0.3
+	local hx,hy=origin(hero)
+	local victims,n,important={},0,false
+	for _,u in ipairs(ctx.units) do
+		local px,py=forecast(u,cp)
+		if dist(hx,hy,px,py)<=radius then
+			n=n+1
+			victims[u.npc]=true
+			if (u.big or bex_is_boss(u)) and (orb or (u.hp or 0)>0.22*math.max(1,Entity.GetMaxHealth(u.npc))) then important=true end
+		end
+	end
+	if n==0 then return end
+	if n==1 and not important and not (ctx.breakout or ctx.pressure or (ctx.hp or 1)<=0.45) then
+		local expiring=false
+		for _,m in ipairs(NPC.GetModifiers(hero) or {}) do
+			if (Modifier.GetName(m) or ""):find("bex_howling_mass",1,true) then
+				local left=(Modifier.GetDieTime(m) or 0)-t
+				if left>cp and left<=1.35+cp then expiring=true; break end
+			end
+		end
+		if not expiring then return end
+	end
+	if Ability.CastNoTarget(ab,false,ctx.push==true,true,ctx.tag)==false then return end
+	bex_mem.eaten={ab=ab,victims=victims,check=t+cp+0.25,release=t+cp+value(ab,"engorge_duration",2)}
+	return issued(ctx,ab," targets="..n..(ctx.exit_rush and " travel" or ""))
+end
+
 function fight.bex_step(hero,ctx,allow_fn)
 	if not (NPC.GetUnitName(hero) or ""):find("bex",1,true) or ctx.dodge_only or ctx.dodge_pending
 		or NPC.HasState(hero,SILENCED) or NPC.IsStunned(hero) or NPC.HasState(hero,HEXED)
@@ -483,23 +535,34 @@ function fight.bex_step(hero,ctx,allow_fn)
 	local t=GameRules.GetGameTime()
 	if bex_mem.hero~=hero or t<(bex_mem.last_seen or 0) then bex_mem={hero=hero} end
 	bex_mem.last_seen=t
+	local mass=bex_in_mass(hero)
+	local eaten=bex_mem.eaten
+	if eaten and (not mass or t>=eaten.release or (t>=eaten.check and Entity.IsAbility(eaten.ab)
+		and not Ability.IsHidden(eaten.ab) and (Ability.GetCooldown(eaten.ab) or 0)<=0 and not Ability.IsInAbilityPhase(eaten.ab))) then
+		bex_mem.eaten,eaten=nil,nil
+	end
 	local units={}
-	for _,u in ipairs(ctx.units or {}) do if real(u) then units[#units+1]=u end end
+	for _,u in ipairs(ctx.units or {}) do
+		if real(u) and not (eaten and eaten.victims[u.npc]) then units[#units+1]=u end
+	end
 	local n=#units
 	local whistle=fight.has_relic(hero,"curse_whistle")
 	if n==0 and not whistle then return false end
-	local c=setmetatable({units=units},{__index=ctx})
+	local c=setmetatable({units=units,mass=mass},{__index=ctx})
 	local function forward(state,cp)
 		ctx.cast_name,ctx.aim_log=c.cast_name,c.aim_log
 		return state,cp
 	end
 	local x,y=origin(hero)
-	local mass=bex_in_mass(hero)
 	local orb=fight.has_relic(hero,"engorgers_orb")
 	local shriek=can_use(hero,c,"bex_shriek",allow_fn)
 	local done,delay
+	if mass and n>0 then
+		done,delay=engorge(hero,c,t,orb,allow_fn)
+		if done then return forward(done,delay) end
+	end
 	local urgent=false
-	if shriek and n>0 and not (c.exit_rush or c.breakout)
+	if shriek and n>0 and (mass or not (c.exit_rush or c.breakout))
 	and (c.hp or 1)<=0.60 and blood_pact(hero)
 	and not (c.danger_fn and (c.danger_fn(x,y) or 0)>0) then
 		c.leech=true
@@ -552,23 +615,11 @@ function fight.bex_step(hero,ctx,allow_fn)
 				return forward(issued(c,ult,(orb and " orb" or " mass").." nearby="..near,0.28))
 			end
 		end
-	else
-		local eng=can_use(hero,c,"bex_engorge",allow_fn)
-		if eng then
-			local radius=value(eng,"radius",350)
-			local delay=Ability.GetCastPoint(eng,false) or 0.3
-			local hits,important=0,false
-			for _,u in ipairs(units) do
-				local px,py=forecast(u,delay)
-				if dist(x,y,px,py)<=radius then
-					hits=hits+1
-					if (u.big or bex_is_boss(u)) and (orb or (u.hp or 0)>0.22*math.max(1,Entity.GetMaxHealth(u.npc))) then important=true end
-				end
-			end
-			if (hits>=2 or important) and Ability.CastNoTarget(eng,false,c.push==true,true,c.tag)~=false then
-				return forward(issued(c,eng," targets="..hits))
-			end
-		end
+	end
+	if mass and shriek then
+		done,delay=shriek_cast(hero,c,shriek,true,t)
+		if done then return forward(done,delay) end
+		shriek=nil
 	end
 	local pending=bex_mem.impact
 	if pending and t>=pending.at+0.08 then bex_mem.impact,pending=nil,nil end

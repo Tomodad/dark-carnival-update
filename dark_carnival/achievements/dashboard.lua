@@ -130,9 +130,9 @@ ui.diff5:SetCallback(function()
 	sync_modes()
 	local pm = PAGES.find(PAGES.pick, "Hero Select", "Pick Mode v2")
 	if pm and pm.Get and pm.Set then
-		if ACH.mode_diff5 and pm:Get() ~= 3 then
+		if ACH.mode_diff5 and pm:Get() ~= 3 and pm:Get() ~= 7 then
 			pcall(pm.Set, pm, 3)
-		elseif (not ACH.mode_diff5) and pm:Get() == 3 then
+		elseif (not ACH.mode_diff5) and (pm:Get()==3 or pm:Get()==7) then
 			pcall(pm.Set, pm, 0)
 		end
 	end

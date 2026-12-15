@@ -1281,6 +1281,383 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3875()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            f.legion_rescue(hero,ctx)
+            return which
+        end
+        local w=ability("legion_commander_press_the_attack",{behavior=B_UNIT,range=700})
+        equip("legion_commander",w)
+        relic("pyrebrand")
+        local pack={mob(801,0),mob(795,100),mob(792,-60)}
+        assert(step(pack)==w and who==ally,"LC: missed Pyrebrand contact")
+        hero.hp=210
+        assert(step(pack)==w and who==hero,"LC: chose passive damage over rescue")
+        hero.hp=1000
+        equip("legion_commander")
+        relic(nil)
+        hero.attack_range,hero.ranged=150,false
+        local ring={owner=hero,x=390,y=0,r=475,radius=475,center=Vector(390,0,128),started=world.t,verify_at=world.t+5,until_t=world.t+12}
+        f.lc_arena=ring
+        local near,far,outside=mob(100,0,810),mob(700,0,10),mob(-130,0,5,true)
+        local crowd={outside,far,near,mob(90,99),mob(70,-108),mob(10,130)}
+        run.breakout={dest=Vector(-600,10,128),until_t=world.t+1.5}
+        run.focus,hero.attack=outside.npc,nil
+        api.arena.formation_focus(hero,crowd,hero.pos,0.87,world.t,false)
+        assert(run.guard_zone==ring and run.priority and run.priority.npc~=outside.npc and run.priority~=far)
+        play.combat_step(hero,crowd,nil,nil,nil,nil,false)
+        assert(hero.attack and hero.attack~=outside.npc and hero.attack~=far.npc and not run.breakout,"LC: ignored a live arena in a crowd")
+        local lock=hero.attack
+        for i=1,3 do
+            world.t=world.t+0.07
+            play.combat_step(hero,crowd,nil,nil,nil,nil,false)
+            assert(run.focus==lock,"LC: switched off victim mid-swing")
+        end
+        world.t=world.t+0.9
+        run.swing,run.last_move,hero.attack=nil,nil,nil
+        play.combat_step(hero,{outside,far},nil,nil,nil,nil,false)
+        assert(run.priority==far and run.focus==far.npc and hero.attack~=outside.npc,"LC chased outside the ring")
+        api.arena.formation_focus(hero,crowd,hero.pos,1,world.t,true)
+        assert(not run.guard_zone,"LC prevented a required exit")
+        api.arena.formation_focus(hero,crowd,hero.pos,1,ring.until_t+0.2,false)
+        assert(not f.lc_arena,"LC expired arena")
+        hero.ranged,hero.attack=true,nil
+        run.last_move,run.focus,run.swing,run.next_order,run.next_think=nil,nil,nil,0,0
+        play.shared.goal=nil
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    do
+        local p=api.party
+        local seen,old={},HTTP.Request
+        HTTP.Request=function(method,url,opts,reply)
+            seen[#seen+1]={url=url,agent=opts.headers["User-Agent"],reply=reply}
+            return true
+        end
+        local u=p.ui
+        assert(not u.share_version:Get() and not u.log_matches:Get())
+        u.network:Set(true)
+        u.original_vps:Set(true)
+        local endpoint="/api/match/log"
+        local before=#seen
+        p.post_json(endpoint,{is_test=true})
+        assert(#seen==before,"disabled match log leaked a request")
+        p.post_json("/api/party/sync",{})
+        assert(#seen==before+1 and seen[#seen].agent=="DarkCarnival","private party sync")
+        u.log_matches:Set(true)
+        p.post_json(endpoint,{})
+        local req=seen[#seen]
+        assert(#seen==before+2 and req.agent=="DarkCarnival","version disclosed without opt-in")
+        p.match.pending_post={snap={}}
+        u.log_matches:Set(false)
+        assert(not p.match.pending_post,"pending report survived opt-out")
+        u.log_matches:Set(true)
+        req.reply({code=503})
+        assert(#seen==before+2,"stale match log retried")
+        u.share_version:Set(true)
+        p.post_json(endpoint,{})
+        local named=seen[#seen]
+        assert(named.agent:find("DarkCarnival/",1,true))
+        u.share_version:Set(false)
+        named.reply({code=503})
+        assert(seen[#seen]==named,"retry sent obsolete client version")
+        u.log_matches:Set(false)
+        u.original_vps:Set(false)
+        u.network:Set(false)
+        HTTP.Request=old
+    end
+    do
+        local l=api.inspect
+        local r,ui,ach,gc,pick=l.collection,l.ui,l.ACH,l.gc,l.pick
+        local old,all,save=Player.GetTeamData,Players.GetAll,ach.save
+        local taken,selected,other=0,0,npc("npc_dota_hero_bex",2,550,0)
+        Players.GetAll=function() return {world.player,other} end
+        Player.GetTeamData=function(p) return {selected_hero_id=p==other and taken or selected} end
+        ach.save=function() end
+        ui.auto_pick:Set(true)
+        ui.pick_mode:Set(3)
+        ui.farm:Set(false)
+        assert(ui.diff5_only:Get() and ui.diff5_only:Visible())
+        local function check(...)
+            for _,name in ipairs(l.ORDER) do ui.heroes:Set(name,false) end
+            for _,name in ipairs({...}) do ui.heroes:Set(name,true) end
+            pick.tried,pick.current,pick.done,pick.select_started={},nil,false,0
+        end
+        local function try()
+            local at=#commands
+            r.pick()
+            if #commands>at then return commands[#commands]:match("npc_dota_hero_(.+)$") end
+        end
+        gc.known,gc.unlocked=true,{}
+        ach.diff5_heroes={lina=true}
+        check("lina")
+        assert(try()=="lina" and not r.next_unlock(),"unchecked heroes slipped through Diff 5+")
+        check("sniper")
+        assert(not try() and r.next_unlock()=="sniper" and ui.pool_status:Visible(),"known locked hero guessed")
+        check("bex")
+        taken=150
+        assert(not try(),"Bex already taken")
+        check()
+        assert(not try() and not r.next_unlock() and not r.chosen(),"empty strict pool must stay empty")
+        taken=0
+        ui.heroes:Set("gyrocopter",true)
+        assert(try()=="gyrocopter" and not ui.pool_status:Visible())
+        check("lina")
+        ui.diff5_only:Set(false)
+        assert(try()~="lina" and r.next_unlock(),"legacy roster extension unavailable")
+        ui.diff5_only:Set(true)
+        ui.pick_mode:Set(7)
+        assert(ach.diff5_mode() and not ui.diff5_only:Visible(),"optional list mode switched back to strict")
+        check("lina")
+        assert(try()=="lina" and not r.next_unlock(),"available favorite lost to an unchecked hero")
+        check("lina","bex")
+        assert(try()=="bex","unplayed favorite should lead")
+        taken=150
+        check("lina","bex")
+        assert(try()=="lina","taken favorite")
+        check("sniper","bex")
+        local auto=try()
+        assert(auto and auto~="bex" and auto~="sniper" and auto~="lina","public match missing unlocked fallback")
+        taken=0
+        Players.GetAll=function() return {world.player} end
+        check()
+        assert(try() and not r.next_unlock(),"unused priority list in solo public match")
+        check("bex")
+        pick.tried.bex=true
+        assert(try() and pick.current~="bex","failed pick prevented auto fallback")
+        ui.pick_mode:Set(4)
+        assert(not ach.diff5_mode() and not ui.diff5_only:Visible())
+        check("gyrocopter","lina","bex")
+        local count,unique=0,{}
+        for _,name in ipairs(l.ORDER) do
+            for _,key in ipairs(l.collection_souvenirs[name]) do
+                assert(not unique[key],"duplicate hero-specific souvenir "..key)
+                unique[key]=true
+                count=count+1
+            end
+        end
+        assert(count==125)
+        ach.souvenirs,ach.pending_souvenirs,ach.collection_recent=unique,{},{}
+        local bex=l.collection_souvenirs.bex
+        ach.souvenirs[bex[1]],ach.souvenirs[bex[2]]=nil,nil
+        ach.souvenirs[l.collection_souvenirs.lina[1]]=nil
+        assert(try()=="bex" and #ach.collection_recent==0,"unconfirmed attempt counted")
+        selected=150
+        r.pick()
+        assert(ach.collection_recent[1]=="bex" and pick.done)
+        selected=0
+        check("gyrocopter","lina","bex")
+        assert(try()=="lina","did not rotate to another unfinished hero")
+        ach.pending_souvenirs[l.collection_souvenirs.lina[1]]=true
+        check("gyrocopter","lina","bex")
+        assert(try()=="bex","finished hero ranked ahead of the only collection target")
+        ui.pick_mode:Set(5)
+        ach.relics,ach.pending_relics={},{}
+        for name in pairs(ach.RELIC_ITEMS) do ach.relics[name]=true end
+        ach.relics.item_wand_of_the_brine=nil
+        local order,detail=r.rank({"gyrocopter","crystal_maiden"},5)
+        assert(order[1]=="crystal_maiden" and detail[1].relics==1,"did not use hero plans")
+        local seen={}
+        for _,h in ipairs(l.ORDER) do for name in pairs(r.fit(h)) do seen[name]=true end end
+        for name in pairs(ach.RELIC_ITEMS) do assert(seen[name],"no fit "..name) end
+        ach.collection_recent={}
+        ach.souvenirs[l.collection_souvenirs.crystal_maiden[1]]=nil
+        local combined=r.rank({"bex","crystal_maiden","gyrocopter"},6)
+        assert(combined[1]=="crystal_maiden","combined goals ignored")
+        check("lina")
+        assert(try()=="lina","collection pick escaped Hero Priority")
+        ui.pick_mode:Set(2)
+        check("gyrocopter","lina")
+        try()
+        check("bex","crystal_maiden")
+        local n=try()
+        assert(n=="bex" or n=="crystal_maiden","stale rotation with same list size")
+        Player.GetTeamData,Players.GetAll,ach.save=old,all,save
+        ui.pick_mode:Set(0)
+    end
+    do
+        local all,mods,inv=Heroes.GetAll,hero.mods,hero.items
+        local oracle=npc("npc_dota_hero_oracle",2,815,0,{is_hero=true,items={}})
+        Heroes.GetAll=function() return {hero,oracle} end
+        hero.items,hero.mods={},{}
+        oracle.items={}
+        local card={item="item_vladmir",pinned=true,cost=3098,parts={{item="item_lifesteal",price=1162},{item="item_buckler",price=547}}}
+        assert(not B.purchase_block(card.item,true))
+        assert(not B.allow_partial_aura(card,1806) and B.allow_partial_aura(card,3100),"Vladmir should wait for a whole card")
+        oracle.items[12]=ability("item_dc_ristuls_devotion")
+        assert(B.purchase_block(card.item,true)=="ally_aura" and not B.allow_partial_aura(card,5000))
+        oracle.items={}
+        hero.mods.modifier_item_ristuls_devotion_aura=true
+        assert(B.purchase_block("item_recipe_vladmir",true)=="ally_aura","lost aura between swaps")
+        hero.items[2]=ability("item_ristuls_devotion")
+        assert(not B.purchase_block("item_vladmir",true),"ignored source of own aura")
+        Heroes.GetAll,hero.mods,hero.items=all,mods,inv
+        B._ally_aura_c=nil
+        local ext=play.ext
+        run.in_airlock,run.objectives,run.shop_finishes=true,{GoShopping=true},{}
+        local clock,control=Input.IsKeyDown,play.ui.yield_manual:Get()
+        Input.IsKeyDown=function() return true end
+        play.ui.yield_manual:Set(true)
+        local move={npc=hero,player=world.player,order=Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,position=Vector(100,50,128)}
+        run.task="plate_go"
+        for i=1,10 do
+            play.selfplay.OnPrepareUnitOrders(move)
+            assert(run.manual_until and run.manual_until>=world.t+2.5,"plate fought manual click "..i)
+            world.t=world.t+0.62
+        end
+        Input.IsKeyDown=clock
+        play.ui.yield_manual:Set(control)
+        run.manual_until=nil
+        local now=os.clock()
+        play.shared.shop_work={visit=2,ent=52,started=now-13,at=now,money=5000,planned=false}
+        assert(ext.shop_working(52) and not ext.shop_working(53))
+        ext.shop_exit({entindex=52,opened=world.t-13},false)
+        assert(ext.shop_action(hero,55)=="wait")
+        world.t=world.t+1.6
+        assert(ext.shop_action(hero,54)=="visit","left with only lives on a late close")
+        ext.shop_exit({entindex=52,opened=world.t-9},false)
+        assert(not ext.shop_action(hero,50),"shop retry loop")
+        run.in_airlock,run.objectives,run.shop_closed,run.shop_finishes=false,{Survive=false},nil,{}
+        play.shared.shop_work=nil
+        local old=s.buyer.visit
+        s.buyer.visit=145
+        assert(not B.last_shop_check(94.5,5000,false))
+        assert(B.last_shop_check(95,5000,true) and not B.last_shop_check(96,5000,true))
+        assert(B.scan_ttl({slow_dt=1})>=16)
+        s.buyer.visit,s.buyer.next=old,0
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            f.bex_step(hero,ctx)
+            return which
+        end
+        local q=ability("bex_cosmic_horrors",{behavior=B_POINT,range=900})
+        local w=ability("bex_eldritch_grasp",{behavior=B_UNIT,range=700})
+        local e=ability("bex_shriek",{behavior=B_POINT,range=1100,cast_point=0.3})
+        local stop=ability("bex_shriek_stop",{behavior=B_NO_TARGET})
+        local bite=ability("bex_engorge",{behavior=B_NO_TARGET,cast_point=0.3})
+        local near={mob(100,0),mob(175,0),mob(145,105)}
+        local far={mob(410,-25),mob(465,32),mob(490,-5)}
+        equip("bex",e)
+        relic(nil)
+        assert(not step(near) and not step(far,{pressure=true}),"Bex rooted under attack")
+        assert(step(far)==e,"Bex: safe beam missing")
+        equip("bex",stop)
+        hero.hp,world.t=791,world.t+0.51
+        assert(f.bex_check_shriek_stop(hero,far,"dc_selfplay",false) and which==stop,"Bex: stationary beam under burst damage")
+        hero.hp=1000
+        equip("bex",q,w,e,bite)
+        local travel={exit_rush=true,pressure=true,max_cast_point=0.36}
+        assert(not step(near,{dodge_pending=true}),"Bex cast before dodge")
+        assert(step(near,travel)==bite,"Bex: missed Engorge on exit")
+        bite.cd=world.t+22
+        assert(not step(near,travel,0.64),"Bex: cast on swallowed victims")
+        assert(step(far,travel,0.11)==w and who==ally,"Bex: other victims should remain valid")
+        w.cd=world.t+21
+        assert(step(near,travel,1.66)==e,"Bex: radial E on release")
+        e.cd=world.t+21
+        assert(step(near,travel,0.44)==q,"Bex: Q in form")
+        w.cd=0
+        ally.pos=Vector(1400,0,128)
+        assert(step(near,travel,4.0)==w and who==hero,"Bex: self-grasp while moving in form")
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.75: Pick priorities, collection, Bex, Legion Commander and shop OK\n")
+end
+
 local function regressions3874()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -10804,7 +11181,9 @@ local function regressions3815()
     assert(pending[#pending].url == cf .. verify and applied == 1)
     pending[#pending].cb({code=200, response='{"ok":true}'})
     assert(applied == 2, "fallback reply was dropped")
+    party.ui.log_matches:Set(true)
     send("/api/match/log", cf, 200)
+    party.ui.log_matches:Set(false)
     send(sync, vps, 401)
     assert(applied == 13 and pending[#pending].url == vps .. sync, "401 retried")
     send(sync, vps, 502)
@@ -13088,7 +13467,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

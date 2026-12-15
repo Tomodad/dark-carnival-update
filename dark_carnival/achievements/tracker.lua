@@ -23,6 +23,7 @@ local M = {
 	mode_diff5_autobuy = true,
 	first_boss_cleared = false,
 	gc_meta = {},
+	collection_recent = {},
 }
 
 -- Exact GC Event 54 action_id -> hero short name for Difficulty 5+ clears (verified from CMsgDOTAGetEventPointsResponse)
@@ -197,6 +198,7 @@ function M.save()
 		relics = M.relics,
 		diff5_heroes = M.diff5_heroes,
 		gc_actions = M.gc_actions,
+		collection_recent = M.collection_recent,
 		updated_at = os.time(),
 	})
 	if payload then write_file(CACHE_FILE, payload) end
@@ -219,6 +221,17 @@ function M.load()
 	local data = j_decode(read_file(CACHE_FILE))
 	if not data then return end
 	M.account_id = tonumber(data.account_id)
+	if type(data.collection_recent)=="table" then
+		local valid={}
+		for _,name in ipairs(M.DIFF5_HERO_ORDER) do valid[name]=true end
+		for i=1,math.min(31,#data.collection_recent) do
+			local name=data.collection_recent[i]
+			if valid[name] then
+				M.collection_recent[#M.collection_recent+1]=name
+				valid[name]=nil
+			end
+		end
+	end
 	local pruned = false
 	if type(data.souvenirs) == "table" then
 		local clean_s = {}
@@ -398,6 +411,7 @@ function M.request_gc_sync(force)
 	if acc and M.account_id and M.account_id ~= acc then
 		M.account_id = acc
 		M.souvenirs, M.relics, M.diff5_heroes, M.gc_actions = {}, {}, {}, {}
+		M.collection_recent = {}
 		M.pending_souvenirs, M.pending_relics = {}, {}
 		M.gc_ready.event, M.gc_ready.stats = false, false
 		M.save()

@@ -89,17 +89,26 @@ function spot.arena(hero, t)
 end
 
 -- The caster knows the actual point of the cast. An ally's current position is only a fallback.
-function spot.legion_focus(arena, units, pos)
-	local best, cost
-	for _, u in ipairs(units) do
-		if u.npc and u.visible ~= false and not u.decoy and not u.attack_only and not u.prio_destroy
-			and Entity.IsAlive(u.npc) and (u.hp or 1) > 0
-			and fight.dist(arena.x, arena.y, u.x, u.y) <= arena.r - 28 then
-			local distance = fight.dist(pos.x, pos.y, u.x, u.y)
-			local score = (u.hp or Entity.GetHealth(u.npc)) + math.max(0, distance - 160) * 0.65
-			if not best or score < cost then best, cost = u, score end
+function spot.legion_focus(arena,units,pos,range)
+	local best,cost
+	local inside={}
+	for _,u in ipairs(units) do
+		if u.npc and u.visible~=false and not (u.decoy or u.attack_only or u.prio_destroy)
+			and Entity.IsEntity(u.npc) and Entity.IsAlive(u.npc) and (u.hp or 1)>0
+			and not NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
+			and fight.dist(arena.x,arena.y,u.x,u.y)<=arena.r-8 then
+			inside[#inside+1]=u
+			local distance=fight.dist(pos.x,pos.y,u.x,u.y)
+			local walk=math.max(0,distance-(range or 160)-(u.hull or 24))
+			local hits=math.min(10,u.hits_to_kill or math.max(1,(u.hp or 1)/160))
+			local score=walk*1.35+distance*0.18+hits*68
+			if walk<1 then score=score-260 end
+			if arena.victim==u.npc then score=score-132 end
+			if hits<=1.15 then score=score-178 end
+			if not best or score<cost then best,cost=u,score end
 		end
 	end
+	arena.victim,arena.targets=best and best.npc,inside
 	return best
 end
 
@@ -133,16 +142,16 @@ end
 function spot.formation_focus(hero, units, pos, hp, t, rush)
 	run.guard_zone, run.frontline, run.priority, run.ranged_focus = nil, false, nil, nil
 	local own = fight.lc_arena
-	if own and (t >= own.until_t or own.owner ~= hero or (t >= own.verify_at and (Ability.GetCooldown(own.ability) or 0) <= 0
+	if own and (t >= own.until_t or own.owner ~= hero or (own.started and t<own.started) or (own.verify_at and t >= own.verify_at and (not own.ability or not Entity.IsAbility(own.ability) or (Ability.GetCooldown(own.ability) or 0) <= 0)
 		and not NPC.HasModifier(hero, "modifier_legion_commander_gladiators_unite"))) then
 		fight.lc_arena, own = nil, nil
 	end
-	if rush or hp < 0.40 or fight.brawl or spot.active or run.in_airlock or backstage_open()
+	if rush or hp < (own and 0.30 or 0.40) or fight.brawl or spot.active or run.in_airlock or backstage_open()
 		or (run.encounter or ""):find("^bonus_") then return end
 	local left = phase_left()
-	if left and left > 0 and left < 8 then return end
+	if left and left > 0 and left < (own and 3 or 8) then return end
 	if own and (pos - own.center):Length2D() <= own.radius + 620 then
-		run.priority = spot.legion_focus(own, units, pos)
+		run.priority = spot.legion_focus(own,units,pos,(NPC.GetAttackRange(hero) or 150)+(NPC.GetAttackRangeBonus(hero) or 0)+(NPC.GetHullRadius(hero) or 24))
 		local chase
 		if not run.priority then
 			for _,u in ipairs(units) do

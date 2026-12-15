@@ -27,8 +27,8 @@ local TEXT = {
 		pick_retry = "Retry Delay",
 		pick_retry_tip = "Seconds to wait before trying the next hero if the previous pick didn't go through.",
 		pick_mode = "Pick Mode",
-		pick_modes = {"List Order", "Role-Balanced (Party)", "Rotate Checked", "Diff 5+ Heroes"},
-		pick_mode_tip = "List Order: strictly top-to-bottom from checked heroes (best for specific hero / Baby Roshan challenges).\nRole-Balanced: fills missing Tank / Support / 2 DPS from checked heroes using dc-build-brain WR.\nRotate Checked: picks a different checked hero each match (no back-to-back repeats).\nDiff 5+ Heroes: automatically enables 'Diff 5+ Hero Rotation' and picks un-cleared heroes for Difficulty 5+ (ranked by strength).",
+		pick_modes = {"List Order", "Role-Balanced (Party)", "Rotate Checked", "Diff 5+ Heroes", "Souvenirs", "Relics", "Souvenirs + Relics", "5+ List + Auto"},
+		pick_mode_tip = "List order, party role or rotation use checked heroes. Diff 5+ gives priority to heroes without a win. Souvenirs rotates heroes with missing unique souvenirs. Relics matches missing recipes to hero builds. Both combines those goals. 5+ List + Auto checks Hero Priority first, then uses a free unlocked hero suited to the team. Works in solo queue. Shop preferences remain separate.",
 		ready_tip = "Clicks Ready once your hero is locked and upgrades are applied.",
 		heroes = "Hero Priority", heroes_tip = "Checked heroes form the pool for Auto Pick (order matters in 'List Order' mode).",
 		upgrades = "Upgrades", apply = "Auto-Spend Points",
@@ -49,8 +49,8 @@ local TEXT = {
 		pick_retry = "Пауза между попытками",
 		pick_retry_tip = "Сколько секунд ждать перед переходом к следующему герою, если прошлый не пикнулся.",
 		pick_mode = "Порядок выбора",
-		pick_modes = {"По списку", "Ролевой (пати)", "Ротация из списка", "Герои 5+ (ачивка)"},
-		pick_mode_tip = "По списку: строго сверху вниз по отмеченным героям (удобно для конкретного героя / испытания на Бейби Рошана).\nРолевой (пати): добирает недостающую роль (Танк / Саппорт / 2 ДПС) из отмеченных с учётом WR из dc-build-brain и пиков тиммейтов.\nРотация из списка: каждый матч берёт другого отмеченного героя (без повтора прошлого матча).\nГерои 5+ (ачивка): одним кликом включает «Герои для 5+ сложности» и сам берёт незакрытых героев на 5+ сложность.",
+		pick_modes = {"По списку", "Ролевой (пати)", "Ротация из списка", "Герои 5+ (ачивка)", "Сувениры", "Реликвии", "Сувениры + реликвии", "5+ Список + авто"},
+		pick_mode_tip = "Список, роли и ротация работают с отмеченными героями. Для 5+ первыми идут герои без победы. Сувениры учитывают недостающие именные награды. Реликвии учитывают совместимость со сборкой. Можно совместить обе цели. В режиме «5+ Список + авто» сначала проверяется ваш список. Если все заняты или закрыты, подбирается открытый герой по роли. Работает и с рандомами.",
 		ready_tip = "Нажимает «Готов» после выбора героя и прокачки дерева.",
 		heroes = "Список героев", heroes_tip = "Отмеченные герои участвуют в авто-пике (порядок сверху вниз важен в режиме «По списку»).",
 		upgrades = "Дерево улучшений", apply = "Тратить очки",
@@ -110,16 +110,25 @@ ui.pick_mode = pick_group:Find("Pick Mode v2") or pick_group:Combo("Pick Mode v2
 ui.pick_mode:Icon("\u{f0cb}")
 ui.pick_mode:ForceLocalization(S.pick_mode)
 ui.pick_mode:ToolTip(S.pick_mode_tip)
+ui.diff5_only=pick_group:Find("Diff 5+ Checked Only") or pick_group:Switch("Diff 5+ Checked Only",true)
+ui.diff5_only:ForceLocalization(PAGES.is_ru and "5+ · только из списка" or "5+ · Hero Priority only")
+ui.diff5_only:ToolTip(PAGES.is_ru and "Исключает неотмеченных героев из выбора и покупки за шестерёнки. Если никто из списка не доступен, выберите героя вручную."
+	or "Never select or unlock unchecked heroes for Diff 5+. If none are available, select manually.")
+ui.pool_status=pick_group:Find("Pool Status") or pick_group:Label("Pool Status")
+ui.pool_status:Visible(false)
 local function sync_diff5_from_mode()
-	local is_d5 = (ui.pick_mode and ui.pick_mode:Get() == 3)
+	local mode=ui.pick_mode:Get()
+	local is_d5=mode==3 or mode==7
 	ACH.mode_diff5 = is_d5
+	ui.diff5_only:Visible(ui.auto_pick:Get()==true and mode==3)
+	ui.pool_status:Visible(false)
 	local d5_sw = PAGES.find(PAGES.pick, "Achievements", "Diff 5 Hero Order")
 	if d5_sw and d5_sw.Get and d5_sw.Set and (d5_sw:Get() == true) ~= is_d5 then
 		pcall(d5_sw.Set, d5_sw, is_d5)
 	end
 end
 ui.pick_mode:SetCallback(sync_diff5_from_mode)
-if ui.pick_mode:Get() == 3 then ACH.mode_diff5 = true end
+if ui.pick_mode:Get()==3 or ui.pick_mode:Get()==7 then ACH.mode_diff5=true end
 ui.ready = pick_group:Find("Ready Up") or pick_group:Switch("Ready Up", true, "\u{f00c}")
 ui.ready:ForceLocalization(S.ready)
 ui.ready:ToolTip(S.ready_tip)
@@ -150,6 +159,8 @@ local function sync_lobby_vis()
 	local ap_on = ui.auto_pick and ui.auto_pick:Get() == true
 	if ui.pick_mode and ui.pick_mode.Visible then pcall(ui.pick_mode.Visible, ui.pick_mode, ap_on) end
 	if ui.farm.Visible then ui.farm:Visible(ap_on) end
+	ui.diff5_only:Visible(ap_on and (ui.pick_mode:Get()==3 or (ui.pick_mode:Get()<3 and ACH.diff5_mode())))
+	if not ap_on then ui.pool_status:Visible(false) end
 	if ui.heroes and ui.heroes.Visible then pcall(ui.heroes.Visible, ui.heroes, ap_on) end
 	local up_on = ui.apply and ui.apply:Get() == true
 	if ui.build and ui.build.Visible then pcall(ui.build.Visible, ui.build, up_on) end

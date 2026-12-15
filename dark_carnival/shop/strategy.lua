@@ -428,6 +428,7 @@ function build.OnUpdate()
 		if shop.batch.dialog~=scope.dialog or not shop_open() then
 			B.release_shop()
 		elseif shop.batch.phase~="ready" then
+			if shop.batch.plan then B.shop_heartbeat(t_upd) end
 			local started=shop.profile_start()
 			B.advance_shop()
 			shop.profile_finish("read",started)
@@ -471,7 +472,7 @@ function build.OnUpdate()
 			buyer.craft_expect, buyer.craft_disabled = nil, false
 		buyer.swaps, buyer.next_swap_t = 0, 0
 			buyer.rerolls, buyer.free_rerolls, buyer.reroll_wait, buyer.reroll_blocked = 0, 0, nil, false
-			buyer.reroll_spent, buyer.visit_money = 0, nil
+			buyer.reroll_spent, buyer.visit_money, buyer.rechecked = 0, nil, nil
 			B.shop_rerolls_done = 0
 			buyer.pin_tries, buyer.pin_next, buyer.last_mode = {}, 0, nil
 			buyer.last_life_filled = 0
@@ -529,7 +530,7 @@ function build.OnGameEnd()
 	scope.dialog, shop.offers, shop.picked, shop.save_target, shop.state, shop.view = nil, {}, nil, nil, nil, nil
 	buyer.active, buyer.socket, buyer.tool_job, buyer.done, buyer.gold, buyer.plan_logged = nil, nil, nil, false, nil, false
 	buyer.rerolls, buyer.free_rerolls, buyer.reroll_wait, buyer.reroll_blocked = 0, 0, nil, false
-			buyer.reroll_spent, buyer.visit_money = 0, nil
+			buyer.reroll_spent, buyer.visit_money, buyer.rechecked = 0, nil, nil
 	B.shop_rerolls_done = 0
 	B.swap_hero,B.swap_origin,B.swap_retry,B.pending_swap=nil,nil,nil,nil
 	B.box_tracks,B.box_layout,B.box_until,B.box_recovery=nil,nil,nil,nil

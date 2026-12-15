@@ -33,7 +33,7 @@ local TEXT = {
 		open_bot_tip = "Opens @CarnivalScriptbot in your browser so you can get your /key and link Telegram.",
 		srv_url = "Custom HTTPS server", srv_url_tip = "A custom HTTPS URL replaces both original servers. Clear it to use @CarnivalScriptbot.",
 		apply = "Verify Key",
-		logs = "Match Logs to TG", logs_tip = "Sends Win/Loss, duration, damage dealt, healing and difficulty to Telegram after each match.",
+		logs = "Send match reports to server", logs_tip = "Sends results, Steam ID, party, achievements and death summaries for Telegram. Off blocks match reports and retries. Party search and manual bug reports are separate.",
 		test = "Send Test Log",
 		bug_key = "Bug Report",
 		bug_key_tip = "Press in-game to send a bug report (hero, pos, stage, task + last 60s logs) to TG.\nReply to the bot's message in Telegram to add your comment!",
@@ -69,7 +69,7 @@ local TEXT = {
 		open_bot_tip = "Открывает @CarnivalScriptbot в браузере, чтобы получить ключ командой /key и привязать Telegram.",
 		srv_url = "Свой HTTPS-сервер", srv_url_tip = "Свой адрес заменяет оба сервера проекта. Для @CarnivalScriptbot оставьте поле пустым.",
 		apply = "Проверить ключ",
-		logs = "Итоги матчей в ТГ", logs_tip = "Отправляет в Telegram итог игры (Победа/Поражение, время, урон, лечение, сложность).",
+		logs = "Отправлять итоги на сервер", logs_tip = "Для отчётов в Telegram передаёт итог матча, Steam ID, команду, достижения и причины смертей. Выключите для запрета отправки и повторов. Поиск пати и ручной баг-репорт работают отдельно.",
 		test = "Отправить тест в ТГ",
 		bug_key = "Баг-репорт",
 		bug_key_tip = "Нажмите в игре чтобы отправить баг-репорт (герой, координаты, этап, задача + логи за последнюю минуту) в ТГ.\nОтветьте на сообщение бота в Telegram чтобы добавить комментарий!",
@@ -188,6 +188,9 @@ pcall(function() ui.status:ForceLocalization(S.unlinked) end)
 ui.log_matches = grp:Find("TG Match Logs") or grp:Switch("TG Match Logs", false, "\u{f1d8}")
 ui.log_matches:ForceLocalization(S.logs)
 ui.log_matches:ToolTip(S.logs_tip)
+ui.share_version = grp:Find("TG Share Match Version") or grp:Switch("TG Share Match Version", false)
+ui.share_version:ForceLocalization(PAGES.is_ru and "Указывать версию в итогах" or "Include version in reports")
+ui.share_version:ToolTip(PAGES.is_ru and "По умолчанию версия скрипта не передаётся вместе с итогами. Сервер может хранить уже полученные матчи и сам подсчитывать статистику." or "Off by default. The server may retain earlier matches and calculate its own statistics.")
 
 local log_gear = ui.log_matches:Gear("Log Settings")
 ui.test_log = log_gear:Find("Test TG Log") or log_gear:Button("Test TG Log", function() end)
@@ -346,7 +349,26 @@ scope.reset_party_server = function()
 end
 scope.language_code, scope.TEXT = language_code, TEXT
 
+-- Toggling consent invalidates retries even after a rapid off/on.
+local report_revision = 0
+function scope.refresh_reports()
+	report_revision = report_revision + 1
+	local allow = ui.network:Get() and ui.log_matches:Get()
+	ui.share_version:Visible(allow)
+	ui.test_log:Visible(allow)
+	local match = scope.match
+	if match and not allow then
+		match.pending_post = nil
+		if match.was_post_game then match.logged = true end
+	end
+end
+ui.log_matches:SetCallback(scope.refresh_reports)
+ui.share_version:SetCallback(scope.refresh_reports)
+scope.refresh_reports()
+
 local function post_json(path, payload, cb, tag)
+	local report, revision = path == "/api/match/log", report_revision
+	if report and not ui.log_matches:Get() then return false end
 	if not ui.network:Get() then return false end
 	local servers = get_server_list()
 	if #servers == 0 then
@@ -377,6 +399,7 @@ local function post_json(path, payload, cb, tag)
 	-- A reply belongs to the selected configuration, including its fallback.
 	local function current()
 		return ui.network:Get() and route == (is_party and party_server or srv_state)
+			and (not report or (revision == report_revision and ui.log_matches:Get()))
 			and (not payload.key or payload.key == get_tg_key())
 			and get_base_url() == servers[1]
 			and (not is_party or now_t >= (route.last_success or 0))
@@ -386,7 +409,8 @@ local function post_json(path, payload, cb, tag)
 		local sidx = order[pos]
 		local base = servers[sidx]
 		-- HTTP header values are strings, as in the Umbrella HTTP example.
-		local headers = {["Content-Type"]="application/json", ["User-Agent"]="DarkCarnival/" .. DC_VERSION}
+		local versioned = (report and ui.share_version:Get()) or path == "/api/bugreport"
+		local headers = {["Content-Type"]="application/json", ["User-Agent"]=versioned and ("DarkCarnival/" .. DC_VERSION) or "DarkCarnival"}
 		local ok, sent = pcall(HTTP.Request, "POST", base .. path, {
 			headers = headers,
 

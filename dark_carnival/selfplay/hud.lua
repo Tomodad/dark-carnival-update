@@ -390,6 +390,13 @@ local function wants(kind)
 end
 
 -- Both Panorama and the response event can report closure first.
+function ext.shop_working(ent)
+	local a=shared.shop_work
+	if not a or a.done or (ent and a.ent and a.ent~=-1 and a.ent~=ent) then return end
+	local age=os.clock()-a.at
+	if age>=0 and age<3 and os.clock()-a.started<74 then return a end
+end
+
 function ext.shop_exit(d, done)
 	local t = now()
 	local finished = run.shop_finishes or {}
@@ -397,10 +404,13 @@ function ext.shop_exit(d, done)
 	local idx = d.entindex or -1
 	local age = t - (d.opened or t)
 	run.shop_closed = t
-	if not done and age < 3.5 and next(finished) == nil and (run.shop_premature or 0) == 0 then
+	local work=ext.shop_working(idx)
+	local interrupted=work and (not work.planned or (not work.gear and (work.money or 0)>=1500))
+	if work then work.done=true end
+	if not done and (age<3.5 or interrupted) and next(finished)==nil and (run.shop_premature or 0)==0 then
 		run.shop_premature = 1
 		run.shop_closed = t - 2.6
-		log("shop: early close, one retry", idx)
+		log("shop: early close, one retry",idx,"gold",work and work.money or "-","planned",work and work.planned or false)
 	else
 		run.shop_premature = 0
 		finished[idx] = 1

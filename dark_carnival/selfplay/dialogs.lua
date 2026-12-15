@@ -60,8 +60,9 @@ local function handle_dialog(hero)
 				return true
 			end
 		end
+		local work=scope.ext.shop_working(d.entindex)
 		local shop_busy = shared.shop_active_at and (os.clock() - shared.shop_active_at < 9.0)
-		local shop_limit = shop_busy and 54 or 26
+		local shop_limit = work and 74 or shop_busy and 54 or 26
 		if (done and t - d.opened > 1.2) or t - d.opened > shop_limit then
 			net.pick_option(0, d.entindex)
 			scope.ext.shop_exit(d, true)
