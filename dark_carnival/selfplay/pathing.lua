@@ -903,6 +903,77 @@ pick_skirt_detour = function(pos, goal, prefer_side)
 	return best_pt
 end
 
+-- Waves can alternate between two enemies on opposite sides of the
+-- same fence. The target-specific movement timer then never expires.
+-- Sample real displacement only while the normal attack approach owns
+-- movement. Use one visible point on the map route before reselecting.
+function plates.approach_lane(hero,pos,goal,anchor,t)
+	if not goal or (goal-pos):Length2D()<420 or run.backstage_since or run.in_airlock
+		or shared.dc_dodger_pending or shared.dc_spotlight_active or t<(shared.dodge_until or 0)+0.25
+		or NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero) then
+		run.approach_watch=nil
+		return
+	end
+	local a=run.approach_watch
+	if not a or a.enc~=run.encounter or a.hero~=hero or t<a.last or t-a.last>0.62 then
+		run.approach_watch={enc=run.encounter,hero=hero,from=pos,since=t,last=t,goal=goal}
+		return
+	end
+	a.last=t
+	if a.pt then
+		local left=(pos-a.pt):Length2D()
+		if left>75 and t<a.expires and ((goal-a.goal):Length2D()<990 or (a.pt-goal):Length2D()<(pos-goal):Length2D())
+			and plates.clear_line_wide(pos,a.pt,20)
+			and (not shared.danger_at or (shared.danger_at(a.pt.x,a.pt.y) or 0)<=0) then
+			return a.pt
+		end
+		a.pt,a.from,a.since=nil,pos,t
+		return
+	end
+	local moved=(pos-a.from):Length2D()
+	if moved>370 or ((a.from-goal):Length2D()-(pos-goal):Length2D()>250 and moved>250) then
+		a.from,a.since,a.goal=pos,t,goal
+		return
+	end
+	if t-a.since<1.55 then return end
+	local function usable(p)
+		if not p then return end
+		local d=(p-pos):Length2D()
+		if d<195 or d>640 or (a.rejected and (p-a.rejected):Length2D()<105)
+			or not plates.clear_line_wide(pos,p,20) then return end
+		if shared.danger_at and (shared.danger_at(p.x,p.y) or 0)>0 then return end
+		return p
+	end
+	local function on_route(dest)
+		if not dest or (dest-pos):Length2D()<360 then return end
+		local pts=GridNav.BuildPath(pos,dest,false)
+		local best
+		for _,p in ipairs(pts or {}) do
+			local d=(p-pos):Length2D()
+			if d>640 then
+				local s=math.min(1,420/d)
+				if not best then best=usable(Vector(pos.x+(p.x-pos.x)*s,pos.y+(p.y-pos.y)*s,pos.z)) end
+				break
+			end
+			if usable(p) then best=p end
+		end
+		return best
+	end
+	a.from,a.since,a.goal=pos,t,goal
+	local route=anchor or run.exit_last
+	local pt=on_route(goal) or on_route(route)
+	if not pt then
+		a.side=-(a.side or 1)
+		pt=usable(pick_skirt_detour(pos,goal,a.side))
+	end
+	if not pt then return end
+	run.walk_direct,run.walk_detour,run.nav_stick,run.walk_osc,run.path=nil,nil,nil,nil,nil
+	a.pt,a.rejected=pt,pt
+	a.expires=t+math.max(0.9,math.min(1.95,(pt-pos):Length2D()/math.max(160,NPC.GetMoveSpeed(hero) or 300)+0.30))
+	log("approach detour",string.format("%.0f,%.0f via %.0f,%.0f",pos.x,pos.y,pt.x,pt.y))
+	return pt
+end
+
 -- Follows the path; on stall without mobs/dodge, stamps a 3-cell wall arc and re-routes via A*,
 -- GridNav.BuildPath, or a tangential skirt around chasms/cliffs/props (instead of blindly clicking into the cliff!).
 walk_to = function(goal, attack_move)

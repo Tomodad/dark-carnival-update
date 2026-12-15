@@ -1345,6 +1345,21 @@ local function stage_step(hero)
 			return stand_on_plate(hero)
 		end
 	end
+	if quiet_no_enemies and run._is_bex and ui.fight:Get() and not open and not hold and not unsafe_loot
+		and not run.minigame and not run.in_airlock and not spot.active and not roshan_live and wants("Survive")
+		and now()>=(run.bex_check_at or 0) and (phase_left() or 0)>12 and fight.has_relic(hero,"curse_whistle") then
+		run.bex_check_at=now()+0.20
+		if not fight.busy(hero) then
+			local ctx={hero=hero,tag=TAG,hp=hp_frac(hero),units={}}
+			local status,delay=fight.bex_step(hero,ctx)
+			if status=="cast" then
+				log("bex",ctx.cast_name,ctx.aim_log or "")
+				run.next_order=now()+(delay or 0.3)+0.08
+				run.last_move=nil
+				return true
+			end
+		end
+	end
 	if not unsafe_loot and not hold and ui.optional:Get() and wants("Survive") and optional_step(hero) then return true end
 	if sustain(hero) then return true end
 	if ui.fight:Get() then
@@ -2385,7 +2400,7 @@ local function selfplay_on_update_body()
 			fight.invoker_fast_tick(hero, TAG, false)
 		elseif run._is_bex and fight.bex_check_shriek_stop and NPC.IsChannellingAbility(hero) then
 			local pos_b = Entity.GetAbsOrigin(hero)
-			fight.bex_check_shriek_stop(hero, fight.enemies(hero, pos_b, 1050), TAG, false, shared.danger_at)
+			fight.bex_check_shriek_stop(hero, fight.enemies(hero, pos_b, 1190+(NPC.GetCastRangeBonus(hero) or 0)), TAG, false, shared.danger_at)
 		elseif fight.check_channel_stop and (NPC.IsChannellingAbility(hero)
 			or NPC.HasModifier(hero, "modifier_crystal_maiden_freezing_field")
 			or NPC.HasModifier(hero, "modifier_crystal_maiden_freezing_field_dc")) then

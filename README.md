@@ -1,6 +1,6 @@
 # Dark Carnival
 
-**Актуальная версия — [3.8.62](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v3.8.62)** · [Версия автообновления](latest.txt)
+**Актуальная версия — [3.8.63](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v3.8.63)** · [Версия автообновления](latest.txt)
 
 [![Проверка сборки](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml) [![Проверка оригинала](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml)
 
@@ -28,7 +28,7 @@ scripts/
     └── … остальные папки из архива
 ```
 
-**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 3.8.62 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
+**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 3.8.63 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
 
 <details>
 <summary>Переход со старых версий 3.7.0 и 3.7.1</summary>
@@ -79,6 +79,12 @@ scripts/
 В **Лавка → Автозакупка → Покупки для достижений** можно включить приоритет недостающих реликвий. По умолчанию он выключен. Предметы, которые полезны для обычной сборки, по-прежнему доступны. После получения реликвии приоритет снимается, в том числе пока прогресс ждёт подтверждения после босса.
 
 На Snapfire и Venomancer лавка рассматривает маску для Slippers, когда уже есть Phase Boots, два основных предмета стоимостью от 1500 каждый и нет Armlet. Для самой маски нужны свободное место и достаточно золота. Если в предыдущем бою герой погибал или часто оставался с малым запасом здоровья, покупка маски откладывается. Ветка Phase Boots с Armlet ведёт к Berserker’s Sabatons.
+
+## Что изменилось в 3.8.63
+
+- Bex учитывает четыре личных сувенира, время полёта Cosmic Horrors и стягивание после Eldritch Grasp. С Curse Whistle можно лечить союзников без врагов в боевой комнате. Повторный каст после Aggron's Lucky Tibia не перебивает текущую связку.
+- На подходе к пачке герой проверяет продвижение независимо от смены цели. Доджер прогнозирует Impale у Nyx по замаху и заменяет прогноз траекторией летящих шипов.
+- Обновлены идентификаторы предметов, сувениров и примочек. Временная аура лечения от союзника больше не попадает в отчёт как свой сувенир.
 
 ## Что изменилось в 3.8.62
 

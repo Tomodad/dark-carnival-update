@@ -1281,6 +1281,202 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3863()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        H.reset()
+        local boss=npc("npc_dota_dark_carnival_nyx_assassin",3,-350,0)
+        local ab=ability("dark_carnival_nyx_assassin_impale",{phase=true})
+        boss.abilities={[0]=ab,[ab.name]=ab}
+        local old_rot=Entity.GetRotation
+        Entity.GetRotation=function() return {GetForward=function() return Vector(1,0,0) end} end
+        NPCs.InRadius=function() return {boss} end
+        world.t=world.t+0.12
+        H.tick(hero)
+        local a=H.query(0,0,world.t)
+        assert(a.primary and a.primary.nyx_aim and a.primary.guarded and a.primary.cc and a.primary.dist==750,"missing impale preview")
+        local release=a.primary.launch
+        assert(math.abs(release-world.t-0.4)<0.02 and not H.query(0,290,world.t).primary)
+        world.t=world.t+0.12
+        H.tick(hero)
+        assert(H.query(0,0,world.t).primary.launch==release,"sliding Impale clock")
+        world.t=release
+        H.on_linear_create({handle=9766,origin=boss.pos,velocity=Vector(500,0,0),source=boss,
+            fullName="particles/test_spike.vpcf",distance=750})
+        H.tick(hero)
+        local q=H.query(0,0,world.t)
+        assert(q.count==1 and q.primary.layer=="lin" and q.primary.guarded and q.primary.w==155,"Impale handoff")
+        assert(not H.query(0,210,world.t).primary,"windup kept after launch")
+        H.reset()
+        NPCs.InRadius=function() return {} end
+        Entity.GetRotation=old_rot
+    end
+    do
+        local p=play.plates
+        local build,wide,haz=GridNav.BuildPath,p.clear_line_wide,play.shared.danger_at
+        local a,b=Vector(300,-890,128),Vector(675,-567,128)
+        local bend=Vector(330,50,128)
+        local queries=0
+        GridNav.BuildPath=function(pos,goal)
+            queries=queries+1
+            return {pos,bend,goal}
+        end
+        p.clear_line_wide=function() return true end
+        play.shared.danger_at=function() return 0 end
+        for i=0,5 do
+            assert(not p.approach_lane(hero,Vector((i%3)*70,0,128),i%2==0 and a or b,nil,world.t+i*0.3))
+        end
+        assert(p.approach_lane(hero,hero.pos,a,nil,world.t+1.6)==bend and queries==1)
+        assert(p.approach_lane(hero,hero.pos,b,nil,world.t+1.9)==bend and queries==1,"lost detour with new creep")
+        play.shared.danger_at=function() return 1 end
+        assert(not p.approach_lane(hero,hero.pos,b,nil,world.t+2.0),"stepped into danger")
+        play.shared.danger_at=function() return 0 end
+        for i=1,7 do
+            assert(not p.approach_lane(hero,Vector(i*97,0,128),Vector(1300,0,128),nil,world.t+2.0+i*0.3),"normal walk rerouted")
+        end
+        assert(queries==1)
+        run.approach_watch=nil
+        GridNav.BuildPath,p.clear_line_wide,play.shared.danger_at=build,wide,haz
+    end
+    do
+        local ids=play.use("assets.dc_item_ids")
+        assert(ids.item_dark_carnival_relic_gleaming_hammer==13417 and ids.item_dark_carnival_relic_engorgers_orb==13489)
+        assert(ids.item_dark_carnival_socket_tool_cleanse==13380 and ids.item_dark_carnival_affix_bex_cosmic_horrors_impact==13457)
+        assert(not ids.item_dark_carnival_affix_mars_spear_dc_max_impale_captains)
+        local old=hero.mod_list
+        hero.mod_list={{name="modifier_dark_carnival_relic_healing_ward_heal"},{name="modifier_item_dark_carnival_relic_curse_whistle"}}
+        assert(play.fight.loadout(hero):find("relics=[curse_whistle]",1,true),"ally effect logged as relic")
+        hero.mod_list=old
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            local action=f.bex_step(hero,ctx)
+            if action then assert(which and ctx.cast_name==which.name,"lost Bex action trace") end
+            return which
+        end
+        local q=ability("bex_cosmic_horrors",{behavior=B_POINT,range=900,cast_point=0.3})
+        local w=ability("bex_eldritch_grasp",{behavior=B_UNIT,range=700,cast_point=0})
+        equip("bex",q)
+        local m=mob(490,0)
+        m.vy=220
+        relic("bloated_bilesac")
+        assert(step({m})==q and where.y>200,"Bex: missing projectile lead")
+        assert(not step({m},nil,0.84),"Bex: double cast before impact")
+        m.hits_to_kill=0.7
+        assert(not step({m}),"Bex: unnecessary lethal Q")
+        m.hits_to_kill,m.vy=3,0
+        equip("bex",q,w)
+        relic("fertile_wraps")
+        local a,b,c,d=mob(-250,0),mob(-270,200),mob(820,0,50),mob(840,-100,55)
+        assert(step({a,b,c,d})==w and who==ally,"Bex: fertile grasp selected wrong anchor")
+        assert(step({a,b,c,d},nil,0.4)==q,"Bex: recast active grasp")
+        equip("bex",w,q)
+        ally.pos=Vector(0,2000,128)
+        a,b=mob(-370,0),mob(370,0)
+        assert(step({a,b},nil,3.8)==w and who==hero,"Bex: self grasp")
+        assert(not step({a,b},nil,0.45),"Bex: fired early before pull")
+        assert(step({a,b},nil,1.66)==q and where:Length2D()<=210,"Bex: missed release")
+        local e=ability("bex_shriek",{behavior=B_POINT,range=1100,cast_point=0.3})
+        local stop=ability("bex_shriek_stop",{behavior=B_NO_TARGET})
+        equip("bex",e,stop)
+        relic(nil)
+        assert(not step({m}),"Bex: wasted channel on lone creep")
+        assert(step({mob(997,-229),mob(1010,232),mob(1012,0)})==e and where.x>450,"Bex: full width / range")
+        assert(not step({a,b,c,d},{dodge_pending=true}),"Bex: rooted during dodge")
+        relic("curse_whistle")
+        ally.pos,ally.hp=Vector(0,930,128),228
+        assert(step({m})==e and where.y>480,"Bex: urgent Whistle")
+        assert(step({})==e and where.y>480,"Bex: heal without enemies")
+        local oldchannel=NPC.IsChannellingAbility
+        NPC.IsChannellingAbility=function() return true end
+        world.t=world.t+0.62
+        assert(not f.bex_check_shriek_stop(hero,{},"dc_selfplay",false),"Bex: stopped healing teammate")
+        ally.hp=700
+        assert(not f.bex_check_shriek_stop(hero,{},"dc_selfplay",false),"Bex: no hysteresis")
+        world.t=world.t+0.26
+        assert(f.bex_check_shriek_stop(hero,{},"dc_selfplay",false) and which==stop,"Bex: empty channel")
+        NPC.IsChannellingAbility=oldchannel
+        local r=ability("bex_howling_mass",{behavior=B_NO_TARGET})
+        equip("bex",r)
+        relic("engorgers_orb")
+        local u1,u2,u3=mob(360,40,130),mob(450,-30,155),mob(480,-110,162)
+        u1.hits_to_kill,u2.hits_to_kill,u3.hits_to_kill=1,1,1
+        assert(step({u1,u2,u3})==r and not step({u1}),"Bex: Orb activation")
+        local eng=ability("bex_engorge",{behavior=B_NO_TARGET})
+        equip("bex",eng)
+        local weak=mob(220,0,500,true)
+        relic(nil)
+        assert(not step({weak}))
+        relic("engorgers_orb")
+        assert(step({weak})==eng,"Bex: Orb captain finisher")
+        local tendril=ability("bex_tendril",{range=900,behavior=B_POINT})
+        equip("bex",tendril)
+        assert(not step({u1}) and step({mob(880,0,3500,true)})==tendril,"Bex: Scepter reservation")
+        assert(f.managed_spell("bex_shriek_dc") and f.managed_spell("bex_eldritch_grasp"))
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.63: Bex combos, defensive casting and item recovery OK\n")
+end
+
 local function regressions3862()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -10939,7 +11135,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

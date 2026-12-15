@@ -4602,6 +4602,17 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 				set_task("spotlight_in")
 				return true
 			end
+			if not target and not is_boss_stage and not need_chase_prio and not spot.active
+				and not door_left and (pull or 0)<0.9 and d>range+100 then
+				local lane=plates.approach_lane(hero,pos,nvec,anchor,t)
+				if lane then
+					set_task("approach","detour")
+					move_to(lane,false)
+					return true
+				end
+			else
+				run.approach_watch=nil
+			end
 			if run.walk_detour and t < run.walk_detour.until_t then
 				set_task("approach")
 				walk_to(nvec, false)
@@ -5068,6 +5079,9 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	if is_bex and fight.bex_step then
 		local bex_state, bex_cp = fight.bex_step(hero, ctx)
 		if bex_state == "cast" then
+			scope.ext.pt_on_cast(hero,bex_cp or 0)
+			log("brain","bex","units",#units,opts.kiting and "(kite)" or "")
+			think_log("BRAIN","hb:bex:"..(ctx.cast_name or ""),string.format("bex применил %s (целей=%d, hp=%d%%)",ctx.cast_name or "комбо",#ctx.units,math.floor(ctx.hp*100))..(ctx.aim_log or ""),0.25)
 			run.next_order = now() + math.max(0.10, (bex_cp or 0.2) + 0.08)
 			run.last_move = nil
 			return true
@@ -5160,7 +5174,7 @@ function dodge_cast(hero)
 		if fight.kotl_check_release and fight.kotl_check_release(hero, fight.enemies(hero, pos_c, 500), TAG, false, shared.danger_at) then
 			return
 		end
-		if fight.bex_check_shriek_stop and fight.bex_check_shriek_stop(hero, fight.enemies(hero, pos_c, 1050), TAG, false, shared.danger_at) then
+		if fight.bex_check_shriek_stop and fight.bex_check_shriek_stop(hero, fight.enemies(hero, pos_c, 1190+(NPC.GetCastRangeBonus(hero) or 0)), TAG, false, shared.danger_at) then
 			return
 		end
 		if fight.check_channel_stop and fight.check_channel_stop(hero, TAG, false, shared.danger_at) then

@@ -32,6 +32,7 @@ end
 -- moving an item during the theft phase can temporarily disable a combo.
 function fight.loadout(hero)
 	local main,pack,relics,seen={},{},{},{}
+	local ids=scope.use("assets.dc_item_ids")
 	local function remember(key)
 		if key and not seen[key] then seen[key]=true; relics[#relics+1]=key end
 	end
@@ -48,7 +49,9 @@ function fight.loadout(hero)
 	end
 	for _,m in ipairs(NPC.GetModifiers(hero) or {}) do
 		local name=Modifier.GetName(m) or ""
-		remember(name:match("^modifier_item_dark_carnival_relic_(.+)$") or name:match("^modifier_dark_carnival_relic_(.+)$"))
+		-- Ally aura effects such as healing_ward_heal are not our own relics.
+		local key=name:match("^modifier_item_dark_carnival_relic_(.+)$") or name:match("^modifier_dark_carnival_relic_(.+)$")
+		if key and ids["item_dark_carnival_relic_"..key] then remember(key) end
 	end
 	table.sort(relics)
 	local shard=(NPC.HasShard and NPC.HasShard(hero)) or NPC.HasModifier(hero,"modifier_item_aghanims_shard")

@@ -107,7 +107,7 @@ local KV_ABILITIES = {
 	["dark_carnival_morphling_automaton_windrunner_focus_fire"] = {t=1, sh="circle", dt="phys", bkb=true, dly=0.4, r=100, dur=5, dmin=300, dmax=420},
 	["dark_carnival_mystery_box_arena"] = {t=1, sh="passive", dt="none", dly=1.4, r=380, d=500, dur=1.5},
 	["dark_carnival_naga_siren_ensnare"] = {t=3, sh="circle", dt="phys", cc=true, cp=0.5, dly=0.75, r=250, spd=900, dur=1.5, dmin=700, dmax=710},
-	["dark_carnival_nyx_assassin_impale"] = {t=2, sh="capsule", dt="magic", cc=true, cp=0.4, w=155, d=500, spd=500, dur=1, dmin=303, dmax=356},
+	["dark_carnival_nyx_assassin_impale"] = {t=2, sh="capsule", dt="magic", cc=true, cp=0.4, w=155, d=750, spd=500, dur=1, dmin=303, dmax=356},
 	["dark_carnival_nyx_assassin_spiked_carapace"] = {t=2, sh="buff", dt="pure", cc=true, cp=0.4, dur=3},
 	["dark_carnival_primal_beast_boss_onslaught"] = {t=2, sh="tracking", dt="none", bkb=true, cc=true, cp=0.05, dly=2.5, r=220, spd=1700, dur=1.3},
 	["dark_carnival_primal_beast_pulverize"] = {t=3, sh="circle", dt="magic", pbaoe=true, bkb=true, cc=true, ch=4, r=600, dmax=1200},
@@ -571,7 +571,7 @@ local LINEAR_RULES = {
 	{pat = "backstroke", t = TIER_HEAVY, dt = "magic", w = 200, d = 3000, dmax = 600, ability = "dark_carnival_tidehunter_automaton_backstroke"},
 	{pat = "storm_hammer", t = TIER_LETHAL, dt = "magic", cc = true, w = 275, dmax = 1100, ability = "dark_carnival_sven_automaton_storm_hammer"},
 	{pat = "cogliacci_wheel",           t = TIER_LETHAL, dt = "pure",  bkb = true, wheel = true, w = 70,  dmax = 2000, ability = "dark_carnival_cogliacci_wheel_of_wonder"},
-	{pat = "nyx_assassin_impale",       t = TIER_LETHAL, dt = "magic", cc = true, w = 155, ability = "dark_carnival_nyx_assassin_impale"},
+	{pat = "nyx_assassin_impale",       t = TIER_LETHAL, dt = "magic", cc = true, w = 155, d=750, nyx=true, ability = "dark_carnival_nyx_assassin_impale"},
 	{pat = "aghanim_staff_beam",        t = TIER_HEAVY, dt = "magic", w = 200, ability = "dark_carnival_aghanim_staff_beams"},
 	{pat = "ringmaster_wheel_dagger",   t = TIER_LETHAL, dt = "magic", cc = true,  w = 95,  dmax = 2800, d = 2000, ability = "dark_carnival_cogliacci_impalement_arts"},
 	{pat = "impalement",                t = TIER_LETHAL, dt = "magic", cc = true,  w = 95,  dmax = 2800, d = 2000, ability = "dark_carnival_cogliacci_impalement_arts"},
@@ -729,7 +729,7 @@ local CAST_SKIP = {
 	dark_carnival_cogliacci_unicycle_move          = true, -- telegraphed accurately by primal_beast_onslaught_range_finder!
 	dark_carnival_cogliacci_impalement_arts        = true, -- telegraphed by linear daggers
 	-- Flamethrower needs both windup detection and the individual mini_rosh_fire projectiles.
-	dark_carnival_nyx_assassin_impale              = true, -- emits real Layer A linear projectile
+	-- Impale uses a 0.4s windup until the real spike path is visible.
 	dark_carnival_pugna_automaton_decrepify        = true, -- emits 7/10 Layer A linear projectiles with dodgeable gaps (+ 5.8s warning zone)
 	dark_carnival_life_stealer_automaton_open_wounds = true, -- ground-targeted leap telegraphed by pink calldown_marker circle (NOT a 1000x550 rectangle!)
 	dark_carnival_morphling_automaton_tidal_wave   = true, -- 13 radial waves caught by Layer A (not 1 forward beam!)
@@ -1142,6 +1142,9 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	-- have the rectangular Tidal Wave hitbox. Use their observed heading.
 	local source=safe_uname(data.source) or ""
 	local length=linear_range(data.distance) or linear_range(data.max_dist)
+	if not rule and source=="npc_dota_dark_carnival_nyx_assassin" and math.abs(spd-500)<=12 then
+		rule=match_rule(LINEAR_RULES,"nyx_assassin_impale")
+	end
 	if (not rule or rule.pat=="waveform") and math.abs(spd-400)<=16
 		and (source:find("morphling_automaton",1,true) or (not data.source and length and math.abs(length-2000)<50
 			and tostring(shared.boss_active_name or ""):find("morphling",1,true))) then
@@ -1188,6 +1191,24 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 			end
 		end
 	end
+	if rule and rule.nyx then
+		local src=data.source and Entity.IsEntity(data.source) and Entity.GetIndex(data.source)
+		local best,d=nil,160^2
+		for k,v in pairs(active) do
+			if v.nyx_aim and math.abs(t-v.launch)<0.48 then
+				if src and src==v.source_idx then best=k; break end
+				if not src and v.ux*ux+v.uy*uy>0.75 then
+					local gap=(v.x-start.x)^2+(v.y-start.y)^2
+					if gap<d then best,d=k,gap end
+				end
+			end
+		end
+		if best then
+			src=active[best].source_idx
+			active[best]=nil
+		end
+		if src then cast_seen["impale:"..src]=t end
+	end
 	if rule and rule.ability=="dark_carnival_sven_automaton_cleave_wave" then
 		for k,v in pairs(active) do
 			if v.sven_wave and math.abs(t-v.launch)<0.40 and v.ux*ux+v.uy*uy>0.75
@@ -1201,7 +1222,7 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	active[id] = {
 		id=id, layer="lin", sh="capsule", handle=data.handle, wheel=rule and rule.wheel,
 		whoopie=whoopie, ranged_shot=rule==RANGED_RULE, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray,
-		volley=rule and rule.volley, gush=rule and rule.ability==GUSH, guarded=rule and (rule.ability==GUSH or rule.ability=="dark_carnival_sven_automaton_cleave_wave" or rule==RANGED_RULE or rule.volley or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
+		volley=rule and rule.volley, gush=rule and rule.ability==GUSH, guarded=rule and (rule.nyx or rule.ability==GUSH or rule.ability=="dark_carnival_sven_automaton_cleave_wave" or rule==RANGED_RULE or rule.volley or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
 		launch=launch, ox=start.x, oy=start.y, range=range, classified=rule~=nil, pending_wave=pending_wave,
 		t=(rule and rule.t) or TIER_HEAVY, dt=(rule and rule.dt) or "magic",
 		bkb=rule and rule.bkb==true or false, cc=rule and rule.cc==true or false,
@@ -2755,6 +2776,19 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 	elseif sh == "capsule" then
 		-- Aim can rotate during the windup. Keep a fixed launch time while
 		-- refreshing the origin/axis. A later cast must get its own clock.
+		if anm=="dark_carnival_nyx_assassin_impale" then
+			if t-(cast_seen["impale:"..idx] or -99)<0.45 then return false end
+			local fx,fy,known=ent_forward(npc)
+			if not known then return false end
+			local launch=t0+cp
+			-- The target offset can vary by 50..150. Keep a little margin
+			-- on the windup only. Never widen the observed projectile.
+			active[id]={id=id,layer="cast",sh="capsule",nyx_aim=true,windup=true,guarded=true,cc=true,
+				x=np.x,y=np.y,z=np.z or 0,ux=fx,uy=fy,w=kv.w+56,dist=kv.d,spd=kv.spd,
+				t=kv.t,dt=kv.dt,dmax=kv.dmax,source_idx=idx,label="impale_aim",ability_name=anm,
+				t0=launch,t_hit=launch,launch=launch,t_exp=math.min(t+0.20,launch+0.15),exact_tti=false}
+			return true
+		end
 		if anm=="dark_carnival_sven_automaton_cleave_wave" then
 			local fx,fy,known=ent_forward(npc)
 			if not known then return false end

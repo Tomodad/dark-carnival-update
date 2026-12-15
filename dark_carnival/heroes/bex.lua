@@ -3,17 +3,8 @@ local origin, precious_ok, fight, dist = scope.origin, scope.precious_ok, scope.
 local has, B_UNIT, B_POINT, B_NO_TARGET = scope.has, scope.B_UNIT, scope.B_POINT, scope.B_NO_TARGET
 local ready, mark, Config, cast_route_ok = scope.ready, scope.mark, scope.Config, scope.cast_route_ok
 local log, disabled, SILENCED, HEXED = scope.log, scope.disabled, scope.SILENCED, scope.HEXED
-local lead = scope.lead
 
---#region Bex & Bogg (Dark Carnival Act II hero brain)
--- Exact ability names: bex_cosmic_horrors, bex_eldritch_grasp, bex_shriek, bex_shriek_stop,
--- bex_tendril (Scepter), bex_howling_mass (Ult), bex_engorge (Ult sub-ability).
--- Combo flow: Eldritch Grasp (on self/ally with most enemies in grab radius 425..575) ->
--- Tendril (dynamic PT/UT/NT) -> Cosmic Horrors (275u cluster) -> Howling Mass (ult in 650u) ->
--- Shriek (NO_TARGET in Howling Mass, POINT outside) -> Engorge (in Howling Mass, skips solo <=20% HP).
--- Plus auto-cancel Shriek via bex_shriek_stop when no enemies remain in range, HP <= 26%, or in hazard!
-local bex_mem = { last_seen = 0, engorge_spit_at = 0, shriek_t = 0, shriek_dx = 0, shriek_dy = 0, shriek_mass = false }
-
+local bex_mem={}
 local function bex_is_boss(u)
 	if not u then return false end
 	if u.hero then return true end
@@ -26,7 +17,9 @@ local function bex_is_boss(u)
 end
 
 local function bex_get_ab(hero, base)
-	return NPC.GetAbility(hero, base) or NPC.GetAbility(hero, base .. "_dc")
+	local ab=NPC.GetAbility(hero,base)
+	if ab and not Ability.IsHidden(ab) and (Ability.GetLevel(ab) or 0)>0 then return ab end
+	return NPC.GetAbility(hero,base.."_dc") or ab
 end
 
 local function bex_in_mass(hero)
@@ -36,7 +29,7 @@ local function bex_in_mass(hero)
 	end
 	for _, m in ipairs(NPC.GetModifiers(hero) or {}) do
 		local mn = (Modifier.GetName(m) or ""):lower()
-		if mn:find("howling", 1, true) then return true end
+		if mn:find("bex_howling_mass", 1, true) then return true end
 	end
 	return false
 end
@@ -62,353 +55,442 @@ local function bex_allowed(ab, base, allow_fn)
 	return true
 end
 
--- Auto-cancel Bex's Shriek channel if targets left range/cone, HP is critical, or standing inside a boss hazard
+local function value(ab,key,fallback)
+	local n=ab and scope.special(ab,{key}) or 0
+	return n>0 and n or fallback
+end
+
+local function reach(ab,bonus,fallback)
+	local r=Ability.GetCastRange(ab) or 0
+	return (r>0 and r or fallback)+bonus
+end
+
+local function real(u)
+	return not u.immune and not u.decoy and not u.attack_only and u.visible~=false
+		and (u.hp or 1)>0 and u.npc and Entity.IsEntity(u.npc) and Entity.IsAlive(u.npc)
+end
+
+local function ally(hero,a)
+	return a and a~=hero and Entity.IsEntity(a) and Entity.IsAlive(a) and not Entity.IsDormant(a)
+		and Entity.IsSameTeam(hero,a) and not NPC.IsIllusion(a)
+end
+
+local function issued(ctx,ab,reason,extra)
+	mark(ab)
+	ctx.cast_name=Ability.GetName(ab)
+	ctx.aim_log=reason
+	return "cast",(Ability.GetCastPoint(ab,true) or 0.2)+(extra or 0)
+end
+
+-- Step forward only through the portion of the target's movement
+-- before impact. A stunned target's previous sample can be misleading.
+local function forecast(u,t)
+	if disabled(u.npc) then return u.x,u.y end
+	return u.x+(u.vx or 0)*t,u.y+(u.vy or 0)*t
+end
+
+local function in_beam(rx,ry,dx,dy,range,start_w,end_w,pad)
+	local along=rx*dx+ry*dy
+	if along<0 or along>range+pad then return false end
+	local half=start_w+(end_w-start_w)*math.min(1,along/range)+pad
+	return math.abs(rx*dy-ry*dx)<=half
+end
+
+-- Curse Whistle lets Shriek save a teammate even when the last enemy
+-- leaves the cone. Share the same geometry for starting and stopping.
+local function shriek_cast(hero,ctx,ab,mass,t)
+	if ctx.dodge_pending or (ctx.hp or 1)<=0.26 or (ctx.kiting and (ctx.hp or 1)<0.40) then return false end
+	local behavior=Ability.GetBehavior(ab,false) or 0
+	local radial=mass or (has(behavior,B_NO_TARGET) and not has(behavior,B_POINT))
+		or value(ab,"permanent_radial_shriek",0)>0
+	local range=radial and value(ab,"radial_blast_radius",550) or reach(ab,NPC.GetCastRangeBonus(hero) or 0,1100)
+	local start_w,end_w=value(ab,"projectile_width_start",80),value(ab,"projectile_width_end",300)
+	local speed=value(ab,radial and "radial_blast_speed" or "projectile_speed",radial and 750 or 1500)
+	local cp=Ability.GetCastPoint(ab,false) or 0.3
+	local x,y=origin(hero)
+	local whistle=fight.has_relic(hero,"curse_whistle")
+	local targets={}
+	local function add(rx,ry,pad,score,kind,solid,save)
+		if rx*rx+ry*ry<=(range+pad+20)^2 then
+			targets[#targets+1]={x=rx,y=ry,pad=pad,weight=score,kind=kind,solid=solid,save=save}
+		end
+	end
+	for _,u in ipairs(ctx.units or {}) do
+		if real(u) then
+			local px,py=forecast(u,math.min(1,cp+dist(x,y,u.x,u.y)/speed+0.07))
+			local hp=u.hp or Entity.GetHealth(u.npc)
+			local frac=hp/math.max(1,Entity.GetMaxHealth(u.npc))
+			local boss=bex_is_boss(u) and (hp>=350 or frac>=0.15)
+			local elite=u.big and (hp>=450 or frac>=0.25)
+			local solid=boss or hp>=220 or frac>=0.35
+			local w=boss and 7 or elite and 4 or solid and 2 or 0.4
+			if disabled(u.npc) or bex_is_mad(u.npc) then w=w+0.6 end
+			add(px-x,py-y,(u.hull or 24)*0.45,w,boss and "boss" or elite and "elite" or "mob",solid)
+		end
+	end
+	if whistle then
+		for _,a in ipairs(fight.heroes()) do
+			if ally(hero,a) then
+				local hp,max=Entity.GetHealth(a),math.max(1,Entity.GetMaxHealth(a))
+				if hp<max*0.86 and max-hp>=65 then
+					local p=Entity.GetAbsOrigin(a)
+					local critical=hp<=max*0.50
+					add(p.x-x,p.y-y,0,(critical and 9 or 2)+(1-hp/max)*4,"ally",false,critical)
+				end
+			end
+		end
+	end
+	local best,dx,dy,detail
+	local function evaluate(ax,ay)
+		local score,hits,solid,elite,boss,saves,critical=0,0,0,0,0,0,0
+		for _,v in ipairs(targets) do
+			if (radial and v.x*v.x+v.y*v.y<=(range+v.pad)^2)
+				or (not radial and in_beam(v.x,v.y,ax,ay,range,start_w,end_w,v.pad)) then
+				score=score+v.weight
+				if not radial then score=score-math.abs(v.x*ay-v.y*ax)*0.001 end
+				if v.kind=="ally" then
+					saves=saves+1
+					if v.save then critical=critical+1 end
+				else
+					hits=hits+1
+					if v.solid then solid=solid+1 end
+					if v.kind=="boss" then boss=boss+1 elseif v.kind=="elite" then elite=elite+1 end
+				end
+			end
+		end
+		local enough=boss>0 or critical>0 or saves>=2 or (saves>0 and solid>=1)
+			or (solid>=2 and (hits>=4 or radial and hits>=3 or elite>=1))
+			or solid>=3 or (radial and elite>0 and score>=4.5)
+		if enough and (not best or score>best) then
+			best,dx,dy=score,ax,ay
+			detail=string.format(" %s hits=%d heal=%d",radial and "mass" or "beam",hits,saves)
+		end
+	end
+	if radial then evaluate(0,0) else
+		local seen={}
+		local function direction(ax,ay)
+			local d=math.sqrt(ax*ax+ay*ay)
+			if d<1 then return end
+			local bin=math.floor(math.atan(ay,ax)*44)
+			if not seen[bin] then
+				seen[bin]=true
+				evaluate(ax/d,ay/d)
+			end
+		end
+		local sx,sy=0,0
+		for i,v in ipairs(targets) do
+			direction(v.x,v.y)
+			sx,sy=sx+v.x,sy+v.y
+			if #targets<=10 then
+				for j=i+1,#targets do direction(v.x+targets[j].x,v.y+targets[j].y) end
+			end
+		end
+		direction(sx,sy)
+	end
+	if not best then return false end
+	local accepted
+	if radial then
+		accepted=Ability.CastNoTarget(ab,false,ctx.push==true,true,ctx.tag)
+	else
+		local d=math.min(540,range)
+		local p=Vector(x+dx*d,y+dy*d,Entity.GetAbsOrigin(hero).z)
+		if not cast_route_ok(ctx.tag,ab,p) then return false end
+		accepted=Ability.CastPosition(ab,p,false,ctx.push==true,true,ctx.tag)
+	end
+	if accepted==false then return false end
+	bex_mem.shriek_t,bex_mem.shriek_mass,bex_mem.shriek_dx,bex_mem.shriek_dy=t,radial,dx,dy
+	bex_mem.beam={hero=hero,range=range,start_w=start_w,end_w=end_w,whistle=whistle}
+	return issued(ctx,ab,detail)
+end
+
 function fight.bex_check_shriek_stop(hero, units, tag, push, danger_fn)
-	if not hero or not Entity.IsAlive(hero) then return false end
-	local hname = (NPC.GetUnitName(hero) or ""):lower()
-	if not hname:find("bex", 1, true) then return false end
-	if not NPC.IsChannellingAbility(hero) then return false end
-	local stop = bex_get_ab(hero, "bex_shriek_stop")
-	if not stop or Ability.IsHidden(stop) or not ready(hero, stop) then return false end
-	local hx, hy = origin(hero)
-	local hp = Entity.GetHealth(hero) / math.max(1, Entity.GetMaxHealth(hero))
-	local in_hazard = danger_fn and (danger_fn(hx, hy) or 0) > 0
-	if hp <= 0.26 or in_hazard then
-		Ability.CastNoTarget(stop, false, push == true, true, tag or "dc_bex")
-		mark(stop)
-		log("bex: shriek_stop (danger/low hp=" .. string.format("%.0f%%", hp * 100) .. ")")
-		return true
-	end
-	local dt = GameRules.GetGameTime() - (bex_mem.shriek_t or 0)
-	if dt >= 0 and dt < 0.35 then return false end
-	local mass_now = bex_in_mass(hero) or bex_mem.shriek_mass
-	local cnt = 0
-	if units then
-		if mass_now then
-			for i = 1, #units do
-				local u = units[i]
-				if not u.immune and dist(hx, hy, u.x, u.y) <= 570 then cnt = cnt + 1 end
-			end
-		else
-			local fdx, fdy = 0, 0
-			local ok_r, rot = pcall(Entity.GetRotation, hero)
-			if ok_r and rot and rot.GetForward then
-				local ok_f, fwd = pcall(rot.GetForward, rot)
-				if ok_f and fwd then
-					local fl = math.sqrt((fwd.x or 0) * (fwd.x or 0) + (fwd.y or 0) * (fwd.y or 0))
-					if fl > 0.01 then fdx, fdy = fwd.x / fl, fwd.y / fl end
-				end
-			end
-			if fdx == 0 and fdy == 0 then
-				fdx, fdy = bex_mem.shriek_dx or 0, bex_mem.shriek_dy or 0
-			end
-			local has_dir = (fdx ~= 0 or fdy ~= 0)
-			for i = 1, #units do
-				local u = units[i]
-				if not u.immune then
-					local rx, ry = u.x - hx, u.y - hy
-					local d = math.sqrt(rx * rx + ry * ry)
-					if d <= 880 then
-						if not has_dir or d <= 220 then
-							cnt = cnt + 1
-						else
-							local along = rx * fdx + ry * fdy
-							local side = math.abs(rx * fdy - ry * fdx)
-							if along >= -40 and along <= 880 and side <= 260 + (u.hull or 24) * 0.5 then
-								cnt = cnt + 1
-							end
-						end
-					end
+	if not hero or not Entity.IsAlive(hero) or not NPC.IsChannellingAbility(hero) then return false end
+	if not (NPC.GetUnitName(hero) or ""):find("bex",1,true) then return false end
+	local stop=bex_get_ab(hero,"bex_shriek_stop")
+	if not stop or not ready(hero,stop) then return false end
+	local x,y=origin(hero)
+	local hp=Entity.GetHealth(hero)/math.max(1,Entity.GetMaxHealth(hero))
+	local now=GameRules.GetGameTime()
+	local reason
+	if hp<=0.26 or (danger_fn and (danger_fn(x,y) or 0)>0) then
+		reason="danger"
+	else
+		local age=now-(bex_mem.shriek_t or 0)
+		if age>=0 and age<0.37 then return false end
+		local b=bex_mem.beam
+		if not b or b.hero~=hero or age>5.5 or age<0 then return false end
+		local dx,dy=bex_mem.shriek_dx,bex_mem.shriek_dy
+		local radial=bex_mem.shriek_mass
+		local function covers(px,py,pad)
+			if radial then return dist(x,y,px,py)<=b.range+pad end
+			return in_beam(px-x,py-y,dx,dy,b.range,b.start_w,b.end_w,pad)
+		end
+		local useful=false
+		for _,u in ipairs(units or {}) do
+			if real(u) and covers(u.x,u.y,(u.hull or 24)*0.5+22) then useful=true; break end
+		end
+		if not useful and b.whistle then
+			for _,a in ipairs(fight.heroes()) do
+				if ally(hero,a) and Entity.GetHealth(a)<Entity.GetMaxHealth(a)*0.97 then
+					local p=Entity.GetAbsOrigin(a)
+					if covers(p.x,p.y,16) then useful=true; break end
 				end
 			end
 		end
+		if useful then b.empty=nil; return false end
+		b.empty=b.empty or now
+		if now-b.empty<0.17 then return false end
+		reason="empty"
 	end
-	if cnt == 0 then
-		Ability.CastNoTarget(stop, false, push == true, true, tag or "dc_bex")
-		mark(stop)
-		log("bex: shriek_stop (cnt=0 hp=" .. string.format("%.0f%%", hp * 100) .. ")")
-		return true
-	end
-	return false
+	if Ability.CastNoTarget(stop,false,push==true,true,tag or "dc_bex")==false then return false end
+	mark(stop)
+	bex_mem.beam=nil
+	log("bex: shriek_stop",reason,string.format("hp=%.0f%%",hp*100))
+	return true
 end
 
--- Dedicated Bex & Bogg combat step. Returns "cast", cast_point_delay OR false.
-function fight.bex_step(hero, ctx, allow_fn)
-	local hname = (NPC.GetUnitName(hero) or ""):lower()
-	if not hname:find("bex", 1, true) then return false end
-	if ctx.dodge_only or not ctx.units or #ctx.units == 0 then return false end
-	if NPC.HasState(hero, SILENCED) or NPC.IsStunned(hero) or NPC.HasState(hero, HEXED) then return false end
-	local t = GameRules.GetGameTime()
-	if bex_mem.last_seen > t + 30 then
-		bex_mem.engorge_spit_at, bex_mem.shriek_t, bex_mem.shriek_dx, bex_mem.shriek_dy, bex_mem.shriek_mass = 0, 0, 0, 0, false
-	end
-	bex_mem.last_seen = t
+local function can_use(hero,ctx,name,allow)
+	local ab=bex_get_ab(hero,name)
+	if ab and ready(hero,ab) and bex_allowed(ab,name,allow) and fight.cast_window(ab,ctx) then return ab end
+end
 
-	local hx, hy = origin(hero)
-	local hz = Entity.GetAbsOrigin(hero).z
-	local units = ctx.units
-	local bonus = NPC.GetCastRangeBonus(hero) or 0
-	local push = ctx.push == true
-	local mass = bex_in_mass(hero)
-
-	local function count_in(px, py, rad, delay)
-		local n, score = 0, 0
-		for i = 1, #units do
-			if dist(px,py,units[i].x+units[i].vx*(delay or 0),units[i].y+units[i].vy*(delay or 0)) <= rad then
-				n = n + 1
-				score = score + (units[i].weight or 1)
-			end
-		end
-		return n, score
-	end
-
-	-- 1) Eldritch Grasp: anchor on self or ally surrounded by the most enemies (exact grab radius 425/475/525/575)
-	local grasp = bex_get_ab(hero, "bex_eldritch_grasp")
-	if grasp and bex_allowed(grasp, "bex_eldritch_grasp", allow_fn) and ready(hero, grasp) and fight.cast_window(grasp, ctx) then
-		local glvl = math.max(1, math.min(4, Ability.GetLevel(grasp) or 1))
-		local grab_r = ({425, 475, 525, 575})[glvl] or 575
-		local cr = math.max(Ability.GetCastRange(grasp) or 700, 700) + bonus
-		local delay=Ability.GetCastPoint(grasp,false) or 0
-		local anchor, best_n, best_sc = hero, count_in(hx,hy,grab_r,delay)
-		local team = Entity.GetTeamNum(hero)
-		local ok_r, allies = pcall(Heroes.InRadius, Vector(hx, hy, hz), cr + 25, team, Enum.TeamType.TEAM_FRIEND, true, true)
-		if ok_r and type(allies) == "table" then
-			for i = 1, #allies do
-				local a = allies[i]
-				if a ~= hero and Entity.IsAlive(a) and not NPC.IsIllusion(a) then
-					local ap = Entity.GetAbsOrigin(a)
-					if dist(hx, hy, ap.x, ap.y) <= cr + 25 then
-						local n,sc=count_in(ap.x,ap.y,grab_r,delay)
-						if sc > best_sc then anchor, best_n, best_sc = a, n, sc end
-					end
+local function grasp_cast(hero,ctx,grasp,horrors,t)
+	local range=reach(grasp,NPC.GetCastRangeBonus(hero) or 0,700)
+	local lvl=math.max(1,math.min(4,Ability.GetLevel(grasp) or 1))
+	local radius=value(grasp,"tentacle_range",375+lvl*50)
+	local duration=value(grasp,"duration",3)
+	local delay=Ability.GetCastPoint(grasp,false) or 0
+	local fertile=horrors and Ability.GetLevel(horrors)>0 and fight.has_relic(hero,"fertile_wraps")
+	local dot=value(grasp,"damage_per_second",5+5*lvl)
+	local pull=value(grasp,"pull_damage",30+30*lvl)
+	local x,y=origin(hero)
+	local best,score,hits,spawns
+	local function consider(a)
+		local p=Entity.GetAbsOrigin(a)
+		if dist(x,y,p.x,p.y)>range then return end
+		local n,s,k,valuable=0,0,0,false
+		for _,u in ipairs(ctx.units) do
+			local px,py=forecast(u,delay)
+			if dist(px,py,p.x,p.y)<=radius then
+				n,s=n+1,s+(u.weight or 1)
+				if u.big or bex_is_boss(u) then valuable=true end
+				if fertile and (u.hp or math.huge)<=0.75*(dot*duration+pull) then
+					k,s=k+1,s+1.6
 				end
 			end
 		end
-		if best_n >= 2 or best_sc >= 2.5 or (best_n >= 1 and ctx.big) then
-			if not cast_route_ok(ctx.tag, grasp, Entity.GetAbsOrigin(anchor)) then return false end
-			Ability.CastTarget(grasp, anchor, false, push, true, ctx.tag)
-			mark(grasp)
-			return "cast", (Ability.GetCastPoint(grasp, true) or 0.2)
-		end
+		if n==0 or (n<2 and not valuable and s<2.5 and k==0) then return end
+		-- An anchor draws survivors inward at the end of the tether.
+		if a~=hero and Entity.GetHealth(a)<Entity.GetMaxHealth(a)*0.35 then s=s*0.56 end
+		if not score or s>score then best,score,hits,spawns=a,s,n,k end
 	end
+	consider(hero)
+	for _,a in ipairs(fight.heroes()) do if ally(hero,a) then consider(a) end end
+	if not best or not cast_route_ok(ctx.tag,grasp,Entity.GetAbsOrigin(best)) then return false end
+	if Ability.CastTarget(grasp,best,false,ctx.push==true,true,ctx.tag)==false then return false end
+	local captured,p={},Entity.GetAbsOrigin(best)
+	for _,u in ipairs(ctx.units) do
+		if dist(u.x,u.y,p.x,p.y)<=radius then captured[u.npc]=true end
+	end
+	bex_mem.grasp={anchor=best,at=t+duration+delay,latch=value(grasp,"latch_range",600+lvl*50),targets=captured}
+	return issued(ctx,grasp,string.format(" anchor=%s hits=%d fragile=%d",best==hero and "self" or "ally",hits,spawns))
+end
 
-	-- 2) Tendril from Beyond (Aghanim's Scepter): dynamically handles POINT / UNIT / NO_TARGET
-	local tendril = bex_get_ab(hero, "bex_tendril")
-	if tendril and bex_allowed(tendril, "bex_tendril", allow_fn) and ready(hero, tendril) and fight.cast_window(tendril, ctx) then
-		local tr = math.max(Ability.GetCastRange(tendril) or 900, 900) + bonus
-		local u = fight.best_unit(hx, hy, units, tr, 0, ctx.focus, true)
-		if u and dist(hx, hy, u.x, u.y) <= tr + 40 then
-			local b = Ability.GetBehavior(tendril, false) or Ability.GetBehavior(tendril) or 0
-			if has(b, B_POINT) and not has(b, B_NO_TARGET) then
-				local x,y=lead(u,hx,hy,Ability.GetCastPoint(tendril,false) or 0.2)
-				local pos=Vector(x,y,u.z or hz)
-				if dist(hx,hy,x,y)>tr or not cast_route_ok(ctx.tag,tendril,pos) then return false end
-				if Ability.CastPosition(tendril,pos,false,push,true,ctx.tag)==false then return false end
-			elseif has(b, B_UNIT) and not has(b, B_NO_TARGET) then
-				if not cast_route_ok(ctx.tag, tendril, Entity.GetAbsOrigin(u.npc)) then return false end
-				if Ability.CastTarget(tendril,u.npc,false,push,true,ctx.tag)==false then return false end
-			else
-				if Ability.CastNoTarget(tendril,false,push,true,ctx.tag)==false then return false end
+local function horrors_cast(hero,ctx,ab,t)
+	local range=reach(ab,NPC.GetCastRangeBonus(hero) or 0,900)
+	local radius=value(ab,"impact_radius",275)
+	local flight=value(ab,"projectile_travel_time",0.75)+(Ability.GetCastPoint(ab,false) or 0.3)
+	local min_d=value(ab,"min_range",200)
+	local blast=fight.has_relic(hero,"bloated_bilesac")
+	local x,y=origin(hero)
+	local cx,cy,score,hits=fight.best_circle(x,y,ctx.units,radius,range,flight,ctx.focus,blast)
+	local why=blast and "burst" or "cluster"
+	local pull=bex_mem.grasp
+	if pull and (t>pull.at+0.35 or not Entity.IsEntity(pull.anchor) or not Entity.IsAlive(pull.anchor)) then
+		bex_mem.grasp,pull=nil,nil
+	end
+	if pull then
+		local p=Entity.GetAbsOrigin(pull.anchor)
+		local n=0
+		for _,u in ipairs(ctx.units) do
+			if pull.targets[u.npc] and dist(u.x,u.y,p.x,p.y)<=pull.latch then n=n+1 end
+		end
+		if n>=2 and n>hits and dist(x,y,p.x,p.y)<=range then
+			if t+flight<pull.at+0.05 then
+				if hits<2 and score<2.5 then return false end
+			elseif t+flight<=pull.at+0.48 then
+				cx,cy,hits,why=p.x,p.y,n,"pull"
 			end
-			mark(tendril)
-			return "cast", (Ability.GetCastPoint(tendril, true) or 0.2)
 		end
 	end
-
-	-- 3) Cosmic Horrors (275u cluster root + horror spawns)
-	local horrors = bex_get_ab(hero, "bex_cosmic_horrors")
-	if horrors and bex_allowed(horrors, "bex_cosmic_horrors", allow_fn) and ready(hero, horrors) and fight.cast_window(horrors, ctx) then
-		local hr = math.max(Ability.GetCastRange(horrors) or 800, 750) + bonus
-		local x, y, sc, hits = fight.best_circle(hx, hy, units, 275, hr, Ability.GetCastPoint(horrors, false) or 0.2, ctx.focus)
-		if x and (hits >= 2 or sc >= 2.2 or (hits >= 1 and (ctx.big or ctx.mana >= 0.35))) then
-			if not cast_route_ok(ctx.tag, horrors, Vector(x, y, hz)) then return false end
-			Ability.CastPosition(horrors, Vector(x, y, hz), false, push, true, ctx.tag)
-			mark(horrors)
-			return "cast", (Ability.GetCastPoint(horrors, true) or 0.2)
+	if not cx then return false end
+	local dx,dy=cx-x,cy-y
+	local len=math.sqrt(dx*dx+dy*dy)
+	if len<min_d and min_d<=range then
+		if len<1 then dx,dy,len=1,0,1 end
+		cx,cy=x+dx/len*min_d,y+dy/len*min_d
+	end
+	local solid,major=0,false
+	if why~="pull" then
+		hits=0
+		for _,u in ipairs(ctx.units) do
+			local px,py=forecast(u,flight)
+			if dist(px,py,cx,cy)<=radius+(u.hull or 24)*0.5 then
+				hits=hits+1
+				if u.big or bex_is_boss(u) then major=true end
+				if (u.hits_to_kill or 99)>1.2 then solid=solid+1 end
+			end
 		end
 	end
+	if hits<1 or (hits==1 and not major and (solid==0 or (ctx.mana or 1)<0.40)) then return false end
+	local p=Vector(cx,cy,Entity.GetAbsOrigin(hero).z)
+	if dist(x,y,cx,cy)>range+1 or not cast_route_ok(ctx.tag,ab,p) then return false end
+	if Ability.CastPosition(ab,p,false,ctx.push==true,true,ctx.tag)==false then return false end
+	bex_mem.impact={x=cx,y=cy,at=t+flight,r=radius}
+	return issued(ctx,ab,string.format(" %s hits=%d eta=%.2f",why,hits,flight))
+end
 
-	-- 4) The Howling Mass (Ultimate transformation — fires on bosses, enemy heroes, or 3+ mobs within 650u)
+local function tendril_cast(hero,ctx,ab)
+	local x,y=origin(hero)
+	local range=reach(ab,NPC.GetCastRangeBonus(hero) or 0,900)
+	local r=value(ab,"attack_range",800)
+	local cp=Ability.GetCastPoint(ab,false) or 0.3
+	local speed=value(ab,"spawn_projectile_speed",2000)
+	local u=fight.best_unit(x,y,ctx.units,range+r*0.68,0,ctx.focus,true)
+	if not u then return false end
+	local delay=cp+math.min(range,dist(x,y,u.x,u.y))/speed
+	local px,py,_,hits=fight.best_circle(x,y,ctx.units,r*0.68,range,delay,ctx.focus,true)
+	if not px or hits<1 then return false end
+	local worth=0
+	for _,v in ipairs(ctx.units) do
+		local ax,ay=forecast(v,delay)
+		if dist(px,py,ax,ay)<=r then
+			if v.big or bex_is_boss(v) then worth=worth+3
+			elseif (v.hits_to_kill or 99)>1.8 then worth=worth+1 end
+		end
+	end
+	if worth<3 then return false end
+	local flags=Ability.GetBehavior(ab,false) or 0
+	local accepted
+	if has(flags,B_POINT) and not has(flags,B_NO_TARGET) then
+		local p=Vector(px,py,Entity.GetAbsOrigin(hero).z)
+		if not cast_route_ok(ctx.tag,ab,p) then return false end
+		accepted=Ability.CastPosition(ab,p,false,ctx.push==true,true,ctx.tag)
+	elseif has(flags,B_UNIT) and not has(flags,B_NO_TARGET) then
+		if dist(x,y,u.x,u.y)>range or not cast_route_ok(ctx.tag,ab,Entity.GetAbsOrigin(u.npc)) then return false end
+		accepted=Ability.CastTarget(ab,u.npc,false,ctx.push==true,true,ctx.tag)
+	else
+		if dist(x,y,u.x,u.y)>r then return false end
+		accepted=Ability.CastNoTarget(ab,false,ctx.push==true,true,ctx.tag)
+	end
+	if accepted==false then return false end
+	return issued(ctx,ab," coverage="..hits)
+end
+
+function fight.bex_step(hero,ctx,allow_fn)
+	if not (NPC.GetUnitName(hero) or ""):find("bex",1,true) or ctx.dodge_only or ctx.dodge_pending
+		or NPC.HasState(hero,SILENCED) or NPC.IsStunned(hero) or NPC.HasState(hero,HEXED)
+		or NPC.IsChannellingAbility(hero) then return false end
+	local t=GameRules.GetGameTime()
+	if bex_mem.hero~=hero or t<(bex_mem.last_seen or 0) then bex_mem={hero=hero} end
+	bex_mem.last_seen=t
+	local units={}
+	for _,u in ipairs(ctx.units or {}) do if real(u) then units[#units+1]=u end end
+	local n=#units
+	local whistle=fight.has_relic(hero,"curse_whistle")
+	if n==0 and not whistle then return false end
+	local c=setmetatable({units=units},{__index=ctx})
+	local function forward(state,cp)
+		ctx.cast_name,ctx.aim_log=c.cast_name,c.aim_log
+		return state,cp
+	end
+	local x,y=origin(hero)
+	local mass=bex_in_mass(hero)
+	local orb=fight.has_relic(hero,"engorgers_orb")
+	local shriek=can_use(hero,c,"bex_shriek",allow_fn)
+	local done,delay
+	local urgent=false
+	if shriek and whistle and (c.hp or 1)>0.26 then
+		for _,a in ipairs(fight.heroes()) do
+			if ally(hero,a) and Entity.GetHealth(a)<Entity.GetMaxHealth(a)*0.45 then
+				local p=Entity.GetAbsOrigin(a)
+				if dist(x,y,p.x,p.y)<=(mass and value(shriek,"radial_blast_radius",550) or reach(shriek,NPC.GetCastRangeBonus(hero) or 0,1100)) then urgent=true; break end
+			end
+		end
+		if urgent or n==0 then
+			done,delay=shriek_cast(hero,c,shriek,mass,t)
+			if done then return forward(done,delay) end
+			shriek=nil
+		end
+	end
+	if n==0 then return false end
+	local horrors=bex_get_ab(hero,"bex_cosmic_horrors")
+	local grasp=can_use(hero,c,"bex_eldritch_grasp",allow_fn)
+	local last=bex_mem.grasp
+	if last and t>last.at+0.4 then bex_mem.grasp,last=nil,nil end
+	-- Aggron's Lucky Tibia may reset the cooldown immediately. Don't
+	-- refresh an active tether or spend two casts on one incoming wave.
+	if grasp and not last then
+		done,delay=grasp_cast(hero,c,grasp,horrors,t)
+		if done then return forward(done,delay) end
+	end
 	if not mass then
-		local ult = bex_get_ab(hero, "bex_howling_mass")
-		if ult and bex_allowed(ult, "bex_howling_mass", allow_fn) and ready(hero, ult) and fight.cast_window(ult, ctx) then
-			local n_ult, sc_ult = count_in(hx, hy, 650)
-			if (n_ult >= 3 or (n_ult >= 1 and (ctx.heroes or 0) >= 1) or (n_ult >= 1 and sc_ult >= 3.0)) and precious_ok(ctx) then
-				Ability.CastNoTarget(ult, false, push, true, ctx.tag)
-				mark(ult)
-				return "cast", (Ability.GetCastPoint(ult, true) or 0.2) + 0.45
+		local ult=can_use(hero,c,"bex_howling_mass",allow_fn)
+		if ult then
+			local near,strong,kills,major=0,0,0,false
+			for _,u in ipairs(units) do
+				local px,py=forecast(u,Ability.GetCastPoint(ult,false) or 0.3)
+				if dist(x,y,px,py)<=(orb and 600 or 570) then
+					near=near+1
+					if u.big or bex_is_boss(u) then major=true end
+					if (u.hits_to_kill or 99)>2 then strong=strong+1 else kills=kills+1 end
+				end
+			end
+			local worthwhile=major or (near>=3 and strong>=2 and precious_ok(c))
+				or (orb and near>=3 and (kills>=2 or strong>=3))
+			if worthwhile and (c.hp or 1)>0.32 and Ability.CastNoTarget(ult,false,c.push==true,true,c.tag)~=false then
+				return forward(issued(c,ult,(orb and " orb" or " mass").." nearby="..near,0.28))
+			end
+		end
+	else
+		local eng=can_use(hero,c,"bex_engorge",allow_fn)
+		if eng then
+			local radius=value(eng,"radius",350)
+			local delay=Ability.GetCastPoint(eng,false) or 0.3
+			local hits,important=0,false
+			for _,u in ipairs(units) do
+				local px,py=forecast(u,delay)
+				if dist(x,y,px,py)<=radius then
+					hits=hits+1
+					if (u.big or bex_is_boss(u)) and (orb or (u.hp or 0)>0.22*math.max(1,Entity.GetMaxHealth(u.npc))) then important=true end
+				end
+			end
+			if (hits>=2 or important) and Ability.CastNoTarget(eng,false,c.push==true,true,c.tag)~=false then
+				return forward(issued(c,eng," targets="..hits))
 			end
 		end
 	end
-
-	-- 5) Shriek of Shuggoth: NO_TARGET inside Howling Mass (540u AoE), directional 4s channel POINT outside (~800u beam)
-	-- Never waste Shriek on 1-2 lonely normal creeps or dying trash; require a real pack, elite+pack, or actual boss/hero IN the Shriek area.
-	local shriek = bex_get_ab(hero, "bex_shriek")
-	if shriek and bex_allowed(shriek, "bex_shriek", allow_fn) and ready(hero, shriek) and fight.cast_window(shriek, ctx) then
-		local b = Ability.GetBehavior(shriek, false) or Ability.GetBehavior(shriek) or 0
-		if mass or (has(b, B_NO_TARGET) and not has(b, B_POINT)) then
-			local cnt, solid, bosses, elites, max_elite_hp = 0, 0, 0, 0, 0
-			for i = 1, #units do
-				local u = units[i]
-				if not u.immune and dist(hx, hy, u.x, u.y) <= 540 then
-					local uhp = u.hp or 0
-					local umax = math.max(1, Entity.GetMaxHealth(u.npc) or 1)
-					local upct = uhp / umax
-					local is_b = bex_is_boss(u)
-					cnt = cnt + 1
-					if is_b or uhp >= 220 or upct >= 0.35 then solid = solid + 1 end
-					if is_b and (uhp >= 350 or upct >= 0.15) then
-						bosses = bosses + 1
-					elseif u.big and not is_b and (uhp >= 450 or upct >= 0.25) then
-						elites = elites + 1
-						if uhp > max_elite_hp then max_elite_hp = uhp end
-					end
-				end
-			end
-			local ok_mass = bosses >= 1
-				or (cnt >= 3 and solid >= 2)
-				or (elites >= 1 and (cnt >= 2 or max_elite_hp >= 1200))
-			if ok_mass then
-				bex_mem.shriek_t = t
-				bex_mem.shriek_dx, bex_mem.shriek_dy = 0, 0
-				bex_mem.shriek_mass = true
-				Ability.CastNoTarget(shriek, false, push, true, ctx.tag)
-				mark(shriek)
-				return "cast", (Ability.GetCastPoint(shriek, true) or 0.2)
-			end
-		else
-			-- Don't root ourselves in a 4s channel if HP is low or critically low while kiting
-			local my_hp = ctx.hp or 1
-			if my_hp > 0.28 and not ctx.dodge_pending and (my_hp > 0.36 or not ctx.kiting) then
-				local sr = math.min(math.max(Ability.GetCastRange(shriek) or 800, 750) + bonus, 860)
-				local eff_len = sr - 60
-				local half_w = 140
-				local lead = 0.35
-				local max_r2 = (eff_len + 100) * (eff_len + 100)
-				local pxs, pys, hws, u_solid, u_boss, u_elite, u_locked = {}, {}, {}, {}, {}, {}, {}
-				local m, cx, cy = 0, 0, 0
-				for i = 1, #units do
-					local u = units[i]
-					if not u.immune then
-						local ux, uy = u.x - hx, u.y - hy
-						if (ux * ux + uy * uy) <= max_r2 then
-							local px = u.x + (u.vx or 0) * lead
-							local py = u.y + (u.vy or 0) * lead
-							local uhp = u.hp or 0
-							local umax = math.max(1, Entity.GetMaxHealth(u.npc) or 1)
-							local upct = uhp / umax
-							local is_b = bex_is_boss(u)
-							m = m + 1
-							pxs[m], pys[m] = px, py
-							hws[m] = half_w + (u.hull or 24) * 0.5
-							u_solid[m] = is_b or uhp >= 220 or upct >= 0.35
-							u_boss[m] = is_b and (uhp >= 350 or upct >= 0.15)
-							u_elite[m] = (not is_b) and u.big and (uhp >= 450 or upct >= 0.25)
-							u_locked[m] = disabled(u.npc) or bex_is_mad(u.npc)
-							cx, cy = cx + px, cy + py
-						end
-					end
-				end
-				if m > 0 then
-					-- Test each candidate enemy direction plus the pack centroid direction
-					local cands = m
-					if m >= 2 then
-						cands = m + 1
-						pxs[cands], pys[cands] = cx / m, cy / m
-					end
-					local best_sc, best_dx, best_dy = -1, 0, 0
-					local best_hits, best_solid, best_bosses, best_elites = 0, 0, 0, 0
-					local seen_bin = {}
-					for i = 1, cands do
-						local rdx, rdy = pxs[i] - hx, pys[i] - hy
-						local d = math.sqrt(rdx * rdx + rdy * rdy)
-						if d > 1 and d <= sr then
-							local bin = math.floor(math.atan(rdy, rdx) * 18)
-							if i == cands or not seen_bin[bin] then
-								seen_bin[bin] = true
-								local dx, dy = rdx / d, rdy / d
-								local sc, hits, solid, bosses, elites = 0, 0, 0, 0, 0
-								for j = 1, m do
-									local rx, ry = pxs[j] - hx, pys[j] - hy
-									local along = rx * dx + ry * dy
-									if along >= 0 and along <= eff_len then
-										local side = math.abs(rx * dy - ry * dx)
-										local hw = hws[j]
-										if side <= hw then
-											hits = hits + 1
-											local w = u_solid[j] and 2.0 or 0.4
-											if u_solid[j] then solid = solid + 1 end
-											if u_boss[j] then
-												bosses = bosses + 1
-												w = w + 5.0
-											elseif u_elite[j] then
-												elites = elites + 1
-												w = w + 2.0
-											end
-											w = w + (1 - side / hw) * 0.45
-											if along <= eff_len * 0.82 then w = w + 0.35 end
-											if u_locked[j] then w = w + 0.6 end
-											sc = sc + w
-										end
-									end
-								end
-								if sc > best_sc then
-									best_sc, best_dx, best_dy = sc, dx, dy
-									best_hits, best_solid, best_bosses, best_elites = hits, solid, bosses, elites
-								end
-							end
-						end
-					end
-					local ok_beam = best_bosses >= 1
-						or (best_hits >= 4 and best_solid >= 2)
-						or (best_hits >= 3 and best_solid >= 3)
-						or (best_elites >= 1 and best_hits >= 2 and best_solid >= 2)
-					if ok_beam and best_sc > 0 then
-						local aim_d = math.min(500, eff_len)
-						bex_mem.shriek_t = t
-						bex_mem.shriek_dx, bex_mem.shriek_dy = best_dx, best_dy
-						bex_mem.shriek_mass = false
-						if not cast_route_ok(ctx.tag, shriek, Vector(hx + best_dx * aim_d, hy + best_dy * aim_d, hz)) then return false end
-						Ability.CastPosition(shriek, Vector(hx + best_dx * aim_d, hy + best_dy * aim_d, hz), false, push, true, ctx.tag)
-						mark(shriek)
-						return "cast", (Ability.GetCastPoint(shriek, true) or 0.2)
-					end
-				end
-			end
-		end
+	local pending=bex_mem.impact
+	if pending and t>=pending.at+0.08 then bex_mem.impact,pending=nil,nil end
+	if not pending and horrors and ready(hero,horrors) and bex_allowed(horrors,"bex_cosmic_horrors",allow_fn)
+		and fight.cast_window(horrors,c) then
+		done,delay=horrors_cast(hero,c,horrors,t)
+		if done then return forward(done,delay) end
 	end
-
-	-- 6) Engorge (only inside Howling Mass, 360u radius; never swallow a solo low-HP <= 20% target since it turns invulnerable!)
-	if mass then
-		local eng = bex_get_ab(hero, "bex_engorge")
-		if eng and bex_allowed(eng, "bex_engorge", allow_fn) and ready(hero, eng) and fight.cast_window(eng, ctx) then
-			local near_e = {}
-			for i = 1, #units do
-				if dist(hx, hy, units[i].x, units[i].y) <= 360 then
-					near_e[#near_e + 1] = units[i]
-				end
-			end
-			local ok_eat = #near_e >= 2
-			if #near_e == 1 then
-				local u = near_e[1]
-				local uhp_pct = (u.hp or 0) / math.max(1, Entity.GetMaxHealth(u.npc) or 1)
-				ok_eat = (u.hero or u.big) and uhp_pct > 0.22
-			end
-			if ok_eat then
-				Ability.CastNoTarget(eng, false, push, true, ctx.tag)
-				mark(eng)
-				return "cast", (Ability.GetCastPoint(eng, true) or 0.15)
-			end
-		end
+	local tendril=can_use(hero,c,"bex_tendril",allow_fn)
+	if tendril then
+		done,delay=tendril_cast(hero,c,tendril)
+		if done then return forward(done,delay) end
 	end
-
+	if shriek then
+		done,delay=shriek_cast(hero,c,shriek,mass,t)
+		if done then return forward(done,delay) end
+	end
 	return false
 end
 
-fight.bex_is_mad = bex_is_mad
---#endregion
-
+fight.bex_is_mad=bex_is_mad
 function scope.reset_bex()
-	bex_mem.last_seen, bex_mem.engorge_spit_at, bex_mem.shriek_t, bex_mem.shriek_dx, bex_mem.shriek_dy, bex_mem.shriek_mass = 0, 0, 0, 0, 0, false
+	bex_mem={}
 end
 end
