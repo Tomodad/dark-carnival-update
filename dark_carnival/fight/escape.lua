@@ -5,6 +5,7 @@ local TRAMPLE="dark_carnival_primal_beast_trample"
 -- Some matches omit the client-side tether modifier. Refresh on each
 -- confirmed damage tick (250 ms) but never turn one hit into a six-second zone.
 function E.siphon(active,src,idx,p,t,hit)
+	active["siphon_reach:"..idx]=nil
 	local key="drain:"..idx
 	local h=active[key]
 	if not h or h.src_ent~=src or t<h.t0 or h.t_exp<t or not h.siphon then
@@ -21,28 +22,71 @@ end
 
 -- Keep ranged damage dealers just outside Kidnap reach when the spell
 -- is ready. This is positioning, not a confirmed projectile in coverage.
-function E.kidnap(active,hero,npc,idx,p,hpos,t)
+function E.siphon_reach(active,hero,npc,idx,p,hpos,t)
+	local key="siphon_reach:"..idx
+	local ab=NPC.GetAbility(npc,"dark_carnival_death_prophet_spirit_siphon")
+	local healthy=Entity.GetHealth(hero)>0.58*Entity.GetMaxHealth(hero)
+	if (p.x-hpos.x)^2+(p.y-hpos.y)^2>932^2 or active["drain:"..idx]
+		or not (ab and Entity.IsAbility(ab)) or Ability.IsHidden(ab)
+		or NPC.IsStunned(npc) or NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_SILENCED)
+		or NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_HEXED)
+		or (Ability.GetLevel(ab) or 0)<1 or (Ability.GetCooldown(ab) or 0)>0.27
+		or (healthy and not Ability.IsInAbilityPhase(ab)
+			and (not NPC.IsRanged(hero) or NPC.GetAttackRange(hero)<525)) then
+		active[key]=nil
+		return
+	end
+	local h=active[key]
+	if not h or h.src_ent~=npc or t<h.t0 or t>h.t_exp then
+		h={id=key,layer="guard",sh="zone",t=2,dt="magic",bkb=false,cc=false,dmax=0,
+			r=healthy and 496 or 537,src_ent=npc,source_idx=idx,guarded=true,
+			exact_tti=false,t_hit=0,precaution=true,siphon_reach=true,label="siphon_range"}
+		active[key]=h
+	end
+	h.r=healthy and 496 or 537
+	h.x,h.y,h.z,h.t0,h.t_exp=p.x,p.y,p.z or 0,t,t+0.18
+end
+
+function E.kidnap(active,hero,npc,idx,p,hpos,t,nearby)
 	local key="kidnap:"..idx
 	local h=active[key]
 	local ab=NPC.GetAbility(npc,"dark_carnival_broodmother_kidnap")
 	if (p.x-hpos.x)^2+(p.y-hpos.y)^2>710^2 or not (ab and Entity.IsAbility(ab))
-		or not NPC.IsRanged(hero) or NPC.GetAttackRange(hero)<350
 		or NPC.IsStunned(npc) or NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_SILENCED)
 		or (Ability.GetLevel(ab) or 0)<1 or (Ability.GetCooldown(ab) or 0)>0.22 then
 		active[key]=nil
 		return
 	end
+	-- Melee can trade with an isolated mother, but not get dragged into
+	-- a full wave. The 0.1s cast point leaves no time to walk out on cast.
+	local melee=not NPC.IsRanged(hero) or NPC.GetAttackRange(hero)<350
+	if melee and Entity.GetHealth(hero)>=Entity.GetMaxHealth(hero)*0.52 then
+		local adds=0
+		for i=1,nearby and #nearby or 0 do
+			local u=nearby[i]
+			if u~=npc and Entity.IsEntity(u) and Entity.IsAlive(u) and not Entity.IsDormant(u) then
+				local q=Entity.GetAbsOrigin(u)
+				local x,y=q.x-hpos.x,q.y-hpos.y
+				if x*x+y*y<550^2 and not (NPC.GetUnitName(u) or ""):find("broodmother_egg",1,true) then
+					adds=adds+1
+					if adds>=3 then break end
+				end
+			end
+		end
+		if adds<3 then active[key]=nil;return end
+	end
 	if not h or h.src_ent~=npc or t<h.t0 or t>h.t_exp then
-		h={id=key,layer="guard",sh="zone",t=2,dt="phys",bkb=true,cc=true,dmax=600,
+		h={id=key,layer="guard",sh="zone",t=2,dt="phys",bkb=true,cc=true,dmax=0,precaution=true,
 			r=288,src_ent=npc,source_idx=idx,guarded=true,kidnap=true,
 			exact_tti=false,t0=t,t_hit=0,label="kidnap_range"}
 		active[key]=h
 	end
-	h.x,h.y,h.z,h.t_exp=p.x,p.y,p.z or 0,t+0.14
+	h.r=melee and 348 or 288
+	h.x,h.y,h.z,h.t_exp=p.x,p.y,p.z or 0,t+0.17
 end
 
 function E.urgent(h)
-	return h and (h.trample or h.pulverize or h.flop or h.volley or h.burn or h.bounce or h.acid or h.gaoler or h.flame)
+	return h and (h.siphon_reach or h.siphon or h.kidnap or h.swipe_reach or h.trample or h.pulverize or h.flop or h.volley or h.burn or h.bounce or h.acid or h.gaoler or h.flame)
 end
 
 -- The jelly dies well before its burst particle exists. A confirmed pool
@@ -120,6 +164,20 @@ function E.primal_close(list,x,y,t)
 end
 
 -- Keep one velocity sample per beast across the cast and the moving modifier.
+function E.sample_motion(h,p,t)
+	local dt=t-h.sample
+	if dt>=0.033 then
+		local vx,vy=(p.x-h.sx)/dt,(p.y-h.sy)/dt
+		local speed2=vx*vx+vy*vy
+		if dt>0.22 or speed2>850^2 or speed2<45^2 then
+			vx,vy=0,0
+		elseif h.vx*vx+h.vy*vy>0 then
+			vx,vy=0.75*vx+0.25*h.vx,0.75*vy+0.25*h.vy
+		end
+		h.vx,h.vy,h.sx,h.sy,h.sample=vx,vy,p.x,p.y,t
+	end
+end
+
 function E.trample(active,npc,idx,p,t,windup)
 	local key="aura:"..idx
 	local h=active[key]
@@ -138,17 +196,7 @@ function E.trample(active,npc,idx,p,t,windup)
 	end
 	if live then h.starting=nil
 	elseif windup then h.starting=h.starting or t+0.33 end
-	local dt=t-h.sample
-	if dt>=0.033 then
-		local vx,vy=(p.x-h.sx)/dt,(p.y-h.sy)/dt
-		local speed2=vx*vx+vy*vy
-		if dt>0.22 or speed2>850^2 or speed2<45^2 then
-			vx,vy=0,0
-		elseif h.vx*vx+h.vy*vy>0 then
-			vx,vy=0.75*vx+0.25*h.vx,0.75*vy+0.25*h.vy
-		end
-		h.vx,h.vy,h.sx,h.sy,h.sample=vx,vy,p.x,p.y,t
-	end
+	E.sample_motion(h,p,t)
 	h.x,h.y,h.z,h.t0,h.t_exp=p.x,p.y,p.z or 0,t,h.starting or t+0.22
 	return true
 end
@@ -333,7 +381,7 @@ end
 function E.candidates(h,hx,hy,hull,add)
 	local ux,uy=h.vx,h.vy
 	local speed=math.sqrt(ux*ux+uy*uy)
-	local r=h.r+hull+(h.trample and 132 or 74)
+	local r=h.r+hull+((h.trample or h.swipe_reach) and 132 or 74)
 	if speed>45 then
 		ux,uy=ux/speed,uy/speed
 		local offset=(hy-h.y)*ux-(hx-h.x)*uy

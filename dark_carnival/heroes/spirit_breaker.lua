@@ -94,9 +94,25 @@ end
 
 -- Voodoo Staff is triggered by casting R. A lethal slam on a few stragglers
 -- leaves the ward with nothing to bounce to. Score survivors at cast completion.
+-- A dodge can cancel Nether Strike during its one-second cast. The
+-- request alone does not consume Voodoo Staff. Watch during cooldown too.
+local function watch_ward(hero,t)
+	local p=hb.sb_ward_check
+	if not p then return end
+	if t<p.at or t-p.at>=20 then hb.sb_ward_check=nil;return end
+	local ns=NPC.GetAbility(hero,p.name)
+	if not ns or ns~=p.ns then hb.sb_ward_check=nil;return end
+	if (Ability.GetCooldown(ns) or 0)>0 and not Ability.IsInAbilityPhase(ns) then
+		hb.sb_ward_at=p.at
+		hb.sb_ward_check=nil
+	elseif t>=p.due and not Ability.IsInAbilityPhase(ns) then
+		hb.sb_ward_check=nil
+	end
+end
+
 local function has_ward(hero,t)
 	if not fight.has_relic(hero,"death_ward") then return false end
-	if hb.sb_ward_at and t>=hb.sb_ward_at and t-hb.sb_ward_at<20 then return false end
+	if hb.sb_ward_check or (hb.sb_ward_at and t>=hb.sb_ward_at and t-hb.sb_ward_at<20) then return false end
 	local it=NPC.GetItem(hero,"item_dark_carnival_relic_death_ward",true)
 	return not it or (Ability.GetCooldown(it) or 0)<=0
 end
@@ -137,6 +153,7 @@ local function ward_center(hero,ctx,ns,hx,hy,rng,lead,radius)
 end
 
 function hb.spirit_breaker(hero, ctx, allow_fn)
+	if hb.sb_ward_check then watch_ward(hero,GameRules.GetGameTime()) end
 	local hx, hy = origin(hero)
 	local units = ctx.units
 	local regalia=fight.has_relic(hero,"imperators_regalia")
@@ -188,7 +205,7 @@ function hb.spirit_breaker(hero, ctx, allow_fn)
 			if x and can_return(ctx,hx,hy,x,y,lead) then
 				local ok,cp,inst=hb.cast_pos(ns,x,y,ctx)
 				if ok and ward then
-					hb.sb_ward_at=t
+					hb.sb_ward_check={at=t,due=t+math.max(0.35,lead+0.29),ns=ns,name=Ability.GetName(ns)}
 					if n then ctx.aim_log=" Voodoo Staff targets="..n end
 				end
 				return ok,cp,inst

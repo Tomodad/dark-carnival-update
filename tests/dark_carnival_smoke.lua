@@ -1281,6 +1281,229 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3855()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        H.reset()
+        local D=play.use("assets.dc_dodger")
+        local ls1=npc("npc_dota_life_stealer_automaton",3,-230,0,{hp=7300,max_hp=9000})
+        local ls2=npc("npc_dota_life_stealer_automaton",3,460,0,{hp=5300,max_hp=9000})
+        local rage="modifier_dark_carnival_life_stealer_automaton_rage"
+        local ab=ability("dark_carnival_life_stealer_automaton_swipe",{cast_point=0.36,range=500})
+        ls1.abilities={[0]=ab,[ab.name]=ab}
+        local rotation=Entity.GetRotation
+        Entity.GetRotation=function() return {GetForward=function() return Vector(1,0,0) end} end
+        NPCs.InRadius=function() return {ls1,ls2} end
+        local hp,maxhp=hero.hp,hero.max_hp
+        hero.hp,hero.max_hp,hero.ranged=900,1000,false
+        local function tick()
+            world.t=world.t+0.10
+            H.tick(hero)
+            return H.query(0,0,world.t)
+        end
+        ls1.mods[rage.."_meter"]=true
+        assert(not tick().primary,"Rage counter isn't Rage")
+        hero.hp=420
+        local q=tick()
+        assert(q.primary and q.primary.swipe_reach and q.precaution_only,"wounded melee walks straight into ready Swipe")
+        ab.cd=world.t+2
+        assert(not tick().primary,"normal Swipe should leave a melee attack window")
+        ls1.mods[rage],ls2.mods[rage]=true,true
+        q=tick()
+        assert(q.count==2 and q.precaution_only and q.escape and q.escape.swipe_reach,"both raging bosses must be tracked")
+        assert(H.eval_segment(-880,0,950,0,world.t,440).guarded,"route between simultaneous swipes")
+        assert(D.tick(hero,{items=false,diff=5}),"rage movement must win over starting a new attack")
+        assert(hero.move_to and math.abs(hero.move_to.y)>100,"ran directly towards the second boss")
+        ls1.mods[rage]=nil
+        hero.ranged,hero.hp=true,970
+        assert(not tick().primary,"healthy ranged flank")
+        ls2.pos=Vector(436,0,128)
+        assert(tick().primary,"closing boss ignored on the flank")
+        ls2.mods[rage]=nil
+        ls1.pos=Vector(-710,0,128)
+        ls1.mods[rage]=true
+        assert(not tick().primary,"retreat from a stationary boss already out of reach")
+        ls1.pos=Vector(-661,0,128)
+        assert(tick().primary,"no lead against approaching Rage")
+        ls1.mods[rage]=nil
+        assert(not tick().primary,"stale swipe guard")
+        hero.ranged,hero.hp,hero.max_hp=true,hp,maxhp
+        NPCs.InRadius=function() return {} end
+        Entity.GetRotation=rotation
+        H.reset()
+        D.reset()
+    end
+    do
+        H.reset()
+        local brood=npc("npc_dota_dark_carnival_broodmother",3,-345,0)
+        local ab=ability("dark_carnival_broodmother_kidnap",{range=250,level=1})
+        brood.abilities={[0]=ab,[ab.name]=ab}
+        local pack={brood}
+        NPCs.InRadius=function() return pack end
+        local hp,maxhp=hero.hp,hero.max_hp
+        hero.hp,hero.max_hp,hero.ranged=470,1000,false
+        local function tick(dt)
+            world.t=world.t+(dt or 0.1)
+            H.tick(hero)
+            return H.query(0,0,world.t)
+        end
+        local q=tick()
+        assert(q.primary and q.primary.kidnap and q.precaution_only,"wounded melee walked into Kidnap")
+        hero.hp=900
+        assert(not tick().primary,"healthy melee can pressure an isolated spider")
+        for i=1,3 do pack[i+1]=npc("npc_dota_dark_carnival_broodmother_egg",3,-125,i*100) end
+        assert(not tick().primary,"eggs aren't attackers")
+        for i=1,3 do pack[i+1]=npc("npc_dota_dark_carnival_frog_melee_creep",3,-125,i*100) end
+        assert(tick().primary.kidnap,"drag into a crowd")
+        ab.cd=world.t+12
+        assert(not tick().primary,"can fight after Kidnap")
+        H.reset()
+        local c0,ac0=NPC.IsChannellingAbility,Ability.IsChannelling
+        NPC.IsChannellingAbility=function(n) return n.channel==true end
+        Ability.IsChannelling=function(a) return a.channel==true end
+        local frog=npc("npc_dota_dark_carnival_bubble_frog",3,-535,0)
+        local bubble=ability("dark_carnival_bubble_cannon",{cast_point=1,phase=true})
+        frog.abilities={[0]=bubble,[bubble.name]=bubble}
+        pack={frog}
+        q=tick()
+        assert(q.primary and q.primary.bubble_lane and q.precaution_only and q.min_tti>0.94,"telegraph the full volley")
+        assert(H.query(0,220,world.t).primary and not H.query(0,370,world.t).primary,"swept width with projectile hull")
+        assert(not H.query(-740,0,world.t).primary,"don't dodge behind the source")
+        assert(tick(0.1).min_tti<0.92,"resampled windup reset")
+        bubble.phase,bubble.channel,frog.channel=false,true,true
+        q=tick()
+        assert(q.primary.bubble_lane and q.min_tti==0)
+        assert(H.eval_segment(0,390,0,-410,world.t,600).guarded,"don't cross the active volley")
+        assert(H.eval_segment(0,0,0,450,world.t,600).end_danger==0,"leave the cone sideways")
+        bubble.channel,frog.channel=false,false
+        assert(not tick().primary,"interrupted channel persists")
+        NPCs.InRadius=function() return {} end
+        NPC.IsChannellingAbility,Ability.IsChannelling=c0,ac0
+        hero.ranged,hero.hp,hero.max_hp=true,hp,maxhp
+        H.reset()
+    end
+    do
+        H.reset()
+        local dp=npc("npc_dota_dark_carnival_death_prophet",3,-488,0)
+        local ab=ability("dark_carnival_death_prophet_spirit_siphon",{cast_point=0.3,level=1,range=500})
+        dp.abilities={[0]=ab,[ab.name]=ab}
+        NPCs.InRadius=function() return {dp} end
+        local hp,maxhp,range=hero.hp,hero.max_hp,hero.attack_range
+        hero.hp,hero.max_hp,hero.ranged=865,1000,false
+        local function tick()
+            world.t=world.t+0.1
+            H.tick(hero)
+            return H.query(0,0,world.t)
+        end
+        assert(not tick().primary,"healthy melee can engage")
+        ab.phase=true
+        assert(tick().primary.siphon_reach,"react to actual Siphon cast")
+        ab.phase=false
+        hero.hp=417
+        dp.pos=Vector(-534,0,128)
+        local q=tick()
+        assert(q.primary and q.primary.siphon_reach and q.precaution_only,"wounded melee step out BEFORE tether")
+        assert(not H.query(140,0,world.t).primary)
+        ab.cd=world.t+4
+        assert(not tick().primary,"real Siphon cooldown")
+        ab.cd,hero.hp,hero.ranged,hero.attack_range=0,988,true,600
+        assert(not tick().primary,"healthy ranged at the edge")
+        dp.pos=Vector(-474,0,128)
+        assert(tick().primary.siphon_reach)
+        hero.hp,hero.max_hp,hero.attack_range=hp,maxhp,range
+        NPCs.InRadius=function() return {} end
+        H.reset()
+    end
+    do
+        local egg=unit("npc_dota_dark_carnival_broodmother_egg",163,1200)
+        egg.prio_destroy=1280
+        local a,b,c=unit("a",329,350),unit("b",456,260),unit("c",570,320)
+        b.y,c.y=74,-125
+        local raw={egg,a,b,c}
+        run.focus=egg.npc
+        local kept=play.guard_eggs(raw,hero.pos,0.008)
+        assert(#kept==3 and kept[1]==a and #raw==4 and not run.focus,"egg overrides escape")
+        assert(play.guard_eggs(raw,hero.pos,0.75)==raw and #play.guard_eggs({egg},hero.pos,0.19)==1,"safe spawner should still be destroyed")
+        local goal=Vector(600,0,128)
+        local old,rr=play.plates.clear_line_wide,NPC.IsRunning
+        play.plates.clear_line_wide=function(_,pt) return pt.y<0 end
+        NPC.IsRunning=function() return true end
+        hero.hp,hero.max_hp,hero.mods,hero.abilities=628,2180,{},{}
+        assert(play.crowded_route(hero.pos,raw,goal,0.31))
+        assert(not play.crowded_route(hero.pos,raw,goal,0.78))
+        assert(not play.crowded_route(hero.pos,raw,Vector(-800,0,128),0.29))
+        run.peel,run.peel_retry,run.last_move=nil,nil,nil
+        assert(play.peel(hero,hero.pos,kept,{a},world.t,0.31,goal),"late retreat against approaching pack")
+        local prev=run.peel
+        assert(prev and prev.dest.y< -195,"low HP run directly through the group")
+        world.t=world.t+0.12
+        assert(play.peel(hero,hero.pos,kept,{a},world.t,0.28,goal) and run.peel==prev,"walk back into the crowd")
+        run.peel=nil
+        play.plates.clear_line_wide,NPC.IsRunning=old,rr
+        hero.name="npc_dota_hero_spirit_breaker"
+        run.last_move={approach=true,sent_t=world.t,pos=goal}
+        assert(play.approaching(hero,goal,world.t+0.16),"Spirit Breaker repeats approach order")
+        assert(not play.approaching(hero,goal,world.t+0.32))
+        assert(not play.approaching(hero,Vector(600,200,128),world.t+0.03))
+        play.shared.dc_dodger_pending={free_window=0}
+        assert(not play.approaching(hero,goal,world.t+0.16),"must yield to real danger")
+        play.shared.dc_dodger_pending=nil
+        run.last_move=nil
+    end
+    do
+        local fight,hb=play.fight,api.axe
+        hero.name="npc_dota_hero_spirit_breaker"
+        hero.hp,hero.max_hp,hero.mana=2382,2500,980
+        local r=ability("spirit_breaker_nether_strike_dc",{behavior=B_POINT,cast_point=1,range=700,specials={damage=150,radius=400}})
+        hero.abilities={[0]=r,[r.name]=r}
+        hero.mods={modifier_item_dark_carnival_relic_death_ward=true}
+        local units={unit("a",350,705),unit("b",425,800),unit("c",720,920)}
+        local function go(dt)
+            world.t=world.t+dt
+            local ctx=fight.context(hero,units,nil,"dc_selfplay",false)
+            return hb.spirit_breaker(hero,ctx)
+        end
+        assert(go(0.8) and hb.sb_ward_check and not hb.sb_ward_at)
+        r.cd=0
+        assert(not go(0.42),"repeat order during R cast")
+        assert(go(1.0),"interrupted R should not spend Voodoo Staff")
+        r.cd=world.t+6
+        assert(not go(1.1) and hb.sb_ward_at and not hb.sb_ward_check)
+        assert(not go(8.5),"real cast should have spent the charge")
+        assert(go(11.5),"Voodoo Staff did not rearm")
+        hb.reset()
+        assert(not hb.sb_ward_check and not hb.sb_ward_at)
+        hero.mods,hero.abilities={},{}
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.55: Rage spacing and hero tactics OK\n")
+end
+
 local function regressions3854()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -9307,7 +9530,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

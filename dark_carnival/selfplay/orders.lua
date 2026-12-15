@@ -152,12 +152,12 @@ end
 
 -- only resent when the goal changes or the hero stopped, or it stutters
 -- IsRunning может оставаться false до подтверждения первого приказа.
-function scope.snap_approaching(hero, pos, t)
+function scope.approaching(hero, pos, t)
 	local last = run.last_move
 	return last and last.approach and last.pos and last.sent_t and t >= last.sent_t and t-last.sent_t < 0.24
 		and not shared.dc_dodger_pending and not shared.dc_spotlight_active
-		and last.sent_t >= (shared.dodge_until or 0) and (last.pos-pos):Length2D() < 90
-		and scope.hero_key(hero):gsub("_dc$", "") == "snapfire"
+		and last.sent_t >= (shared.dodge_until or 0)
+		and (last.pos-pos):Length2D() < (run.snap_physical and 90 or 64)
 end
 
 local function move_to(pos, attack_move, skip_clip)
@@ -170,7 +170,7 @@ local function move_to(pos, attack_move, skip_clip)
 	local t = now()
 	attack_move = attack_move == true
 	local approach = (run.task=="approach" or run.task=="hunt" or run.task=="pull") and not attack_move and not skip_clip
-	if approach and scope.snap_approaching(hero, pos, t) then return end
+	if approach and scope.approaching(hero, pos, t) then return end
 	if run.backstage_since and run.task=="backstage" and not attack_move and last and last.pos
 		and last.attack==false and last.sent_t and t>=last.sent_t and t-last.sent_t<0.30
 		and (last.pos-pos):Length2D()<65 then return end

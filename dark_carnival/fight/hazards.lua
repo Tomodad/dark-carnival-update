@@ -728,7 +728,6 @@ local CAST_SKIP = {
 	dark_carnival_cogliacci_whip                   = true,
 	dark_carnival_cogliacci_unicycle_move          = true, -- telegraphed accurately by primal_beast_onslaught_range_finder!
 	dark_carnival_cogliacci_impalement_arts        = true, -- telegraphed by linear daggers
-	dark_carnival_bubble_cannon                    = true, -- emits real Layer A linear projectiles
 	-- Flamethrower needs both windup detection and the individual mini_rosh_fire projectiles.
 	dark_carnival_nyx_assassin_impale              = true, -- emits real Layer A linear projectile
 	dark_carnival_pugna_automaton_decrepify        = true, -- emits 7/10 Layer A linear projectiles with dodgeable gaps (+ 5.8s warning zone)
@@ -2505,6 +2504,28 @@ function H.archer_lane(npc,idx,p,t,channel)
 	return true
 end
 
+-- The frog fires nine independently tracked projectiles. Reserve the
+-- full fan before launch and between shots so the next gap is not treated
+-- as a safe path. Keep projectile impacts and item use on the real shots.
+function H.bubble_lane(npc,idx,p,t,channel)
+	local fx,fy,known=ent_forward(npc)
+	if not known then return false end
+	local id="bubble_lane:"..idx
+	local h=active[id]
+	if not h or h.src_ent~=npc or t<h.t0 or t>h.t_exp then
+		local kv=KV_ABILITIES.dark_carnival_bubble_cannon
+		h={id=id,layer="cast",sh="cone",bubble_lane=true,volley=true,guarded=true,
+			src_ent=npc,source_idx=idx,label="bubble_volley",precaution=true,
+			t=2,dt="magic",bkb=false,r=kv.d,ang=math.rad(15),sweep_pad=kv.w,
+			dmax=0,exact_tti=false,t0=t,t_hit=t+kv.cp}
+		active[id]=h
+	end
+	if channel then h.t_hit=0 end
+	h.fx,h.fy,h.x,h.y,h.z=fx,fy,p.x,p.y,p.z or 0
+	h.t_exp=t+0.20
+	return true
+end
+
 function H.flame_lane(npc,idx,p,t,channel)
 	local fx,fy,known=ent_forward(npc)
 	if not known then return false end
@@ -2553,6 +2574,7 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 		return H.escape.trample(active,npc,idx,np,t,true)
 	end
 	if anm==MORPH.."hoodwink_sharpshooter" and active["hw_aim:"..idx] then return true end
+	if anm=="dark_carnival_bubble_cannon" then return H.bubble_lane(npc,idx,np,t,in_ch) end
 	if anm=="jester_arrow_barrage" then return H.archer_lane(npc,idx,np,t,in_ch) end
 	if anm=="dark_carnival_flamethrower" then return H.flame_lane(npc,idx,np,t,in_ch) end
 	if not (kv and kv.sh ~= "buff" and kv.sh ~= "passive" and kv.sh ~= "summon") then return false end
@@ -2864,6 +2886,57 @@ function H.track_flop(npc,idx,p,t,windup)
 	end
 end
 
+-- The two automatons can overlap. Track both separately, including the
+-- short gaps between Rage swipes. Keep the actual 80-degree cone as the
+-- damage event. This footprint affects movement, never damage estimates.
+function H.swipe_reach(hero,npc,idx,np,hpos,t)
+	local key="swipe_reach:"..idx
+	local dx,dy=hpos.x-np.x,hpos.y-np.y
+	local d=math.sqrt(dx*dx+dy*dy)
+	if d>1130 or NPC.IsStunned(npc) or NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_HEXED)
+		or NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_SILENCED) then
+		active[key]=nil
+		return
+	end
+	local rage=false
+	for _,id in ipairs(H.LS_RAGE_MODS) do
+		if NPC.HasModifier(npc,id) and H.ls_rage(id,NPC.GetModifier and NPC.GetModifier(npc,id)) then
+			rage=true
+			break
+		end
+	end
+	local fx,fy,known=ent_forward(npc)
+	local dot=known and (dx*fx+dy*fy)/math.max(1,d) or nil
+	local hp=Entity.GetHealth(hero)/math.max(1,Entity.GetMaxHealth(hero))
+	local abname="dark_carnival_life_stealer_automaton_swipe"
+	if not rage then
+		-- Between normal swipes leave melee heroes a real window to attack.
+		-- Only preempt a facing boss on low health or a ranged approach.
+		local ab=NPC.GetAbility(npc,abname)
+		if not ab or not dot or dot<0.56 or (hp>=0.48 and not NPC.IsRanged(hero))
+			or (Ability.GetLevel(ab) or 0)<=0 or Ability.IsHidden(ab)
+			or (Ability.GetCooldown(ab) or 0)>0.21 or NPC.IsChannellingAbility(npc) then
+			active[key]=nil
+			return
+		end
+	end
+	local h=active[key]
+	if not h or h.src_ent~=npc or t>h.t_exp or t<h.t0 then
+		h={id=key,layer="cast",sh="moving_unit",swipe_reach=true,guarded=true,
+			precaution=true,t=2,dt="phys",bkb=true,cc=false,dmax=0,source_idx=idx,
+			src_ent=npc,vx=0,vy=0,sx=np.x,sy=np.y,sample=t,
+			t_hit=0,exact_tti=false}
+		active[key]=h
+	end
+	H.escape.sample_motion(h,np,t)
+	local closing=(h.vx*dx+h.vy*dy)>75*d
+	local flank=rage and NPC.IsRanged(hero) and H.ls_flank(d,dot,closing,hp)
+	h.r=flank and 350 or (rage and 552 or 512)
+	h.lead=rage and 0.43 or 0.27
+	h.label=rage and "rage_swipe" or "swipe_reach"
+	h.x,h.y,h.z,h.t0,h.t_exp=np.x,np.y,np.z or 0,t,t+0.20
+end
+
 local function scan_casts_and_units(hero, t)
 	if not (hero and Entity.IsEntity(hero)) then return end
 	local ok_hp, hpos = pcall(Entity.GetAbsOrigin, hero)
@@ -2892,8 +2965,13 @@ local function scan_casts_and_units(hero, t)
 						cast_hit=H.morph_field(npc,idx,np,t)
 					end
 				end
+				if un_s=="npc_dota_life_stealer_automaton" and not is_ally_npc(npc) then
+					H.swipe_reach(hero,npc,idx,np,hpos,t)
+				end
 				if un_s=="npc_dota_dark_carnival_broodmother" and not is_ally_npc(npc) then
-					H.escape.kidnap(active,hero,npc,idx,np,hpos,t)
+					H.escape.kidnap(active,hero,npc,idx,np,hpos,t,npcs)
+				elseif un_s=="npc_dota_dark_carnival_death_prophet" and not is_ally_npc(npc) then
+					H.escape.siphon_reach(active,hero,npc,idx,np,hpos,t)
 				end
 				for slot = 0, H.EXTRA_SLOTS[un_s] or 9 do
 					local ok_a, ab = pcall(NPC.GetAbilityByIndex, npc, slot)
@@ -2993,6 +3071,11 @@ local function scan_casts_and_units(hero, t)
 						H.escape.shock(active,npc,idx,np,t,true)
 					elseif active[id] and active[id].gaoler then
 						active[id]=nil
+					end
+				elseif un_s=="npc_dota_dark_carnival_bubble_frog" then
+					if not cast_hit then
+						if NPC.IsChannellingAbility(npc) then H.bubble_lane(npc,idx,np,t,true)
+						else active["bubble_lane:"..idx]=nil end
 					end
 				elseif un_s=="npc_dota_jester_archer" then
 						if not cast_hit then
@@ -3526,7 +3609,7 @@ local function eval_one(hz, px, py, t_eval, hull)
 		return true, tti, half_w - perp
 
 	elseif sh == "cone" then
-		if H.escape.cleave(hz) then
+		if hz.bubble_lane or H.escape.cleave(hz) then
 			local gap=H.escape.cleave_gap(hz,px,py,hull)
 			if gap>=0 then return false,99,0 end
 			return true,math.max(0,(hz.t_hit or t_eval)-t_eval),-gap
@@ -3615,7 +3698,7 @@ function H.query(px, py, t_eval, filter_fn, extra_pad)
 	local hull = (hero_hull or 24) + (extra_pad or 0)
 	local danger, max_tier, min_tti, max_dout = 0, 0, 99, 0
 	local primary, has_cc, count, wheel_count = nil, false, 0, 0
-	local tracking_soon,escape = nil,nil
+	local tracking_soon,escape,precautions = nil,nil,0
 	local all_exact_tti = true
 
 	for i = 1, #active_list do
@@ -3631,6 +3714,7 @@ function H.query(px, py, t_eval, filter_fn, extra_pad)
 			end
 			if (not filter_fn) or filter_fn(hz, tti) then
 				count = count + 1
+				if hz.precaution then precautions=precautions+1 end
 				if H.escape.urgent(hz) then escape=hz end
 				if hz.wheel and hz.sh == "capsule" then wheel_count = wheel_count+1 end
 				if (hz.ability_name==GUSH and tti<1.35) or not (hz.exact_tti == true and tti > 0) then
@@ -3640,7 +3724,8 @@ function H.query(px, py, t_eval, filter_fn, extra_pad)
 				if hz.cc then has_cc = true; w = math.max(w, 2.2) end
 				if w > danger then danger = w end
 				if hz.t > max_tier then max_tier = hz.t end
-				if tti < min_tti or (tti == min_tti and (not primary or hz.t > primary.t)) then
+				if tti < min_tti or (tti == min_tti and (not primary or hz.t > primary.t
+					or (hz.t==primary.t and primary.precaution and not hz.precaution))) then
 					min_tti = tti
 					primary = hz
 				end
@@ -3683,7 +3768,7 @@ function H.query(px, py, t_eval, filter_fn, extra_pad)
 		all_exact_tti = (count > 0) and all_exact_tti or false,
 		max_dout = max_dout,
 		primary = primary,
-		count = count, wheel_count = wheel_count,
+		count = count, wheel_count = wheel_count, precaution_only=count>0 and precautions==count,
 		has_cc = has_cc,
 		outside_safe = outside_safe,
 		safe_zone = best_sz,
@@ -3976,7 +4061,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 		local h = active_list[i]
 		if h.x and h.y and h.sh ~= "tracking" then
 			local impact, at_end, exposure, gap, clearance
-			if h.trample or (h.spire and h.vx and h.vy) then
+			if h.swipe_reach or h.trample or (h.spire and h.vx and h.vy) then
 				impact,at_end,exposure,clearance=H.escape.sweep(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
 			elseif h.gaoler then
 				impact,at_end,exposure=H.escape.shock_contact(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)

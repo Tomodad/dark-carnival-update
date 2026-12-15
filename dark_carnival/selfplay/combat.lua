@@ -2295,6 +2295,29 @@ local function burst_pressure(t,hp)
 	return hp<=0.82 and p and p.room==run.encounter and p.until_t and t>=p.start and t<p.until_t
 end
 
+-- Test the route before the melee pack is already on top of us.
+-- A fast-cut waypoint can be a few steps away from an entire next wave.
+function scope.crowded_route(pos,units,goal,hp)
+	if hp>0.42 or not goal then return false end
+	local dx,dy=goal.x-pos.x,goal.y-pos.y
+	local len=math.sqrt(dx*dx+dy*dy)
+	if len<96 then return false end
+	dx,dy=dx/len,dy/len
+	local n=0
+	for _,u in ipairs(units) do
+		if u.visible~=false and not (u.decoy or u.prio_destroy or u.caster_boss) then
+			local x=u.x-pos.x+(u.vx or 0)*0.32
+			local y=u.y-pos.y+(u.vy or 0)*0.32
+			local fwd=x*dx+y*dy
+			if fwd>0 and fwd<math.min(660,len+165) and math.abs(x*dy-y*dx)<232 then
+				n=n+(u.big and 2 or 1)
+				if n>=(hp<0.24 and 2 or 3) then return true end
+			end
+		end
+	end
+	return false
+end
+
 function scope.peel(hero,pos,units,near,t,hp,goal)
 	local old=run.peel
 	if old and (t<old.at or t>old.until_t or old.room~=run.encounter) then run.peel=nil;old=nil end
@@ -2314,7 +2337,8 @@ function scope.peel(hero,pos,units,near,t,hp,goal)
 		end
 	end
 	local hurt=run.hit_at and t>=run.hit_at and t-run.hit_at<=1.35
-	if not old and not ((burst and close>=3 and total>=5) or (hp<=0.22 and hurt and close>0 and (goal or total>=2))
+	local crowd=scope.crowded_route(pos,units,goal,hp)
+	if not old and not (crowd or (burst and close>=3 and total>=5) or (hp<=0.22 and hurt and close>0 and (goal or total>=2))
 		or (hp<=0.36 and close>=2 and total>=4) or (hp<=0.48 and hurt and total>=7 and close>=3)) then return false end
 	local hull=NPC.GetHullRadius(hero) or 24
 	local ms=Enum.ModifierState
@@ -2331,7 +2355,7 @@ function scope.peel(hero,pos,units,near,t,hp,goal)
 		return true
 	end
 	run.peel=nil
-	if close==0 or (hp>0.36 and total<5) or (run.peel_retry and t<run.peel_retry and t>=run.peel_retry-0.18) then return false end
+	if (not crowd and (close==0 or (hp>0.36 and total<5))) or (run.peel_retry and t<run.peel_retry and t>=run.peel_retry-0.18) then return false end
 	run.peel_retry=t+0.14
 	local angle=goal and math.atan(goal.y-pos.y,goal.x-pos.x) or 0
 	local gdist=goal and (goal-pos):Length2D() or 0
@@ -2346,6 +2370,12 @@ function scope.peel(hero,pos,units,near,t,hp,goal)
 		if gap then
 			local progress=goal and gdist-(p-goal):Length2D() or 0
 			local score=gap*0.68+progress*0.62
+			if crowd then
+				-- Aim along a flank. Do not select the same blocked path just
+				-- because the next waypoint is closer to the exit.
+				local forward=math.cos(a-angle)
+				score=score-math.max(0,forward-0.64)*810-math.max(0,-forward)*380
+			end
 			if prev then score=score+math.cos(a-prev)*(stall and -155 or 95) end
 			for _,u in ipairs(units) do
 				if u.visible~=false and not u.decoy then
@@ -2353,6 +2383,10 @@ function scope.peel(hero,pos,units,near,t,hp,goal)
 					local y=u.y+(u.vy or 0)*0.4-pos.y
 					local d2=(x-dx)^2+(y-dy)^2
 					local radius=u.big and 540 or 365
+					if crowd then
+						local along=math.max(0,math.min(1,(x*dx+y*dy)/(len*len)))
+						if along>0 and (x-dx*along)^2+(y-dy*along)^2<145^2 then score=score-355 end
+					end
 					if d2<radius*radius then score=score-(1-d2/(radius*radius))*(u.big and 510 or 165) end
 				end
 			end
@@ -2973,6 +3007,30 @@ function spot.follow_cog(hero,boss,inv,units,pos,t)
 	return true
 end
 
+-- Eggs are stationary spawners. At critical HP the team focus must
+-- not restart an attack on an egg on every step away from its guards.
+-- Filter only this decision, preserving the shared enemy snapshot.
+function scope.guard_eggs(units,pos,hp)
+	if hp>=0.39 then return units end
+	local egg,threat=false,false
+	local function is_egg(u)
+		return u.name and u.name:find("broodmother_egg",1,true)
+	end
+	for _,u in ipairs(units) do
+		if is_egg(u) then egg=true
+		elseif u.visible~=false and not (u.decoy or u.prio_destroy)
+			and (u.x-pos.x)^2+(u.y-pos.y)^2<(u.big and 770 or 585)^2 then threat=true end
+		if egg and threat then break end
+	end
+	if not (egg and threat) then return units end
+	local out={}
+	for _,u in ipairs(units) do
+		if not is_egg(u) then out[#out+1]=u
+		elseif run.focus==u.npc then run.focus=nil end
+	end
+	return out
+end
+
 function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, door_left)
 	local t = now()
 	local pos = Entity.GetAbsOrigin(hero)
@@ -2995,6 +3053,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	end
 	local hp = hp_frac(hero)
 	local ranged = NPC.IsRanged(hero)
+	if hp<0.39 and not fight.brawl then units=scope.guard_eggs(units,pos,hp) end
 	run.standoff = ranged
 	run.snap_physical = ranged and not fight.brawl and hero_key(hero):gsub("_dc$","")=="snapfire"
 	local range = (NPC.GetAttackRange(hero) or 150) + (NPC.GetAttackRangeBonus(hero) or 0) + (NPC.GetHullRadius(hero) or 24)
@@ -3309,7 +3368,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	-- Step away between swings, keeping ready attacks in reach unless contact is lethal.
 	if not (exit_rush or is_rooted or is_tethered or shield or (target and target.prio_destroy))
 		and (burst_pressure(t,hp) or (not trapped and (hp<0.49 or run.peel)))
-		and scope.peel(hero,pos,units,close_u,t,hp,goal or anchor) then return true end
+		and scope.peel(hero,pos,units,close_u,t,hp,goal or anchor or goal_final) then return true end
 	if largo and not (shield or exit_rush or door_left or trapped or is_tethered or run.guard_zone
 		or fight.brawl or shared.dc_dodger_pending or NPC.IsStunned(hero) or (target and target.prio_destroy))
 		and close_melee>0 and (hp<0.50 or (close_melee>=2.5 and hp<0.80) or (not ready and close_melee>=2))
@@ -3557,7 +3616,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		end
 		run.spot = {x = x, y = y, until_t = t + 0.6}
 		local dest = Vector(x, y, pos.z)
-		if label=="approach" and scope.snap_approaching(hero,dest,t) then return true end
+		if label=="approach" and scope.approaching(hero,dest,t) then return true end
 		local last = run.last_move
 		if not (last and last.pos and last.attack==false and t<(last.until_t or 0) and (last.pos - dest):Length2D() < 60 and NPC.IsRunning(hero)) then
 			local sent,actual,redirected = order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, dest)
