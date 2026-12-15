@@ -40,7 +40,7 @@ end
 
 local settings = Menu.Create("Miscellaneous", "Other", "Dark Carnival", "Dark Carnival", "Version")
 local preset_switch = settings:Find("Apply Umbrella preset") or settings:Switch("Apply Umbrella preset", false)
-local DC_VERSION = "3.8.95"
+local DC_VERSION = "3.8.96"
 local UPDATE_REPO = "int3re/dark-carnival-update"
 local UPDATE_CONFIG = "dc_int3re"
 local releases = settings:Find("Use int3re releases") or settings:Switch("Use int3re releases", true)
@@ -78,11 +78,24 @@ function routines.notice(key,ru,en)
 	if #list>=6 then table.remove(list,1) end
 	list[#list+1]={key=key,ru=ru,en=en,expires=now+9}
 end
--- Within one synchronous update the two enemy scans share only known empty
+-- The threat and target scans often visit the very same NPCs. Share
+-- successful liveness checks by handle only within one update. Orders
+-- must still revalidate their target, and no handle survives dispatch.
+local function live_index(npc)
+	if not npc then return end
+	local cache=routines.live_indices
+	local idx=cache and cache[npc]
+	if idx then return idx end
+	if not Entity.IsEntity(npc) or not Entity.IsAlive(npc) or Entity.IsDormant(npc) then return end
+	idx=Entity.GetIndex(npc)
+	if cache then cache[npc]=idx end
+	return idx
+end
+-- Within one synchronous update the enemy scans share only known empty
 -- slots. Never keep an ability handle or cache failed API calls.
 local function read_slot(npc,slot)
 	local empty=routines.empty_slots
-	if not empty or slot>5 then return pcall(NPC.GetAbilityByIndex,npc,slot) end
+	if not empty or slot<0 or slot>31 then return pcall(NPC.GetAbilityByIndex,npc,slot) end
 	local mask=empty[npc] or 0
 	local bit=1 << slot
 	if mask & bit ~= 0 then return true,nil end
@@ -116,6 +129,7 @@ return {
 	release_name = release_name,
 	routines = routines,
 	read_slot = read_slot,
+	live_index = live_index,
 	utf8_lower = utf8_lower,
 	stats_enabled = stats_enabled,
 	find_widget = find_widget,

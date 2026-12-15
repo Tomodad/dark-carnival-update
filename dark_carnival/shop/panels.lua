@@ -149,28 +149,27 @@ local function gold()
 	local function scan_panel(panel, tag)
 		if not panel then return end
 		local ok_vis, pvis = pcall(B._pvis, panel)
-		local is_vis = ok_vis and pvis and true or false
+		if not (ok_vis and pvis) then return end
 		local own_t = text_of(panel)
 		if own_t and own_t:match("%d") then
 			local n = number_of(own_t)
 			if n then
-				if n > 0 and (is_vis or best_pos == nil) and (best_pos == nil or n > best_pos) then
-					best_pos, best_panel, src_tag = n, (is_vis and panel or best_panel), tag
-				elseif n == 0 and is_vis then
+				if n > 0 and (best_pos == nil or n > best_pos) then
+					best_pos, best_panel, src_tag = n, panel, tag
+				elseif n == 0 then
 					saw_zero, zero_panel = true, zero_panel or panel
 				end
 			end
 		end
 		each_child(panel, function(p)
+			if not p:IsVisible() then return false end
 			local t = text_of(p)
 			if t and t:match("%d") then
 				local n = number_of(t)
 				if n then
-					local ok_cv, cvis = pcall(B._pvis, p)
-					local vis = is_vis and (not ok_cv or cvis)
-					if n > 0 and (vis or best_pos == nil) and (best_pos == nil or n > best_pos) then
-						best_pos, best_panel, src_tag = n, (vis and p or best_panel), tag
-					elseif n == 0 and vis then
+					if n > 0 and (best_pos == nil or n > best_pos) then
+						best_pos, best_panel, src_tag = n, p, tag
+					elseif n == 0 then
 						saw_zero, zero_panel = true, zero_panel or p
 					end
 				end
@@ -207,6 +206,7 @@ local function gold()
 			LimitedTimeOffersContainer = true, LifeItem = true, RerollItem = true,
 		}
 		each_child(frame, function(p)
+			if not p:IsVisible() then return false end
 			local ok_id, pid = pcall(B._pid, p)
 			if ok_id and pid then
 				if skip_sub[pid] then return false end
@@ -225,7 +225,7 @@ local function gold()
 		end)
 	end
 	-- 3) Last-resort Dota engine Player API (guarded with pcall)
-	if not best_pos and Players and Players.GetLocal and Player and Player.GetTotalGold then
+	if not best_pos and not saw_zero and Players and Players.GetLocal and Player and Player.GetTotalGold then
 		local ok_g, pg = pcall(function()
 			local lp = Players.GetLocal()
 			return lp and Player.GetTotalGold(lp) or nil
@@ -387,6 +387,14 @@ local function read_augment(details)
 	end
 end
 
+-- Keep the physical switch state separate from B.sync_pin's predicted
+-- state during a delayed confirmation. A user can still toggle it mid-scan.
+function B.pin_snapshot(card,pin)
+	return card:HasClass("Pinned") or card:HasClass("IsPinned") or card:HasClass("Locked")
+		or (pin~=nil and (pin:HasClass("Selected") or pin:HasClass("Checked") or pin:HasClass("Active")
+			or pin:HasClass("Pinned") or pin:HasClass("IsPinned") or pin:HasClass("Locked")))
+end
+
 -- Hidden copies of "OWNED", rarity and old prices sit in every card, so only visible panels count.
 ---@return table offer {item, price, discount, augments, parts = {{item, price, old, owned, recipe}}, rect}
 local function read_offer(card, need_plan)
@@ -487,6 +495,7 @@ local function read_offer(card, need_plan)
 			if t and t ~= "" then
 				if not offer.item and item_by_title(t) then
 					offer.item = item_by_title(t)
+					offer.title_label,offer.title_text=p,t
 				elseif t:find(":") then
 					local tail = t:match(":%s*(.+)$")
 					if tail and not offer.price and is_number(tail) then
@@ -505,6 +514,10 @@ local function read_offer(card, need_plan)
 	if not offer.pin_panel and fallback_hdr_btn then
 		offer.pin_panel = fallback_hdr_btn
 	end
+	if need_plan then
+		offer.rows,offer.row_count=rows,rows and rows:GetChildCount()
+		offer.pin_snapshot=B.pin_snapshot(card,offer.pin_panel)
+	end
 
 	-- one row per part; the row's classes say whether we own it and whether it is the recipe
 	local vis_i = 0
@@ -515,6 +528,7 @@ local function read_offer(card, need_plan)
 			local recipe = row:HasClass("IsRecipe")
 			local disabled = row:HasClass("Disabled") or row:HasClass("RecipeLocked") or row:HasClass("Locked")
 			local part = {owned = row:HasClass("OwnedItem") and not recipe, recipe = recipe, disabled = disabled, augments = {}, index = i, vis_index = vis_i, panel = row, rect = bounds(row)}
+			if need_plan then part.owned_class,part.recipe_class=part.owned,recipe end
 			vis_i = vis_i + 1
 			local numbers, saw_recipe_lbl = {}, false
 			each_child(row, function(p)
@@ -529,8 +543,12 @@ local function read_offer(card, need_plan)
 					return false
 				end
 				if not part.item and pt == "Image" then
-					local itn = item_from_src(image_src(p))
-					if itn then part.item = itn end
+					local src=image_src(p)
+					local itn = item_from_src(src)
+					if itn then
+						part.item = itn
+						if need_plan then part.icon,part.icon_src=p,src end
+					end
 				end
 				local t = pt == "Label" and p:GetText() or nil
 				if not t or t == "" then return end
@@ -538,6 +556,7 @@ local function read_offer(card, need_plan)
 					offer.discount = math.max(offer.discount, number_of(t) or 0)
 				elseif is_number(t) then
 					numbers[#numbers + 1] = number_of(t)
+					if need_plan then part.price_label,part.price_text=p,t end
 				else
 					local up_t = upper(t)
 					if up_t:find("RECIPE", 1, true) or up_t:find("РЕЦЕПТ", 1, true) then
@@ -550,6 +569,7 @@ local function read_offer(card, need_plan)
 					end
 					if not part.item then
 						part.item = item_by_title(t)
+						if need_plan and part.item then part.title_label,part.title_text=p,t end
 					end
 				end
 			end)
@@ -1083,11 +1103,11 @@ local function read_scrolls(need_plan)
 		local card = scrolls and scrolls:GetChild(i)
 		if card and card:IsVisible()
 			and not card:HasClass("Purchased") and not card:HasClass("SoldOut") and not card:HasClass("Disabled") then
-			local entry = {rect = bounds(card), panel = card, kind = "scroll", index = i}
+			local entry = {rect = bounds(card), panel = card, kind = "scroll", index = i, container=scrolls}
 			each_child(card, function(p)
 				if not p:IsVisible() then return false end
 				local kind = p:GetPanelType()
-				if kind == "DOTADarkCarnivalAugmentDetails" then entry.aug = read_augment(p) return false end
+				if kind == "DOTADarkCarnivalAugmentDetails" then entry.aug,entry.details = read_augment(p),p return false end
 				local t = kind == "Label" and p:GetText()
 				if t and is_number(t) then
 					entry.price,entry.price_label,entry.price_text=number_of(t),p,t
@@ -1109,7 +1129,7 @@ local function read_limited(specials)
 		if card and card:IsVisible()
 			and not card:HasClass("Purchased") and not card:HasClass("SoldOut")
 			and not card:HasClass("Disabled") and not card:HasClass("Owned") then
-			local entry = {rect = bounds(card), panel = card, kind = "offer", index = i, augments = {}, discount = 0}
+			local entry = {rect = bounds(card), panel = card, kind = "offer", index = i, augments = {}, discount = 0, container=offers}
 			local numbers = {}
 			each_child(card, function(p)
 				if not p:IsVisible() then return false end

@@ -80,7 +80,7 @@ function hb.find_ab(hero, names, allow_fn)
 		-- The base button and the event replacement may coexist in the same slot.
 		-- A user veto on the first live button must not fall through to its alias.
 		if hb.valid_ab(ab) and (Ability.GetLevel(ab) or 0)>0 and not Ability.IsHidden(ab)
-			and (i==#names or not Ability.IsActivated or Ability.IsActivated(ab)~=false) then
+			and (not Ability.IsActivated or Ability.IsActivated(ab)~=false) then
 			if allow_fn and allow_fn(ab) == false then return nil end
 			return ab
 		end
@@ -152,7 +152,7 @@ function hb.urgent_save(hero,ctx,rng,cloak,spell)
 			local danger=a.near>0 or a.drop>=0.02 or (#ctx.units>0 and stunned)
 			local risk=a.hp-math.min(0.19,a.drop*0.70)
 			-- A low but stable ally between waves needs healing, not a long cooldown.
-			if (danger or #ctx.units>0) and (a.hp<0.34 or risk<0.27 or (cloak and a.near>=3 and a.hp<0.39)) then
+			if (danger or (a.hp<0.20 and #ctx.units>0)) and (a.hp<0.34 or risk<0.27 or (cloak and a.near>=3 and a.hp<0.39)) then
 				local sc=1-risk+math.min(3,a.near)*0.04+(stunned and 0.1 or 0)
 				if not best or sc>best then pick,best=a.unit,sc end
 			end

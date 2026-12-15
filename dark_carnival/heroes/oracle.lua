@@ -52,7 +52,7 @@ local function oracle_support(hero,ctx,allow_fn)
 		elseif protect and not covered and not recent and not promised and a.d<=wr then
 			local n=reflect and hb.enemies_in(units,a.x,a.y,900) or 0
 			local pressure=a.near>0 or a.drop>=0.02
-			local injured=a.hp<0.74 and (pressure or (heal and NPC.GetMana(hero)>=(Ability.GetManaCost(fe) or 0)+(Ability.GetManaCost(pf) or 0)) or flint)
+			local injured=a.hp<0.74 and (pressure or (heal and a.d<=er and NPC.GetMana(hero)>=(Ability.GetManaCost(fe) or 0)+(Ability.GetManaCost(pf) or 0)) or flint)
 			if injured or (reflect and pressure and (n>=3 or ctx.big)) then
 				local sc=score+math.min(n,5)*0.042+(a.hp<0.38 and 0.7 or 0)
 				if not need or sc>need then shield,need=u,sc end
@@ -75,7 +75,11 @@ function hb.oracle(hero,ctx,allow_fn)
 	local hx,hy=origin(hero)
 	local units=ctx.units
 	local rod=hb.find_ab(hero,{"oracle_rain_of_destiny_dc","oracle_rain_of_destiny"},allow_fn)
-	if rod and hb.ready_ok(hero,rod,ctx) then
+	-- Keep the heal available while the accepted Edict is still in flight.
+	local pending=hb.oracle_edict
+	local follow=pending and hb.find_ab(hero,{"oracle_purifying_flames_dc","oracle_purifying_flames"},allow_fn)
+	if rod and hb.ready_ok(hero,rod,ctx) and not (follow and hb.ready_ok(hero,follow,ctx)
+		and NPC.GetMana(hero)<(Ability.GetManaCost(rod) or 0)+(Ability.GetManaCost(follow) or 0)) then
 		local rng=hb.ab_range(hero,rod,650)
 		local radius=hb.radius(rod,650)
 		local x,y,sc,hits=fight.best_circle(hx,hy,units,radius,rng,0.2,ctx.focus)
@@ -95,13 +99,18 @@ function hb.oracle(hero,ctx,allow_fn)
 	local pf=hb.find_ab(hero,{"oracle_purifying_flames_dc","oracle_purifying_flames"},allow_fn)
 	if pf and not hb.oracle_edict and hb.ready_ok(hero,pf,ctx) then
 		local rng=hb.ab_range(hero,pf,850)
-		local u=fight.best_unit(hx,hy,units,rng,0,ctx.focus,true)
 		local damage=special(pf,{"damage"})
-		-- Flames also heals enemies. Use alone only as a finisher.
-		if fight.volley_target(u) and damage>0 and u.hp and u.hp<=damage*0.65
-			and hb.magic_finish(hero,u,damage,Ability.GetCastPoint(pf,false) or 0.1) then
-			return hb.cast_tgt(pf,u.npc,ctx)
+		-- A shielded or unkillable focus must not hide another possible finisher.
+		local best,score
+		local eta=Ability.GetCastPoint(pf,false) or 0.1
+		for _,u in ipairs(units) do
+			if u.hp and u.hp>0 and u.hp<=damage*0.65 and fight.volley_target(u) and not Entity.IsDormant(u.npc) then
+				local d=dist(hx,hy,u.x,u.y)
+				local rank=(u.weight or 1)+(u==ctx.focus and 0.6 or 0)-d*0.0002
+				if d<=rng and (not best or rank>score) and hb.magic_finish(hero,u,damage,eta) then best,score=u,rank end
+			end
 		end
+		if best then return hb.cast_tgt(pf,best.npc,ctx) end
 	end
 	return false
 end

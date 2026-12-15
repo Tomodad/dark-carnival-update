@@ -937,6 +937,46 @@ function B.scan_ttl(job)
 	return math.min(24,math.max(2.5,dt*18))
 end
 
+local function same_panel(container,i,was)
+	local now=container:GetChild(i)
+	-- Some hosts allocate new Lua wrappers on every GetChild call.
+	return now and now:IsValid() and now:IsVisible() and (now==was or container:GetChild(i)~=now)
+end
+
+local function intact(entry)
+	local icon,price,title=entry.icon,entry.price_label,entry.title_label
+	return (not icon or (icon:IsValid() and icon:IsVisible() and image_src(icon)==entry.icon_src))
+		and (not price or (price:IsValid() and price:IsVisible() and price:GetText()==entry.price_text))
+		and (not title or (title:IsValid() and title:IsVisible() and title:GetText()==entry.title_text))
+end
+
+local function rows_intact(offer)
+	if offer.pin_panel and not offer.pin_panel:IsValid() then return false end
+	if B.pin_snapshot(offer.panel,offer.pin_panel)~=offer.pin_snapshot then return false end
+	local rows=offer.rows
+	if not rows then return true end
+	if not rows:IsValid() or not rows:IsVisible() or rows:GetChildCount()~=offer.row_count then return false end
+	for _,part in ipairs(offer.parts) do
+		local row=part.panel
+		if not row:IsValid() or not row:IsVisible() or not same_panel(rows,part.index,row) then return false end
+		local locked=row:HasClass("Disabled") or row:HasClass("RecipeLocked") or row:HasClass("Locked")
+		local recipe=row:HasClass("IsRecipe")
+		if locked~=part.disabled or recipe~=part.recipe_class or (row:HasClass("OwnedItem") and not recipe)~=part.owned_class
+			or not intact(part) then return false end
+	end
+	return true
+end
+
+local function same_scroll(entry)
+	if not entry.details then return true end
+	if not entry.details:IsValid() or not entry.details:IsVisible() then return false end
+	local old,new=entry.aug,read_augment(entry.details)
+	if not new or new.ability~=old.ability or new.title~=old.title or new.icon~=old.icon
+		or new.rarity~=old.rarity or #new.lines~=#old.lines then return false end
+	for i,line in ipairs(new.lines) do if line~=old.lines[i] then return false end end
+	return true
+end
+
 local function valid_batch(job,final)
 	if scope.dialog~=job.dialog or not job.container:IsValid() or not job.container:IsVisible()
 		or job.size~=job.container:GetChildCount() then return false end
@@ -949,8 +989,7 @@ local function valid_batch(job,final)
 		if card and card:IsVisible() then
 			if not offer or not offer.panel:IsValid() or not offer.panel:IsVisible() then return false end
 			if offer.panel~=card and job.container:GetChild(i)==card then return false end
-			if offer.icon and (not offer.icon:IsValid() or image_src(offer.icon)~=offer.icon_src) then return false end
-			if offer.price_label and (not offer.price_label:IsValid() or offer.price_label:GetText()~=offer.price_text) then return false end
+			if not intact(offer) or (job.plan and not rows_intact(offer)) then return false end
 		elseif offer then return false end
 	end
 	for _,group in ipairs({job.specials.scrolls,job.specials.offers,job.specials.crafts}) do
@@ -960,9 +999,12 @@ local function valid_batch(job,final)
 				local p=entry.panel
 				if p:HasClass("Purchased") or p:HasClass("SoldOut") or p:HasClass("Disabled")
 					or (entry.kind=="offer" and p:HasClass("Owned")) then return false end
-				local label,title=entry.price_label,entry.title_label
-				if label and (not label:IsValid() or not label:IsVisible() or label:GetText()~=entry.price_text) then return false end
-				if title and (not title:IsValid() or not title:IsVisible() or title:GetText()~=entry.title_text) then return false end
+				if not intact(entry) then return false end
+				if job.plan then
+					if entry.container and (not entry.container:IsValid() or not entry.container:IsVisible()
+						or not same_panel(entry.container,entry.index,p)) then return false end
+					if entry.kind=="scroll" and not same_scroll(entry) then return false end
+				end
 			end
 		end
 	end

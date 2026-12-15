@@ -22,17 +22,19 @@ function plates.path_ok(from, to)
 	local d = (to - from):Length2D()
 	if d <= 180 then return true, d, false end
 	local t = now()
+	NAV.refresh_trees()
 	local cache = run.path_ok_cache
-	if not cache or (cache._n or 0) > 220 then
-		cache = {_n = 0, entries = {}}
+	if not cache or (cache._n or 0) > 220 or cache.stage~=run.stage_start_at
+		or cache.encounter~=run.encounter or cache.exit~=run.backstage_since then
+		cache = {_n = 0, entries = {}, stage=run.stage_start_at, encounter=run.encounter, exit=run.backstage_since}
 		run.path_ok_cache = cache
 	end
 	local key = string.format("%d:%d:%d:%d",
 		math.floor(from.x / 128), math.floor(from.y / 128),
 		math.floor(to.x / 128), math.floor(to.y / 128))
 	local hit = cache.entries[key]
-	if hit and t < hit.until_t then
-		return hit.ok, hit.len, hit.ex
+	if hit and t>=hit.at and t < hit.until_t then
+		return hit.ok, math.max(d,hit.len), hit.ex
 	end
 	-- Try native C++ GridNav.BuildPath FIRST (0.1-0.3ms instead of 15-25ms Lua A*!).
 	local ok, len, ex = false, math.huge, false
@@ -43,14 +45,14 @@ function plates.path_ok(from, to)
 			sum = sum + (bp[i] - prev):Length2D()
 			prev = bp[i]
 		end
-		ok, len, ex = true, sum, false
+		ok, len, ex = true, sum+(prev-to):Length2D(), false
 	else
 		local pts, plen, ex2 = NAV.find_path(from, to, true, true, 650, 18, 0.0025)
 		ok = pts ~= nil
-		len = ok and (plen or d) or math.huge
+		len = ok and math.max(d,plen or d) or math.huge
 		ex = ex2 == true
 	end
-	cache.entries[key] = {ok = ok, len = len, ex = ex, until_t = t + (ok and 3.5 or 2.8)}
+	cache.entries[key] = {at=t, ok = ok, len = len, ex = ex, until_t = t + (ok and 3.5 or 2.8)}
 	cache._n = (cache._n or 0) + 1
 	return ok, len, ex
 end
@@ -295,6 +297,11 @@ end
 
 -- Compute a safe sprint point that curves around R'shan's 400u insta-kill grab ring (560u buffer)
 -- while keeping progress toward `goal` (the backstage exit). Returns nil if direct path to `goal` is already clear.
+local function roshan_open(x,y,z,t)
+	return GridNav.IsTraversable(Vector(x,y,z)) and not NAV.wall_blocked_xy(x,y,t)
+		and not NAV.tree_blocked_pt(x,y,64)
+end
+
 function plates.roshan_escape_pt(pos, goal, rpos)
 	if not (pos and rpos) then
 		run.roshan_steer = nil
@@ -306,6 +313,7 @@ function plates.roshan_escape_pt(pos, goal, rpos)
 		return nil
 	end
 	local z = pos.z
+	local t=now()
 	local ux, uy, glen = 0, 0, 0
 	if goal then
 		local gdx, gdy = goal.x - pos.x, goal.y - pos.y
@@ -318,8 +326,9 @@ function plates.roshan_escape_pt(pos, goal, rpos)
 		if (ux * frx + uy * fry) > 0.35 then
 			local open_ahead = true
 			local max_chk = math.min(320, glen)
-			for d_chk = 96, max_chk, 64 do
-				if not GridNav.IsTraversable(Vector(pos.x + ux * d_chk, pos.y + uy * d_chk, z)) then
+			for i=1,math.ceil(max_chk/48) do
+				local d_chk=math.min(i*48,max_chk)
+				if not roshan_open(pos.x+ux*d_chk,pos.y+uy*d_chk,z,t) then
 					open_ahead = false
 					break
 				end
@@ -345,18 +354,18 @@ function plates.roshan_escape_pt(pos, goal, rpos)
 		return nil
 	end
 	-- Heading hysteresis: keep the committed evasion vector for 0.55s while it stays clear and safe (min_r >= 430)
-	local t = now()
 	local st = run.roshan_steer
+	if st and (st.stage~=run.stage_start_at or st.encounter~=run.encounter or t<(st.last_t or 0)) then st=nil end
 	if st and st.pt and t < st.until_t then
 		local sdx, sdy = st.pt.x - pos.x, st.pt.y - pos.y
 		local sdist = math.sqrt(sdx * sdx + sdy * sdy)
 		if sdist > 120 then
 			local sux, suy = sdx / sdist, sdy / sdist
 			local ok_st, min_r_st = true, math.huge
-			local chk_lim = math.min(sdist, 420)
-			for dist_r = 96, chk_lim, 64 do
+			for i=1,math.ceil(sdist/48) do
+				local dist_r=math.min(sdist,i*48)
 				local tx, ty = pos.x + sux * dist_r, pos.y + suy * dist_r
-				if not GridNav.IsTraversable(Vector(tx, ty, z)) then
+				if not roshan_open(tx,ty,z,t) then
 					ok_st = false
 					break
 				end
@@ -379,9 +388,9 @@ function plates.roshan_escape_pt(pos, goal, rpos)
 		local ca, sa = math.cos(a), math.sin(a)
 		local reach = 0
 		local min_r = math.huge
-		for dist_r = 96, 480, 64 do
+		for dist_r = 48, 480, 48 do
 			local tx, ty = pos.x + ca * dist_r, pos.y + sa * dist_r
-			if not GridNav.IsTraversable(Vector(tx, ty, z)) then break end
+			if not roshan_open(tx,ty,z,t) then break end
 			local rd = math.sqrt((tx - rpos.x) ^ 2 + (ty - rpos.y) ^ 2)
 			if rd < min_r then min_r = rd end
 			reach = dist_r
@@ -420,7 +429,7 @@ function plates.roshan_escape_pt(pos, goal, rpos)
 	end
 	local final_pt = plates.nudge_center(best_pt) or best_pt
 	if (final_pt-rpos):Length2D()<460 or (final_pt-best_pt):Length2D()>75 then final_pt=best_pt end
-	run.roshan_steer = {pt = final_pt, dx = best_ca, dy = best_sa, until_t = t + 0.55, last_t = t}
+	run.roshan_steer = {stage=run.stage_start_at, encounter=run.encounter, pt = final_pt, dx = best_ca, dy = best_sa, until_t = t + 0.55, last_t = t}
 	return final_pt
 end
 
@@ -707,6 +716,7 @@ end
 local pick_skirt_detour
 
 local function waypoint(pos, goal)
+	NAV.refresh_trees()
 	local t = now()
 	local wd_act = run.walk_detour
 	if wd_act and t < wd_act.until_t and (wd_act.goal - goal):Length2D() < 340

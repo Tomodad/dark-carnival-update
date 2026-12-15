@@ -2050,7 +2050,7 @@ local function hope_clear()
 	HOPE.samples, HOPE.alone_since, HOPE.bad_since = {}, nil, nil
 	if ext.hopeless_at then
 		ext.hopeless_at = nil
-		ext.leave_countdown_at = nil
+		if ext.leave_reason=="solo" then ext.leave_countdown_at = nil end
 		Log.Write("[SelfPlay] Слив отменён: ситуация изменилась.")
 	end
 end
@@ -2098,7 +2098,7 @@ function ext.check_hopeless_solo(hero, t)
 	HOPE.bad_since = HOPE.bad_since or t
 	if t - HOPE.bad_since >= 10 and not ext.hopeless_at then
 		ext.hopeless_at = t + 6
-		ext.leave_countdown_at = ext.hopeless_at
+		if not ext.sess_safe then ext.leave_countdown_at = ext.hopeless_at end
 		Log.Write(string.format("[SelfPlay] Слив: один в живых, босс %d/%d HP, ДПС %.0f, нужно ~%s с (лимит %d). Выход через 6с (пауза = отмена).",
 			math.floor(hp), math.floor(mx), dps, proj > 1e8 and "inf" or tostring(math.floor(proj)), limit))
 	end
@@ -2418,7 +2418,8 @@ local function selfplay_on_update_body()
 		scope.interact.cancel()
 		run._ui_en = false
 		run.on, run.armed = false, false
-		ext.leave_countdown_at = nil
+		if ext.sess_safe or ext.sess_want_leave or ext.leave_countdown_at then ext.cancel_leave() end
+		if HOPE.alone_since or ext.hopeless_at then hope_clear() end
 		set_task("off","menu")
 		if manual then manual_dodge() end
 		return
@@ -2428,10 +2429,9 @@ local function selfplay_on_update_body()
 	if not run.armed then run.on, run.armed = true, true end
 	if ui.key:IsPressed() then
 		run.on = not run.on
-		if not run.on and (ext.leave_countdown_at or ext.sess_safe) then
-			ext.leave_countdown_at = nil
-			ext.sess_safe = false
-			ext.sess_want_leave = false
+		if not run.on and (ext.leave_countdown_at or ext.sess_safe or HOPE.alone_since or ext.sess_want_leave) then
+			ext.cancel_leave()
+			hope_clear()
 			Log.Write("[SelfPlay] Авто-выход отменён пользователем (пауза).")
 		end
 	end
@@ -3084,6 +3084,7 @@ function selfplay.OnGameEnd()
 	side.uni_watch = nil
 	run._in_mode_t, run._is_largo_idx, run._is_largo, run._is_invoker, run._is_bex, run._draw_c = nil, nil, nil, nil, nil, nil
 	run._hero_idx, run._ui_en, run._ui_fight, run._ui_items, run._rd_opts, run._ui_debug, run._ui_side_or_obj, run._ui_spot = nil, nil, nil, nil, nil, nil, nil, nil
+	run.path_estimate,run.temp_trees=nil,nil
 	run._map_tree_chunks, run.tree_cache, run.gnav_fast, run.pickup_meta = nil, nil, nil, nil
 	run._unit_stat_c, run._obj_hud_next, run._obj_log_next, run._tlog, run._was_dc_dodge = nil, nil, nil, nil, nil
 	run.arena_check, run.guard_zone, run.arena, run.frontline, run.priority, run.ranged_focus = nil,nil,nil,nil,nil,nil
@@ -3121,7 +3122,7 @@ function selfplay.OnGameEnd()
 	run.flee_lock, run._boss_aoe, run._boss_st, run.boss_pickup_cd, run.next_dodge_cast = nil, nil, nil, nil, nil
 	shared.dodge_until, shared.kiting_until, shared.goal, shared.ext_armlet_t, shared.ext_toggle_at = 0, 0, nil, nil, nil
 	shared.proj_hazards = nil
-	HOPE.samples, HOPE.alone_since, HOPE.bad_since, ext.hopeless_at = {}, nil, nil, nil
+	HOPE.samples, HOPE.alone_since, HOPE.bad_since, ext.hopeless_at, HOPE.next = {}, nil, nil, nil, 0
 	Config.WriteString("dc_shared", "shop_done", "")
 	run.wall_cells, run.walls, run.path, run.progress, run.hold_override, run.goal_stuck, run.safe, run.hold = nil, nil, nil, nil, nil, nil, nil, nil
 	run.exit_cache, run.exit_last, run.wall_reset_at, run.bad_targets, run.wd = nil, nil, nil, nil, nil

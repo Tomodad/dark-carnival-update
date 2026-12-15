@@ -400,7 +400,7 @@ function build.OnUpdate()
 	B.update_swap_ui(in_mode() and Heroes.GetLocal() or nil)
 	routines.unlock_parts(not ui.enable:Get() or not in_mode())
 	if not ui.enable:Get() or not in_mode() then
-		if in_mode() and (B.swap_custom or B.box_layout or B.pending_swap) then B.try_swap_backpack() end
+		if in_mode() and (B.box_layout or B.pending_swap) then B.try_swap_backpack(true) end
 		if shop.batch or shop.state then B.release_shop() end
 		return
 	end
@@ -443,9 +443,10 @@ function build.OnUpdate()
 			end
 		end
 	end
-	-- A swap acknowledgement should not wait behind the shop/overlay tick.
+	-- Settle pending moves even when self-play was switched off and every
+	-- frame is slower than the overlay refresh interval.
 	if (B.pending_swap or B.box_layout) and not buyer.socket and not buyer.tool_job
-		and t_upd < (B._upd_next or 0) then
+		and (t_upd < (B._upd_next or 0) or not selfplay_on()) then
 		B.try_swap_backpack()
 	end
 	if t_upd < (B._upd_next or 0) then return end
@@ -476,7 +477,9 @@ function build.OnUpdate()
 			buyer.bought_at = {}
 			buyer.active, buyer.last_part_name, buyer.plan_logged, buyer.zero_gold_tries = nil, nil, false, 0
 			buyer.craft_expect, buyer.craft_disabled = nil, false
-		buyer.swaps, buyer.next_swap_t = 0, 0
+			buyer.pending_tool,buyer.pending_tool_aff,buyer.last_kind,buyer.expect_cost,buyer.shop_sig=nil,nil,nil,nil,nil
+			buyer.missing_balance_since=nil
+			buyer.swaps, buyer.next_swap_t = 0, 0
 			buyer.rerolls, buyer.free_rerolls, buyer.reroll_wait, buyer.reroll_blocked = 0, 0, nil, false
 			buyer.reroll_spent, buyer.visit_money, buyer.rechecked = 0, nil, nil
 			B.shop_rerolls_done = 0
@@ -533,6 +536,8 @@ function build.OnGameEnd()
 	scope.sizes, scope.sizes_n = {}, 0
 	B.room,B.sample_at,shop.strategy,B._gm_scan,B._npc_board_c=nil,nil,nil,nil,nil
 	buyer.final = nil
+	buyer.craft_expect,buyer.pending_tool,buyer.pending_tool_aff=nil,nil,nil
+	buyer.missing_balance_since=nil
 	scope.dialog, shop.offers, shop.picked, shop.save_target, shop.state, shop.view = nil, {}, nil, nil, nil, nil
 	buyer.active, buyer.socket, buyer.tool_job, buyer.done, buyer.gold, buyer.plan_logged = nil, nil, nil, false, nil, false
 	buyer.rerolls, buyer.free_rerolls, buyer.reroll_wait, buyer.reroll_blocked = 0, 0, nil, false

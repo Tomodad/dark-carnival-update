@@ -44,7 +44,7 @@ function hb.mirana(hero, ctx, allow_fn)
 				if d and d>=1 then
 					local major=fight.elite(u)
 					local lethal=tipped and (u.big or (u.name or ""):find("captain",1,true)) and
-						u.hp<=hb.magic_hit(hero,u,raw+bonus*math.min(1,d/1500))
+						hb.magic_finish(hero,u,raw+bonus*math.min(1,d/1500),t)
 					local c={npc=u.npc,x=hx+px,y=hy+py,vx=0,vy=0,hull=u.hull or 24,weight=(u.weight or 1)+(major and 2 or 0),
 						major=major,hp=u.hp}
 					candidates[#candidates+1]=c

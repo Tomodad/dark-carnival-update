@@ -492,7 +492,7 @@ local parse_lobby_outcome = ACH.parse_lobby_outcome
 --   2) CDOTAGamerulesProxy m_nGameWinner (2=Radiant/Players win, 3=Dire/Enemies loss)
 --   3) DotaHud DOTAGameEnd (.RadiantWin / .DireWin & #DarkCarnivalVictoryLabel / #DarkCarnivalDefeatLabel)
 local function read_engine_outcome(allow_hud_end)
-	local function pcall1(fn, ...) local ok, r = pcall(fn, ...); return ok and r or nil end
+	local function pcall1(fn, ...) local ok, r = pcall(fn, ...); if ok then return r end end
 	-- 1) Live CSODOTALobby JSON from GameRules
 	if GameRules and GameRules.GetLobbyObjectJson then
 		local ok_l, raw_l = pcall(GameRules.GetLobbyObjectJson)
@@ -573,7 +573,7 @@ local function read_post_game_ui(want_hero, want_persona, want_match_id, expect_
 		has_col = false, has_dc_pg = false, pg_mid = nil, last_stage = nil,
 	}
 	if not (Panorama and Panorama.GetPanelByName) then return info end
-	local function pcall1(fn, ...) local ok, r = pcall(fn, ...); return ok and r or nil end
+	local function pcall1(fn, ...) local ok, r = pcall(fn, ...); if ok then return r end end
 
 	local hero_raw = tostring(want_hero or match.hero or ""):lower()
 	local hero_key = hero_raw:gsub("^npc_dota_hero_", "")

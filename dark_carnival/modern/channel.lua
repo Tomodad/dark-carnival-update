@@ -16,8 +16,8 @@ end
 
 local function __hero_channel_like(hero)
 	if not hero then return false end
-	local f = GlobalVars.GetFrameCount()
-	if __pchan.cf == f and __pchan.ch == hero then return __pchan.cv end
+	local f = scope.routines.frame
+	if f and __pchan.cf == f and __pchan.ch == hero then return __pchan.cv end
 	-- Native channels are always trustworthy.
 	if NPC.IsChannellingAbility(hero) then
 		__pchan.sig, __pchan.since = nil, 0

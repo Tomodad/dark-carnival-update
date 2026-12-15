@@ -181,7 +181,7 @@ function spot.boss_live_state(npc, name, t_now)
 	end
 	local dc = spot.BOSS_DANGER_CASTS
 	for i = 0, hazards.EXTRA_SLOTS[name or NPC.GetUnitName(npc)] or 9 do
-		local ok_a, ab = pcall(NPC.GetAbilityByIndex, npc, i)
+		local ok_a, ab = scope.read_slot(npc, i)
 		if ok_a and ab and Entity.IsAbility(ab) and not Ability.IsPassive(ab) then
 			local active = false
 			local ok_p, ip = pcall(Ability.IsInAbilityPhase, ab)
@@ -220,7 +220,7 @@ function spot.boss_aoe_radius(npc, name)
 	if c and c.npc == npc then return c.r end
 	local best = 0
 	for i = 0, 7 do
-		local ok, ab = pcall(NPC.GetAbilityByIndex, npc, i)
+		local ok, ab = scope.read_slot(npc, i)
 		if ok and ab and Entity.IsAbility(ab) and not Ability.IsPassive(ab) and not Ability.IsHidden(ab) then
 			local okb, b = pcall(Ability.GetBehavior, ab)
 			-- DOTA_ABILITY_BEHAVIOR_NO_TARGET = 4 (arithmetic check, no bit lib)

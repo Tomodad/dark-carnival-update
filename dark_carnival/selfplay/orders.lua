@@ -35,9 +35,21 @@ local function order_interact(target)
 end
 
 
+-- A nested callback can kill the target between selection and dispatch.
+-- Scripted interactions also use ATTACK_TARGET on non-combat objects.
+local function attackable(target)
+	return target and Entity.IsEntity(target) and Entity.IsAlive(target)
+		and not Entity.IsDormant(target) and (Entity.GetHealth(target) or 0)>0
+end
+
 local function order(kind, target, pos, ability, skip_clip)
 	local hero, player = hero_and_player()
 	if not hero or not player then return false end
+	if kind==ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET and not skip_clip and not attackable(target) then
+		if run.swing and run.swing.target==target then run.swing=nil end
+		if run.last_move and run.last_move.attack_target==target then run.last_move=nil end
+		return false,nil,false,"invalid_target"
+	end
 	if (kind==ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET or kind==ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE)
 		and scope.fight.largo_active(hero) then
 		run.swing,run.anim,run.last_shot=nil,nil,nil
@@ -121,7 +133,7 @@ local function order(kind, target, pos, ability, skip_clip)
 		run.next_order=t+0.05
 		return false
 	end
-	if kind == ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET and target then
+	if kind == ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET and target and not skip_clip then
 		scope.routines.summonFocus = {npc=target, time=t}
 	end
 	run.redirect_move=redirected and {at=t,pos=pos,hero=hero,start=from,task=run.task,
@@ -152,9 +164,9 @@ end
 -- A redirected attack is a move. Never cache it as an attack, or wait
 -- several seconds for a swing that the game will never begin.
 local function attack_once(hero,target)
-	if scope.fight.largo_active(hero) then return false end
+	if not attackable(target) or scope.fight.largo_active(hero) then return false end
 	local last,t=run.last_move,now()
-	if last and last.issued_attack and last.attack_target==target and t<last.until_t
+	if last and last.issued_attack and last.attack_target==target and t>=last.sent_t and t<last.until_t
 		and (NPC.IsRunning(hero) or NPC.IsAttacking(hero) or t<last.sent_t+0.18) then return true end
 	local sent,_,redirected=order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET,target)
 	if sent and not redirected then

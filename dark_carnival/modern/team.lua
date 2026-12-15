@@ -107,10 +107,10 @@ end
 -- Returns: my_role, role_map ([entIndex] -> role), by_role ([role] -> hero_userdata)
 function team.roles(hero)
 	if not hero or not Entity.IsEntity(hero) then return "CARRY_AOE", {}, {} end
-	local f = GlobalVars and GlobalVars.GetFrameCount and GlobalVars.GetFrameCount() or 0
+	local f = scope.routines.frame
 	local my_team = Entity.GetTeamNum(hero)
 	local my_idx = Entity.GetIndex(hero)
-	if _role_cache.f == f and _role_cache.team_num == my_team and _role_cache.map then
+	if f and _role_cache.f == f and _role_cache.team_num == my_team and _role_cache.map then
 		return _role_cache.map[my_idx] or "CARRY_AOE", _role_cache.map, _role_cache.by_role
 	end
 

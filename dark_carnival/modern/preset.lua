@@ -205,6 +205,7 @@ end
 
 local done = Config.ReadInt("dc_first_run","applied_v2",0)==1
 local tries, next_t = 0, 0
+local applied = {}
 
 -- Only opt-in changes with a saved prior value can be undone. Never guess
 -- the state of a profile that was applied by an older version.
@@ -220,23 +221,33 @@ local function snapshot_key(key)
 end
 local function read_saved(key)
     local ok,str=pcall(Config.ReadString,section,snapshot_key(key),"")
-    if ok and str~="" then return str end
+    if not ok or type(str)~="string" then return nil,false end
+    return str~="" and str or nil,true
 end
 local function store(key,value)
-    return pcall(Config.WriteString,section,snapshot_key(key),value)
-        and read_saved(key)==(value~="" and value or nil)
+    if not pcall(Config.WriteString,section,snapshot_key(key),value) then return false end
+    local saved,ok=read_saved(key)
+    return ok and saved==(value~="" and value or nil)
 end
 local function restore_extra()
+    -- A partial undo must stop the pending apply loop too.
+    preset_switch:Set(false)
+    done,tries,next_t,applied=false,0,0,{}
+    pcall(Config.WriteInt,section,"applied_v2",0)
     local pending=false
     each_setting(function(key,expected,w)
-        local old=read_saved(key)
+        local old,valid=read_saved(key)
+        if not valid then pending=true return end
         if not old then return end
         if not w or not w.Get or not w.Set then pending=true return end
         local ok,cur=pcall(w.Get,w)
         if not ok or type(cur)~=type(expected) then pending=true return end
         if cur==expected then
             local value
-            if type(expected)=="boolean" then value=old=="true" else value=tonumber(old) end
+            if type(expected)=="boolean" then
+                if old~="true" and old~="false" then pending=true return end
+                value=old=="true"
+            else value=tonumber(old) end
             if value==nil or not pcall(w.Set,w,value) then pending=true return end
             ok,cur=pcall(w.Get,w)
             if not ok or cur~=value then pending=true return end
@@ -247,9 +258,6 @@ local function restore_extra()
     if pending then
         notice("extra","Umbrella · часть настроек недоступна, повторите возврат","Umbrella · some settings unavailable, try undo again")
     else
-        preset_switch:Set(false)
-        done,tries,next_t=false,0,0
-        pcall(Config.WriteInt,section,"applied_v2",0)
         notice("extra","Umbrella · дополнительные настройки возвращены","Umbrella · restored extra settings")
     end
 end
@@ -260,16 +268,33 @@ for _,e in ipairs(UMB_BOOLS) do if read_saved(e[2]) then undo:Visible(true) end 
 
 local function apply_once()
     if done or not find_umb("General","Enable Dark Carnival") then return end
+    if not scope.persistent then
+        preset_switch:Set(false)
+        notice("extra","Umbrella · нет постоянного хранилища для возврата настроек, профиль отключён",
+            "Umbrella · cannot store original settings, extra profile disabled")
+        return
+    end
     local touched,failed=0,false
     each_setting(function(key,want,w)
-        if not w or not w.Get or not w.Set then return end
+        if applied[key] then return end
+        if not w or not w.Get or not w.Set then
+            -- Late menu construction is common. Some builds never offer
+            -- every optional helper. Finish once after a bounded wait.
+            if tries<15 then failed=true end
+            return
+        end
         local ok,cur=pcall(w.Get,w)
-        if not ok or type(cur)~=type(want) or cur==want then return end
-        if not read_saved(key) and not store(key,tostring(cur)) then failed=true return end
+        if not ok or type(cur)~=type(want) then failed=true return end
+        if cur==want then applied[key]=true return end
+        local prior,valid=read_saved(key)
+        if not valid then failed=true return end
+        if prior and tostring(cur)~=prior then applied[key]=true return end
+        if not prior and not store(key,tostring(cur)) then failed=true return end
         undo:Visible(true)
         if not pcall(w.Set,w,want) then failed=true return end
         local read,value=pcall(w.Get,w)
         if not read or value~=want then failed=true return end
+        applied[key]=true
         touched=touched+1
     end)
     if touched>0 then
@@ -277,16 +302,25 @@ local function apply_once()
             "Umbrella · changed "..touched.." settings. Undo in System")
     end
     if failed then
+        if tries>=15 then preset_switch:Set(false) end
         notice("retry","Umbrella · не удалось подтвердить часть настроек","Umbrella · some changes could not be verified")
         return
     end
-    done=true
-    pcall(Config.WriteInt,section,"applied_v2",1)
+    local saved=pcall(Config.WriteInt,section,"applied_v2",1)
+    local ok,value=pcall(Config.ReadInt,section,"applied_v2",0)
+    done=saved and ok and value==1
+    if not done then
+        notice("retry","Umbrella · не удалось сохранить состояние профиля","Umbrella · failed to save profile state")
+        return
+    end
     Log.Write(string.format("[DarkCarnival] First-run Umbrella defaults applied (%d updated).",touched))
 end
 
 local function tick()
-	if not preset_switch:Get() then return end
+	if not preset_switch:Get() then
+		if not done then tries,next_t=0,0 end
+		return
+	end
 	if done or tries >= 15 then return end
 	local t = os.clock()
 	if t < next_t then return end

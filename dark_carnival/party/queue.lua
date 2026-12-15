@@ -163,8 +163,9 @@ function gc_party.pause_auto_accept(reason)
 	if not w then return end
 	local ok,cur=pcall(w.Get,w)
 	if ok and cur==true and pcall(w.Set,w,false) then
-		aq_state.restore_accept_at=os.clock()+15
 		local check,v=pcall(w.Get,w)
+		if check and v==true then aq_state.restore_accept_at=nil; return end
+		aq_state.restore_accept_at=os.clock()+15
 		if check and v==false then
 			scope.routines.notice("accept","Umbrella · автопринятие на паузе 15 с, выбран другой режим",
 				"Umbrella · auto accept paused for 15 s, wrong mode")

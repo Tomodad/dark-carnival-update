@@ -12,6 +12,13 @@ for _, m in ipairs(modules) do
 		if type(value) == "function" and key:sub(1, 2) == "On" then __names[key] = true end
 	end
 end
+-- Cache lifetime is the actual update, even if a host has no frame counter,
+-- repeats a frame after pausing, or starts a new match at the same tick.
+local generation = 0
+local function new_snapshot()
+	generation = generation + 1
+	tick.frame,tick.empty_slots,tick.side_check,tick.live_indices = generation,{},nil,{}
+end
 local __err_at = {}
 -- Time per handler: one call over 50 ms is written to the log (once in 5 s each), and so is a handler that
 -- took more than a tenth of the time over 5 s in all (many cheap calls). Which module slows the game had
@@ -27,12 +34,13 @@ for name in pairs(__names) do
 	end
 	suite[name] = function(...)
 		local result
+		local nested = name == "OnUpdate" and tick.frame ~= nil
 		if name == "OnUpdate" then
-			tick.frame = GlobalVars.GetFrameCount()
-			tick.empty_slots = {}
-		elseif name == "OnEntityCreate" or name == "OnEntityDestroy" then
-			-- A callback can be nested inside an order or an API read.
-			tick.empty_slots, tick.side_check = nil, nil
+			new_snapshot()
+		elseif name == "OnEntityCreate" or name == "OnEntityDestroy" or name == "OnNpcDying"
+			or name == "OnGameEnd" then
+			-- Entity handles and indices can be recycled inside an order callback.
+			if tick.frame then new_snapshot() else tick.empty_slots,tick.side_check=nil,nil end
 		end
 		for i = 1, count do
 			local pair = handlers[i]
@@ -69,7 +77,8 @@ for name in pairs(__names) do
 			end
 		end
 		if name == "OnUpdate" then
-			tick.frame, tick.empty_slots, tick.side_check = nil, nil, nil
+			if nested then new_snapshot()
+			else tick.frame, tick.empty_slots, tick.side_check, tick.live_indices = nil, nil, nil, nil end
 		end
 		return result
 	end

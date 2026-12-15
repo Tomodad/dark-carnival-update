@@ -14,8 +14,8 @@ local function charges_of(ab)
 end
 
 function fight.tide_cone(hero,point)
-	local ab=NPC.GetAbility(hero,"kunkka_tidebringer") or NPC.GetAbility(hero,"kunkka_tidebringer_dc")
-	if not ab or Ability.GetLevel(ab)<1 or Ability.IsHidden(ab) then return end
+	local ab=hb.find_ab(hero,{"kunkka_tidebringer","kunkka_tidebringer_dc"})
+	if not ab then return end
 	local n=charges_of(ab)
 	if n>0 then hb.tide_charged=ab end
 	if n<=0 and (hb.tide_charged==ab or (Ability.GetCooldown(ab) or 0)>0 or value(ab,"AbilityCharges",0)>0) then return end
@@ -37,8 +37,7 @@ function fight.cast_tide(hero,target,units,tag,allow,point,urgent)
 	if last and last.ab==cone.ab and t>=last.t and t-last.t<0.38 and last.n==cone.charges then return false end
 	local u
 	for _,v in ipairs(units) do if v.npc==target then u=v break end end
-	if not u or u.visible==false or u.decoy or u.attack_only or u.prio_destroy or (u.hp or 1)<=0
-		or not Entity.IsAlive(target) or Entity.IsDormant(target) or Entity.GetTeamNum(target)==Entity.GetTeamNum(hero) then return false end
+	if not fight.volley_target(u,true) or Entity.IsDormant(target) or Entity.GetTeamNum(target)==Entity.GetTeamNum(hero) then return false end
 	local x,y=origin(hero)
 	local reach=NPC.GetAttackRange(hero)+(NPC.GetAttackRangeBonus(hero) or 0)+(u.hull or 24)
 	if (u.x-x)^2+(u.y-y)^2>reach^2 then return false end

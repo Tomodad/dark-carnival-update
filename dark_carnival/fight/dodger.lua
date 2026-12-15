@@ -153,11 +153,13 @@ local function collision_hull(hero)
 end
 
 local function hero_defenses(hero,forecast,known_hull)
-	local f = GlobalVars and GlobalVars.GetFrameCount and GlobalVars.GetFrameCount()
-	if f and def_cache.f == f and def_cache.hero == hero and def_cache.d then
+	-- FrameCount may be missing, zero, or frozen after reconnect. Only
+	-- dispatch owns a reusable snapshot. Other callbacks sample afresh.
+	local f = scope.routines.frame
+	local gt = gt_now()
+	if f and f~=0 and def_cache.f==f and def_cache.hero==hero and def_cache.d and def_cache.d.gt==gt then
 		return def_cache.d
 	end
-	local gt = gt_now()
 	local cur_hp = math.max(1, Entity.GetHealth(hero) or 1)
 	local max_hp = math.max(1, Entity.GetMaxHealth(hero) or 1)
 	local mr = 0.25
@@ -222,7 +224,7 @@ function D.lethal_impact(unit,diff)
 	if not hits then return end
 	local def=hero_defenses(unit,true,hull)
 	local scale=0.55+0.10*math.max(1,math.min(5,tonumber(diff) or D.difficulty or 3))
-	local magic,phys,all=0,0,0
+	local magic,phys,all,hp=def.bar_magic,def.bar_phys,def.bar_all,def.cur_hp
 	local sources
 	for _,event in ipairs(hits) do
 		local h,dt=event.h,event.tti
@@ -239,10 +241,19 @@ function D.lethal_impact(unit,diff)
 			if h.layer=="lin" and h.source_idx and not (sources and sources[h.source_idx]) then
 				sources=sources or {}
 				sources[h.source_idx]=true
-				if kind=="magic" then magic=magic+post
-				elseif kind=="phys" then phys=phys+post
-				else all=all+post end
-				if all+math.max(0,magic-def.bar_magic)+math.max(0,phys-def.bar_phys)>=threshold then return dt end
+				-- A barrier expiring between impacts loses its unused part.
+				-- Previously absorbed damage never reaches HP retroactively.
+				if kind=="magic" then
+					local used=math.min(magic,post)
+					magic,post=magic-used,post-used
+				elseif kind=="phys" then
+					local used=math.min(phys,post)
+					phys,post=phys-used,post-used
+				end
+				all=math.min(all,D.impact_shield(def,dt))
+				local used=math.min(all,post)
+				all,hp=all-used,hp-(post-used)
+				if hp<=0 then return dt end
 			end
 		end
 	end
@@ -651,7 +662,8 @@ local function collect_enemies(hero, hpos, want_anchor, gt, reuse)
 	local enraged_boss, enraged_d2 = nil, math.huge
 	for i = 1, #npcs do
 		local e = npcs[i]
-		if e and Entity.IsEntity(e) and Entity.IsAlive(e) and not Entity.IsDormant(e) then
+		local eidx=scope.live_index(e)
+		if eidx then
 			local ok_p, p = pcall(Entity.GetAbsOrigin, e)
 			if ok_p and p then
 				local hu = (NPC.GetHullRadius and NPC.GetHullRadius(e)) or 24
@@ -682,7 +694,6 @@ local function collect_enemies(hero, hpos, want_anchor, gt, reuse)
 				end
 				-- Smooth velocity tracker for 0.45s motion prediction
 				local vx, vy = 0, 0
-				local eidx = Entity.GetIndex and Entity.GetIndex(e) or nil
 				if eidx then
 					local ev = enemy_vel[eidx]
 					if ev and t_now >= ev.t and (t_now - ev.t) < 0.70 then
@@ -2616,7 +2627,7 @@ local function cookie_candidate(hero,origin,ab,target,p,def,q,lat)
 	-- Для пересекающихся зон сравниваем пеший выход именно с ближайшим ударом.
 	local out=q.max_dout
 	if q.count>1 then
-		out=HAZ.query(p.x,p.y,def.gt,function(other) return other==h end).max_dout
+		out=HAZ.query(p.x,p.y,def.gt,function(other) return other==h end,nil,def.hull).max_dout
 	end
 	if out<=0 or (out+10)/def.ms+(running and 0 or lat)<tti then return end
 	local x,y=p.x+vx*start,p.y+vy*start
@@ -2627,16 +2638,17 @@ local function cookie_candidate(hero,origin,ab,target,p,def,q,lat)
 	if not walkable or not clear then return end
 	local function avoid(hz) return hz.sh~="tracking" end
 	local pad=math.max(12,def.hull-12)
+	local body={hull=def.hull}
 	if running then
-		local before=HAZ.eval_segment(p.x,p.y,x,y,def.gt,def.ms,avoid)
+		local before=HAZ.eval_segment(p.x,p.y,x,y,def.gt,def.ms,avoid,0,body)
 		if before.imminent_mid or before.outside_safe then return end
 	end
-	local path=HAZ.eval_segment(x,y,lx,ly,def.gt+start,jump/duration,avoid)
+	local path=HAZ.eval_segment(x,y,lx,ly,def.gt+start,jump/duration,avoid,0,body)
 	if path.imminent_mid or path.end_danger>0 or path.outside_safe or path.exposure>0 then return end
 	-- Проверяем, что к моменту попадания цель уже успеет покинуть зону, даже в середине прыжка.
 	local part=math.min(1,(tti-start-0.06)/duration)
-	local hit=HAZ.query(x+fx*jump*part,y+fy*jump*part,def.gt+tti,avoid,pad)
-	local land=HAZ.query(lx,ly,def.gt+start+duration,avoid,pad)
+	local hit=HAZ.query(x+fx*jump*part,y+fy*jump*part,def.gt+tti,avoid,pad,def.hull)
+	local land=HAZ.query(lx,ly,def.gt+start+duration,avoid,pad,def.hull)
 	if hit.danger>0 or land.danger>0 then return end
 	return {target=target,x=lx,y=ly,hold=own and start or cast,score=h.t*4+(h.cc and 2 or 0)-def.hp_frac-tti}
 end
@@ -2662,10 +2674,13 @@ local function cookie_save(hero,pos,def,q,ctx,lat)
 				local p=Entity.GetAbsOrigin(ally)
 				if p and (p-pos):Length2D()<=range and check_context(ally,ctx) then
 					local function threat(h) return h.sh~="tracking" and (h.t>=TIER_HEAVY or h.cc) end
-					local aq=HAZ.query(p.x,p.y,def.gt,threat)
+					local hull=collision_hull(ally)
+					local aq=HAZ.query(p.x,p.y,def.gt,threat,nil,hull)
 					if aq.primary and not aq.outside_safe then
 						D.cookie_guard=def.gt+0.12
-						local ad=hero_defenses(ally)
+						-- An ally forecast must not replace Snapfire's speed sample.
+						local ad=hero_defenses(ally,true,hull)
+						ad.ms=math.max(1,(NPC.GetMoveSpeed and NPC.GetMoveSpeed(ally)) or 350)
 						if should_dodge(aq.primary,aq.min_tti,ad,ctx.diff,false,1) then
 							local c=cookie_candidate(hero,pos,ab,ally,p,ad,aq,lat)
 							if c and (not best or c.score>best.score) then best=c end

@@ -24,13 +24,23 @@ golem.dodge:ToolTip(ru and "Голем выбирает безопасный п�
     or "The golem dodges from its own position. Requires Dodger and golem control.")
 pages.reveal(enabled, focus_mode, golem.enabled, golem.dodge)
 
+-- Attack-only structures are valid here, unlike spell targets.
+local function attackable(u)
+	if not u or not u.npc or u.decoy or u.visible==false or (u.hp or 1)<=0
+		or not Entity.IsEntity(u.npc) or not Entity.IsAlive(u.npc) or Entity.IsDormant(u.npc) then return false end
+	local st=Enum.ModifierState
+	return not ((st.MODIFIER_STATE_ATTACK_IMMUNE and NPC.HasState(u.npc,st.MODIFIER_STATE_ATTACK_IMMUNE))
+		or (st.MODIFIER_STATE_INVULNERABLE and NPC.HasState(u.npc,st.MODIFIER_STATE_INVULNERABLE))
+		or (st.MODIFIER_STATE_OUT_OF_GAME and NPC.HasState(u.npc,st.MODIFIER_STATE_OUT_OF_GAME)))
+end
+
 -- Pick highest-value attack target for clones & controllable summons:
 -- prio_destroy (Ice Spire / Nether Ward / Tombstone / Vessel) > boss > focus > nearest enemy.
 function hb.pick_summon_focus(sx, sy, units, pref_focus, mode)
 	local best, best_sc = nil, -1e9
 	for i = 1, #units do
 		local u = units[i]
-		if u and u.npc and not u.decoy and u.visible~=false and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) then
+		if u and u.npc and u.x and u.y and u.visible~=false and not u.decoy and (u.hp or 1)>0 then
 			local d = dist(sx, sy, u.x, u.y)
 			local sc = (u.prio_destroy and 6000 or 0)
 				+ (u.big and 2500 or 0)
@@ -38,10 +48,10 @@ function hb.pick_summon_focus(sx, sy, units, pref_focus, mode)
 				+ ((pref_focus and pref_focus.npc == u.npc) and 900 or 0)
 				+ (u.weight or 1) * 80
 				- d * 0.9
-			if mode == 1 and (u.hero or u.captain) then sc = sc + 20000
+			if mode == 1 and (u.captain or (Entity.IsEntity(u.npc) and fight.elite(u))) then sc = sc + 20000
 			elseif mode == 2 and pref_focus and pref_focus.npc == u.npc then sc = sc + 20000
 			elseif mode == 3 then sc = -d end
-			if sc > best_sc then
+			if sc > best_sc and attackable(u) then
 				best_sc, best = sc, u
 			end
 		end
@@ -52,7 +62,7 @@ end
 -- Check whether an NPC is our controllable combat summon/illusion (Chaotic Sacrifice Golem,
 -- Dark Seer Pocket Mirror / Wall illusions, Manta illusions, Warlock Golems, Forged Spirits, etc.)
 function hb.is_my_summon(hero, npc, pid)
-	if not npc or npc == hero or not Entity.IsAlive(npc) or Entity.IsDormant(npc) then return false end
+	if not npc or npc == hero or not Entity.IsEntity(npc) or not Entity.IsAlive(npc) or Entity.IsDormant(npc) then return false end
 	if Entity.GetTeamNum(npc) ~= Entity.GetTeamNum(hero) then return false end
 	local un = (NPC.GetUnitName(npc) or ""):lower()
 	if un == "" or un:find("arc_warden", 1, true) or un:find("ward", 1, true)
@@ -60,23 +70,12 @@ function hb.is_my_summon(hero, npc, pid)
 		or un:find("dummy", 1, true) or un:find("thinker", 1, true) then
 		return false
 	end
-	if golem.is(un) then return golem.owned(hero,npc,pid) end
-	local is_mine = (Entity.GetOwner(npc) == hero)
-	if not is_mine and Entity.OwnedBy then
-		local ok_o, ob = pcall(Entity.OwnedBy, npc, hero)
-		if ok_o and ob then is_mine = true end
-	end
-	if not is_mine and pid and Entity.IsControllableByPlayer then
-		local ok_c, ctrl = pcall(Entity.IsControllableByPlayer, npc, pid)
-		if ok_c and ctrl then is_mine = true end
-	end
-	if not is_mine then return false end
-	if NPC.IsIllusion(npc) then return true end
-	if un:find("golem", 1, true) or un:find("bear", 1, true) or un:find("wolf", 1, true)
+	-- Shared control is not ownership. Use the same explicit-owner checks as Chaotic Sacrifice.
+	if NPC.IsIllusion(npc) or un:find("golem", 1, true) or un:find("bear", 1, true) or un:find("wolf", 1, true)
 		or un:find("eidolon", 1, true) or un:find("forged_spirit", 1, true) or un:find("necronomicon", 1, true)
 		or un:find("wingman", 1, true) or un:find("boar", 1, true) or un:find("hawk", 1, true)
 		or un:find("familiar", 1, true) or un:find("spider", 1, true) then
-		return true
+		return golem.owned(hero,npc,pid)
 	end
 	return false
 end
@@ -119,8 +118,7 @@ local function spear_victim(hero,t,units)
     local target=fight.spear_focus(hero,t)
     if not target then return end
     for _,u in ipairs(units) do
-        if u.npc==target and u.visible~=false and not u.decoy and (u.hp or 1)>0
-            and Entity.IsAlive(target) and not Entity.IsDormant(target) then return u end
+        if u.npc==target and attackable(u) then return u end
     end
 end
 

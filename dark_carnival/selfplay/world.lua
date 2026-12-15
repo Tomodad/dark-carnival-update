@@ -29,6 +29,7 @@ end
 -- (plates table is declared above read_hud so enter/leave hooks can call plates.retire_airlock)
 
 function plates.clear_nav_cache()
+	run.path_estimate,run.temp_trees,run.roshan_steer=nil,nil,nil
 	run.nav_cache, run.nav_cache_n, run.path_ok_cache, run.tree_cache, run.gnav_fast = nil, 0, nil, nil, nil
 	run.path, run.nav_stick, run.walk_detour, run.walk_direct = nil, nil, nil, nil
 	run.wall_cells, run.wall_version = nil, (run.wall_version or 0) + 1

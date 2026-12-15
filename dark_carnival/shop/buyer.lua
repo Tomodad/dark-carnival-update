@@ -14,6 +14,13 @@ local net = use("assets.dc_net")
 
 local buyer = {next = 0, gold = nil, key = nil, misses = 0, way = 1, done = false, visit = nil, skip = {}, bought_at = {}}
 
+-- Hosts returning no value still require a later receipt. An explicit
+-- refusal is never an accepted click, even when pcall itself succeeded.
+local function click(script,panel)
+	local ok,result=pcall(Engine.RunScript,script,panel)
+	return ok and result~=false
+end
+
 local function selfplay_on()
 	local w = PAGES.find(PAGES.autoplay, "Self-Play", "Enable")
 	return w ~= nil and w:Get()
@@ -505,7 +512,7 @@ local function recover_layout(hero,t)
 		local original=layout[dst]
 		if original then
 			local cur=NPC.GetItemByIndex(hero,dst)
-			if not cur or Entity.GetIndex(cur)~=original.idx then
+			if not cur or Entity.GetIndex(cur)~=original.idx or Ability.GetName(cur)~=original.name then
 				local src
 				for slot=0,8 do
 					local item=NPC.GetItemByIndex(hero,slot)
@@ -563,14 +570,17 @@ local function recover_layout(hero,t)
 	return misplaced or missing
 end
 
-function B.try_swap_backpack()
-	local enabled=B.swap_custom and selfplay_on()
+function B.try_swap_backpack(drain_only)
+	local enabled=not drain_only and B.swap_custom and selfplay_on()
 	-- Changing modes must still settle the moves started by our controller.
-	if (not enabled and not (B.box_layout or B.pending_swap)) or shop_open() then return end
+	if not enabled and not (B.box_layout or B.pending_swap) then return end
 	local protect=enabled and ui.box_swap:Get()
 	local auto=enabled and ui.auto_swap:Get()
 	local hero=Heroes.GetLocal()
-	if not hero or not Entity.IsAlive(hero) then return end
+	if not hero or not Entity.IsAlive(hero) or shop_open() then
+		if B.box_layout then B.box_layout.paused=true end
+		return
+	end
 	local t=GameRules.GetGameTime()
 	if hero~=B.swap_hero or t<(B.swap_last or -1) then
 		B.swap_hero,B.swap_origin,B.swap_retry,B.box_layout=hero,{},{},nil
@@ -600,11 +610,17 @@ function B.try_swap_backpack()
 			free[#free+1]=slot
 		end
 	end
-	if B.box_layout then watch_pack(hero,B.box_layout,t) end
+	if B.box_layout then
+		if B.box_layout.paused then
+			B.box_layout.expires=math.max(B.box_layout.expires,t+3)
+			B.box_layout.paused=nil
+		end
+		watch_pack(hero,B.box_layout,t)
+	end
 	local ps=B.pending_swap
 	if ps then
 		local cur=NPC.GetItemByIndex(hero,ps.dst)
-		if cur and Entity.GetIndex(cur)==ps.idx then
+		if cur and Entity.GetIndex(cur)==ps.idx and Ability.GetName(cur)==ps.bp_name then
 			if ps.src and ps.src<6 and ps.dst<6 then
 				Log.Write(string.format("[Build] Вернул %s из слота %d в %d",ps.bp_name,ps.src,ps.dst))
 			elseif ps.dst>=6 and ps.src<6 and not ps.restore then
@@ -621,13 +637,9 @@ function B.try_swap_backpack()
 			return
 		else
 			local layout=B.box_layout
-			if layout and ps.dst>=6 and not ps.restore and layout[ps.dst] then
-				local old=layout[ps.dst]
-				if cur and Entity.GetIndex(cur)==old.idx then layout.owned[old.idx],layout[ps.dst]=nil,nil end
-			end
 			-- A delayed update may report a different backpack destination.
 			local source=NPC.GetItemByIndex(hero,ps.src)
-			if source and Entity.GetIndex(source)==ps.idx then
+			if source and Entity.GetIndex(source)==ps.idx and Ability.GetName(source)==ps.bp_name then
 				if layout and not ps.restore and ps.dst>=6 and ps.src<6 then
 					layout.late[ps.idx]=ps
 					layout.grace=t+0.24
@@ -679,6 +691,18 @@ function B.try_swap_backpack()
 	end
 	if B.box_layout then
 		local layout=B.box_layout
+		-- A substitute may still be in the backpack on timeout. Keep the
+		-- original pair until the same grace window as the delayed main item.
+		if t>=(layout.grace or 0) then
+			for idx,late in pairs(layout.late) do
+				local old=layout[late.dst]
+				local cur=old and NPC.GetItemByIndex(hero,late.dst)
+				if cur and Entity.GetIndex(cur)==old.idx and Ability.GetName(cur)==old.name then
+					layout.owned[old.idx],layout[late.dst]=nil,nil
+				end
+				layout.late[idx]=nil
+			end
+		end
 		if threat then
 			if layout.return_at then
 				Log.Write(string.format("[Build] %.2f ящик при возврате через %.2f с, в рюкзаке %d",t,t-layout.return_at,layout.current))
@@ -695,6 +719,7 @@ function B.try_swap_backpack()
 			return
 		end
 		if layout.locked_since then
+			layout.expires=math.max(layout.expires,t+3)
 			if layout.clear and not threat then
 				layout.restore_lock=(layout.restore_lock or 0)+t-math.max(layout.locked_since,layout.clear)
 			end
@@ -1030,8 +1055,7 @@ try {
   }
 } catch (e) {}
 ]], math.floor(slot_idx or 0), math.floor(mode or 1))
-	local ok = pcall(Engine.RunScript, js, hud)
-	return ok == true
+	return click(js,hud)
 end
 
 -- Auto-click helper for "CRAFTABLE FROM INVENTORY:" recipe buttons (fallback when recipe ID is unknown)
@@ -1190,8 +1214,7 @@ try {
 } catch (e) {}
 })();
 ]], safe_name, math.floor(price or 0), math.floor(craft_idx or 0))
-	local ok = pcall(Engine.RunScript, js, hud)
-	return ok == true
+	return click(js,hud)
 end
 
 B.BUY_PANEL_JS = [[
@@ -1227,16 +1250,14 @@ function B.buy_row_by_root_js(slot_idx, row_idx, vis_idx)
 		"try{var hud=$.GetContextPanel();var c=hud&&hud.FindChildTraverse?hud.FindChildTraverse('BasicItemsContainer'):null;if(c){var card=c.GetChild(%d);var rows=card&&card.FindChildTraverse?card.FindChildTraverse('ItemComponentContainer'):null;if(rows){var row=rows.GetChild(%d);if(!row||row.visible===false){var vi=0;var n=rows.GetChildCount();for(var i=0;i<n;i++){var r=rows.GetChild(i);if(r&&r.visible!==false){if(vi===%d){row=r;break;}vi++;}}}if(row&&row.visible!==false){var btn=null;var walk=function(p,d){if(!p||d>4||btn||p.visible===false)return;var pt=p.paneltype||'';if((pt==='Button'||pt==='TextButton')&&p.enabled!==false&&(!p.BHasClass||!p.BHasClass('Disabled'))){btn=p;return;}var m=p.GetChildCount?p.GetChildCount():0;for(var j=0;j<m;j++)walk(p.GetChild(j),d+1);};walk(row,0);$.DispatchEvent('Activated',btn||row,'mouse');}}}}catch(e){}",
 		math.floor(slot_idx or 0), math.floor(row_idx or 0), math.floor(vis_idx or 0)
 	)
-	local ok = pcall(Engine.RunScript, js, hud)
-	return ok == true
+	return click(js,hud)
 end
 
 function B.toggle_pin_panel(panel)
 	if not panel then return false end
 	local ok_v, val = pcall(panel.IsValid, panel)
 	if not (ok_v and val) then return false end
-	local ok_js = pcall(Engine.RunScript, B.TOGGLE_PIN_JS, panel)
-	return ok_js == true
+	return click(B.TOGGLE_PIN_JS,panel)
 end
 
 -- Count owned parts on a card, separating real bought components from the free default starting item_boots.
@@ -1869,6 +1890,10 @@ function B.try_swap_weak_slot(money, final_s, t)
 		end
 	end
 	if not best_card then return false end
+	-- A blocked aura or an unavailable first component cannot replace the
+	-- victim. Check before extracting, pinning or selling anything.
+	local first=B.next_unowned_part(best_card)
+	if not first or B.purchase_block(best_card.item,true) or B.purchase_block(first.item,true) then return false end
 	local new_c = B.item_cost(best_card.item, best_card.cost or 0)
 	local swapping_for_relic = B.target_relic(best_card.item)
 
@@ -1977,7 +2002,7 @@ function B.try_swap_weak_slot(money, final_s, t)
 					if B.send_lock_item(best_card.slot, best_card.item, true) then best_card.pinned = true end
 				end
 				if lto.panel and lto.panel:IsValid() then
-					if not pcall(Engine.RunScript, B.BUY_ROW_JS, lto.panel) then return false end
+					if not click(B.BUY_ROW_JS,lto.panel) then return false end
 					B.extract_locks=B.extract_locks or {}
 					B.extract_locks[item_idx]={item_idx=item_idx,aff_idx=aff_idx}
 					buyer.tool_job = {
@@ -2206,8 +2231,7 @@ function B.trigger_reroll(way)
 	end
 	if not (panel and panel:IsValid()) then return false end
 	local js = (way == 2) and B.REROLL_JS_2 or B.REROLL_JS_1
-	local ok = pcall(Engine.RunScript, js, panel)
-	return ok == true
+	return click(js,panel)
 end
 
 -- JS helpers for socket picker (InventoryAugmentGrid):
@@ -2435,6 +2459,27 @@ function B.tick_close_grid()
 	end
 end
 
+-- The global list can also gain an ally's augment on the same frame.
+-- Match the ability stem and reject ambiguous batches instead of taking
+-- the first entity in the hash iteration order.
+function B.scroll_receipt(before,cur,aug)
+	local want=aug and aug.ability
+	if want then
+		want=want:lower():gsub("^item_dark_carnival_affix_",""):gsub("^dark_carnival_affix_",""):gsub("_dc$","")
+	end
+	local found
+	for idx,name in pairs(cur) do
+		if not before[idx] and not B.block_auto_affix(name) then
+			local key=name:gsub("^item_dark_carnival_affix_","")
+			if not want or want=="" or key==want or key:sub(1,#want+1)==want.."_" then
+				if found then return nil end
+				found=idx
+			end
+		end
+	end
+	return found
+end
+
 -- a bought scroll waits on the socket prompt; dark_carnival_move_affix answers it (slot -1)
 local function socket_step()
 	local job = buyer.socket
@@ -2464,17 +2509,7 @@ local function socket_step()
 	if t < (job.next or 0) then return end
 	job.next = t + 0.3
 	local cur_aff = affix_set()
-	local new
-	local want = job.final and job.aug and job.aug.ability
-	local n = 0
-	for idx, name in pairs(cur_aff) do
-		if not job.before[idx] and not B.block_auto_affix(name) then
-			n = n + 1
-			new = idx
-			if not want or name:find(want:lower():gsub("_dc$", ""),1,true) then n = 1; break end
-		end
-	end
-	if n > 1 then return end
+	local new=B.scroll_receipt(job.before,cur_aff,job.aug)
 	if not new then return end
 	if job.final and buyer.final and shop_open() then
 		buyer.final.bought, buyer.final.start = new, t
@@ -3251,6 +3286,39 @@ function B.part_receipt(act,t,money)
 	return "retry"
 end
 
+-- Unknown inventory recipes have no trusted target name. A manual slot
+-- rearrangement must not look like a completed free combine.
+function B.craft_signature()
+	local hero=Heroes.GetLocal()
+	if not hero then return "" end
+	local items={}
+	for i=0,8 do
+		local it=NPC.GetItemByIndex(hero,i)
+		if it then items[#items+1]=tostring(Entity.GetIndex(it))..":"..(Ability.GetName(it) or "") end
+	end
+	table.sort(items)
+	return table.concat(items,"|")
+end
+
+-- A gold update and an inventory combine may arrive in either order.
+-- Never resend a delivered recipe or disable crafting on the first frame
+-- after the debit. A paid but unverified combine still stops the buyer.
+function B.craft_receipt(ce,t,money)
+	if not ce then return end
+	local age=t-ce.sent
+	local paid=money<buyer.gold
+	local delivered=(ce.unknown and B.craft_signature()~=ce.sig)
+		or (not ce.unknown and ce.item and B.count_owned(ce.item)>ce.before)
+	if delivered and (paid or ce.price==0) then return "delivered" end
+	if age>=0 and age<((paid or delivered) and 1.6 or 0.95) then
+		buyer.next=t+0.12
+		return "wait"
+	end
+	if delivered and not ce.unknown then return "inventory" end
+	if paid then return "unverified" end
+	return "retry"
+end
+
 local function send_purchase(pick, way, forced_part)
 	-- A teammate may have completed the aura since the cards were scored.
 	local blocked=B.purchase_block(pick.item,true) or (forced_part and B.purchase_block(forced_part.item,true))
@@ -3303,7 +3371,7 @@ local function send_purchase(pick, way, forced_part)
 			end
 			if way <= 2 and pick.panel and pick.panel ~= (shop.specials and shop.specials.reroll_panel) then
 				local ok_v, val = pcall(pick.panel.IsValid, pick.panel)
-				if ok_v and val and pcall(Engine.RunScript, B.BUY_CRAFT_JS, pick.panel) then
+				if ok_v and val and click(B.BUY_CRAFT_JS,pick.panel) then
 					Log.Write(string.format("[Build] Бесплатный крафт 0g (кнопка): %s (way=2)",
 						tostring(pick.item or "?"):gsub("^item_", "")))
 					return true, nil
@@ -3343,7 +3411,7 @@ local function send_purchase(pick, way, forced_part)
 		if pick.synthetic then return false, "synthetic net recipe failed" end
 		if way <= 2 and pick.panel and pick.panel ~= (shop.specials and shop.specials.reroll_panel) then
 			local ok_v, val = pcall(pick.panel.IsValid, pick.panel)
-			if ok_v and val and pcall(Engine.RunScript, B.BUY_CRAFT_JS, pick.panel) then
+			if ok_v and val and click(B.BUY_CRAFT_JS,pick.panel) then
 				Log.Write(string.format("[Build] Крафт из инвентаря: %s (%dg, way=2)",
 					tostring(pick.item or "?"):gsub("^item_", ""), math.floor(pick.cost or 0)))
 				return true, nil
@@ -3368,7 +3436,7 @@ local function send_purchase(pick, way, forced_part)
 	elseif pick.kind == "life" then
 		if way == 2 and pick.panel then
 			local ok_v, val = pcall(pick.panel.IsValid, pick.panel)
-			if ok_v and val and pcall(Engine.RunScript, B.BUY_PANEL_JS, pick.panel) then return true, nil end
+			if ok_v and val and click(B.BUY_PANEL_JS,pick.panel) then return true, nil end
 		end
 		net.send("dark_carnival_purchase_life", {})
 		return true, nil
@@ -3384,7 +3452,7 @@ local function send_purchase(pick, way, forced_part)
 		buyer.socket = {before = affix_set(), started = os.clock(), until_t = os.clock() + 2.8, aug = pick.aug, final = buyer.final ~= nil}
 		if not buyer.final and way == 2 and pick.panel then
 			local ok_v, val = pcall(pick.panel.IsValid, pick.panel)
-			if ok_v and val and pcall(Engine.RunScript, B.BUY_PANEL_JS, pick.panel) then return true, nil end
+			if ok_v and val and click(B.BUY_PANEL_JS,pick.panel) then return true, nil end
 		end
 		net.send("dark_carnival_purchase_enchantment_scroll", {{"purchase_index", pick.index}})
 		return true, nil
@@ -3398,7 +3466,7 @@ local function send_purchase(pick, way, forced_part)
 		end
 		if way == 2 and pick.panel then
 			local ok_v, val = pcall(pick.panel.IsValid, pick.panel)
-			if ok_v and val and pcall(Engine.RunScript, B.BUY_PANEL_JS, pick.panel) then return true, nil end
+			if ok_v and val and click(B.BUY_PANEL_JS,pick.panel) then return true, nil end
 		end
 		net.send("dark_carnival_purchase_limited_time_offer", {{"purchase_index", pick.index}})
 		return true, nil
@@ -3414,7 +3482,7 @@ local function send_purchase(pick, way, forced_part)
 			-- If ITEM_IDS lacks this component name (e.g. brand-new patch item), jump straight to JS click
 			if not id and (mode == 1 or mode == 3) then mode = (way % 2 == 1) and 2 or 4 end
 			if mode == 2 and B.part_panel_valid(part) then
-				if pcall(Engine.RunScript, B.BUY_ROW_JS, part.panel) then return true, part, mode end
+				if click(B.BUY_ROW_JS,part.panel) then return true, part, mode end
 			elseif mode == 4 then
 				if B.buy_row_by_root_js(pick.slot, part.index, part.vis_index or part.index) then return true, part, mode end
 			end
@@ -3425,7 +3493,7 @@ local function send_purchase(pick, way, forced_part)
 				buyer.bought_at[part.item or ("slot:" .. tostring(part.index))] = os.clock()
 				return true, part, mode
 			end
-			if B.part_panel_valid(part) and pcall(Engine.RunScript, B.BUY_ROW_JS, part.panel) then
+			if B.part_panel_valid(part) and click(B.BUY_ROW_JS,part.panel) then
 				return true, part, 2
 			end
 			if B.buy_row_by_root_js(pick.slot, part.index, part.vis_index or part.index) then
@@ -3585,6 +3653,17 @@ local function auto_buy()
 	if buyer.done or t < buyer.next then return end
 
 	local money = gold()
+	-- A disappearing Currency panel returns zero with no source. This
+	-- differs from a visible zero, especially after buying the last life.
+	if money==0 and B.last_gold_src=="none" and (buyer.gold~=nil or buyer.reroll_wait) then
+		buyer.missing_balance_since=buyer.missing_balance_since or t
+		if t-buyer.missing_balance_since<2.8 then buyer.next=t+0.15;return end
+		buyer.gold,buyer.reroll_wait,buyer.craft_expect=nil,nil,nil
+		buyer.pending_tool,buyer.pending_tool_aff=nil,nil
+		finish_shopping("не удалось подтвердить остаток золота")
+		return
+	end
+	buyer.missing_balance_since=nil
 
 	-- Evaluate pending shop reroll click
 	if buyer.reroll_wait then
@@ -3631,26 +3710,17 @@ local function auto_buy()
 
 	-- Evaluate outcome of previous purchase packet (including 0g free inventory combines where gold doesn't drop!)
 	if buyer.gold ~= nil then
-		local receipt=B.part_receipt(buyer.active,t,money)
+		local receipt=B.craft_receipt(buyer.craft_expect,t,money) or B.part_receipt(buyer.active,t,money)
 		if receipt=="wait" then return end
-		local free_craft_ok = false
-		if buyer.craft_expect and (buyer.craft_expect.price or 0) == 0 then
-			local ce0 = buyer.craft_expect
-			local got0 = (not ce0.unknown) and ce0.item and (B.count_owned(ce0.item) > (ce0.before or 0))
-			local sig0 = ce0.unknown and (B.inv_signature() ~= ce0.sig)
-			if got0 or sig0 then free_craft_ok = true end
-		end
-		if money < buyer.gold or free_craft_ok or receipt=="inventory" then
+		if money < buyer.gold or receipt=="delivered" or receipt=="inventory" then
 			local spent = math.max(0, buyer.gold - money)
 			local bought_life = buyer.key == "life:0"
 			local ce = buyer.craft_expect
 			buyer.craft_expect = nil
 			if ce then
-				local got_item = (not ce.unknown) and ce.item and (B.count_owned(ce.item) > (ce.before or 0))
-				local sig_changed = B.inv_signature() ~= ce.sig
 				local price_ok = ((ce.price or 0) == 0 and spent == 0)
 					or ((ce.price or 0) > 0 and math.abs(spent - ce.price) <= math.max(80, ce.price * 0.25))
-				if (not ce.unknown and not got_item) or (ce.unknown and (not sig_changed or not price_ok)) then
+				if receipt=="unverified" or (ce.unknown and not price_ok) then
 					Log.Write(string.format("[Build] СТОП craft: списано %dg (ожидалось %dg), но %s не появился в инвентаре — отключаем craft в этой лавке!",
 						math.floor(spent), math.floor(ce.price or 0), tostring(ce.item or "?")))
 					buyer.skip[ce.key or buyer.key or "?"] = true
@@ -3664,7 +3734,7 @@ local function auto_buy()
 			local rr_c = shop.specials and shop.specials.reroll_cost
 			local exp_c = buyer.expect_cost or (buyer.active and (buyer.active.cost or buyer.active.price))
 			local shop_rerolled = false
-			if rr_c and rr_c > 0 and math.abs(spent - rr_c) <= 2 then
+			if not ce and rr_c and rr_c > 0 and math.abs(spent - rr_c) <= 2 then
 				if not exp_c or math.abs(spent - exp_c) >= 20 then
 					shop_rerolled = true
 				elseif buyer.shop_sig then
@@ -3759,6 +3829,7 @@ local function auto_buy()
 			buyer.craft_expect = nil
 			local max_way = buyer.active and 4 or (buyer.last_kind == "craft" and 4 or (buyer.key == "life:0" and 3 or 2))
 			if buyer.way > max_way then
+				buyer.pending_tool,buyer.pending_tool_aff=nil,nil
 				local pinfo = buyer.last_part_name and string.format(" (id=%s, free=%d)", tostring(ITEM_IDS[buyer.last_part_name]), B.free_total_slots()) or ""
 				Log.Write("[Build] Не удалось купить " .. tostring(buyer.last_part_name or buyer.key) .. pinfo .. ", пропуск")
 				if buyer.active and buyer.active.partial and buyer.active.last_part_idx ~= nil then
@@ -4229,14 +4300,15 @@ local function auto_buy()
 				item = pick.item,
 				unknown = pick.unknown_craft == true,
 				before = pick.item and B.count_owned(pick.item) or 0,
-				sig = B.inv_signature(),
+				sig = pick.unknown_craft and B.craft_signature() or nil,
+				sent = t,
 				price = pick.cost or pick.price or 0,
 			}
 		else
 			buyer.craft_expect = nil
 		end
 		local ok_s, _, mode = send_purchase(pick, buyer.way)
-		if mode == "wait_lock" then return end
+		if mode == "wait_lock" then buyer.craft_expect=nil;return end
 		if ok_s then
 			buyer.gold = money
 			buyer.expect_cost = pick.cost or pick.price or 0

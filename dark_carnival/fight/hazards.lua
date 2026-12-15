@@ -850,7 +850,7 @@ end
 local function short_label(s)
 	if not s or s == "" then return "?" end
 	local tail = s:match("([^/]+)$") or s
-	tail = tail:gsub("%.vpcf$", ""):gsub("^dark_carnival_", ""):gsub("^cogliacci_", "cog_"):gsub("^morphling_automaton_", "morph_")
+	tail = tail:gsub("%.vpcf_c$", ""):gsub("%.vpcf$", ""):gsub("^dark_carnival_", ""):gsub("^cogliacci_", "cog_"):gsub("^morphling_automaton_", "morph_")
 	if #tail > 22 then tail = tail:sub(1, 22) end
 	return tail
 end
@@ -1889,9 +1889,46 @@ function H.bubble_impact(h,arc)
 	h.eta,h.t_hit,h.t_exp=when,when,when+0.20
 end
 
+-- An Ice Bomb can have both a marker and a linger timer. Store one
+-- detached record per impact, independent of the reusable particle ID.
+local function release_particle(idx_s,hz,t)
+	active["pt:"..idx_s]=nil
+	if hz.label=="elite_meteoric_target" and hz.t_hit
+		and t>=hz.t_hit-0.65 and t<hz.t_hit+0.25 then
+		hz.linger=hz.t_hit+0.25-t
+	end
+	if hz.linger and hz.x and hz.y then
+		landing_seq=landing_seq+1
+		hz.id,hz.pt_idx,hz.src_ent="linger:"..landing_seq,nil,nil
+		hz.layer=hz.landing and "landing" or "guard"
+		local deadline=t+hz.linger
+		if hz.pugna_warning or hz.icicle_burst then deadline=math.min(deadline,hz.t_exp) end
+		hz.t_exp,hz.linger=deadline,nil
+		if deadline>t then active[hz.id]=hz end
+	elseif hz.sh=="spotlight_arena" then
+		local prefix="sp:"..idx_s..":"
+		for k=1,6 do active[prefix..k]=nil end
+	elseif hz.landing or hz.shrapnel_end then
+		retain_landing(hz,t)
+	else
+		retain_strike(hz,t)
+	end
+end
+
+function H.on_particle_destroy(data)
+	if not (data and data.index) then return end
+	local idx=tostring(data.index)
+	local hz=active["pt:"..idx]
+	if hz then release_particle(idx,hz,gt_now()) end
+end
+
 function H.on_particle_create(data)
 	if not (data and data.index) then return end
 	if shared.in_airlock then return end
+	local idx_s=tostring(data.index)
+	local id="pt:"..idx_s
+	-- A new effect can be ignored (e.g. friendly) yet still own the index.
+	if active[id] then release_particle(idx_s,active[id],gt_now()) end
 	local fn = data.fullName or data.name
 	if not fn or fn == "" then return end
 	local low = fn:lower()
@@ -1963,9 +2000,6 @@ function H.on_particle_create(data)
 		if rule.sh == "cone" then fx, fy = ent_forward(ent) end
 	end
 	local t = gt_now()
-	local id = "pt:" .. tostring(data.index)
-	retain_strike(active[id], t)
-	retain_landing(active[id], t)
 	-- A launcher's position is not the impact point (wait for cp_pos when cp_pos ~= 0!).
 	if (rule.nether_pre and safe_uname(ent)~="npc_dota_thinker") or rule.landing == "pie" or rule.sh == "wheel_proj" or (rule.cp_pos and rule.cp_pos ~= 0) then x, y = nil, nil end
 	local dly = rule.dly or 0
@@ -2127,6 +2161,31 @@ local function update_spotlight_slot(hz, cp, p, t)
 	end
 end
 
+-- Match the two notifications of one elite meteor by identity first,
+-- then by the closest centre. Preserve unrelated attacks at that centre.
+local function bind_meteor(mark,th)
+	mark.thinker_key=th.id
+	if th.t_hit and th.t_hit>0 then
+		mark.t_hit=math.min(mark.t_hit,th.t_hit)
+		mark.t_exp=mark.t_hit+0.25
+		mark.exact_tti=th.exact_tti
+	end
+	mark.source_idx=th.source_idx or mark.source_idx
+	active[th.id]=nil
+end
+
+local function meteor_marker(mark,t)
+	if mark.thinker_key then return end
+	local closest,d2=nil,48*48
+	for _,th in pairs(active) do
+		if th.layer=="think" and th.meteor and t<th.t_exp then
+			local dist=(mark.x-th.x)^2+(mark.y-th.y)^2
+			if dist<=d2 then closest,d2=th,dist end
+		end
+	end
+	if closest then bind_meteor(mark,closest) end
+end
+
 local function on_pt_cp(data)
 	if not (data and data.index and data.position) then return end
 	local hz = active["pt:" .. tostring(data.index)]
@@ -2191,6 +2250,7 @@ local function on_pt_cp(data)
 		if hz.sh=="safe_zone" then light_motion(hz,p,t); return end
 		hz.x, hz.y, hz.z = p.x, p.y, p.z or hz.z or 0
 		if hz.landing=="marker" and cp==0 then H.sven_mark(hz,t) end
+		if hz.label=="elite_meteoric_target" then meteor_marker(hz,t) end
 		if hz.acid then H.escape.pool(active,hz) end
 		if hz.rolling then hz.ball_cp_t = t end
 		if hz.nether_pre then merge_blast(hz) end
@@ -2432,32 +2492,6 @@ function H.on_particle_update_ent(data)
 	end
 end
 
-function H.on_particle_destroy(data)
-	if not (data and data.index) then return end
-	local idx_s = tostring(data.index)
-	local hz = active["pt:" .. idx_s]
-	local t = gt_now()
-	retain_strike(hz, t)
-	retain_landing(hz, t)
-	if hz and hz.label == "elite_meteoric_target" and hz.x and hz.y and hz.t_hit
-		and t >= hz.t_hit - 0.65 and t < hz.t_hit + 0.25 then
-		-- The telegraph can disappear just before the impact particle appears.
-		hz.linger = hz.t_hit + 0.25 - t
-	end
-	if hz and hz.linger and hz.x and hz.y then
-		local lid = "linger:" .. idx_s
-		hz.id = lid
-		hz.t_exp = hz.pugna_warning and math.min(hz.t_exp,t+hz.linger) or t+hz.linger
-		hz.linger = nil
-		active[lid] = hz
-	end
-	if hz and hz.sh == "spotlight_arena" then
-		local pref = "sp:" .. idx_s .. ":"
-		for k = 1, 6 do active[pref .. k] = nil end
-	end
-	active["pt:" .. idx_s] = nil
-end
-
 -- Layer C (Thinker Modifiers) — merges with nearby calldown_marker so we get exact die_time without duplicate circles!
 -- The same modifier is used by several enemies. Resolve the actual spell
 -- first, then its caster. Never use the caster-to-point range as the AoE.
@@ -2697,23 +2731,48 @@ function H.on_modifier_create(npc, mod, updating)
 		-- An unrelated marker can share this position. Keep the thinker
 		-- independent and actionable through the damage frame.
 		local id = "th:" .. tostring(Entity.GetIndex(npc)) .. ":" .. rule.pat
-		local impact = has_die and die_t or (t + 1.0)
+		local old=updating and active[id]
+		if updating and not old then return end
+		local start=old and old.t0 or t
+		local impact=has_die and die_t or (old and old.t_hit or start+1.0)
 		active[id] = {
 			id=id, layer="think", sh="circle", t=rule.t or TIER_HEAVY, dt="phys", bkb=true, cc=true,
-			x=p.x, y=p.y, z=p.z or 0, r=radius, t0=t, t_hit=impact, t_exp=impact+0.15,
+			x=p.x, y=p.y, z=p.z or 0, r=radius, t0=start, t_hit=impact, t_exp=impact+0.15,
 			exact_tti=false, landing="smash", guarded=true, eta=impact, label=smash, ability_name=smash, source_idx=caster and Entity.GetIndex(caster) or nil,
 		}
 		return
 	end
+	local id="th:"..tostring(Entity.GetIndex(npc))..":"..rule.pat
 	local exp = has_die and die_t or (t + (rule.dly or 5.0))
 	local t_hit = (rule.sh == "circle") and (has_die and math.min(exp, t + (rule.dly or 1.6)) or (t + (rule.dly or 1.1))) or 0
 
-	-- If a calldown_marker particle already exists right on top of this thinker (<48u), refine its timer & tier instead of duplicating!
-	if rule.sh == "circle" then
-		for _, hz in pairs(active) do
-			if hz.layer == "pt" and hz.sh == "circle" and not hz.nether_pre and hz.landing ~= "pie" and hz.x and hz.y then
+	if rule.pat=="elite_meteoric" then
+		local closest,d2=nil,48*48
+		for _,mark in pairs(active) do
+			if mark.label=="elite_meteoric_target" and mark.x and mark.y and t<mark.t_exp then
+				if mark.thinker_key==id then closest=mark; break end
+				local dist=(mark.x-p.x)^2+(mark.y-p.y)^2
+				if not mark.thinker_key and dist<=d2 then closest,d2=mark,dist end
+			end
+		end
+		if closest then
+			bind_meteor(closest,{id=id,t_hit=has_die and t_hit,exact_tti=has_die and exp-t>=0.85,
+				source_idx=caster and Entity.GetIndex(caster)})
+			return
+		end
+	-- One calldown marker can refine one thinker. A second attack in the
+	-- same position still needs its own damage type, radius and timer.
+	elseif rule.sh=="circle" then
+		for _,hz in pairs(active) do
+			local generic=hz.label=="calldown_marker" and not hz.ability_name
+			local same=hz.ability_name and hz.ability_name==rule.ability
+			local bound=hz.thinker_key==id
+			if (bound or (not hz.thinker_key and hz.layer=="pt" and (generic or same)))
+				and hz.sh=="circle" and not hz.nether_pre and hz.landing~="pie" and hz.x and hz.y then
 				local dx, dy = hz.x - p.x, hz.y - p.y
 				if dx * dx + dy * dy <= 48 * 48 then
+					hz.thinker_key=id
+					active[id]=nil
 					if has_die then
 						-- Cap merged circle deadline so a lingering 10s post-impact thinker NEVER stretches calldown_marker to 10s!
 						local merge_exp = math.min(exp, t + (rule.dly or 2.0) + 0.50)
@@ -2737,10 +2796,8 @@ function H.on_modifier_create(npc, mod, updating)
 		end
 	end
 
-	local idx = Entity.GetIndex(npc)
-	local id = "th:" .. tostring(idx) .. ":" .. rule.pat
 	active[id] = {
-		id = id, layer = "think", sh = rule.sh,
+		id = id, layer = "think", sh = rule.sh, meteor=rule.pat=="elite_meteoric",
 		t = rule.t, dt = rule.dt or "magic",
 		bkb = rule.bkb == true, cc = rule.cc == true,
 		dmax = rule.dmax or 800,
@@ -2750,7 +2807,7 @@ function H.on_modifier_create(npc, mod, updating)
 		src_ent = npc,
 		t0 = t, t_hit = (has_die or is_morph_spell(rule.ability)) and t_hit or 0, t_exp = exp,
 		guarded = rule.acid or rule.time_field or is_morph_spell(rule.ability), acid=rule.acid,time_field=rule.time_field,
-		label = rule.time_field and "time_zone" or short_label(mn), ability_name = rule.ability,
+		label = rule.time_field and "time_zone" or rule.pat=="elite_meteoric" and rule.pat or short_label(mn), ability_name = rule.ability,
 		source_idx = caster and Entity.GetIndex(caster) or nil,
 	}
 	if rule.acid then H.escape.pool(active,active[id]) end
@@ -2796,8 +2853,8 @@ function H.on_modifier_destroy(npc, mod)
 end
 
 -- ===== Layer E: Moving Hazard Entity Registration =====
-local function match_moving_spec(ent)
-	local un = safe_uname(ent)
+local function match_moving_spec(ent,known_name)
+	local un = known_name or safe_uname(ent)
 	if un and MOVING_UNITS[un] then return un, MOVING_UNITS[un] end
 	if Entity.GetClassName then
 		local ok_c, cn = pcall(Entity.GetClassName, ent)
@@ -3103,6 +3160,17 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 	if morph_points[anm] or anm==MORPH.."agi_adaptive_strike" or anm==MORPH.."str_adaptive_strike" then
 		if not recent_area or anm~=recent_area.name or idx~=recent_area.idx or t<recent_area.t or t-recent_area.t>2.8 then
 			recent_area={t=t,name=anm,idx=idx,r=r}
+			-- A CP packet can precede the animation by one cast scan.
+			-- Recheck only recent, still-unattributed markers of this size.
+			if morph_points[anm] then
+				for _,mark in pairs(active) do
+					if mark.morph_mark and mark.landing=="marker" and mark.measured_radius
+						and not mark.morph_delay and not mark.source_idx and mark.t0>=t-0.10
+						and mark.t0<=t and math.abs(mark.r-r)<=2 then
+						update_landing(mark,1)
+					end
+				end
+			end
 		end
 		if morph_points[anm] then return true end
 	end
@@ -3660,17 +3728,17 @@ local function scan_casts_and_units(hero, t)
 
 	for i = 1, #npcs do
 		local npc = npcs[i]
-		if npc and Entity.IsEntity(npc) and Entity.IsAlive(npc) and not Entity.IsDormant(npc) then
-			local idx = Entity.GetIndex(npc)
+		local idx=scope.live_index(npc)
+		if idx then
+			local un_s=safe_uname(npc)
 			if not moving_ents[idx] then
-				local _, sp = match_moving_spec(npc)
+				local _, sp = match_moving_spec(npc,un_s)
 				if sp then register_moving_ent(npc)
 					elseif boss:find("lich_automaton",1,true) and H.lich_shield(npc) then register_moving_ent(npc,true) end
 			end
 			local ok_p, np = pcall(Entity.GetAbsOrigin, npc)
 			if ok_p and np then
 				local cast_hit = false
-				local un_s = safe_uname(npc)
 				H.observe_carrier(npc,idx,t)
 				H.elite_fire(npc,idx,np,t)
 				local volley
@@ -4395,7 +4463,8 @@ end
 local function eval_one(hz, px, py, t_eval, hull)
 	local hx, hy = hz.x, hz.y
 	if not hx or not hy or (hz.gaoler and t_eval>=hz.ends)
-		or (hz.sh=="zone" and not hz.gaoler and hz.t_exp and t_eval>=hz.t_exp) then return false,99,0 end
+		or (not hz.gaoler and hz.t_exp and t_eval>=hz.t_exp and (hz.sh=="zone"
+			or (hz.sh=="circle" and hz.layer~="cast" and not hz.landing and hz.exact_tti))) then return false,99,0 end
 	local sh = hz.sh
 
 	if hz.time_field then

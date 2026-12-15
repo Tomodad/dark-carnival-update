@@ -53,15 +53,53 @@ function M.wall_blocked_xy(x, y, t)
 	return wall_cell_blocked(run.wall_cells, grid_key(cell_of(x), cell_of(y)), t or now_fn())
 end
 
+-- Sample the dynamic tree list once per update. A new obstacle can
+-- invalidate even a route with an unexpired TTL. Count alone misses a
+-- simultaneous removal and replacement, so compare positions periodically.
+function M.refresh_trees()
+	local f=scope.routines.frame
+	local s=run.temp_trees
+	if s and f and s.frame==f then return s end
+	local n=TempTrees and TempTrees.Count and TempTrees.Count()
+	if not (TempTrees and TempTrees.GetAll) then n=0 end
+	local t=now_fn()
+	if s and s.n==n and t>=s.at and (n==0 or t<s.at+0.25) then
+		s.frame=f
+		return s
+	end
+	local coords={}
+	if n~=0 then
+		for _,tr in ipairs(TempTrees.GetAll() or {}) do
+			local o=tr and Entity.IsEntity(tr) and Entity.GetAbsOrigin(tr)
+			if o then coords[#coords+1],coords[#coords+2]=o.x,o.y end
+		end
+	end
+	local changed=s and (#s.coords~=#coords or t<s.at)
+	if s and not changed then
+		for i=1,#coords do
+			if s.coords[i]~=coords[i] then changed=true; break end
+		end
+	end
+	if changed then
+		run.path,run.path_estimate,run.path_ok_cache,run.nav_stick,run.walk_detour=nil,nil,nil,nil,nil
+		run.nav_cache,run.nav_cache_n,run.gnav_fast,run.tree_cache=nil,0,nil,nil
+		run.wall_version=(run.wall_version or 0)+1
+	end
+	s={n=n,at=t,coords=coords,frame=f}
+	run.temp_trees=s
+	return s
+end
+
 -- Cached spatial index of active map trees & temp trees (bucketed once per match into 2048u chunks).
 function M.get_tree_cache()
-	local f = scope.routines.frame or GlobalVars.GetFrameCount()
+	local f = scope.routines.frame
+	local temp=M.refresh_trees().coords
 	local tc = run.tree_cache
-	if tc and tc.last_f == f then return tc end
+	if f and tc and tc.last_f == f then return tc end
 	local t = now_fn()
 	local hero = Heroes.GetLocal()
 	local hpos = hero and Entity.GetAbsOrigin(hero) or nil
-	if tc and t < tc.until_t then
+	if tc and t >= tc.until_t - 2.5 and t < tc.until_t then
 		if not hpos or not tc.hx then tc.last_f = f; return tc end
 		local dx, dy = hpos.x - tc.hx, hpos.y - tc.hy
 		if dx * dx + dy * dy <= 750 * 750 then tc.last_f = f; return tc end
@@ -106,12 +144,11 @@ function M.get_tree_cache()
 	local chunks = run._map_tree_chunks
 	if chunks and hpos then
 		local hx, hy = hpos.x, hpos.y
-		local cx0, cy0 = math.floor(hx / 2048), math.floor(hy / 2048)
 		local check_act = Tree and Tree.IsActive or nil
 		local r2 = 2600 * 2600
-		for dx = -1, 1 do
-			for dy = -1, 1 do
-				local list = chunks[grid_key(cx0 + dx, cy0 + dy)]
+		for cx = math.floor((hx-2600)/2048), math.floor((hx+2600)/2048) do
+			for cy = math.floor((hy-2600)/2048), math.floor((hy+2600)/2048) do
+				local list = chunks[grid_key(cx,cy)]
 				if list then
 					for i = 1, #list, 3 do
 						local ox, oy = list[i + 1], list[i + 2]
@@ -127,16 +164,9 @@ function M.get_tree_cache()
 			end
 		end
 	end
-	if TempTrees and TempTrees.GetAll and ((not TempTrees.Count) or (TempTrees.Count() or 0) > 0) then
-		local hx, hy = hpos and hpos.x or 0, hpos and hpos.y or 0
-		for _, tr in ipairs(TempTrees.GetAll()) do
-			if tr and Entity.IsEntity(tr) then
-				local o = Entity.GetAbsOrigin(tr)
-				if o and ((not hpos) or ((o.x - hx) ^ 2 + (o.y - hy) ^ 2 <= 2600 * 2600)) then
-					stamp_xy(o.x, o.y)
-				end
-			end
-		end
+	for i=1,#temp,2 do
+		local x,y=temp[i],temp[i+1]
+		if not hpos or (x-hpos.x)^2+(y-hpos.y)^2<=2600*2600 then stamp_xy(x,y) end
 	end
 	tc = {
 		cells = cells, buckets = buckets, empty = (next(buckets) == nil),
@@ -172,13 +202,13 @@ end
 -- Short-TTL 64u-cell cache over GridNav.IsTraversable
 function M.grid_ok(x, y, z)
 	local gc = run.gnav_fast
-	local f = scope.routines.frame or GlobalVars.GetFrameCount()
+	local f = scope.routines.frame
 	if not gc or gc.n > 10000 then
 		gc = {map = {}, n = 0, last_f = f, until_t = now_fn() + 3.0}
 		run.gnav_fast = gc
-	elseif gc.last_f ~= f then
+	elseif not f or gc.last_f ~= f then
 		local t = now_fn()
-		if t >= gc.until_t then
+		if t >= gc.until_t or t < gc.until_t - 3.0 then
 			gc = {map = {}, n = 0, last_f = f, until_t = t + 3.0}
 			run.gnav_fast = gc
 		else
@@ -276,7 +306,8 @@ function M.find_path(from, goal, ignore_learned, loose_diag, max_budget, max_pad
 	local tree_cells = M.get_tree_cache().cells
 	local nav = run.nav_cache
 	local nav_n = run.nav_cache_n or 0
-	if not nav or nav_n > 14000 then
+	if not nav or nav_n > 14000 or not run.nav_built or t<run.nav_built or t>=run.nav_built+3 then
+		run.nav_built=t
 		nav, nav_n = {}, 0
 		run.nav_cache = nav
 	end
@@ -409,6 +440,7 @@ function M.clear_line_wide(a, b, half_w)
 		if not M.traversable_xyz(x, y, z, 66) then return false end
 		if cells and wall_cell_blocked(cells, grid_key(cell_of(x), cell_of(y)), t) then return false end
 		if i < steps then
+			if cells and (M.wall_blocked_xy(x+px,y+py,t) or M.wall_blocked_xy(x-px,y-py,t)) then return false end
 			if not M.traversable_xyz(x + px, y + py, z, 52) then return false end
 			if not M.traversable_xyz(x - px, y - py, z, 52) then return false end
 		end
@@ -421,7 +453,7 @@ function M.nudge_center(pt)
 	local z = pt.z or 0
 	local ox, oy, blocked = 0, 0, 0
 	for _, d in ipairs({{42, 0}, {-42, 0}, {0, 42}, {0, -42}}) do
-		if M.traversable_xyz(pt.x + d[1], pt.y + d[2], z, 66) then
+		if M.traversable_xyz(pt.x + d[1], pt.y + d[2], z, 66) and not M.wall_blocked_xy(pt.x+d[1],pt.y+d[2]) then
 			ox, oy = ox + d[1], oy + d[2]
 		else
 			blocked = blocked + 1
@@ -430,7 +462,7 @@ function M.nudge_center(pt)
 	if blocked == 0 or (ox == 0 and oy == 0) then return pt end
 	local len = math.sqrt(ox * ox + oy * oy)
 	local nx, ny = pt.x + (ox / len) * 26, pt.y + (oy / len) * 26
-	return M.traversable_xyz(nx, ny, z, 66) and Vector(nx, ny, z) or pt
+	return M.traversable_xyz(nx, ny, z, 66) and not M.wall_blocked_xy(nx,ny) and Vector(nx, ny, z) or pt
 end
 
 function M.simplify_path(pos, raw_path)
@@ -470,7 +502,7 @@ function M.path_hits_walls(raw_path, t, from)
 	if not raw_path then return false end
 	local cells = run.wall_cells
 	local walls = cells and next(cells)
-	local trees = TempTrees and TempTrees.Count and (TempTrees.Count() or 0)>0
+	local trees = #M.refresh_trees().coords>0
 	if not walls and not trees then return false end
 	t = t or now_fn()
 	for i=1,#raw_path do
@@ -517,6 +549,7 @@ function M.snap_goal_traversable(pos, goal, max_r)
 end
 
 function M.ensure_path(pos, goal, force, estimate)
+	M.refresh_trees()
 	local t = now_fn()
 	local c = run.path
 	if estimate then c=run.path_estimate end
@@ -599,12 +632,14 @@ end
 -- curtain can grow for several seconds while remaining path length shrinks.
 function M.exit_bend(owner,pos,goal,t)
 	if not owner or (goal-pos):Length2D()<420 then return end
+	M.refresh_trees()
 	local r=owner.bend
-	if r and ((r.goal-goal):Length2D()>64 or t-r.seen>0.75 or (pos-r.pos):Length2D()>480) then
+	if r and (t<r.seen or r.walls~=(run.wall_version or 0) or r.stage~=run.stage_start_at
+		or r.encounter~=run.encounter or r.exit~=run.backstage_since or (r.goal-goal):Length2D()>64 or t-r.seen>0.75 or (pos-r.pos):Length2D()>480) then
 		owner.bend,r=nil,nil
 	end
 	if not r then
-		if t<(owner.retry_bend or 0) then return end
+		if owner.retry_bend and t<owner.retry_bend and t>=owner.retry_bend-1.4 then return end
 		local c=M.ensure_path(pos,goal,false)
 		local path=c and c.engine
 		-- The static grid can be split at the rope bridges even though the
@@ -623,6 +658,7 @@ function M.exit_bend(owner,pos,goal,t)
 		else
 			r={goal=goal,path=path,index=1,last=t,seen=t,pos=pos}
 		end
+		r.walls,r.stage,r.encounter,r.exit=run.wall_version or 0,run.stage_start_at,run.encounter,run.backstage_since
 		owner.bend=r
 	end
 	r.pos,r.seen=pos,t

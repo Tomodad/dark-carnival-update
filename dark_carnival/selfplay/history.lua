@@ -30,9 +30,9 @@ end
 restore()
 
 local history = {}
-local run, hit, next_sample = nil, nil, nil
+local run, next_sample = nil, nil
 local function reset()
-	run, hit, next_sample = nil, nil, nil
+	run, next_sample = nil, nil
 end
 clear:SetCallback(function()
 	reset()
@@ -56,11 +56,52 @@ local function finish()
 	restore()
 end
 
+-- Only keep the last 16 observed hits for the current life. No unit
+-- handles, player names or new persistent keys are needed.
+local function active()
+	local state=scope.routines.session
+	return run and enabled:Get() and state and state.on
+end
+
 function history.OnEntityHurt(data)
-	if not run or not enabled:Get() or not data or not data.target or data.target ~= Heroes.GetLocal() then return end
-	if not data.damage or data.damage <= 0 or not data.source or not Entity.IsEntity(data.source) or not Entity.IsNPC(data.source) then return end
-	local source = (NPC.GetUnitName(data.source) or "?"):gsub("^npc_dota_", ""):gsub("^dark_carnival_", "")
-	hit = {time = GameRules.GetGameTime(), text = source .. " (" .. math.floor(data.damage) .. ")"}
+	if not active() or not run.alive or not data or not data.target or data.target~=Heroes.GetLocal() then return end
+	local damage=tonumber(data.damage)
+	if not damage or not (damage>0 and damage<math.huge) then return end
+	if not data.source or not Entity.IsEntity(data.source) or not Entity.IsNPC(data.source) then return end
+	local t=GameRules.GetGameTime()
+	local hits=run.hits
+	if not hits or t<hits.last then hits={idx=0}; run.hits=hits end
+	hits.idx,hits.last=hits.idx%16+1,t
+	local slot=hits[hits.idx] or {}
+	if slot.time then hits.dropped=slot.time end
+	slot.time,slot.damage=t,damage
+	slot.source=(NPC.GetUnitName(data.source) or "?"):gsub("^npc_dota_", ""):gsub("^dark_carnival_", "")
+	hits[hits.idx]=slot
+end
+
+local function death(now)
+	if not run.alive then return end
+	run.alive,run.deaths,run.source=false,run.deaths+1,nil
+	local hits=run.hits
+	run.hits=nil
+	if not hits or now<hits.last or now-hits.last>2 then return end
+	local last=hits[hits.idx]
+	run.source=last.source.." ("..math.floor(last.damage)..")"
+	local total,count=0,0
+	for _,h in ipairs(hits) do
+		if now-h.time<=2 then total,count=total+h.damage,count+1 end
+	end
+	if count>1 then
+		local suffix=hits.dropped and now-hits.dropped<=2 and "+" or ""
+		run.source=run.source..(ru and " · за 2 с " or " · 2s ")..count..suffix.." / "..math.floor(total)..suffix
+	end
+end
+
+function history.OnNpcDying(npc)
+	if active() and npc and npc==Heroes.GetLocal() then
+		local now=GameRules.GetGameTime()
+		if now>=run.last then death(now); run.last=now end
+	end
 end
 
 function history.OnUpdate()
@@ -68,10 +109,14 @@ function history.OnUpdate()
 	if not Engine.IsInGame() or Engine.GetLevelNameShort() ~= "camp" then finish() return end
 	local now = GameRules.GetGameTime()
 	if run and now < run.last - 1 then finish() end
-	if next_sample and now < next_sample then return end
-	next_sample = now + 0.25
 	local state = scope.routines.session
-	if not state or not state.on then hit = nil return end
+	if not state or not state.on then
+		if run then run.alive,run.hits=nil,nil end
+		next_sample=nil
+		return
+	end
+	if next_sample and now < next_sample and now>=next_sample-0.25 then return end
+	next_sample = now + 0.25
 	local hero = Heroes.GetLocal()
 	if not hero then return end
 	local alive = Entity.IsAlive(hero)
@@ -79,13 +124,10 @@ function history.OnUpdate()
 		run = {hero = (NPC.GetUnitName(hero) or "?"):gsub("^npc_dota_hero_", ""),
 			start = now, last = now, alive = alive, stage = "—", deaths = 0}
 	end
+	if now<run.last then run.hits=nil end
 	run.last = now
 	if state.encounter and state.encounter ~= "" then run.stage = state.encounter end
-	if run.alive and not alive then
-		run.deaths = run.deaths + 1
-		run.source = hit and now >= hit.time and now - hit.time <= 2 and hit.text or nil
-		hit = nil
-	end
+	if not alive then death(now) end
 	run.alive = alive
 end
 

@@ -52,7 +52,8 @@ local function fire_line(hero,ab,ctx,hx,hy,rng,dancing)
 	return bx,by,top,n,burn,primary
 end
 
-local function laguna_target(ctx,hx,hy,rng,damage,split)
+local function laguna_target(ctx,hx,hy,rng,damage,split,eta)
+	local now=GameRules.GetGameTime()
 	local best,top=nil,-math.huge
 	for _,u in ipairs(ctx.units) do
 		if relevant(u) then
@@ -77,7 +78,8 @@ local function laguna_target(ctx,hx,hy,rng,damage,split)
 					end
 					useful=useful or (extra>=2 and hp>damage)
 				end
-				if useful and score>top then best,top=u,score end
+				if useful and score>top and fight.volley_target(u) and not Entity.IsDormant(u.npc)
+					and fight.expected_health(u,Entity.GetHealth(u.npc),now,eta)>0 then best,top=u,score end
 			end
 		end
 	end
@@ -94,12 +96,15 @@ function hb.lina(hero, ctx, allow_fn)
 	local reach=(NPC.GetAttackRange(hero) or 600)+(NPC.GetAttackRangeBonus(hero) or 0)
 	local lag=hb.find_ab(hero,{"lina_laguna_blade_dc","lina_laguna_blade"},allow_fn)
 	local ready_lag=lag and not ctx.dodge_pending and not ctx.dodge_only and hb.ready_ok(hero,lag,ctx)
+	local eta
+	if ready_lag then
+		local delay=scope.special(lag,{"damage_delay"})
+		eta=(Ability.GetCastPoint(lag,false) or 0.3)+(delay>0 and delay or 0.25)
+	end
 	if ready_lag and not ctx.kiting and not ctx.exit_rush then
 		local raw=scope.special(lag,{"damage"})
 		if raw>0 then
 			local range=hb.ab_range(hero,lag,750)
-			local delay=scope.special(lag,{"damage_delay"})
-			local eta=(Ability.GetCastPoint(lag,false) or 0.3)+(delay>0 and delay or 0.25)
 			local pick,weight
 			for _,u in ipairs(units) do
 				local d=scope.dist(hx,hy,u.x,u.y)
@@ -163,7 +168,7 @@ function hb.lina(hero, ctx, allow_fn)
 	if ready_lag then
 		local split=fight.has_relic(hero,"splintered_bolt")
 		if precious_ok(ctx) or split then
-			local u=laguna_target(ctx,hx,hy,hb.ab_range(hero,lag,750),damage,split)
+			local u=laguna_target(ctx,hx,hy,hb.ab_range(hero,lag,750),damage,split,eta)
 			if fight.volley_target(u) and not (#units==1 and u.hp and u.hp<=damage and scope.dist(hx,hy,u.x,u.y)<=reach) then
 				return hb.cast_tgt(lag,u.npc,ctx)
 			end

@@ -111,7 +111,8 @@ function fight.spell_silenced(hero)
 end
 
 local function ready(hero, ability)
-	if not ability or Ability.GetLevel(ability) <= 0 or Ability.IsHidden(ability) then return false end
+	if not ability or Ability.GetLevel(ability) <= 0 or Ability.IsHidden(ability)
+		or (Ability.IsActivated and Ability.IsActivated(ability)==false) then return false end
 	if not (Ability.GetName(ability) or ""):find("^item_") and fight.spell_silenced(hero) then return false end
 	local idx = Entity.GetIndex(ability)
 	local last = sent[idx]

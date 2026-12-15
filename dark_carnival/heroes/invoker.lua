@@ -16,7 +16,7 @@ local invoker_mem = {
 	hero = 0, want = nil, presses = nil, idx = 1, next_at = 0, invoked_at = nil,
 	orbs_done_at = nil, retries = 0, pending_since = 0, last_seen = 0,
 	meteor_at = -99, tornado_at = -99, last_invoke_ok = -99, last_orb_at = -99,
-	wex_burst_until = 0, wall_turn_until = 0, forge_micro_at = 0, dumped = false,
+	wex_burst_until = 0, wall_turn_until = 0, dumped = false,
 	scepter_next_t = 0, scepter_tries = 0, scepter_done = false,
 	shard_next_t = 0, shard_tries = 0, shard_done = false,
 	cast_at = {}, cd_until = {}, fail_until = {}, cast_broken = {}, ab_cache = nil, ab_cache_t = 0, ab_cache_h = 0,
@@ -66,7 +66,7 @@ local function inv_reset_mem(hidx)
 	invoker_mem.retries, invoker_mem.pending_since = 0, 0
 	invoker_mem.meteor_at, invoker_mem.tornado_at = -99, -99
 	invoker_mem.last_invoke_ok, invoker_mem.last_orb_at = -99, -99
-	invoker_mem.wex_burst_until, invoker_mem.wall_turn_until, invoker_mem.forge_micro_at = 0, 0, 0
+	invoker_mem.wex_burst_until, invoker_mem.wall_turn_until = 0, 0
 	invoker_mem.cast_at = {}
 	invoker_mem.cd_until = {}
 	invoker_mem.fail_until = {}
@@ -159,12 +159,13 @@ local function inv_record_cast(canon, ab, t)
 end
 
 local function inv_get_invoke(hero)
-	local ab = NPC.GetAbility(hero, "invoker_invoke") or NPC.GetAbility(hero, "invoker_invoke_dc")
+	local ab=scope.hb.find_ab(hero,{"invoker_invoke","invoker_invoke_dc"})
 	if inv_valid_ab(ab) then return ab end
 	ab = NPC.GetAbilityByIndex(hero, 5)
 	if ab and inv_valid_ab(ab) then
 		local nm = (Ability.GetName(ab) or ""):lower()
-		if nm:find("invoke", 1, true) then return ab end
+		if (nm=="invoker_invoke" or nm=="invoker_invoke_dc") and not Ability.IsHidden(ab)
+			and (not Ability.IsActivated or Ability.IsActivated(ab)~=false) then return ab end
 	end
 	return nil
 end
@@ -285,10 +286,17 @@ local function inv_recipe_learned(recipe, lv)
 	return true
 end
 
+local function inv_slot(ab)
+	if not ab then return end
+	local ok,hidden=pcall(Ability.IsHidden,ab)
+	if ok and hidden then return end
+	return inv_canon(inv_ab_name(ab))
+end
+
 local function inv_slots(hero)
 	local d_ab, f_ab = NPC.GetAbilityByIndex(hero, 3), NPC.GetAbilityByIndex(hero, 4)
-	local d_c = d_ab and inv_canon(inv_ab_name(d_ab)) or nil
-	local f_c = f_ab and inv_canon(inv_ab_name(f_ab)) or nil
+	local d_c = inv_slot(d_ab)
+	local f_c = inv_slot(f_ab)
 	-- Fallback: if Dark Carnival places invoked spells outside indices 3/4, scan 0..23 for non-hidden invoked spells
 	if not (d_c and INVOKER_SPELLS[d_c]) or not (f_c and INVOKER_SPELLS[f_c]) then
 		for i = 0, 23 do
@@ -428,34 +436,19 @@ local function inv_clamp_pos(hx, hy, tx, ty, max_r, z)
 	return Vector(tx, ty, z)
 end
 
-local function inv_count_forged(hero)
-	local team = Entity.GetTeamNum(hero)
-	local list = {}
-	for _, npc in ipairs(fight.world()) do
-		if npc ~= hero and Entity.IsAlive(npc) and Entity.GetTeamNum(npc) == team then
-			local nm = (NPC.GetUnitName(npc) or ""):lower()
-			if nm:find("forged_spirit", 1, true) then
-				list[#list + 1] = npc
-			end
+-- The shared summons controller owns all attack orders, including its UI veto.
+local function inv_forged_count(hero,cap)
+	local player=Players.GetLocal()
+	local pid=player and Player.GetPlayerID and Player.GetPlayerID(player)
+	local n=0
+	for _,npc in ipairs(fight.world()) do
+		if (NPC.GetUnitName(npc) or ""):find("forged_spirit",1,true)
+			and scope.hb.is_my_summon(hero,npc,pid) then
+			n=n+1
+			if n>=cap then return n end
 		end
 	end
-	return list
-end
-
-local function inv_micro_forges(hero, ctx, t)
-	if not ctx.focus or t < (invoker_mem.forge_micro_at or 0) then return end
-	invoker_mem.forge_micro_at = t + 0.55
-	local forges = inv_count_forged(hero)
-	if #forges == 0 then return end
-	local player = ctx.player or Players.GetLocal()
-	if not player then return end
-	local tgt = ctx.focus.npc
-	for i = 1, #forges do
-		local f = forges[i]
-		if not NPC.IsAttacking(f) then
-			pcall(Player.AttackTarget, player, f, tgt, false, false, true, ctx.tag)
-		end
-	end
+	return n
 end
 
 -- Check whether a canonical Invoker spell has a valid, high-value cast right now, and optionally execute it.
@@ -487,17 +480,17 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 
 	if canon == "invoker_forge_spirit" then
 		if near_d > 1600 then return false, 0 end
-		local forges = inv_count_forged(hero)
 		local _, lv = inv_orb_info(hero)
 		local cap = (lv.Q >= 4 and lv.E >= 4) and 2 or 1
-		if #forges >= cap then return false, 0 end
+		local count=inv_forged_count(hero,cap)
+		if count>=cap then return false, 0 end
 		if do_cast and ab then
 			if Ability.CastNoTarget(ab, false, push, true, ctx.tag)==false then return false,0 end
 			mark(ab)
 			inv_record_cast(canon, ab, t)
 			return true, 0.05
 		end
-		return true, (#forges == 0 and 92 or 66)
+		return true, (count == 0 and 92 or 66)
 	elseif canon == "invoker_alacrity" then
 		if near_d > 1600 then return false, 0 end
 		local tgt = nil
@@ -744,6 +737,12 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 end
 
 -- Auto-Orbs: triple Exort on attack, triple Quas on low HP, triple Wex when running or after Ghost Walk
+local function can_prepare(invoke,spell,mana)
+	local ok1,a=pcall(Ability.GetManaCost,invoke)
+	local ok2,b=pcall(Ability.GetManaCost,spell)
+	return ok1 and ok2 and type(a)=="number" and type(b)=="number" and mana>=a+b
+end
+
 function fight.invoker_auto_orbs(hero, tag, push, allow_fn)
 	if not hero or not Entity.IsAlive(hero) then return false end
 	local hname = (NPC.GetUnitName(hero) or ""):lower()
@@ -767,6 +766,7 @@ function fight.invoker_auto_orbs(hero, tag, push, allow_fn)
 					local cand = PRE_ORDER[i]
 					local cand_ab = inv_find_ability(hero,cand,d_c,f_c,d_ab,f_ab)
 					if cand ~= d_c and cand ~= f_c and cand_ab and not invoker_mem.cast_broken[cand]
+						and can_prepare(invoke_ab,cand_ab,NPC.GetMana(hero) or 0)
 						and inv_spell_cd(cand, cand_ab, t) <= 0.15
 						and t >= (invoker_mem.fail_until[cand] or 0)
 						and inv_recipe_learned(INVOKER_SPELLS[cand], lv) and inv_spell_allowed(cand, allow_fn) then
@@ -966,22 +966,14 @@ function fight.invoker_step(hero, ctx, allow_fn)
 		end
 	end
 
-	-- Micro idle Forged Spirits onto our focus
-	if not ctx.dodge_only then
-		inv_micro_forges(hero, ctx, t)
-	end
-
 	local _, lv = inv_orb_info(hero)
 	local invoke_ab = inv_get_invoke(hero)
 	local mana = NPC.GetMana(hero) or 0
 	local inv_ready = false
-	local inv_mana = 0
 	if invoke_ab then
 		local ok_cd, icd = pcall(Ability.GetCooldown, invoke_ab)
-		local ok_mc, imc = pcall(Ability.GetManaCost, invoke_ab)
 		local ok_ca, ica = pcall(Ability.IsCastable, invoke_ab, mana)
 		inv_ready = ok_cd and (icd or 0) <= 0.05 and ok_ca and ica and not Ability.IsHidden(invoke_ab)
-		inv_mana = (ok_mc and imc) or 0
 	end
 
 	local d_c,f_c,d_ab,f_ab=inv_slots(hero)
@@ -1005,8 +997,7 @@ function fight.invoker_step(hero, ctx, allow_fn)
 				elseif inv_ready then
 					if ab then
 						local cd = inv_spell_cd(canon, ab, t)
-						local ok_mc, mc = pcall(Ability.GetManaCost, ab)
-						can_use = cd <= 0.15 and mana >= (((ok_mc and mc) or 0) + inv_mana)
+						can_use = cd <= 0.15 and can_prepare(invoke_ab,ab,mana)
 					else
 						-- Ability is nil in Umbrella's ability tables (hidden _dc Lua ability) -> cannot be cast via API
 						can_use = false

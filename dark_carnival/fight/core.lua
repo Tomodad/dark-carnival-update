@@ -303,20 +303,18 @@ local seen_n = 0
 local _wc = {}
 
 local function cur_frame()
-	return GlobalVars.GetFrameCount()
+	return scope.routines.frame
 end
 
 function fight.invalidate_world(entity)
-	if entity ~= nil then
-		_wc.ef = nil
-		if not Entity.IsNPC(entity) then return end
-	end
-	_wc.wf, _wc.ef, _wc.hf, _wc.pf, _wc.enemy_f = nil, nil, nil, nil, nil
+	-- Physical drops need invalidation as well. A destroyed entity may
+	-- already be invalid, so do not query its type here.
+	_wc = {}
 end
 
 function fight.world()
 	local f = cur_frame()
-	if _wc.wf ~= f or not _wc.w then
+	if not f or _wc.wf ~= f or not _wc.w then
 		_wc.wf = f
 		_wc.w = NPCs.GetAll() or {}
 	end
@@ -325,7 +323,7 @@ end
 
 function fight.entities()
 	local f = cur_frame()
-	if _wc.ef ~= f or not _wc.e then
+	if not f or _wc.ef ~= f or not _wc.e then
 		_wc.ef = f
 		_wc.e = Entities.GetAll() or {}
 	end
@@ -334,7 +332,7 @@ end
 
 function fight.heroes()
 	local f = cur_frame()
-	if _wc.hf ~= f or not _wc.h then
+	if not f or _wc.hf ~= f or not _wc.h then
 		_wc.hf = f
 		_wc.h = Heroes.GetAll() or {}
 	end
@@ -343,7 +341,7 @@ end
 
 function fight.physical_items()
 	local f = cur_frame()
-	if _wc.pf ~= f or not _wc.p then
+	if not f or _wc.pf ~= f or not _wc.p then
 		_wc.pf = f
 		_wc.p = (PhysicalItems and PhysicalItems.GetAll and PhysicalItems.GetAll()) or {}
 	end
@@ -354,10 +352,10 @@ end
 ---@param pos Vector?
 ---@param now_t number?
 ---@return number x, number y, number vx, number vy, number z, table track
-local function motion(npc, pos, now_t)
+local function motion(npc, pos, now_t, known_index)
 	pos = pos or Entity.GetAbsOrigin(npc)
 	local now = now_t or GameRules.GetGameTime()
-	local key = Entity.GetIndex(npc)
+	local key = known_index or Entity.GetIndex(npc)
 	local s = seen[key]
 	if not s or s.npc~=npc or now<s.t then
 		if seen_n > 320 then
@@ -411,7 +409,7 @@ end
 ---@param npc CNPC
 ---@return boolean
 local function hittable(npc)
-	return Entity.IsAlive(npc) and not Entity.IsDormant(npc) and not NPC.IsWaitingToSpawn(npc)
+	return not NPC.IsWaitingToSpawn(npc)
 		and not NPC.HasState(npc, INVULNERABLE) and not NPC.HasState(npc, UNTARGETABLE) and not NPC.HasState(npc, OUT_OF_GAME)
 end
 
@@ -532,7 +530,7 @@ function fight.enemies(hero, center, radius)
 	local f = cur_frame()
 	local cx, cy = center.x, center.y
 	local all = _wc.enemy_all
-	if _wc.enemy_f ~= f or _wc.enemy_hero ~= hero or _wc.enemy_brawl ~= fight.brawl or not all then
+	if not f or _wc.enemy_f ~= f or _wc.enemy_hero ~= hero or _wc.enemy_brawl ~= fight.brawl or not all then
 		all = {}
 		local team = Entity.GetTeamNum(hero)
 		local brawl = fight.brawl
@@ -540,7 +538,8 @@ function fight.enemies(hero, center, radius)
 		local world = fight.world()
 		for i = 1, #world do
 			local npc = world[i]
-			if npc ~= hero then
+			local idx=npc~=hero and scope.live_index(npc)
+			if idx then
 				local nteam = Entity.GetTeamNum(npc)
 				local is_foe = nteam ~= team
 				local is_hero = false
@@ -554,7 +553,7 @@ function fight.enemies(hero, center, radius)
 						and not (name=="npc_dota_lich_ice_spire" and fight.spire_shield(npc)
 							and not fight.safe_spire(hero,npc,now_t)) then
 						local lname = name:lower()
-						local x, y, vx, vy, oz, track = motion(npc, nil, now_t)
+						local x, y, vx, vy, oz, track = motion(npc, nil, now_t, idx)
 						if not is_hero then is_hero = NPC.IsHero(npc) end
 						local prio_d, atk_only = match_prio_destroy(lname)
 						-- finale & mid-stage bosses by name too, in case engine flags don't say so (never tag boss summons as boss!)
