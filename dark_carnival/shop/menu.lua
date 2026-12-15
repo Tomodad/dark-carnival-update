@@ -412,7 +412,9 @@ do
 		if ours~=B.swap_custom then invalidate() end
 		B.swap_custom=ours
 		local text
-		if waiting then text=ru and "Сначала вернём вещи" or "Restoring items first"
+		if B.box_layout and not (ours and ui.box_swap:Get()) and (B.box_until or 0)>GameRules.GetGameTime() then
+			text=ru and "Ждём проезда ящика" or "Waiting for box to pass"
+		elseif waiting or (B.box_layout and not (ours and ui.box_swap:Get())) then text=ru and "Сначала вернём вещи" or "Restoring items first"
 		elseif mode==native and not widget then text=ru and "Umbrella недоступна" or "Umbrella unavailable"
 		elseif (on==true)~=desired then text=ru and "Проверьте Main → Final Boss" or "Check Main → Final Boss"
 		elseif on then text=ru and "Ящик · Umbrella включена" or "Box · Umbrella enabled"

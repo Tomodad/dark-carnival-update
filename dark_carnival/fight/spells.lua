@@ -71,8 +71,14 @@ local function single_ok_spell(ability)
 	return false
 end
 
+-- Ability.IsCastable can stay true during Berserk. Item orders are still legal.
+function fight.spell_silenced(hero)
+	return NPC.HasState(hero,SILENCED) or NPC.HasModifier(hero,"modifier_item_mask_of_madness_berserk")
+end
+
 local function ready(hero, ability)
 	if not ability or Ability.GetLevel(ability) <= 0 or Ability.IsHidden(ability) then return false end
+	if not (Ability.GetName(ability) or ""):find("^item_") and fight.spell_silenced(hero) then return false end
 	local idx = Entity.GetIndex(ability)
 	local last = sent[idx]
 	if last then

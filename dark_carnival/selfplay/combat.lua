@@ -4719,6 +4719,7 @@ end
 -- The exit route owns movement even when surrounded. Only use brief CC
 -- from the current position, then carry on towards the same path bend.
 function scope.sb_exit_cover(hero,pos,goal,t)
+	if fight.spell_silenced(hero) then return false end
 	if shared.dc_dodger_pending or shared.dc_spotlight_active or scope.hero_restricted(hero)
 		or fight.busy(hero) or t<(run.next_order or 0) or (run.sb_check and t>=run.sb_check and t-run.sb_check<0.14)
 		or (run.sb_exit_cast and t<run.sb_exit_cast and t>=run.sb_exit_cast-0.5) then return false end
@@ -4740,6 +4741,7 @@ function scope.sb_exit_cover(hero,pos,goal,t)
 end
 
 function scope.cm_exit_cover(hero,units,t,slack,hp)
+	if fight.spell_silenced(hero) then return false end
 	if shared.dc_dodger_pending or shared.dc_spotlight_active or scope.hero_restricted(hero) then return false end
 	if run.cm_exit_cast and t<run.cm_exit_cast and t>=run.cm_exit_cast-0.7 then return true end
 	if (slack<0.65 and hp>=0.40) or t<(run.next_order or 0) or fight.busy(hero)
@@ -4851,12 +4853,12 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	local hkl = hero_key(hero):lower()
 	if run._is_sb or hkl=="spirit_breaker" or hkl=="spirit_breaker_dc" then
 		ctx.exit_rush=opts.exit_rush
-		if not ctx.exit_rush and not ctx.kiting and not ctx.no_dash then
+		if wants("Survive") and not wants("DefeatBoss") then
+			ctx.wave_left=phase_left()
+			if ctx.wave_left and ctx.wave_left<=55 then ctx.exit_goal=scope.exit_spot(hero) end
+		end
+		if not ctx.exit_rush and not ctx.kiting and not ctx.no_dash and (not ctx.wave_left or ctx.wave_left>6) then
 			ctx.landing_units=fight.enemies(hero,Entity.GetAbsOrigin(hero),2320)
-			if wants("Survive") and not wants("DefeatBoss") then
-				ctx.wave_left=phase_left()
-				if ctx.wave_left and ctx.wave_left<=55 then ctx.exit_goal=scope.exit_spot(hero) end
-			end
 		end
 	end
 	if hkl=="dark_seer" or hkl=="dark_seer_dc" or hkl=="hoodwink" or hkl=="hoodwink_dc" then ctx.exit_rush=opts.exit_rush end

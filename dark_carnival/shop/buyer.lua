@@ -514,7 +514,14 @@ function B.try_swap_backpack()
 	end
 	if NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero) then return end
 	local near,threat=false,false
-	if protect then near,threat=box_near(hero,t) end
+	if protect or B.box_layout then near,threat=box_near(hero,t) end
+	-- A mode change cancels future shelter orders. Never expose the items
+	-- already in our care until the theft window closes.
+	if threat and not protect and B.box_layout then
+		B.box_layout.expires,B.box_layout.clear=t+15,nil
+		B.box_until,B.swap_next=t+0.27,t+0.045
+		return
+	end
 	if threat then
 		if not B.box_layout then
 			local layout={owned={},guard_last=not reserved or #free<5,hp=Entity.GetMaxHealth(hero),hidden=0}
@@ -535,7 +542,7 @@ function B.try_swap_backpack()
 		return
 	end
 	if B.box_layout then B.box_layout.clear=B.box_layout.clear or t end
-	if protect and t<(B.box_until or 0) then return end
+	if B.box_layout and t<(B.box_until or 0) then return end
 	if recover_layout(hero,t) then return end
 	if near or not auto then return end
 	if not restore and (reserved or #bp_cands==0) then B._swap_skip_sig=nil return end

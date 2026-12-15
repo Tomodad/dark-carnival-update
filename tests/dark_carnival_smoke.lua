@@ -1281,6 +1281,199 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3853()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        H.reset()
+        local frog=npc("npc_dota_dark_carnival_stun_frog",3,-345,0)
+        local ab=ability("dark_carnival_frogmen_tendrils_of_the_deep",{phase=true})
+        frog.abilities[0]=ab
+        NPCs.InRadius=function() return {frog} end
+        local function tick(dt)
+            world.t=world.t+dt
+            H.tick(hero)
+            return H.query(0,0,world.t)
+        end
+        local q=tick(0.1)
+        assert(q.primary and q.primary.windup and q.primary.cc and q.min_tti>1.0,"Tendrils not seen until launch")
+        local fire=q.primary.launch
+        assert(math.abs(fire-world.t-0.75)<0.01)
+        assert(not H.query(144,370,world.t).primary and not H.query(-610,0,world.t).primary,"outside spread")
+        for i=1,5 do q=tick(0.085);assert(q.primary and q.primary.launch==fire) end
+        assert(H.query(65,195,world.t).primary and H.query(65,-195,world.t).primary,"17 degree edges")
+        ab.phase=false
+        assert(not tick(0.08).primary,"cancel removes fan")
+        ab.phase=true
+        H.on_unit_animation({unit=frog})
+        assert(tick(0.06).primary)
+        for i=1,8 do tick(0.08) end
+        H.on_linear_create({handle=641,source=frog,origin=frog.pos,velocity=Vector(400,0,0)})
+        q=tick(0.03)
+        assert(q.primary and q.primary.layer=="lin" and q.primary.guarded and q.primary.cc,"failed handoff")
+        for _,h in ipairs(H.active_list()) do assert(not h.tendril,"stale forecast after handoff") end
+        H.reset()
+        local sh=npc("npc_dota_dark_carnival_frog_shaman",3,-475,0)
+        local hex=ability("dark_carnival_frog_shaman_fish_hex",{phase=true})
+        local swing=ability("dark_carnival_frog_shaman_swing",{phase=false})
+        sh.abilities[0],sh.abilities[1]=hex,swing
+        NPCs.InRadius=function() return {sh} end
+        q=tick(0.7)
+        assert(q.primary and q.primary.windup and q.primary.label=="hex_windup" and not H.query(0,235,world.t).primary)
+        hex.phase=false
+        swing.phase=true
+        q=tick(0.1)
+        assert(q.primary and q.primary.sweep_pad==115 and q.primary.guarded,"hammer edge missed")
+        assert(not H.query(111,0,world.t).primary,"inflated radius")
+        assert(not H.query(-720,0,world.t).primary,"behind hammer")
+        assert(H.eval_segment(0,0,-50,0,world.t,315).end_danger>0)
+        assert(H.eval_segment(0,0,221,0,world.t,420).end_danger==0)
+        H.reset()
+        NPCs.InRadius=function() return {} end
+    end
+    do
+        H.reset()
+        local clown=npc("npc_dota_dark_carnival_whoopie_clown",3,-340,0)
+        local ab=ability("dark_carnival_whoopie_blast",{phase=true,cast_point=1.0})
+        clown.abilities[0]=ab
+        NPCs.InRadius=function() return {clown} end
+        local function tick(dt)
+            world.t=world.t+dt
+            H.tick(hero)
+            return H.query(0,0,world.t)
+        end
+        local q=tick(0.10)
+        assert(q.primary and q.primary.whoopie and q.primary.guarded,"clown telegraph")
+        local fire=q.primary.launch
+        H.on_linear_create({handle=1481,origin=Vector(-340,700,0),velocity=Vector(600,0,0)})
+        for _,h in ipairs(H.active_list()) do assert(h.layer~="lin" or not h.whoopie,"unrelated projectile") end
+        for i=1,10 do q=tick(0.09) end
+        assert(math.abs(fire-world.t)<0.2 and q.primary and q.primary.windup)
+        H.on_linear_create({handle=1482,origin=clown.pos,velocity=Vector(600,0,0)})
+        q=tick(0.03)
+        assert(q.primary and q.primary.layer=="lin" and q.primary.whoopie and q.primary.guarded and q.primary.w==140,"anonymous whoopie")
+        assert(H.eval_segment(0,220,0,-80,world.t,390).guarded,"order across shot")
+        assert(not H.eval_segment(0,220,0,410,world.t,390).guarded,"walking away")
+        for _,h in ipairs(H.active_list()) do assert(not h.windup,"stale launch") end
+        H.reset()
+        NPCs.InRadius=function() return {} end
+    end
+    do
+        local fight,hb=play.fight,api.axe
+        hero.name="npc_dota_hero_spirit_breaker"
+        hero.hp,hero.max_hp,hero.mana=2382,2500,980
+        local r=ability("spirit_breaker_nether_strike_dc",{behavior=B_POINT,cast_point=1.0,range=700,specials={damage=150,radius=400}})
+        hero.abilities={[0]=r,[r.name]=r}
+        hero.mods={}
+        local a,b,c=unit("a",350,705),unit("b",425,800),unit("c",720,920)
+        local function go(units,risk,danger,left,gate)
+            world.t=world.t+0.65
+            r.cd=0
+            local ctx=fight.context(hero,units,nil,"dc_selfplay",false)
+            ctx.danger_fn,ctx.wave_left,ctx.exit_goal=danger,left,gate
+            if risk then ctx[risk]=true end
+            return hb.spirit_breaker(hero,ctx),ctx.aim_log
+        end
+        local group={a,b,c}
+        assert(not go(group),"ordinary R requirement changed")
+        hero.mods.modifier_item_dark_carnival_relic_death_ward=true
+        assert(not go({a}) and not go({a,b}),"no productive ward")
+        c.hp=77
+        assert(not go(group),"third target dies to the slam")
+        c.hp=902
+        c.vx=650
+        assert(not go(group),"third enemy will leave the bounce range")
+        c.vx=0
+        for _,k in ipairs({"kiting","exit_rush","dodge_pending","no_dash"}) do
+            assert(not go(group,k),k)
+        end
+        assert(not go(group,nil,function(x,y) return x>220 and 1 or 0 end),"unsafe ward")
+        local full={a,b,c,unit("d",461,840),unit("e",244,690),unit("f",475,860)}
+        assert(not go(full,nil,nil,3,Vector(-608,0,128)),"R into archers three seconds before exit")
+        assert(not go(full,nil,nil,10,Vector(-608,0,128)),"do not jump away from exit")
+        assert(not go(full,nil,nil,15,Vector(-4532,0,128)),"no time to return")
+        local ok,reason=go(group,nil,nil,11,Vector(820,0,128))
+        assert(ok and reason==" Voodoo Staff targets=3","productive ward")
+        assert(not go(group),"ward cooldown ignored")
+        world.t=world.t+20
+        assert(go(group),"ward available after cooldown")
+        hero.mods,hero.abilities={},{}
+    end
+    do
+        local fight,hb=play.fight,api.axe
+        hero.name="npc_dota_hero_spirit_breaker"
+        hero.hp,hero.max_hp,hero.mana,hero.attack_range=2180,2320,980,150
+        local w=ability("spirit_breaker_bulldoze",{cast_point=0,mana_cost=25})
+        local mom=ability("item_mask_of_madness",{cast_point=0,mana_cost=25})
+        hero.abilities={[0]=w,[w.name]=w}
+        hero.items={[0]=mom,[mom.name]=mom}
+        hero.mods={}
+        local a=unit("a",122,960)
+        local ctx=fight.context(hero,{a},a,"dc_selfplay",false)
+        local function go()
+            world.t=world.t+0.9
+            return fight.use_item(mom,ctx)
+        end
+        local function walk()
+            return fight.sb_exit(hero,ctx,Vector(1500,0,128),nil,function() return true end)
+        end
+        hero.states[Enum.ModifierState.MODIFIER_STATE_SILENCED]=true
+        assert(not walk(),"Bara spammed W into silence")
+        hero.states[Enum.ModifierState.MODIFIER_STATE_SILENCED]=nil
+        hero.mods.modifier_item_mask_of_madness_berserk=true
+        assert(not walk() and not go(),"Berserk did not block W and second charge")
+        hero.mods={}
+        assert(not go(),"silence before Bulldoze")
+        assert(walk(),"W should resume after silence")
+        w.cd=world.t+60
+        ctx.hp=0.30
+        assert(not go(),"Berserk at 30%")
+        ctx.hp=0.98
+        ctx.danger_fn=function() return 1 end
+        assert(not go(),"Berserk in hazard")
+        ctx.danger_fn=nil
+        for _,k in ipairs({"exit_rush","kiting","trapped","dodge_pending","skip_solar","last_hit"}) do
+            ctx[k]=true
+            assert(not go(),k)
+            ctx[k]=nil
+        end
+        a.vx=520
+        assert(not go(),"moving out of melee")
+        a.vx=0
+        for i=2,6 do ctx.units[i]=unit("crowd",i*46,700) end
+        assert(not go(),"Berserk in the middle of a pack")
+        ctx.units={a}
+        assert(go(),"missed safe damage window")
+        hero.items,hero.abilities={},{}
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.53: Souvenir combinations and defensive casts OK\n")
+end
+
 local function regressions3852()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -1457,7 +1650,9 @@ local function regressions3852()
         B.update_swap_ui(hero,world.t+0.95)
         assert(ui.swap_mode:Get()==1)
         assert(not native:Get() and not B.swap_custom)
-        assert(swap(0.08).dst==1)
+        assert(not swap(0.08) and not native:Get() and hero.items[6]==force,"no return during theft")
+        box.alive=false
+        assert(swap(0.30).dst==1)
         swap(0.14);swap(0.12)
         assert(hero.items[1]==force and hero.items[6]==belt and native:Get() and not B.swap_custom)
         assert(not swap(0.4) and sent==2,"no custom while Umbrella owns box")
@@ -1466,6 +1661,8 @@ local function regressions3852()
         hero.items[7]=nil
         assert(swap(0.20).dst==7 and hero.items[6]==belt,"free slot comes first")
         ui.box_swap:Set(false)
+        assert(not swap(0.15) and hero.items[7]==force,"no exposure while switching off")
+        box.alive=false
         swap(0.15);swap(0.15);swap(0.15)
         assert(hero.items[1]==force and not hero.items[7])
         hero.items[7]=mithril
@@ -1474,7 +1671,8 @@ local function regressions3852()
         assert(swap(0.4).dst==6)
         hero.items[1]=nil
         ui.box_swap:Set(false)
-        swap(0.12);swap(0.12);swap(0.12)
+        box.mods.modifier_dark_carnival_cogliacci_respawn_box=true
+        swap(0.28);swap(0.12);swap(0.12)
         assert(hero.items[1]==force and not hero.items[6] and not B.box_layout,"stolen decoy should not block return")
         hero.items[6]=belt
         NPCs.InRadius=function() return {} end
@@ -1746,7 +1944,9 @@ local function regressions3851()
         assert(not swap(0.10) and sent==1,"substitute loop")
         ui.swap_mode:Set(1)
         assert(not native:Get() and not B.swap_custom)
-        assert(swap(0.08).dst==1)
+        assert(not swap(0.08) and not native:Get() and hero.items[6]==force,"no return during theft")
+        box.alive=false
+        assert(swap(0.30).dst==1)
         swap(0.14);swap(0.12)
         assert(hero.items[1]==force and hero.items[6]==belt and native:Get() and not B.swap_custom)
         assert(not swap(0.4) and sent==2,"no custom while Umbrella owns box")
@@ -1755,6 +1955,8 @@ local function regressions3851()
         hero.items[7]=nil
         assert(swap(0.20).dst==7 and hero.items[6]==belt,"free slot comes first")
         ui.box_swap:Set(false)
+        assert(not swap(0.15) and hero.items[7]==force,"no exposure while switching off")
+        box.alive=false
         swap(0.15);swap(0.15);swap(0.15)
         assert(hero.items[1]==force and not hero.items[7])
         hero.items[7]=mithril
@@ -1763,7 +1965,8 @@ local function regressions3851()
         assert(swap(0.4).dst==6)
         hero.items[1]=nil
         ui.box_swap:Set(false)
-        swap(0.12);swap(0.12);swap(0.12)
+        box.mods.modifier_dark_carnival_cogliacci_respawn_box=true
+        swap(0.28);swap(0.12);swap(0.12)
         assert(hero.items[1]==force and not hero.items[6] and not B.box_layout,"stolen decoy should not block return")
         hero.items[6]=belt
         NPCs.InRadius=function() return {} end
@@ -2092,7 +2295,9 @@ local function regressions3849()
         assert(not swap(0.12) and sent==1,"only the item selected for box")
         ui.swap_mode:Set(1)
         assert(not native:Get() and not B.swap_custom,"native must wait for restoration")
-        assert(swap(0.08).dst==1)
+        assert(not swap(0.08) and not native:Get() and hero.items[6]==force,"no return during theft")
+        box.alive=false
+        assert(swap(0.30).dst==1)
         swap(0.14);swap(0.12)
         assert(hero.items[1]==force and native:Get() and not B.swap_custom)
         assert(not swap(0.4) and sent==2,"no custom while Umbrella owns box")
@@ -2109,6 +2314,8 @@ local function regressions3849()
         assert(swap(0.08).src==3 and not swap(0.08))
         assert(hero.items[0]==agh and hero.items[1]==pipe,"Aghs and never move protected")
         ui.box_swap:Set(false)
+        assert(not swap(0.14) and hero.items[6]==force and hero.items[7]==blood,"both stay hidden")
+        box.alive=false
         for i=1,5 do swap(0.15) end
         assert(hero.items[2]==force and hero.items[3]==blood)
         hero.items[6],hero.items[1]=pipe,nil
@@ -2835,7 +3042,9 @@ local function regressions3845()
         box.mods={}
         assert(swap(0.2))
         s.ui.box_swap:Set(false)
-        swap(0.12)
+        assert(not swap(0.12) and hero.items[6],"disabled while threatened")
+        box.alive=false
+        swap(0.28)
         swap(0.16)
         assert(not hero.items[6],"disabled while sheltered")
         s.ui.auto_swap:Set(true)
@@ -8826,7 +9035,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

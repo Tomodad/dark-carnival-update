@@ -169,7 +169,13 @@ function E.cleave_gap(h,px,py,hull)
 	local c,s=math.cos(a),math.sin(a)
 	local r=math.sqrt(x*x+y*y)
 	local edge=forward*c+side*s<=0 and r or side*c-forward*s
-	return math.max(r-(h.r or 500),edge)-hull
+	-- The frog's hammer sweeps a disk around the end of the swing.
+	-- Distance to a sector corner is radial outside the end of a side.
+	if h.sweep_pad and edge>0 and forward*c+side*s>(h.r or 500) then
+		local beyond=forward*c+side*s-h.r
+		edge=math.sqrt(edge*edge+beyond*beyond)
+	end
+	return math.max(r-(h.r or 500),edge)-hull-(h.sweep_pad or 0)
 end
 
 function E.cleave(h)

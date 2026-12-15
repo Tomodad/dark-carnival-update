@@ -40,6 +40,7 @@ function hb.reset()
 	hb.stance_t = -99
 	hb.last_ac_t = -99
 	hb.last_cane_t = -99
+	hb.sb_ward_at=nil
 	hb.chan_stop_t = -99
 	hb.cm_field, hb.cm_clone, hb.cm_observe, hb.cm_team = nil, nil, nil, nil
 	hb.clone_micro_t = -99

@@ -731,8 +731,6 @@ local CAST_SKIP = {
 	dark_carnival_bubble_cannon                    = true, -- emits real Layer A linear projectiles
 	-- Flamethrower needs both windup detection and the individual mini_rosh_fire projectiles.
 	jester_arrow_barrage                           = true, -- emits real Layer A clinkz_searing_arrow_linear_proj
-	dark_carnival_frog_shaman_fish_hex             = true, -- emits real Layer A hex_shockwave
-	dark_carnival_frogmen_tendrils_of_the_deep     = true, -- emits real Layer A frogmen_arm_of_the_deep
 	dark_carnival_nyx_assassin_impale              = true, -- emits real Layer A linear projectile
 	dark_carnival_pugna_automaton_decrepify        = true, -- emits 7/10 Layer A linear projectiles with dodgeable gaps (+ 5.8s warning zone)
 	dark_carnival_life_stealer_automaton_open_wounds = true, -- ground-targeted leap telegraphed by pink calldown_marker circle (NOT a 1000x550 rectangle!)
@@ -905,19 +903,24 @@ local linear_seq = 0
 -- Газок: the cloud only slows. Replace the forecast with the launched projectile
 -- of this caster, even if its particle has a generic name or no source handle.
 local WHOOPIE = "dark_carnival_whoopie_blast"
-local function whoopie_shot(src,rule,x,y,ux,uy,t)
+local function whoopie_shot(src,rule,x,y,ux,uy,t,spd)
 	local caster = src and safe_uname(src) == "npc_dota_dark_carnival_whoopie_clown"
-	if not caster and not (rule and rule.whoopie) then return false end
+	local known = caster or (rule and rule.whoopie)
+	-- Some live projectile packets omit both unit and effect. Match the launch
+	-- to an actual wind-up, never to an unrelated shot of the same speed.
+	if not known and (rule or src or math.abs(spd-600)>22) then return false end
 	local idx = caster and Entity.GetIndex(src)
 	if not idx then
 		local best = 260^2
 		for _,h in pairs(active) do
-			if h.whoopie and h.layer=="cast" and h.ux*ux+h.uy*uy>0.85 then
+			if h.whoopie and h.layer=="cast" and h.ux*ux+h.uy*uy>(known and 0.85 or 0.95)
+				and (known or math.abs(t-h.launch)<0.32) then
 				local d2=(h.x-x)^2+(h.y-y)^2
 				if d2<best then best,idx=d2,h.caster_idx end
 			end
 		end
 	end
+	if not known and not idx then return false end
 	if idx then
 		local id="cast:"..tostring(idx)
 		if active[id] and active[id].whoopie then active[id]=nil end
@@ -1025,6 +1028,65 @@ local function handoff_ranged(source, rule, src, start, ux, uy, speed, t)
 	end
 	return named or idx~=nil
 end
+-- Cover the central line and both outer edges of the 17 degree fan while
+-- the frog winds up. Real missiles take over as soon as the first one spawns.
+do
+	local ability="dark_carnival_frogmen_tendrils_of_the_deep"
+	local unit="npc_dota_dark_carnival_stun_frog"
+	local hex,shaman="dark_carnival_frog_shaman_fish_hex","npc_dota_dark_carnival_frog_shaman"
+	local wave=match_rule(LINEAR_RULES,"hex_shockwave")
+	local rule=match_rule(LINEAR_RULES,"frogmen_arm_of_the_deep")
+	local co,si=math.cos(math.rad(17)),math.sin(math.rad(17))
+	function H.clear_tendrils(idx)
+		local id="cast:"..idx
+		if active[id] and active[id].tendril then active[id]=nil end
+		active[id..":left"],active[id..":right"]=nil,nil
+	end
+	function H.tendrils_shot(source,src,name,p,ux,uy,speed,t)
+		local is_hex=name==hex or (not name and math.abs(speed-900)<=35)
+		if not is_hex and name~=ability and math.abs(speed-400)>40 then return end
+		local kind=is_hex and hex or ability
+		local idx=source==(is_hex and shaman or unit) and src and Entity.GetIndex(src)
+		if not idx and (name==kind or not src) then
+			local best=140^2
+			for _,h in pairs(active) do
+				if h.tendril and h.ability_name==kind and h.ux*ux+h.uy*uy>0.92 and math.abs(t-h.launch)<0.32 then
+					local d=(h.x-p.x)^2+(h.y-p.y)^2
+					if d<best then best,idx=d,h.caster_idx end
+				end
+			end
+		end
+		if not idx then return end
+		H.clear_tendrils(idx)
+		cast_seen["shot:"..idx]=t
+		return is_hex and wave or rule
+	end
+	function H.tendrils_aim(idx,p,fx,fy,known,kv,t,kind)
+		if not known or t-(cast_seen["shot:"..idx] or -99)<0.4 then return false end
+		local id="cast:"..idx
+		local old=active[id]
+		if old and old.tendril and old.ability_name~=kind then H.clear_tendrils(idx);old=nil end
+		local launch=(old and old.tendril and t<old.t_exp and old.launch) or t+(kv.cp or 0.75)
+		if t>launch+0.12 then return false end
+		local function lane(key,ux,uy)
+			local h=active[key]
+			if not h or not h.tendril then
+				h={id=key,layer="cast",sh="capsule",tendril=true,windup=true,guarded=true,cc=true,
+					t=TIER_HEAVY,dt="magic",dmax=kind==hex and 300 or 240,label=kind==hex and "hex_windup" or "tendrils_windup",ability_name=kind,
+					caster_idx=idx,source_idx=idx,exact_tti=false,dist=kv.d,spd=kv.spd,w=kv.w or kv.r}
+				active[key]=h
+			end
+			h.x,h.y,h.z,h.ux,h.uy=p.x,p.y,p.z or 0,ux,uy
+			h.launch,h.t0,h.t_hit,h.t_exp=launch,launch,launch,math.min(t+0.18,launch+0.12)
+		end
+		lane(id,fx,fy)
+		if kind==hex then return true end
+		lane(id..":left",fx*co-fy*si,fy*co+fx*si)
+		lane(id..":right",fx*co+fy*si,fy*co-fx*si)
+		return true
+	end
+end
+
 local ignored_linear = {}
 local function linear_range(d)
 	if type(d) == "number" and d > 50 and d <= 20000 then return d end
@@ -1097,7 +1159,11 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	end
 	local ux, uy = vx/spd, vy/spd
 	if rule and rule.ability==MORPH.."hoodwink_sharpshooter" then H.hw_handoff(data.source,start,t) end
-	local whoopie = whoopie_shot(data.source, rule, start.x, start.y, ux, uy, t)
+	if not rule or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.ability=="dark_carnival_frog_shaman_fish_hex" then
+		rule=H.tendrils_shot(source,data.source,rule and rule.ability,start,ux,uy,spd,t) or rule
+	end
+	local whoopie = (previous and previous.whoopie and not rule and math.abs(spd-600)<=22)
+		or whoopie_shot(data.source, rule, start.x, start.y, ux, uy, t, spd)
 	if whoopie then rule = WHOOPIE_RULE
 	elseif handoff_ranged(source,rule,data.source,start,ux,uy,spd,t) then rule=RANGED_RULE end
 	local fow = data.fowRadius or data.fow_radius
@@ -1127,7 +1193,7 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	active[id] = {
 		id=id, layer="lin", sh="capsule", handle=data.handle, wheel=rule and rule.wheel,
 		whoopie=whoopie, ranged_shot=rule==RANGED_RULE, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray,
-		guarded=rule and (rule==RANGED_RULE or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
+		guarded=rule and (rule==RANGED_RULE or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
 		launch=launch, ox=start.x, oy=start.y, range=range, classified=rule~=nil, pending_wave=pending_wave,
 		t=(rule and rule.t) or TIER_HEAVY, dt=(rule and rule.dt) or "magic",
 		bkb=rule and rule.bkb==true or false, cc=rule and rule.cc==true or false,
@@ -1135,7 +1201,7 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 		hp_pct=rule and rule.hp_pct, blocked_by_immunity=rule and rule.blocked_by_immunity,
 		x=p.x, y=p.y, z=p.z or 0, ux=ux, uy=uy, vx=vx, vy=vy, spd=spd, dist=dist,
 		w=w, ew=rule and rule.ew, depth=rule and rule.depth, r=w, exact_tti=true, source_idx=data.source and Entity.IsEntity(data.source) and Entity.GetIndex(data.source) or nil,
-		t0=t, t_hit=0, t_exp=t+math.min(12,dist/spd+0.45), label=short_label(name),
+		t0=t, t_hit=0, t_exp=t+math.min(12,dist/spd+0.45), label=whoopie and "whoopie_blast" or short_label(name),
 	}
 end
 
@@ -2505,8 +2571,10 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 		local rad = (r >= 100) and math.min(r, 1400) or ((kv.d and kv.d >= 100) and math.min(kv.d, 1400) or 500)
 		local fx, fy, known = ent_forward(npc)
 		if is_morph_spell(anm) and not known then return false end
+		local swing=anm=="dark_carnival_frog_shaman_swing"
+		if swing then rad=400 end
 		active[id] = {
-			id = id, layer = "cast", sh = "cone",
+			id = id, layer = "cast", sh = "cone", sweep_pad=swing and 115 or nil, guarded=swing or nil,
 			t = kv.t, dt = kv.dt or "magic",
 			bkb = kv.bkb == true, cc = kv.cc == true,
 			dmax = kv.dmax or 1000,
@@ -2516,7 +2584,7 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 			exact_tti = exact_cast,
 			t0 = t0,
 			t_hit = (in_ch and 0) or (t0 + math.max(0.25, cp)),
-			t_exp = t + 0.45,
+			t_exp = swing and math.min(t+0.3,t0+cp+0.13) or t+0.45,
 			label = short_label(anm), ability_name = anm, source_idx = idx,
 		}
 		return true
@@ -2537,6 +2605,10 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 				label="backstroke",ability_name=anm,source_idx=idx}
 			return true
 		end
+		if anm=="dark_carnival_frogmen_tendrils_of_the_deep" or anm=="dark_carnival_frog_shaman_fish_hex" then
+			local fx,fy,known=ent_forward(npc)
+			return H.tendrils_aim(idx,np,fx,fy,known,kv,t,anm)
+		end
 		if anm==WHOOPIE or anm==RANGED_ATTACK then
 			if t-(cast_seen["shot:"..tostring(idx)] or -99)<0.35 then return false end
 			local prev=active[id]
@@ -2544,7 +2616,7 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 			local fx,fy,known=ent_forward(npc)
 			if not known then return false end
 			active[id]={id=id,layer="cast",sh="capsule",windup=true,caster_idx=idx,
-				whoopie=anm==WHOOPIE,ranged_shot=anm==RANGED_ATTACK,guarded=anm==RANGED_ATTACK,bkb=kv.bkb,
+				whoopie=anm==WHOOPIE,ranged_shot=anm==RANGED_ATTACK,guarded=true,bkb=kv.bkb,
 				x=np.x,y=np.y,z=np.z or 0,ux=fx,uy=fy,dist=kv.d,spd=kv.spd,w=kv.w,
 				t=kv.t,dt=kv.dt,dmax=kv.dmax,launch=launch,t0=launch,t_hit=launch,
 				t_exp=math.min(t+0.18,launch+0.2),exact_tti=false,label=anm==WHOOPIE and "whoopie_blast" or "clown_windup",ability_name=anm,source_idx=idx}
@@ -2805,6 +2877,7 @@ local function scan_casts_and_units(hero, t)
 					end
 				end
 				-- Special live boss/miniboss state tracking
+				if not cast_hit and (un_s=="npc_dota_dark_carnival_stun_frog" or un_s=="npc_dota_dark_carnival_frog_shaman") then H.clear_tendrils(idx) end
 				if not cast_hit and (un_s=="npc_dota_dark_carnival_whoopie_clown" or un_s=="npc_dota_ranged_clown") then
 					local cid="cast:"..tostring(idx)
 					if active[cid] and active[cid].windup then active[cid]=nil end
@@ -3866,14 +3939,18 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 				impact,at_end,exposure,clearance=H.escape.sweep(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
 			elseif h.gaoler then
 				impact,at_end,exposure=H.escape.shock_contact(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
-			elseif H.escape.cleave(h) and h.t_hit and h.t_hit>=t0 then
+			elseif H.escape.cleave(h) and h.t_hit and h.t_hit+(h.sweep_pad and 0.10 or 0)>=t0 then
 				-- Sven hits once. Evaluate the position at impact, including order
 				-- delay and turn, even if the destination itself is completely clear.
-				local eta=h.t_hit-t0
+				local eta=math.max(0,h.t_hit-t0)
 				if not filter_fn or filter_fn(h,eta) then
 					local latency=(wheels and wheels.straight) and math.min(lag,0.025) or lag
 					local f=math.max(0,math.min(1,(eta-turn-latency-0.02)/math.max(0.001,walk)))
 					local g=H.escape.cleave_gap(h,x0+dx*f,y0+dy*f,hull)
+					if h.sweep_pad then
+						local last=math.max(0,math.min(1,(h.t_hit+0.10-t0-turn-latency)/math.max(0.001,walk)))
+						g=math.min(g,H.escape.cleave_gap(h,x0+dx*last,y0+dy*last,hull))
+					end
 					if g<100 then seg.cleave_gap=math.min(seg.cleave_gap or 100,g) end
 					if g<0 then
 						impact=eta

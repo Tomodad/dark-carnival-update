@@ -78,6 +78,64 @@ function fight.sb_exit(hero,ctx,goal,allow_fn,route)
 	return false
 end
 
+-- Do not spend the exit margin on an offensive jump. sb_exit still runs
+-- separately and only accepts a charge that makes progress down a clear path.
+local function can_return(ctx,hx,hy,x,y,delay)
+	local left=ctx.wave_left
+	if not left or left>55 then return true end
+	if left<=6 then return false end
+	local g=ctx.exit_goal
+	if not g then return left>10 end
+	local after=dist(x,y,g.x,g.y)
+	local speed=math.max(225,math.min(420,NPC.GetMoveSpeed(ctx.hero) or 300))
+	if left<=12 and after>dist(hx,hy,g.x,g.y)+60 then return false end
+	return left>delay+4+after*1.35/speed
+end
+
+-- Voodoo Staff is triggered by casting R. A lethal slam on a few stragglers
+-- leaves the ward with nothing to bounce to. Score survivors at cast completion.
+local function has_ward(hero,t)
+	if not fight.has_relic(hero,"death_ward") then return false end
+	if hb.sb_ward_at and t>=hb.sb_ward_at and t-hb.sb_ward_at<20 then return false end
+	local it=NPC.GetItem(hero,"item_dark_carnival_relic_death_ward",true)
+	return not it or (Ability.GetCooldown(it) or 0)<=0
+end
+
+local function ward_center(hero,ctx,ns,hx,hy,rng,lead,radius)
+	local damage=scope.special(ns,{"damage"}) or 0
+	if damage<=0 then damage=50+100*Ability.GetLevel(ns) end
+	local list={}
+	for _,u in ipairs(ctx.units) do
+		if valid_charge(u) and (u.hp or 0)>damage and (u.big or u.hero or u.elite or (u.hits_to_kill or 3)>1.5) then
+			local px,py=u.x+u.vx*lead,u.y+u.vy*lead
+			if (px-hx)^2+(py-hy)^2<=(rng+radius+575)^2 then list[#list+1]=u end
+		end
+	end
+	if #list<2 then return end
+	local x,y,_,hits=fight.best_circle(hx,hy,list,radius,rng,lead,ctx.focus,true)
+	if not x or hits<2 then return end
+	-- Count up to six neighbours reachable from a real first target in the slam.
+	local n,priority=0,false
+	for i,u in ipairs(list) do
+		local px,py=u.x+u.vx*lead,u.y+u.vy*lead
+		if (px-x)^2+(py-y)^2<=radius*radius then
+			priority=priority or u.hero or u.big or u.elite
+			local count=1
+			for j,v in ipairs(list) do
+				if i~=j and (v.x+v.vx*lead-px)^2+(v.y+v.vy*lead-py)^2<=575^2 then
+					count=count+1
+					if count==7 then break end
+				end
+			end
+			n=math.max(count,n)
+			if n==7 then break end
+		end
+	end
+	if n<3 and not (n>=2 and priority) then return end
+	if not fight.safe_dash(ctx,x,y) then return end
+	return x,y,n
+end
+
 function hb.spirit_breaker(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
 	local units = ctx.units
@@ -101,24 +159,43 @@ function hb.spirit_breaker(hero, ctx, allow_fn)
 		end
 	end
 
-	-- 3) Nether Strike (DC: POINT | AOE Greater Bash slam; Planeshifting Gauntlets grants 6s ethereal + 40 AS!)
+	-- 3) Nether Strike (DC: POINT | AOE Greater Bash slam; Planeshifting Gauntlets grants 6s ethereal + 75 AS)
 	local ns = hb.find_ab(hero, {"spirit_breaker_nether_strike_dc", "spirit_breaker_nether_strike"}, allow_fn)
 	local pshift=fight.has_relic(hero,"planeshifting_gauntlets")
 	local swarmed=hb.enemies_in(units,hx,hy,420)>=5
 	local low=ctx.kiting or ctx.trapped or ctx.hp<0.56
-	if ns and hb.ready_ok(hero, ns, ctx) and (precious_ok(ctx) or pshift) and ctx.hp >= (pshift and 0.25 or 0.36)
+	if ns and (not ctx.wave_left or ctx.wave_left>6) and hb.ready_ok(hero, ns, ctx) and ctx.hp >= (pshift and 0.25 or 0.36)
 		and not ctx.dodge_pending and not ctx.exit_rush and not (low and swarmed and not pshift) then
+		local t=GameRules.GetGameTime()
+		local ward=has_ward(hero,t)
+		local ordinary=precious_ok(ctx) or pshift
 		local beh = hb.ab_beh(ns)
 		local rng = hb.ab_range(hero, ns, 750)
 		if has(beh, B_POINT) then
 			local lead=Ability.GetCastPoint(ns,false) or 1.0
-			local x,y,sc,hits=fight.best_circle(hx,hy,units,hb.radius(ns,400),rng,lead,ctx.focus)
-			if x and not (low and not pshift and hb.enemies_in(units,x,y,360)>=5) and (hits >= (pshift and 2 or 3) or sc >= (pshift and 2.2 or 2.8)) and fight.safe_dash(ctx,x,y) then
-				return hb.cast_pos(ns, x, y, ctx)
+			local radius=hb.radius(ns,400)
+			local x,y,n
+			if ward and not low and (not ctx.wave_left or ctx.wave_left>8) then
+				x,y,n=ward_center(hero,ctx,ns,hx,hy,rng,lead,radius)
 			end
-		elseif has(beh, B_UNIT) then
+			if not x and ordinary then
+				local sc,hits
+				x,y,sc,hits=fight.best_circle(hx,hy,units,radius,rng,lead,ctx.focus)
+				if x and ((low and not pshift and hb.enemies_in(units,x,y,360)>=5)
+					or (hits < (pshift and 2 or 3) and sc < (pshift and 2.2 or 2.8))
+					or not fight.safe_dash(ctx,x,y)) then x=nil end
+			end
+			if x and can_return(ctx,hx,hy,x,y,lead) then
+				local ok,cp,inst=hb.cast_pos(ns,x,y,ctx)
+				if ok and ward then
+					hb.sb_ward_at=t
+					if n then ctx.aim_log=" Voodoo Staff targets="..n end
+				end
+				return ok,cp,inst
+			end
+		elseif ordinary and has(beh, B_UNIT) then
 			local u = fight.best_unit(hx, hy, units, rng, 0, ctx.focus, false)
-			if u and (u.big or u.hero or pshift) and fight.safe_dash(ctx,u.x,u.y) then
+			if u and (u.big or u.hero or pshift) and can_return(ctx,hx,hy,u.x,u.y,1) and fight.safe_dash(ctx,u.x,u.y) then
 				return hb.cast_tgt(ns, u.npc, ctx)
 			end
 		end
@@ -126,7 +203,7 @@ function hb.spirit_breaker(hero, ctx, allow_fn)
 
 	-- 4) Charge of Darkness (charge through enemy line when healthy & not already charging!)
 	local chg = hb.find_ab(hero, {"spirit_breaker_charge_of_darkness_dc", "spirit_breaker_charge_of_darkness"}, allow_fn)
-	if chg and not ctx.exit_rush and not ctx.kiting and not ctx.dodge_pending and hb.ready_ok(hero, chg, ctx) and ctx.hp >= 0.46
+	if chg and (not ctx.wave_left or ctx.wave_left>6) and not ctx.exit_rush and not ctx.kiting and not ctx.dodge_pending and hb.ready_ok(hero, chg, ctx) and ctx.hp >= 0.46
 		and not hb.has_mod(hero, "modifier_spirit_breaker_charge_of_darkness") then
 		local best_u, best_score = nil, -math.huge
 		local whistle=fight.has_relic(hero,"frenzied_whistle")
@@ -166,7 +243,7 @@ function hb.spirit_breaker(hero, ctx, allow_fn)
 				if regalia then score=score+math.floor(d/600)*0.65 end
 				if repeated and not u.big and not u.hero and n<3 then score=-math.huge end
 				if not beyond and (u.big or u.hero or n>=2) and (not whistle or ctx.hp>=0.60 or u.big) and score>best_score and dist(hx,hy,x,y)<=1600
-					and landing(landing_units,x,y,lead,u,cap)<=cap
+					and can_return(ctx,hx,hy,x,y,lead) and landing(landing_units,x,y,lead,u,cap)<=cap
 					and fight.safe_dash(ctx,u.x,u.y) and fight.safe_dash(ctx,x,y) then
 					best_score,best_u=score,u
 				end

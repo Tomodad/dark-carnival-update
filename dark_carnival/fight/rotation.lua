@@ -43,17 +43,58 @@ local function safe_moving_item(item, name, spec, beh)
 		or spec.when=="chase" or spec.when=="danger" or spec.when=="close_danger"
 end
 
+-- Berserk silences the owner and removes armor. Require a real attack window
+-- before trading away escape spells, especially when an Armlet inflates HP.
+local function can_berserk(hero,ctx)
+	if ctx.kiting or ctx.trapped or ctx.exit_rush or ctx.skip_solar or ctx.dodge_pending or (ctx.wave_left and ctx.wave_left<=7)
+		or ctx.dodge_only or ctx.last_hit or (ctx.hp or 0)<0.58 or NPC.IsStunned(hero)
+		or NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_DISARMED)
+		or NPC.HasModifier(hero,"modifier_item_mask_of_madness_berserk") then return false end
+	local unit=NPC.GetUnitName(hero) or ""
+	if unit:find("venomancer",1,true) or unit:find("snapfire",1,true) or unit:find("largo",1,true)
+		or unit:find("crystal_maiden",1,true) then return false end
+	local hx,hy=origin(hero)
+	if ctx.danger_fn and (ctx.danger_fn(hx,hy) or 0)>0 then return false end
+	local sb=unit:find("spirit_breaker",1,true)
+	local range=(NPC.GetAttackRange(hero) or 150)+(NPC.GetAttackRangeBonus(hero) or 0)
+	local pressure,viable,heavy=0,0,false
+	for _,u in ipairs(ctx.units) do
+		if u.visible~=false and not u.decoy and not u.attack_only and not u.prio_destroy and (u.hp or 0)>0 then
+			local dx,dy=u.x-hx,u.y-hy
+			local d2=dx*dx+dy*dy
+			if d2<385*385 then
+				pressure=pressure+1
+				if pressure>=5 or (pressure>=3 and ctx.hp<0.76) then return false end
+			end
+			local reach=range+math.min(70,u.hull or 0)
+			if d2<=reach*reach and (dx+0.32*(u.vx or 0))^2+(dy+0.32*(u.vy or 0))^2<=(reach+22)^2
+				and u.npc and Entity.IsAlive(u.npc) then
+				viable=viable+1
+				if (u.hits_to_kill or (u.hp/math.max(1,attack_damage(hero))))>=3 then heavy=true end
+			end
+		end
+	end
+	if not heavy and viable<2 then return false end
+	if sb then
+		if NPC.HasModifier(hero,"modifier_spirit_breaker_charge_of_darkness")
+			or NPC.HasModifier(hero,"modifier_spirit_breaker_charge_of_darkness_dc") then return false end
+		for _,suffix in ipairs({"bulldoze","nether_strike"}) do
+			local key="spirit_breaker_"..suffix
+			local ab=NPC.GetAbility(hero,key.."_dc") or NPC.GetAbility(hero,key)
+			if ab and Ability.GetLevel(ab)>0 and (Ability.GetCooldown(ab) or 0)<5.9
+				and (NPC.GetMana(hero) or 0)>=(Ability.GetManaCost(ab) or 0) then return false end
+		end
+	end
+	return true
+end
+
 function fight.use_item(item, ctx)
 	local hero = ctx.hero
 	local spec, name = fight.item_spec(item)
-	-- Do not silence spell-dependent heroes even if a mask was acquired manually.
-	if name=="item_mask_of_madness" or name=="item_dc_mask_of_madness" then
-		local unit=NPC.GetUnitName(hero) or ""
-		if unit:find("venomancer",1,true) or unit:find("snapfire",1,true) then return false end
-	end
 	if not spec or NPC.HasState(hero, MUTED) or not Ability.IsCastable(item, NPC.GetMana(hero)) then return false end
 	local active, beh = item_is_active(item)
 	if not active or (ctx.dodge_only and not safe_moving_item(item,name,spec,beh)) then return false end
+	if (name=="item_mask_of_madness" or name=="item_dc_mask_of_madness") and not can_berserk(hero,ctx) then return false end
 	local idx = Entity.GetIndex(item)
 	local last = sent[idx]
 	if last then
