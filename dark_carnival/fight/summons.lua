@@ -89,6 +89,31 @@ function fight.book_units(hero,previous)
 	return ids,count
 end
 
+-- Azwraith's Spear copies the owner's attack. Retain the accepted target
+-- for a single attack cycle only. Resolve it again from current live units.
+function fight.spear_order(hero,npc,t,interval)
+    if fight.has_relic(hero,"juxtapose") then
+        hb.spear={hero=hero,npc=npc,t=t,expires=t+math.max(0.82,math.min(1.8,interval+0.32))}
+    else
+        hb.spear=nil
+    end
+end
+
+function fight.spear_focus(hero,t)
+    local s=hb.spear
+    if not s or s.hero~=hero or t<s.t or t>s.expires or not fight.has_relic(hero,"juxtapose") then return nil end
+    return s.npc
+end
+
+local function spear_victim(hero,t,units)
+    local target=fight.spear_focus(hero,t)
+    if not target then return end
+    for _,u in ipairs(units) do
+        if u.npc==target and u.visible~=false and not u.decoy and (u.hp or 1)>0
+            and Entity.IsAlive(target) and not Entity.IsDormant(target) then return u end
+    end
+end
+
 function fight.micro_summons(hero, ctx)
 	if not hero or not ctx then return false end
 	local hname = (NPC.GetUnitName(hero) or ""):lower()
@@ -106,6 +131,7 @@ function fight.micro_summons(hero, ctx)
 	local base_units = ctx.attack_units or ctx.units or {}
 	local base_focus = ctx.focus
 	local mode = focus_mode:Get()
+	local spear=mode==0 and spear_victim(hero,t,base_units)
 	local focus = scope.routines.summonFocus
 	if mode == 2 and focus and t >= focus.time and t - focus.time <= 4 then base_focus = focus end
 	for _, npc in ipairs(fight.world()) do
@@ -116,7 +142,10 @@ function fight.micro_summons(hero, ctx)
 				s_units = fight.enemies(hero, Entity.GetAbsOrigin(npc), 1600)
 			end
 			local tgt = hb.pick_summon_focus(sx, sy, s_units, base_focus, mode)
-			local nearby_book
+			local mirror=spear and NPC.IsIllusion(npc) and NPC.GetUnitName(npc)==NPC.GetUnitName(hero)
+                and dist(sx,sy,spear.x,spear.y)<=1250 and (not tgt or not tgt.prio_destroy)
+            if mirror then tgt=spear end
+            local nearby_book
 			-- A retreating hero can see a different group from the book warriors.
 			if #base_units>0 and (not tgt or dist(sx,sy,tgt.x,tgt.y)>1250)
 				and (NPC.GetUnitName(npc) or ""):find("necronomicon",1,true) and mode~=2 then
@@ -129,7 +158,7 @@ function fight.micro_summons(hero, ctx)
 				local tidx = Entity.GetIndex(tgt.npc)
 				local prev = hb.summon_target[nidx]
 				-- Retarget immediately if idle OR if a higher-priority target (Ice Spire / Boss) appeared!
-				if (not NPC.IsAttacking(npc)) or (prev ~= tidx and (mode ~= 0 or nearby_book or tgt.prio_destroy or tgt.big)) then
+				if (not NPC.IsAttacking(npc)) or (prev ~= tidx and (mode ~= 0 or mirror or nearby_book or tgt.prio_destroy or tgt.big)) then
 					local ok,sent=pcall(Player.AttackTarget, player, npc, tgt.npc, false, false, true, ctx.tag)
 					if ok and sent~=false then hb.summon_target[nidx]=tidx end
 				end

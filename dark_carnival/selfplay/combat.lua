@@ -1596,6 +1596,7 @@ local function start_swing(hero,target,t,point,units,tide_only,basic_only)
 		local ack=t+face_time(hero,target)+(protected and math.min(0.34,point+0.07) or 0.18)
 		run.swing={target=target,t=t,in_range=true,ack=ack,release=ack+point}
 		run.last_shot,run.last_move=t,nil
+		fight.spear_order(hero,target,t,attack_interval(hero))
 		if run.snap_physical then run.snap_target=target end
 	else
 		run.swing=nil
@@ -1768,6 +1769,7 @@ local function target_in_range(hero, units, hx, hy, range, z)
 	local focus_npc = run.focus
 	local recent = run.snap_physical and run.last_shot and now()-run.last_shot
 	local snap_lock = recent and recent>=0 and recent<0.85 and run.snap_target
+	local spear_lock = fight.spear_focus(hero,now())
 	local team_prio = (not fight.brawl) and TEAM.priority_target(units) or nil
 	local prio_npc = team_prio and team_prio.npc or nil
 	local cone=run.cleave and fight.tide_cone(hero,attack_point(hero))
@@ -1820,7 +1822,11 @@ local function target_in_range(hero, units, hx, hy, range, z)
 					and hp_frac(hero)>=0.55 and not (team_prio and team_prio.prio_destroy) then
 					score=-13+d/2000
 				end
-				if focus_npc == u.npc then score = score - 0.5 end
+				if spear_lock==u.npc and not u.decoy and not u.prio_destroy and not run.guard_zone
+                and (not prio_npc or prio_npc==u.npc) and (u.hp>=dmg*2 or u.big or u.hero) then
+                score=score-1.25
+            end
+            if focus_npc == u.npc then score = score - 0.5 end
 				if snap_lock and snap_lock == u.npc and not u.decoy then score = score - 1.6 end
 				if not best or score < best_score then
 					local los = (not origin) or d <= 185 or clear_line(origin, Vector(u.x, u.y, u.z or z))
@@ -5601,7 +5607,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 			log("brain", hkl, "units", #units, opts.kiting and "(kite)" or "")
 			think_log("BRAIN", "hb:" .. hkl .. ":" .. (ctx.cast_name or ""),
 				string.format("%s применил %s (целей=%d, рядом=%d, hp=%d%%, кайт=%s)",
-					hkl, ctx.cast_name or "комбо", #ctx.units, ctx.near_count, math.floor(ctx.hp * 100), tostring(opts.kiting == true)) .. (ctx.aim_log or ""), (hkl=="venomancer" or hkl=="venomancer_dc") and 0.10 or 1.8)
+					hkl, ctx.cast_name or "комбо", #ctx.units, ctx.near_count, math.floor(ctx.hp * 100), tostring(opts.kiting == true)) .. (ctx.aim_log or ""), (hkl=="venomancer" or hkl=="venomancer_dc" or (ctx.cast_name or ""):find("axe_counter_helix",1,true)) and 0.10 or 1.8)
 			if hb_inst and (on_the_move or opts.kiting or opts.boss_uptime) then
 				return false
 			end
@@ -5701,6 +5707,13 @@ function dodge_cast(hero)
 	ctx.caster = is_caster
 	ctx.kiting = true
 	ctx.dodge_only = true
+    if run._is_axe then
+        ctx.max_cast_point=0.03
+        if fight.axe_spin(hero,ctx,spell_user_enabled,true) then
+            log("cast",ctx.cast_name,"while dodging",ctx.aim_log or "")
+            return
+        end
+    end
 	if hero_key(hero):gsub("_dc$","")=="dark_seer" then
 		ctx.max_cast_point=0.03
 		if fight.hero_brain_step(hero,ctx,spell_user_enabled) then

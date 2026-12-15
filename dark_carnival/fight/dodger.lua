@@ -3854,7 +3854,7 @@ function D.tick(hero, ctx)
 			}
 		end
 		local tag_txt = spotlight_drift and "SPOTLIGHT"
-			or (predictive_intercept and "AVOID" or "v4 STEP")
+			or (predictive_intercept and "AVOID" or "DODGE")
 		D.last_preview = {
 			hx = hx, hy = hy, hz = hz_z, gx = best_pt.x, gy = best_pt.y, gz = best_pt.z,
 			tag = tag_txt, col = COL_PREVIEW, t = os.clock(),
@@ -3932,11 +3932,13 @@ do
 		{path={"Miscellaneous","Other","Dark Carnival","Main","Dodger","Enable Dodger"}},
 	}
 	local next_check,blocked,retry_until=0,false,0
+    local setup_active,verified=false,0
 	local function apply(control,active)
 		local w=find_widget(table.unpack(control.path))
 		if not w then return active or not control.changed end
 		local enabled=w:Get()
 		if type(enabled)~="boolean" then return false end
+        if active then verified=verified+1 end
 		if active and enabled then
 			control.changed=true
 			w:Set(false)
@@ -3949,7 +3951,8 @@ do
 		return true
 	end
 	local function sync(active)
-		local ok=true
+        verified=0
+        local ok=true
 		for _,c in ipairs(controls) do
 			local called,matched=pcall(apply,c,active)
 			if not called or not matched then ok=false end
@@ -3958,8 +3961,8 @@ do
 	end
 	function D.sync_umbrella(active)
 		local t=os.clock()
-		if active then
-			if D.running and t<next_check then return not blocked end
+		if active or setup_active then
+            if (D.running or setup_active) and t<next_check then return not blocked end
 			next_check=t+0.25
 			local was=blocked
 			blocked=not sync(true)
@@ -3969,8 +3972,23 @@ do
 		blocked,next_check=false,0
 		retry_until=sync(false) and 0 or t+5
 	end
-	function D.retry_umbrella_restore()
-		if D.running or retry_until==0 then return end
+	-- The preset and the movement controller share one record of what was
+    -- actually changed. A combat reset must not re-enable a second dodger.
+    function D.setup_umbrella(active,force)
+        if active~=setup_active or force then next_check=0 end
+        if active then
+            setup_active=true
+            local ok=D.sync_umbrella(true)
+            return ok,verified
+        end
+        if setup_active then
+            setup_active=false
+            if not D.running then D.sync_umbrella(false) end
+        end
+        return true,0
+    end
+    function D.retry_umbrella_restore()
+		if D.running or setup_active or retry_until==0 then return end
 		local t=os.clock()
 		if t<next_check then return end
 		next_check=t+0.25

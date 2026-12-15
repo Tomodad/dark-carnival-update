@@ -247,14 +247,14 @@ do
 
 	ui.yield_manual = switch(compat_g, "Yield to Manual Clicks", true, "\u{f245}", S.yield_manual, S.yield_manual_tip)
 	ui.native_dodge = switch(compat_g, "Native Dodger", true, "\u{f3ed}",
-		ru and "Встроенное уклонение v4" or "Native Dodger v4",
+		ru and "Доджер" or "Dodger",
 		ru and "Отключите для управления уклонением через Umbrella. Задержка задаёт время ожидания после внешнего приказа."
 			or "Turn off to let Umbrella dodge. Dodge Yield controls how long to wait after an external order.")
 
 	shared.auto_dodge_v4=ui.native_dodge
 	ui.manual_dodge=switch(compat_g, "Dodge Without Autoplay", false, "\u{f3ed}",
 		ru and "Уклонение при ручной игре" or "Dodge without autoplay",
-		ru and "При выключенной автоигре работает только уклонение v4. Включите встроенное уклонение выше." or "Run only Dodger v4 while autoplay is off. Requires Native Dodger v4.")
+		ru and "При выключенной автоигре работает только доджер. Включите «Доджер» выше." or "Keep dodging while autoplay is off. Requires Dodger above.")
 	ui.manual_saves=switch(compat_g, "Manual Dodge Items", false, "\u{f132}",
 		ru and "Защитные предметы при ручной игре" or "Defensive items in manual play",
 		ru and "Разрешить доджеру использовать защитные предметы при ручной игре." or "Allow the manual dodger to use defensive items.")

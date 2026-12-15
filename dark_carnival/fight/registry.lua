@@ -31,6 +31,7 @@ local hb = {
 function hb.reset()
 	hb.support_samples,hb.oracle_edict=nil,nil
 	hb.axe_drum,hb.axe_rotor,hb.marci_lift=nil,nil,nil
+	hb.spear=nil
 	hb.ship=nil
 	hb.zones={}
 	hb.tide_hit,hb.tide_charged=nil,nil

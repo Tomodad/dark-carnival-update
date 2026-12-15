@@ -5230,7 +5230,9 @@ function H.draw(show_overlay)
 	-- Compact HUD pill (top-center under main status bar)
 	if font and (n_act > 0 or n_sz > 0 or shadow.detected + shadow.missed > 0) then
 		local det, miss, pct = H.shadow_stats()
-		local mtag = shared.dc_dodger_native_active and "v4 LIVE" or "v4 MAP"
+		local ru=use("assets.dc_menu").is_ru
+        local mtag = shared.dc_dodger_native_active and (ru and "Доджер" or "Dodger")
+            or (ru and "Карта угроз" or "Threat map")
 		local txt = string.format("%s · hz=%d sz=%d · cov=%s (%d/%d)", mtag, n_act, n_sz, pct and string.format("%.0f%%",pct) or "N/A", det, det + miss)
 		local scr = Render.ScreenSize()
 		local sz_t = Render.TextSize(font, 12, txt)

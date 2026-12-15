@@ -2359,6 +2359,10 @@ local function manual_dodge()
 	run._dodger.tick(hero,ctx)
 end
 
+function scope.routines.autoplay_state()
+    return ui.enable:Get() and (not run.armed or run.on),ui.fight:Get(),ui.native_dodge
+end
+
 local function selfplay_on_update_body()
 	fight.kunkka_results(false)
 	fight.largo_results(false)
@@ -2447,6 +2451,7 @@ local function selfplay_on_update_body()
 	end
 	if ext.supernova_wait(hero,t) then return end
 	if run._is_cm then fight.cm_observe(hero,t) end
+	if run._is_axe then fight.axe_observe(hero,t) end
 	-- Sample during dodges too. The brief lock only affects ordinary follow-up orders.
 	local book_lock=ext.book_pending(hero,t)
 	ext.book_probe(hero,t)

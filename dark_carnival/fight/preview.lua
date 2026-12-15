@@ -13,8 +13,8 @@ grp:ForceLocalization(is_ru and "Карта угроз" or "Threat map")
 local ui_overlay = grp:Find("Show Hazard Hitboxes") or grp:Switch("Show Hazard Hitboxes", DC_DEV_BUILD == true, "\u{f06e}")
 ui_overlay:ForceLocalization(is_ru and "Зоны атак и путь уклонения" or "Hitboxes and escape route")
 ui_overlay:ToolTip(is_ru
-	and "Рисует контуры угроз (красный=LETHAL, оранжевый=HEAVY, жёлтый=CHIP, голубой=прожектор), TTI в мс, зелёную стрелку шага v4 и Coverage."
-	or "Draws threat hitboxes, TTI in ms, green v4 escape preview arrow, and Coverage pill.")
+	and "Рисует контуры угроз (красный=LETHAL, оранжевый=HEAVY, жёлтый=CHIP, голубой=прожектор), TTI в мс, зелёную стрелку уклонения и Coverage."
+	or "Draws threat hitboxes, TTI in ms, green escape arrow, and Coverage pill.")
 
 -- Hide deprecated widgets on hot-reload if present (ping margin is now 100% automatic from NetChannel latency!)
 do

@@ -1281,6 +1281,236 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3887()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            hb.DISPATCH[key](hero,ctx)
+            return which
+        end
+        do
+            local q=ability("axe_berserkers_call_dc",{cast_point=0.3,specials={radius=315}})
+            local w=ability("axe_battle_hunger_dc",{behavior=B_UNIT,range=600,cast_point=0.3,mana_cost=80})
+            local e=ability("axe_counter_helix_dc",{behavior=B_NO_TARGET,cast_point=0,mana_cost=60,specials={radius=410}})
+            local r=ability("axe_culling_blade_dc",{behavior=B_POINT,range=500,mana_cost=50})
+            local pack={mob(340,0,35000,true)}
+            local dodging={kiting=true,dodge_only=true,dodge_pending=true,max_cast_point=0.03}
+            equip("axe",e,r,w)
+            relic("raging_rotor")
+            hero.mods.modifier_item_dark_carnival_relic_bloody_stew=true
+            hero.mana=429
+            assert(step(pack)~=e,"started a burst without saving enough for W and R")
+            hero.mana=450
+            assert(not step(pack,dodging),"started during a dodge")
+            assert(step(pack)==e,"ignored increased Helix radius")
+            hero.mana=390
+            assert(not step({},dodging,0.16),"spin without a target")
+            assert(step(pack,dodging,0.16)==e,"instant spin while moving")
+            hero.mana=330
+            assert(step(pack,nil,0.32)==e,"jumped mid-burst")
+            hero.mana=270
+            assert(step(pack,{kiting=true},0.31)==e)
+            hero.mana=210
+            assert(step(pack,nil,0.31)==e)
+            hero.mana=150
+            f.axe_observe(hero,world.t+0.07)
+            assert(hb.axe_rotor.count==5 and hb.axe_rotor.until_t,"missing paid spin")
+            hero.mods.modifier_item_dark_carnival_relic_raging_rotor_frenzy=true
+            hero.mana=1000
+            equip("axe",e)
+            assert(not step(pack,nil,4),"spent mana during prolonged frenzy")
+            hero.mods.modifier_item_dark_carnival_relic_raging_rotor_frenzy=nil
+            assert(step(pack,nil,0.4)==e)
+            e.cd=world.t+0.32
+            assert(not step(pack,nil,0.15) and hb.axe_rotor.count==0,"counted passive cooldown")
+            hero.mana=hero.mana-140
+            assert(not step(pack,dodging,0.2) and hb.axe_rotor.count==0,"counted a different expense")
+            assert(not step(pack,dodging,2.1),"resumed an expired series")
+            equip("axe",q)
+            relic("red_mist_war_drum")
+            local close={mob(142,0,10000,true)}
+            assert(step(close)==q)
+            hero.mods.modifier_item_dark_carnival_relic_red_mist_war_drum_call=true
+            assert(not step(close,nil,8.5),"refreshed an extended banner")
+            hero.mods.modifier_item_dark_carnival_relic_red_mist_war_drum_call=nil
+            assert(step(close,nil,0.6)==q,"lost aura still blocked call")
+            equip("axe",w,e)
+            relic("bloody_stew")
+            hero.mods.modifier_item_dark_carnival_relic_raging_rotor=true
+            local back=npc("npc_dota_hero_lina",2,1100,0,{max_hp=1000,hp=220})
+            f.heroes=function() return {hero,ally,back} end
+            assert(step(close)==w and who==ally,"missed remote emergency via a healthy anchor")
+            back.pos=Vector(1151,0,128)
+            assert(step(close)==e,"shared beyond the receiver radius")
+            relic(nil)
+        end
+        do
+            local owner,units,illusion,attack,busy=Entity.GetOwner,f.world,NPC.IsIllusion,Player.AttackTarget,NPC.IsAttacking
+            local copy=npc("npc_dota_hero_axe",2,50,0)
+            local other=npc("npc_dota_hero_axe",2,48,0)
+            local wolf=npc("npc_dota_lycan_wolf",2,60,0)
+            local near,marked=mob(80,0,4900,true),mob(180,0,4400)
+            local sent={}
+            equip("axe")
+            relic("juxtapose")
+            Entity.GetOwner=function(e) if e==other then return ally end return hero end
+            f.world=function() return {copy,other,wolf} end
+            NPC.IsIllusion=function(n) return n==copy or n==other end
+            Player.AttackTarget=function(_,a,b) sent[a]=b;return true end
+            NPC.IsAttacking=function(n) return n==copy end
+            local function tick()
+                world.t=world.t+0.38
+                sent={}
+                f.micro_summons(hero,{units={near,marked},focus=near,tag="dc_selfplay"})
+            end
+            f.spear_order(hero,marked.npc,world.t,0.6)
+            tick()
+            assert(sent[copy]==marked.npc and not sent[other] and sent[wolf]==near.npc,"spear applied the wrong focus to a summon")
+            tick()
+            assert(not sent[copy],"interrupted the illusion's attack")
+            tick()
+            assert(sent[copy]==near.npc,"stale spear target")
+            f.spear_order(hero,marked.npc,world.t,0.6)
+            marked.visible=false
+            tick()
+            assert(sent[copy]~=marked.npc,"spear sent a stale target through fog")
+            marked.visible=true
+            near.prio_destroy=1200
+            tick()
+            assert(sent[copy]~=marked.npc,"important mechanic ignored")
+            hb.reset()
+            assert(not f.spear_focus(hero,world.t))
+            Entity.GetOwner,f.world,NPC.IsIllusion,Player.AttackTarget,NPC.IsAttacking=owner,units,illusion,attack,busy
+            relic(nil)
+        end
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    do
+        local first,D
+        for _,m in ipairs(play.modules) do if m[1]=="first_run" then first=m[2] end end
+        D=play.use("assets.dc_dodger")
+        local v="Miscellaneous/Other/Dark Carnival/Dark Carnival/Version/"
+        local auto=assert(widgets[v.."Automatic setup"])
+        local status=assert(widgets[v.."Setup status"])
+        local apply=assert(widgets[v.."Apply combat setup"])
+        local general=group_of("General/Main/Dodger/Main/General"):Switch("Enable",true)
+        local native=group_of("Miscellaneous/Other/Dark Carnival/Main/Dodger"):Switch("Enable Dodger",false)
+        local function profile(name)
+            return group_of("Heroes/Hero List/"..name.."/Main Settings/Hero Settings")
+        end
+        local axe=profile("Axe"):Switch("Enable",true)
+        local off=profile("Axe"):Switch("Auto Combo",false)
+        off.value={key=32}
+        local timber=profile("Timbersaw"):Switch("Enable",true)
+        local invoker=profile("Invoker"):Switch("Enable",false)
+        local old,orig,was,armed,running,original=hero.name,play.ui.enable:Get(),play.ui.native_dodge:Get(),run.armed,run.on,play.ui.fight:Get()
+        assert(auto:Get() and not widgets[v.."Apply Umbrella preset"]:Get(),"wrong default preset")
+        assert(play.ui.native_dodge.text=="Dodger")
+        hero.name="npc_dota_hero_axe_dc"
+        run.armed,run.on=true,true
+        play.ui.enable:Set(true)
+        play.ui.fight:Set(true)
+        local function refresh() auto:Set(true) end
+        world.level="dota"
+        refresh()
+        assert(general:Get() and axe:Get(),"changed normal Dota settings")
+        world.level="camp"
+        refresh()
+        assert(not general:Get() and not native:Get() and not axe:Get() and timber:Get(),"Umbrella conflict")
+        assert(off.value.key==32 and status.text=="Axe · Dodger","touched native hotkey")
+        D.reset()
+        assert(not general:Get(),"second dodger on controller reset")
+        hero.name="npc_dota_hero_shredder"
+        refresh()
+        assert(axe:Get() and not timber:Get(),"wrong current hero settings")
+        run.on=false
+        refresh()
+        assert(timber:Get() and general:Get() and not native:Get(),"pause restore")
+        run.on=true
+        hero.name="npc_dota_hero_invoker"
+        refresh()
+        auto:Set(false)
+        assert(not invoker:Get() and general:Get() and not native:Get(),"enabled initially disabled switches")
+        play.ui.native_dodge:Set(false)
+        hero.name="npc_dota_hero_axe"
+        refresh()
+        assert(general:Get() and not axe:Get(),"explicit Umbrella dodge override ignored")
+        apply.callbacks[#apply.callbacks](apply)
+        assert(play.ui.native_dodge:Get() and auto:Get() and not general:Get(),"apply now")
+        first.OnGameEnd()
+        assert(general:Get() and not native:Get() and axe:Get(),"game end leaked settings")
+        first.OnGameRulesStateChange()
+        first.OnUpdate()
+        assert(not general:Get() and not axe:Get(),"next match skipped")
+        first.OnPreReload()
+        assert(general:Get() and not native:Get() and axe:Get())
+        hero.name,run.armed,run.on=old,armed,running
+        play.ui.enable:Set(orig)
+        play.ui.native_dodge:Set(was)
+        play.ui.fight:Set(original)
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.87: Axe souvenirs and Umbrella automatic setup OK\n")
+end
+
 local function regressions3886()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -15554,7 +15784,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3887(); regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

@@ -11,7 +11,135 @@ for _, wn in ipairs({"Auto Apply CFG", "Apply Umbrella CFG", "Test Auto Queue", 
 	if ow and ow.Visible then pcall(ow.Visible, ow, false) end
 end
 
--- Global preset is opt-in. Applying it can change developer mode and match acceptance.
+-- Combat setup is scoped to the current Dark Carnival session. The old
+-- optional first-run profile below still owns the global lobby preferences.
+local settings,ru=scope.settings,PAGES.is_ru
+local dodger=use("assets.dc_dodger")
+local auto=settings:Find("Automatic setup") or settings:Switch("Automatic setup",true)
+auto:ForceLocalization(ru and "Автонастройка" or "Automatic setup")
+auto:ToolTip(ru and "На время автоигры отключает встроенное комбо текущего героя и оба доджера Umbrella, если включён наш доджер. При паузе или выходе возвращает прежние настройки."
+    or "While autoplay runs, suspend the current hero's Umbrella combo and both Umbrella dodgers when our dodger is enabled. Restore previous settings on pause or exit.")
+local apply=settings:Find("Apply combat setup") or settings:Button("Apply combat setup",function() end)
+apply:ForceLocalization(ru and "Настроить сейчас" or "Apply now")
+apply:ToolTip(ru and "Включить автонастройку и наш доджер. Вне матча настройки применятся при запуске бота. Не включает автоигру, поиск или автопринятие."
+    or "Enable automatic setup and our dodger. Outside a match, apply when autoplay starts. Leaves autoplay, queue and match acceptance unchanged.")
+local status=settings:Find("Setup status") or settings:Label("Setup status")
+local last_status,next_setup,stopped=nil,0,false
+local function report(text)
+    if text==last_status then return end
+    status:ForceLocalization(text)
+    last_status=text
+    if Log and Log.Write then Log.Write("[DarkCarnival] Setup "..text) end
+end
+local waiting=ru and "Ожидает автоигру" or "Waiting for autoplay"
+local disabled=ru and "Ручные настройки" or "Manual settings"
+local names={shredder="Timbersaw",windrunner="Windranger",zuus="Zeus",skeleton_king="Wraith King",
+    nevermore="Shadow Fiend",furion="Nature's Prophet",rattletrap="Clockwerk",obsidian_destroyer="Outworld Destroyer"}
+local function display_name(hero)
+    local key=(NPC.GetUnitName(hero) or ""):match("^npc_dota_hero_(.+)$")
+    if not key then return end
+    key=key:gsub("_dc$","")
+    return names[key] or key:gsub("_"," "):gsub("%f[%a]%a",string.upper)
+end
+local function hero_widget(name,id)
+    return scope.find_widget("Heroes","Hero List",name,"Main Settings","Hero Settings",id)
+end
+local function switch_value(w)
+    if not w or not w.Get or not w.Set then return nil end
+    local ok,v=pcall(w.Get,w)
+    if ok and type(v)=="boolean" then return v end
+end
+local function write_switch(w,v)
+    return pcall(w.Set,w,v) and switch_value(w)==v
+end
+-- Some profiles expose Auto Combo as a bind, not a switch. Never write
+-- a boolean to a bind, a gear, an ability list or a per-ability setting.
+local changed={}
+local function hero_setup(name)
+    local clean=true
+    for old,id in pairs(changed) do
+        if old~=name then
+            local w=hero_widget(old,id)
+            local state=switch_value(w)
+            if state or (state==false and write_switch(w,true)) then changed[old]=nil
+            else clean=false end
+        end
+    end
+    if not name then return clean end
+    local id=changed[name] or "Auto Combo"
+    local w=hero_widget(name,id)
+    local enabled=switch_value(w)
+    if enabled==nil and not changed[name] then
+        id="Enable"
+        w=hero_widget(name,id)
+        enabled=switch_value(w)
+    end
+    if enabled==nil then return false end
+    if enabled then
+        -- Keep the prior value even if a later readback is delayed.
+        if not pcall(w.Set,w,false) then return false end
+        changed[name]=id
+        if switch_value(w)~=false then return false end
+    end
+    return clean
+end
+
+local function release_setup()
+    dodger.setup_umbrella(false)
+    local ok=hero_setup(nil)
+    report(not ok and (ru and "Восстанавливаю профиль" or "Restoring profile")
+        or (auto:Get() and waiting or disabled))
+end
+
+local function setup(force)
+    local t=os.clock()
+    if not force and t<next_setup then return end
+    next_setup=t+0.25
+    local playing,fighting,own=scope.routines.autoplay_state()
+    if not Engine.IsInGame() or Engine.GetLevelNameShort()~="camp" then
+        stopped=false
+        return release_setup()
+    end
+    if not auto:Get() or not playing then
+        return release_setup()
+    end
+    if stopped or GameRules.GetGameState()~=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS then
+        return release_setup()
+    end
+    local hero=Heroes.GetLocal()
+    if not hero then return release_setup() end
+    local name=fighting and display_name(hero) or nil
+    local combo_ok=hero_setup(name)
+    local use_own=own:Get()
+    local ok,n=dodger.setup_umbrella(use_own,force)
+    if not ok then report(ru and "Конфликт доджеров" or "Dodger conflict")
+    elseif use_own and n<2 then report(ru and "Проверено доджеров "..n.."/2" or "Dodgers checked "..n.."/2")
+    elseif not combo_ok or (fighting and not name) then report(ru and "Комбо не найдено" or "Combo unavailable")
+    else
+        local state=use_own and (ru and "Доджер" or "Dodger") or "Umbrella"
+        report(name and name.." · "..state or state)
+    end
+end
+auto:SetCallback(function() setup(true) end)
+apply:SetCallback(function()
+    local _,_,own=scope.routines.autoplay_state()
+    if not own:Get() then own:Set(true) end
+    if not auto:Get() then auto:Set(true) end
+    setup(true)
+end)
+report(auto:Get() and waiting or disabled)
+function M.OnGameRulesStateChange()
+    if GameRules.GetGameState()==Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS then
+        stopped,next_setup=false,0
+    else
+        release_setup()
+    end
+end
+function M.OnGameEnd() stopped=true; release_setup() end
+function M.OnPreReload() stopped=true; release_setup() end
+function M.OnUpdate() setup(false) end
+
+-- The lobby profile is opt-in. It can change developer mode and match acceptance.
 local GLOBAL_SETTINGS = {
 	{label = "Developer Mode",       val = true, path = {"SettingsHidden", "", "", "", "Main", "Developer Mode"}},
 	{label = "Match Accept",         val = true, path = {"Miscellaneous", "Other", "Match Accept", "Main", "Auto Accept", "Enable"}},
