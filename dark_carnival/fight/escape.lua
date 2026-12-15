@@ -147,7 +147,7 @@ function E.fan_gap(h,x,y,t,hull)
 end
 
 function E.urgent(h)
-	return h and (h.frog_fan or h.landing=="frog" or h.frost_aura or h.finale_center or h.siphon_reach or h.siphon or h.kidnap or h.swipe_reach or h.trample or h.pulverize or h.flop_ready or h.flop or h.volley or h.burn or h.bounce or h.hammer or h.lob or h.acid or h.gaoler or h.flame or h.time_field)
+	return h and (h.frog_fan or h.landing=="frog" or h.frost_aura or h.finale_center or h.siphon_reach or h.siphon or h.kidnap or h.swipe_reach or h.trample or h.pulverize or h.kick or h.flop_ready or h.flop or h.volley or h.burn or h.bounce or h.hammer or h.lob or h.acid or h.gaoler or h.flame or h.time_field)
 end
 
 -- Time Zone has a 375 radius and 45 degree yaw. Use its four faces as

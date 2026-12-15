@@ -1631,6 +1631,45 @@ function D.wheel_arrival(w,x,y,t,hull)
 end
 
 -- Evaluate all candidates with TTI-prioritized bullet-hell spacetime safety, tree detour fallback, bodyblock & DPS preservation
+-- When no full exit fits through a pack, take a short opening and
+-- check again next tick. Never cross another attack to gain distance.
+function D.primal_gap(hero,p,def,h,filter,blocks,ux,uy)
+	local best,score
+	local start=math.sqrt((p.x-h.x)^2+(p.y-h.y)^2)
+	local function others(a,dt)
+		if a==h or (a.src_ent and a.src_ent==h.src_ent and a.pulverize and a.precaution) then return false end
+		return not filter or filter(a,dt)
+	end
+	for i=1,RAY_N do
+		local dx,dy=RAY_COS[i],RAY_SIN[i]
+		for _,stride in ipairs({148,84}) do
+			local x,y=p.x+dx*stride,p.y+dy*stride
+			local d=math.sqrt((x-h.x)^2+(y-h.y)^2)
+			if d>start+12 and not segment_bodyblocked(p.x,p.y,x,y,math.max(1,def.hull-9),blocks) then
+				local ok,line=check_walkable(p.x,p.y,x,y,p.z)
+				if ok and line then
+					local turn=face_time(hero,x,y,p.z)
+					local travel=turn+stride/def.ms
+					local lead=math.min(travel+WHEEL_ORDER.lag,h.lead or 0)
+					local fx,fy=h.x+(h.vx or 0)*lead,h.y+(h.vy or 0)*lead
+					local extra=math.sqrt((x-fx)^2+(y-fy)^2)-math.sqrt((p.x-fx)^2+(p.y-fy)^2)
+					local val=math.min(d-start,extra)+extra*0.50-turn*240
+						+(ux and 28*(dx*ux+dy*uy) or 0)+dead_end_penalty(x,y,p.z)*0.20
+					if extra>8 and (not best or val>score) then
+						local seg=HAZ.eval_segment(p.x,p.y,x,y,def.gt,def.ms,others,turn,WHEEL_ORDER)
+						if seg.end_danger==0 and not (seg.outside_safe or seg.imminent_mid or seg.guarded or seg.other_hit) then
+							local extent=math.min(d,math.sqrt((x-fx)^2+(y-fy)^2))
+							score,best=val,{x=x,y=y,z=p.z,t_reach=travel,safe=extent>h.r+def.hull+32,primal_step=true}
+							break
+						end
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
 local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	local hx, hy, hz_z = hpos.x, hpos.y, hpos.z or 0
 	local t = def.gt
@@ -2012,6 +2051,10 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	-- around a corner, then verify the entire second leg. Never give the
 	-- engine a distant destination through an obstacle.
 	local pri = q.primary
+	if pri and pri.trample and best_rank<1.6 and not (spot_sz or has_wheels or q.spread or def.tethered or tether_anchor) then
+		local gap=D.primal_gap(hero,hpos,def,pri,filter_fn,blockers,cur_ux,cur_uy)
+		if gap then return gap,gap.t_reach end
+	end
 	if is_wheel and best_rank<2.8 and #flying_w>1 and not (spot_sz or tether_anchor or q.spread)
 		and (not D.turn_checked or t<D.turn_checked or t-D.turn_checked>=0.105) then
 		D.turn_checked=t
@@ -2465,14 +2508,25 @@ function D.edge_window(p,t)
 	if not e then return false end
 	if t<e.at or t>=e.until_t then D.edge=nil;return false end
 	if e.wheel then return D.wheel_pressure(p,t) end
+	if e.sx and (p.x-e.sx)^2+(p.y-e.sy)^2>=e.step^2 then
+		D.edge=nil
+		return false
+	end
 	return (p.x-e.x)^2+(p.y-e.y)^2<=e.pad^2
 end
 
-function D.note_escape(h,def)
+function D.note_escape(h,def,hx,hy)
 	if not h then return end
 	local t=def.gt
 	if h.wheel then
 		D.edge={at=t,until_t=t+0.40,wheel=true}
+	elseif (h.trample or (h.pulverize and not h.precaution)) and h.x and h.y and hx and hy then
+		-- A channel can disappear one frame before the moving aura appears.
+		-- Let the accepted escape order start moving before another windup.
+		local pad=math.min(395,(h.r or 330)+(def.hull or 24)+36)
+		if (hx-h.x)^2+(hy-h.y)^2<=pad^2 then
+			D.edge={at=t,until_t=t+0.32,x=h.x,y=h.y,pad=pad,sx=hx,sy=hy,step=94}
+		end
 	elseif h.landing and h.x and h.y and h.r and (h.cc or (h.t or 0)>=TIER_HEAVY) then
 		local impact=h.eta or h.t_hit
 		if impact and impact>t-0.05 then
@@ -2520,7 +2574,7 @@ function D.try_shukuchi(hero,pt,hx,hy,def,q,ctx)
 end
 
 local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, forecast, ctx)
-	if not hold and forecast and def then D.note_escape(forecast.primary,def) end
+	if not hold and forecast and def and forecast.primary and not (forecast.primary.pulverize or forecast.primary.trample) then D.note_escape(forecast.primary,def) end
 	if forecast and forecast.primary and forecast.primary.chain_frost then HAZ.chain_hold=def.gt end
 	if ctx and ctx.exit_shot and ctx.exit_shot(hero,def.gt,"dc_selfplay") then
 		last_move_x,last_move_y=nil,nil
@@ -2567,6 +2621,10 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, for
 		if Log and Log.Write then Log.Write("[DC-Dodger] PrepareUnitOrders ERR: " .. tostring(err)) end
 		return false
 	end
+	local hz=forecast and forecast.primary
+	if not hold and def and hz and (hz.pulverize or hz.trample) then
+		D.note_escape(hz,def,hx,hy)
+	end
 	if not hold and D.commit then
 		if D.commit.sent then D.commit.retried=true end
 		D.commit.sent=true
@@ -2580,7 +2638,10 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, for
 		local d = (hx and hy) and math.sqrt((pt.x - hx) ^ 2 + (pt.y - hy) ^ 2) or 0
 		local extra=""
 		local h=forecast and forecast.primary
-		if h and (h.landing=="smash" or h.landing=="frog") and def and hx and hy then
+		if h and (h.trample or h.pulverize or h.kick) and def and hx and hy then
+			extra=string.format(" src=(%.0f,%.0f) v=(%.0f,%.0f) r=%.0f path=%s",
+				h.x,h.y,h.vx or 0,h.vy or 0,h.r or 0,pt.primal_step and "gap" or (pt.safe and "clear" or "partial"))
+		elseif h and (h.landing=="smash" or h.landing=="frog") and def and hx and hy then
 			local turn=face_time(hero,pt.x,pt.y,pt.z or 0)
 			local fx,fy=hero_forward(hero)
 			local dot=running and fx and fy and d>0 and (fx*(pt.x-hx)+fy*(pt.y-hy))/d or nil
@@ -2641,6 +2702,28 @@ end
 
 -- A breakout must be safe over the entire segment, even when starting
 -- in a warning. A redirected endpoint may be behind another creep.
+function D.cm_exit_path(hero,p,land,delay)
+	if D.active or D.pending or #HAZ.safe_zones()>0 then return false end
+	local t=gt_now()
+	if not land then
+		local here=HAZ.query(p.x,p.y,t,nil,30)
+		return here.danger<=0 and not here.outside_safe and HAZ.query(p.x,p.y,t+delay,nil,30).danger<=0
+	end
+	local ok,line=check_walkable(p.x,p.y,land.x,land.y,p.z)
+	if not (ok and line) then return false end
+	local length=math.sqrt((p.x-land.x)^2+(p.y-land.y)^2)
+	local turn=face_time(hero,land.x,land.y,p.z)+WHEEL_ORDER.lag
+	local function avoid(hz) return hz.sh~="tracking" end
+	local seg=HAZ.eval_segment(p.x,p.y,land.x,land.y,t,length/math.max(0.06,delay),avoid,turn)
+	if seg.imminent_mid or seg.end_danger>0 or seg.guarded or seg.outside_safe or seg.other_hit then return false end
+	local arrival=t+delay+turn
+	for _,at in ipairs({arrival,arrival+0.22}) do
+		local c=HAZ.query(land.x,land.y,at,avoid,24)
+		if c.danger>0 or c.outside_safe then return false end
+	end
+	return true
+end
+
 function D.breakout_clear(hero,dest,ctx)
 	local enabled,mobile=check_context(hero,ctx)
 	if not enabled or not mobile then return false end
@@ -2850,29 +2933,35 @@ function D.light_entry(hero,p,sz,def,filter_fn)
 	local a=math.atan(ly-p.y,lx-p.x)
 	local d=math.sqrt((lx-p.x)^2+(ly-p.y)^2)
 	local gap=math.sqrt((sz.x-p.x)^2+(sz.y-p.y)^2)
-	local best,score
+	local best,score,reason
 	local function test(x,y,route)
 		local left=math.sqrt((sz.x-x)^2+(sz.y-y)^2)
 		if left>=gap-18 then return end
 		if not route then
 			local ok,line=check_walkable(p.x,p.y,x,y,p.z)
-			if not ok or not line then return end
+			if not ok or not line then reason="lane";return end
 		else
 			local dest=Vector(x,y,p.z)
-			if GridNav and GridNav.IsTraversable and not GridNav.IsTraversable(dest) then return end
+			if GridNav and GridNav.IsTraversable and not GridNav.IsTraversable(dest) then reason="grid";return end
 			if World and World.GetGroundZ then
 				local z=World.GetGroundZ(x,y)
-				if z and math.abs(z-p.z)>64 then return end
+				if z and math.abs(z-p.z)>64 then reason="height";return end
 			end
 		end
 		local turn=face_time(hero,x,y,p.z)
 		local seg=HAZ.eval_segment(p.x,p.y,x,y,def.gt,def.ms,filter_fn,turn,WHEEL_ORDER)
+		-- An existing overlap ends as we leave. Disqualify a fresh impact,
+		-- not the time already needed to get out of the first hazard.
 		if seg.end_danger>0 or seg.imminent_mid or seg.guarded or seg.wheel_hits or seg.blast_hit
-			or seg.bounce or seg.other_hit or seg.exposure>0 then return end
-		local value=gap-left+((not seg.outside_safe) and 500 or 0)
+			or seg.bounce or seg.other_hit or seg.landing or (seg.bounce_slack and seg.bounce_slack<0)
+			or (seg.pie_slack and seg.pie_slack<0) or (seg.wheel_gap and seg.wheel_gap<0) then
+			reason=seg.first_hit and seg.first_hit.label or "impact"
+			return
+		end
+		local value=gap-left+((not seg.outside_safe) and 500 or 0)-(seg.exposure or 0)*370-turn*90
 		if not best or value>score then
 			best={x=x,y=y,z=p.z,safe=not seg.outside_safe,light_route=true,
-				t_reach=turn+math.sqrt((x-p.x)^2+(y-p.y)^2)/math.max(1,def.ms)}
+				approach=route and "engine" or "step",t_reach=turn+math.sqrt((x-p.x)^2+(y-p.y)^2)/math.max(1,def.ms)}
 			score=value
 		end
 	end
@@ -2882,9 +2971,19 @@ function D.light_entry(hero,p,sz,def,filter_fn)
 	end
 	if not best then
 		test(lx,ly,true)
-		if not best then test(sz.x,sz.y,true) end
+		if not best and (lx~=sz.x or ly~=sz.y) then test(sz.x,sz.y,true) end
+		if not best then
+			-- A blocked centre does not imply a blocked circle. Land inside
+			-- with enough room left for hull size and the next movement tick.
+			local r=math.max(32,(sz.r or 305)-math.max(98,(def.hull or 24)+74))
+			local dir=math.atan(p.y-sz.y,p.x-sz.x)
+			for i=0,7 do
+				local angle=dir+i*math.pi/4
+				test(sz.x+r*math.cos(angle),sz.y+r*math.sin(angle),true)
+			end
+		end
 	end
-	return best
+	return best,reason
 end
 
 function D.tick(hero, ctx)
@@ -3438,13 +3537,13 @@ function D.tick(hero, ctx)
 		best_pt, t_reach = find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 		if q.outside_safe and spot_sz and not q.spread and (not best_pt or (not best_pt.safe
 			and (best_pt.x-spot_sz.x)^2+(best_pt.y-spot_sz.y)^2>(spot_d-18)^2)) then
-			local route=D.light_entry(hero,hpos,spot_sz,def,filter_fn)
+			local route,why=D.light_entry(hero,hpos,spot_sz,def,filter_fn)
 			if route then best_pt,t_reach=route,route.t_reach end
 			if not D.light_log or def.gt-D.light_log>0.6 or def.gt<D.light_log then
 				D.light_log=def.gt
 				if Log and Log.Write then
 					Log.Write(string.format("[DC-SpotRoute] %.2f gap=%.0f r=%.0f fallback=%s primary=%s tether=%s",
-						def.gt,spot_d,spot_sz.r or 305,route and "walk" or "blocked",
+						def.gt,spot_d,spot_sz.r or 305,route and route.approach or ("blocked."..(why or "none")),
 						tostring(q.primary and q.primary.label),tostring(def.tethered)))
 				end
 			end

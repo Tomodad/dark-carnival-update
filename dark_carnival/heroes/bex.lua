@@ -118,14 +118,19 @@ local function shriek_cast(hero,ctx,ab,mass,t)
 		if ctx.exit_rush or ctx.breakout or ctx.pressure
 			or (not leech and ((ctx.hp or 1)<=0.26 or (ctx.kiting and (ctx.hp or 1)<0.40))) then return false end
 		local hx,hy=origin(hero)
-		local close,ring=0,0
+		local close,ring,shooters=0,0,0
 		for _,u in ipairs(ctx.units) do
 			if not disabled(u.npc) and not bex_is_mad(u.npc) then
 				local px,py=forecast(u,0.35)
 				local d=math.min(dist(hx,hy,u.x,u.y),dist(hx,hy,px,py))
 				if d<265 then close=close+1 end
 				if d<370 then ring=ring+1 end
+				if d<=math.max(760,(u.reach or 0)+65) and (u.ranged or (u.name or ""):find("ranged_clown",1,true)) then
+					shooters=shooters+1
+				end
 				if close>=3 or ring>=5 then return false end
+				if not leech and (ctx.kiting or (ctx.hp or 1)<0.67)
+					and (shooters>=2 or (shooters>=1 and ring>=2) or (close>=1 and ring>=3)) then return false end
 			end
 		end
 	end
@@ -526,6 +531,60 @@ local function engorge(hero,ctx,t,orb,allow)
 	if Ability.CastNoTarget(ab,false,ctx.push==true,true,ctx.tag)==false then return end
 	bex_mem.eaten={ab=ab,victims=victims,check=t+cp+0.25,release=t+cp+value(ab,"engorge_duration",2)}
 	return issued(ctx,ab," targets="..n..(ctx.exit_rush and " travel" or ""))
+end
+
+-- Use only a short root across the running lane. Pulling on self would
+-- bring the pursuers back in, and a stationary Shriek stops the escape.
+function fight.bex_cover(hero,ctx,goal,allow)
+	if not goal or ctx.dodge_pending or ctx.spotlight or bex_in_mass(hero)
+		or NPC.HasState(hero,SILENCED) or NPC.HasState(hero,HEXED)
+		or NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero) then return false end
+	local ab=can_use(hero,ctx,"bex_cosmic_horrors",allow)
+	if not ab then return false end
+	local t=GameRules.GetGameTime()
+	if bex_mem.hero~=hero or t<(bex_mem.last_seen or 0) then bex_mem={hero=hero} end
+	if bex_mem.impact and t<bex_mem.impact.at+0.12 then return false end
+	bex_mem.last_seen=t
+	local x,y=origin(hero)
+	local dx,dy=goal.x-x,goal.y-y
+	local d=math.sqrt(dx*dx+dy*dy)
+	if d<90 then return false end
+	local ux,uy=dx/d,dy/d
+	local radius=value(ab,"impact_radius",275)
+	local flight=value(ab,"projectile_travel_time",0.75)+(Ability.GetCastPoint(ab,false) or 0.3)
+	local reach_d=reach(ab,NPC.GetCastRangeBonus(hero) or 0,900)
+	local min_d=value(ab,"min_range",200)
+	if min_d>reach_d then return false end
+	local ahead=math.min(reach_d,d+130,math.max(min_d,NPC.GetMoveSpeed(hero)*flight+120))
+	local predicted={}
+	for _,u in ipairs(ctx.units) do
+		if real(u) and not u.prio_destroy and not disabled(u.npc) and not bex_is_mad(u.npc) then
+			local px,py=forecast(u,flight)
+			local rx,ry=px-x,py-y
+			local along=rx*ux+ry*uy
+			if along>=-radius*0.55 and along<=ahead+radius and math.abs(rx*uy-ry*ux)<=radius+92 then
+				predicted[#predicted+1]={x=rx,y=ry,w=(u.weight or 1)+(u.on_me and 1 or 0)}
+			end
+		end
+	end
+	if #predicted<2 then return false end
+	local best,hits,cx,cy
+	for _,off in ipairs({0,0.42,-0.42}) do
+		local fx,fy=ux*math.cos(off)-uy*math.sin(off),uy*math.cos(off)+ux*math.sin(off)
+		for _,step in ipairs({min_d,math.max(min_d,ahead*0.70),ahead}) do
+			local sx,sy=fx*step,fy*step
+			local n,weight=0,0
+			for _,p in ipairs(predicted) do
+				if (sx-p.x)^2+(sy-p.y)^2<=radius*radius then n,weight=n+1,weight+p.w end
+			end
+			if n>=2 and (not best or weight>best) then best,hits,cx,cy=weight,n,x+sx,y+sy end
+		end
+	end
+	if not best then return false end
+	local point=Vector(cx,cy,Entity.GetAbsOrigin(hero).z)
+	if not cast_route_ok(ctx.tag,ab,point) or Ability.CastPosition(ab,point,false,ctx.push==true,true,ctx.tag)==false then return false end
+	bex_mem.impact={x=cx,y=cy,at=t+flight,r=radius}
+	return issued(ctx,ab," exit-root hits="..hits)
 end
 
 function fight.bex_step(hero,ctx,allow_fn)

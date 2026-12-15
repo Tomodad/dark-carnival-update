@@ -2231,6 +2231,94 @@ local function breakout_safe(hero,pos,dest,hull,t)
 	return spot.point_hazard(dest.x,dest.y,t)<0.8
 end
 
+-- Avoid driving a whole train of enemies down a narrow lane. Compare
+-- short forward arcs against the current waypoint, never the distant door.
+function scope.exit_lane_step(hero,pos,units,goal,t,hp,slack)
+	if not goal or #units<4 or hp>0.85 and #units<7 or slack<0.7
+		or shared.dc_dodger_pending or spot.active or shared.dc_spotlight_active
+		or t<(shared.dodge_until or 0) or scope.hero_restricted(hero) or NPC.IsStunned(hero)
+		or NPC.IsChannellingAbility(hero) or fight.busy(hero) then return false end
+	local dx,dy=goal.x-pos.x,goal.y-pos.y
+	local d=math.sqrt(dx*dx+dy*dy)
+	if d<225 then return false end
+	local hull=NPC.GetHullRadius(hero) or 24
+	local active=run.exit_side
+	if active and active.room==run.encounter and t>=active.at and t-active.at<0.38
+		and (active.dest-pos):Length2D()>75 and (t-active.at<0.18 or (active.pos-pos):Length2D()>=20)
+		and (active.dest-goal):Length2D()<d+10 and breakout_safe(hero,pos,active.dest,hull,t) then return true end
+	local near={}
+	for _,u in ipairs(units) do
+		if u.visible~=false and not (u.decoy or u.attack_only or u.prio_destroy)
+			and (u.hp or 1)>0 and (pos.x-u.x)^2+(pos.y-u.y)^2<=550^2 then
+			near[#near+1]=u
+		end
+	end
+	if #near<4 then return false end
+	local step=math.min(315,d)
+	local dt=math.min(0.52,step/math.max(200,NPC.GetMoveSpeed(hero)))
+	local function risk(dest)
+		local score=0
+		for _,u in ipairs(near) do
+			local px=u.x+(u.vx or 0)*dt
+			local py=u.y+(u.vy or 0)*dt
+			local gap=math.min(fight.dist(px,py,dest.x,dest.y),fight.dist(u.x,u.y,dest.x,dest.y))
+			if gap<270 then score=score+(270-gap)*(u.ranged and 0.28 or 1) end
+			if gap<hull+(u.hull or 24)+15 then score=score+360 end
+		end
+		return score
+	end
+	local straight=Vector(pos.x+dx/d*step,pos.y+dy/d*step,pos.z)
+	local risk0=risk(straight)
+	local open=breakout_lane(pos,straight,near,hull,false)
+	if risk0<190 and open and hp>=0.43 then return false end
+	local sign=active and active.room==run.encounter and t>=active.at and t-active.at<0.7 and active.side or 1
+	local best,side,score
+	if hp<0.43 and open and risk0<260 and breakout_safe(hero,pos,straight,hull,t) then
+		best,side,score=straight,sign,0
+	end
+	local heading=math.atan(dy,dx)
+	local wide=slack>1.3 and 1.12 or 0.74
+	for _,off in ipairs({0.36,0.70,wide}) do
+		for _,dir in ipairs({sign,-sign}) do
+			local a=heading+dir*off
+			local dest=Vector(pos.x+step*math.cos(a),pos.y+step*math.sin(a),pos.z)
+			local progress=d-(dest-goal):Length2D()
+			if progress>=45 and breakout_lane(pos,dest,near,hull,false) then
+				local better=risk0-risk(dest)-(step-progress)*0.45
+				if better>100 and (not score or better>score) and breakout_safe(hero,pos,dest,hull,t) then
+					best,side,score=dest,dir,better
+				end
+			end
+		end
+	end
+	if not best then return false end
+	local sent,actual,redirected=order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,best)
+	if not sent then return false end
+	run.exit_side=not redirected and {dest=actual or best,pos=pos,room=run.encounter,side=side,at=t} or nil
+	run.last_move={pos=actual or best,attack=false,sent_t=t,until_t=t+0.38}
+	run.swing,run.spot,run.mv,run.walk_direct,run.walk_detour=nil,nil,nil,nil,nil
+	think_log("MOVE","exit_side",string.format("Обход толпы к выходу, рядом %d, запас %.1f с",#near,slack),0.7)
+	return true
+end
+
+function scope.bex_exit_cover(hero,units,goal,t,slack,hp)
+	if not run._is_bex or slack<0.88 or hp<0.33 or t<(run.next_order or 0)
+		or shared.dc_dodger_pending or spot.active or shared.dc_spotlight_active or t<(shared.dodge_until or 0)
+		or scope.hero_restricted(hero) or fight.busy(hero) or fight.bex_mass_active(hero)
+		or (run.bex_cover_at and t>=run.bex_cover_at and t-run.bex_cover_at<0.92) then return false end
+	local p=Entity.GetAbsOrigin(hero)
+	if shared.danger_at and (shared.danger_at(p.x,p.y) or 0)>0.25 then return false end
+	local ctx=fight.engagement(hero,units,nil,TAG)
+	ctx.caster,ctx.no_dash,ctx.kiting,ctx.exit_rush=true,true,true,true
+	ctx.max_cast_point,ctx.danger_fn=0.36,shared.danger_at
+	local state,cp=fight.bex_cover(hero,ctx,goal)
+	if state~="cast" then return false end
+	run.bex_cover_at,run.next_order,run.last_move=t,t+(cp or 0.30)+0.085,nil
+	scope.ext.pt_on_cast(hero,cp or 0)
+	think_log("BRAIN","bex_cover","bex применил "..ctx.cast_name..(ctx.aim_log or ""),0.25)
+	return true
+end
+
 function scope.breakout_step(hero,pos,near,t,goal,press)
 	local ms=Enum.ModifierState
 	local phased=(ms.MODIFIER_STATE_NO_UNIT_COLLISION and NPC.HasState(hero,ms.MODIFIER_STATE_NO_UNIT_COLLISION))
@@ -5142,6 +5230,52 @@ function scope.sb_exit_cover(hero,pos,goal,t)
 	run.sb_exit_cast=t+(cp or 0)+0.13
 	run.next_order,run.last_move,run.path=run.sb_exit_cast,nil,nil
 	think_log("BRAIN","sb_exit","Exit + "..(ctx.cast_name or "spell")..(ctx.aim_log or ""),0.1)
+	return true
+end
+
+local function cm_exit_guard(hero,p,delay)
+	local dd=run._dodger
+	return not (shared.dc_dodger_native_active and dd) or dd.cm_exit_path(hero,p,nil,delay)
+end
+
+local function cm_exit_safe(hero,p,dest,delay)
+	if not plates.clear_line_wide(p,dest,math.max(18,(NPC.GetHullRadius(hero) or 24)-2))
+		or not GridNav.IsTraversable(dest) then return false end
+	if World and World.GetGroundZ then
+		local z=World.GetGroundZ(dest.x,dest.y)
+		if z and math.abs(z-p.z)>64 then return false end
+	end
+	if shared.danger_at and (shared.danger_at(dest.x,dest.y) or 0)>0.05 then return false end
+	local dd=run._dodger
+	return not (shared.dc_dodger_native_active and dd) or dd.cm_exit_path(hero,p,dest,delay)
+end
+
+function scope.cm_depart(hero,goal,t,distance,slack,rush,cross,roshan,units,wait_gate)
+	if not (run._is_cm and ui.fight:Get() and goal and Entity.IsAlive(hero)) or run.in_airlock
+		or run.minigame or run.guard_zone or run.dialog or run.interaction or fight.brawl
+		or shared.dc_dodger_pending or shared.dc_spotlight_active or spot.active or t<(shared.dodge_until or 0) then return false end
+	local state=run.cm_depart
+	if not state or state.room~=run.encounter or state.hero~=hero or t<state.last or t-state.last>3 then
+		state={room=run.encounter,hero=hero}
+		run.cm_depart=state
+	end
+	state.last=t
+	if t<(state.hold or 0) then return true end
+	if distance<85 or t<(run.next_order or 0) or t<(state.probe or 0)
+		or scope.hero_restricted(hero) or fight.spell_silenced(hero) or fight.busy(hero)
+		or NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_ROOTED)
+		or (Enum.ModifierState.MODIFIER_STATE_TETHERED and NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_TETHERED)) then return false end
+	state.probe=t+0.12
+	local cfg={state=state,tag=TAG,hp=hp_frac(hero),units=units,distance=distance,
+		wait_gate=wait_gate,rush=rush,cross=cross,roshan=roshan,slack=slack,
+		danger=shared.danger_at,guard=cm_exit_guard}
+	local used,delay,why=fight.cm_exit_run(hero,goal,cfg,combat_spell_enabled,cm_exit_safe)
+	if not used then return false end
+	state.hold=t+delay+0.055
+	run.next_order,run.next_think,run.last_move,run.swing=state.hold,state.hold,nil,nil
+	run.walk_direct,run.walk_detour,run.path,run.spot=nil,nil,nil,nil
+	scope.ext.pt_on_cast(hero,delay)
+	think_log("BRAIN","cm_depart","CM exit "..why..string.format(" d=%.0f",distance),0.12)
 	return true
 end
 

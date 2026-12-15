@@ -141,7 +141,7 @@ local KV_ABILITIES = {
 	["dark_carnival_tree_dance"] = {t=2, sh="tracking", dt="none", cc=true, cp=0.2, d=1850, spd=600, dur=3},
 	["dark_carnival_undead_ogre_seal_flop"] = {t=3, sh="capsule", dt="phys", cc=true, cp=0.4, w=360, d=850, spd=550, dmax=1200},
 	["dark_carnival_undead_tusk_bone_ball"] = {t=3, sh="tracking", dt="magic", cc=true, cp=0.1, dly=1.5, r=220, spd=350, dur=4, dmin=600, dmax=638},
-	["dark_carnival_undead_tusk_walrus_kick"] = {t=2, sh="cone", dt="magic", bkb=true, cc=true, cp=1, ang=0.65, r=320, dmax=1700},
+	["dark_carnival_undead_tusk_walrus_kick"] = {t=3, sh="circle", dt="magic", bkb=true, cc=true, cp=1, offset=150, r=150, dmax=1900},
 	["dark_carnival_undying_clown_decay"] = {t=1, sh="circle", dt="magic", cp=0.3, dly=1.2, r=345, dur=20, dmin=475, dmax=500},
 	["dark_carnival_undying_clown_tombstone"] = {t=1, sh="circle", dt="none", bkb=true, cp=0.6, r=1100, dur=15},
 	["dark_carnival_undying_clown_zombie_bite"] = {t=3, sh="circle", dt="magic", cp=1, offset=150, r=165, dmax=1400},
@@ -2866,16 +2866,18 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 		end
 		return true
 	end
-	if anm=="dark_carnival_undying_clown_zombie_bite" then
+	local kick=anm=="dark_carnival_undead_tusk_walrus_kick"
+	if kick or anm=="dark_carnival_undying_clown_zombie_bite" then
 		-- A disc centred ahead of the caster also reaches the flanks.
 		local fx,fy,known=ent_forward(npc)
 		local offset=kv.offset or 150
 		local step=known and offset or 0
 		local hit=t0+cp
-		active[id]={id=id,layer="cast",sh="circle",bite=true,guarded=true,
+		active[id]={id=id,layer="cast",sh="circle",bite=not kick,kick=kick,guarded=true,
 			x=np.x+fx*step,y=np.y+fy*step,z=np.z or 0,r=r+offset-step+25,
 			t=kv.t,dt=kv.dt,dmax=kv.dmax,src_ent=npc,source_idx=idx,
-			label="zombie_bite",ability_name=anm,exact_tti=false,
+			label=kick and "walrus_kick" or "zombie_bite",ability_name=anm,exact_tti=false,
+			cc=kv.cc,bkb=kv.bkb,
 			t0=t0,t_hit=hit,t_exp=math.min(t+0.36,hit+0.14)}
 		return true
 	end

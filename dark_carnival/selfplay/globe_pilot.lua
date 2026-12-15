@@ -49,7 +49,7 @@ function side.sample_drop(r,p,t)
 	r.sample={x=p.x,y=p.y,z=p.z,t=t}
 end
 
-local function field(hero,center,t)
+local function field(hero,center,t,s)
 	local risks,prizes={},{}
 	local function risk(p,r,from,until_t,marker)
 		if p and length(p.x-center.x,p.y-center.y)<2200 then
@@ -65,13 +65,28 @@ local function field(hero,center,t)
 			risks[#risks+1]={x=p.x,y=p.y,r=r,from=from,stop=until_t,marker=marker}
 		end
 	end
+	local peers={}
 	for _,a in ipairs(scope.fight.heroes()) do
 		if a~=hero and Entity.IsAlive(a) and not Entity.IsDormant(a)
 			and Entity.GetTeamNum(a)==Entity.GetTeamNum(hero)
 			and NPC.HasModifier(a,"modifier_dark_carnival_rolling_globe_on_ball") then
-			risk(Entity.GetAbsOrigin(a),215,0,1.5)
+			local p=Entity.GetAbsOrigin(a)
+			local old=s.peers and s.peers[a]
+			local dt=old and t-old.t or 0
+			local vx,vy=0,0
+			if dt>0.04 and dt<=0.4 then
+				local dx,dy=(p.x-old.x)/dt,(p.y-old.y)/dt
+				if dx*dx+dy*dy<1050^2 then
+					vx,vy=dx*0.78+old.vx*0.22,dy*0.78+old.vy*0.22
+				end
+			end
+			peers[a]={x=p.x,y=p.y,vx=vx,vy=vy,t=t}
+			if (p.x-center.x)^2+(p.y-center.y)^2<2200^2 then
+				risks[#risks+1]={x=p.x,y=p.y,vx=vx,vy=vy,r=215,from=0,stop=2.5}
+			end
 		end
 	end
+	s.peers=peers
 	for _,h in pairs(side.hazards) do
 		if h.expires>t then risk(h.pos,math.max(310,h.r or 0),0,h.expires-t,h.globe_marker) end
 	end
@@ -97,6 +112,22 @@ end
 
 -- Penalise a projected collision or fall before comparing rewards.
 -- Integrate drag analytically. A neutral command coasts under the wind.
+-- The player and other balls can cross paths between samples. Project
+-- the relative segment only for the part of the tick where the risk is live.
+local function sweep(h,px,py,x,y,a,b)
+	local ux,uy=px-h.x,py-h.y
+	local ex,ey=x-h.x,y-h.y
+	if h.vx then
+		local start,finish=math.min(0.82,a),math.min(0.82,b)
+		ux,uy=ux-start*h.vx,uy-start*h.vy
+		ex,ey=ex-finish*h.vx,ey-finish*h.vy
+	end
+	local dx,dy=ex-ux,ey-uy
+	local lo,hi=math.max(0,(h.from-a)/(b-a)),math.min(1,(h.stop-a)/(b-a))
+	local k=math.max(lo,math.min(hi,-dot(ux,uy,dx,dy)/math.max(0.0001,dx*dx+dy*dy)))
+	return length(ux+dx*k,uy+dy*k)-h.r,ex,ey
+end
+
 local function plan(s,p,c,risks,prizes)
 	local best,choice
 	local dt=0.12
@@ -118,15 +149,13 @@ local function plan(s,p,c,risks,prizes)
 			worst=math.max(worst,math.max(0,edge-785)*3)
 			for _,h in ipairs(risks) do
 				if elapsed>=h.from and elapsed-dt<=h.stop then
-					local dx,dy=x-px,y-py
-					local k=math.max(0,math.min(1,dot(h.x-px,h.y-py,dx,dy)/math.max(1,dx*dx+dy*dy)))
-					local gap=length(px+dx*k-h.x,py+dy*k-h.y)-h.r
+					local gap,ex,ey=sweep(h,px,py,x,y,elapsed-dt,elapsed)
 					if gap<70 then score=score+(70-gap)^2/420 end
 					if gap<0 then
 						worst=math.max(worst,-gap)
 						-- If overlap is unavoidable at the start of this step, maximise
 						-- separation at its end instead of choosing to coast in place.
-						score=score+4*math.max(0,h.r-length(x-h.x,y-h.y))
+						score=score+4*math.max(0,h.r-length(ex,ey))
 					end
 				end
 			end
@@ -141,12 +170,16 @@ local function plan(s,p,c,risks,prizes)
 		end
 		score=score+length(vx,vy)/56+worst*15
 		if worst==0 then score=score-gain else target=nil end
-		if not best or score<best then best,choice=score,{x=ax,y=ay,target=target,emergency=worst>0} end
+		local urgent=worst>0
+		-- Prefer any safe arc over a pickup or a shallow collision.
+		if not choice or (choice.emergency and not urgent) or (choice.emergency==urgent and score<best) then
+			best,choice=score,{x=ax,y=ay,target=target,emergency=urgent}
+		end
 	end
 	-- Keep intentional braking in open space. At rest on a bomb,
 	-- compare only actual escape headings with the same wind/edge model.
 	local coast=true
-	if length(s.vx,s.vy)<55 and length(p.x-c.x,p.y-c.y)<730 then
+	if length(p.x-c.x,p.y-c.y)<730 then
 		for _,h in ipairs(risks) do
 			if h.r>=300 and h.from<=0.9 and h.stop>0 and (p.x-h.x)^2+(p.y-h.y)^2<(h.r+32)^2 then
 				coast=false
@@ -170,17 +203,41 @@ local function can_dash(hero,s,p,c,t,risks)
 	local d=length(x,y)
 	if d<470 or dot(f.x,f.y,x,y)<0.8*d or dot(f.x,f.y,sample.fx,sample.fy)<0.94
 		or dot(s.vx,s.vy,x,y)>-70*d then return false end
-	for i=1,10 do
-		local dt=i*0.15
-		local drift=1-math.exp(-dt)
-		local px=p.x+s.vx*drift+(780*f.x+s.wx)*(dt-drift)
-		local py=p.y+s.vy*drift+(780*f.y+s.wy)*(dt-drift)
-		if length(px-c.x,py-c.y)>math.max(810,d+45) then return false end
+	-- Mad Dash lasts 1.5 s. Another second passes before steering returns.
+	local px,py,vx,vy=p.x,p.y,s.vx,s.vy
+	local dt=0.125
+	local decay=math.exp(-dt)
+	for i=1,20 do
+		local boost=i<=12 and 780 or 0
+		local tx,ty=f.x*boost+s.wx,f.y*boost+s.wy
+		local nx,ny=px+tx*dt+(vx-tx)*(1-decay),py+ty*dt+(vy-ty)*(1-decay)
+		vx,vy=tx+(vx-tx)*decay,ty+(vy-ty)*decay
+		local radius=length(nx-c.x,ny-c.y)
+		local drift=math.max(0,dot(nx-c.x,ny-c.y,vx,vy)/math.max(1,radius))
+		if radius>math.max(810,d+45) or (i>12 and radius+drift*0.42>785) then return false end
 		for _,h in ipairs(risks) do
-			if dt>=h.from and dt<=h.stop and length(px-h.x,py-h.y)<h.r then return false end
+			if i*dt>=h.from and (i-1)*dt<=h.stop
+				and sweep(h,px,py,nx,ny,(i-1)*dt,i*dt)<0 then return false end
 		end
+		px,py=nx,ny
 	end
 	return true
+end
+
+local function trace(s,p,c,t,risks,ax,ay,mode)
+	if not (scope.ui.debug and scope.ui.debug:Get()) or t<(s.report or 0) then return end
+	s.report=t+0.65
+	local nearest,kind,gap,bombs,peers=nil,"-",9999,0,0
+	for _,h in ipairs(risks) do
+		if h.vx then peers=peers+1 else bombs=bombs+1 end
+		local d=length(h.x-p.x,h.y-p.y)-h.r
+		if d<gap then
+			gap,nearest,kind=d,h,h.vx and "ball" or (h.marker and "marker" or "bomb")
+		end
+	end
+	scope.log("globe",string.format("%s xy=%.0f,%.0f radius=%.0f v=%.0f,%.0f wind=%.0f,%.0f aim=%.2f,%.2f bombs=%d allies=%d",
+		mode,p.x,p.y,length(p.x-c.x,p.y-c.y),s.vx,s.vy,s.wx,s.wy,ax,ay,bombs,peers),
+		nearest and string.format("%s=%.0f,%.0f gap=%.0f from=%.2f until=%.2f",kind,nearest.x,nearest.y,gap,nearest.from,nearest.stop) or "-")
 end
 
 function side.drive_globe(hero,t,dash)
@@ -195,6 +252,8 @@ function side.drive_globe(hero,t,dash)
 		s={t=t,x=p.x,y=p.y,vx=0,vy=0,wx=0,wy=0,ax=0,ay=0}
 		g.pilot=s
 	end
+	local blocked=NPC.IsStunned(hero) or NPC.HasModifier(hero,"modifier_dark_carnival_rolling_globe_mad_dash")
+		or NPC.HasModifier(hero,"modifier_dark_carnival_rolling_globe_catch_breath")
 	local dt=t-s.t
 	if dt<0.09 and s.started then return end
 	if dt>0 then
@@ -204,7 +263,7 @@ function side.drive_globe(hero,t,dash)
 				local alpha=math.min(1,dt/0.145)
 				vx,vy=s.vx+(vx-s.vx)*alpha,s.vy+(vy-s.vy)*alpha
 			end
-			if s.started then
+			if s.started and not blocked and not s.blocked then
 				local wx=(vx-s.vx)/dt+vx-300*s.ax
 				local wy=(vy-s.vy)/dt+vy-300*s.ay
 				local k=math.min(1,700/math.max(1,length(wx,wy)))
@@ -214,18 +273,22 @@ function side.drive_globe(hero,t,dash)
 		end
 	end
 	s.t,s.x,s.y,s.started=t,p.x,p.y,true
-	if NPC.IsStunned(hero) or NPC.HasModifier(hero,"modifier_dark_carnival_rolling_globe_mad_dash")
-		or NPC.HasModifier(hero,"modifier_dark_carnival_rolling_globe_catch_breath") then return end
+	s.blocked=blocked
+	if blocked then s.sent=nil; return end
 	side.prune_fx(t)
-	local risks,prizes=field(hero,g.center,t)
+	local risks,prizes=field(hero,g.center,t,s)
 	if dash and t>=(s.dash_after or 0) and can_dash(hero,s,p,g.center,t,risks)
 		and Ability.IsCastable(dash,NPC.GetMana(hero)) then
 		if scope.order(Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET,nil,nil,dash,true) then
 			s.dash_after=t+2.5
+			s.report=nil
+			local f=Entity.GetRotation(hero):GetForward()
+			trace(s,p,g.center,t,risks,f.x,f.y,"dash")
 			return
 		end
 	end
 	local a=plan(s,p,g.center,risks,prizes)
+	trace(s,p,g.center,t,risks,a.x,a.y,a.emergency and "evade" or (a.target and "catch" or "roll"))
 	local change=length(a.x-s.ax,a.y-s.ay)
 	if s.sent and not a.emergency and change<0.33 and t-s.sent<0.42 then return end
 	if s.sent and change<0.05 and t-s.sent<0.21 then return end

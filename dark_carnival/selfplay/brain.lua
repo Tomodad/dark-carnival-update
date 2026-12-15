@@ -752,12 +752,18 @@ local function stage_step(hero)
 			end
 		end
 		if route.phase=="approach" and not (roshan_live and roshan_dist<900) then
-			local bend=NAV.exit_bend(route,pos,exit_goal,t_now)
+			local bend,remaining=NAV.exit_bend(route,pos,exit_goal,t_now)
 			if bend then
 				route.progress=t_now
 				run.walk_direct,run.walk_detour,run.exit_push,run.walk_osc=nil,nil,nil,nil
 				set_task("backstage")
 				shared.goal={x=bend.x,y=bend.y,until_t=t_now+0.6}
+				if run._is_cm and not carrying_crystal(hero) then
+					local travel=math.max(dist_exit,remaining or 0)/math.max(200,NPC.GetMoveSpeed(hero))
+					local slack=(fleft and fleft>0 and fleft or 18)-travel
+					local rush=finale_phase==3 or (roshan_live and roshan_dist<1550) or rush_s>5.5 or is_boss_room_now
+					if scope.cm_depart(hero,bend,t_now,dist_exit,slack,rush,false,roshan_pos) then return true end
+				end
 				move_to(bend,false)
 				return true
 			end
@@ -775,6 +781,8 @@ local function stage_step(hero)
 				if nudge then move_to(nudge,false); return true end
 			end
 			if direct then
+				if run._is_cm and (route.depth or 0)<0 and not carrying_crystal(hero)
+					and scope.cm_depart(hero,through_pt,t_now,dist_exit,0,true,true,roshan_pos) then return true end
 				move_to(through_pt,false,skip_door_clip)
 			else
 				walk_to(through_pt,false)
@@ -785,6 +793,14 @@ local function stage_step(hero)
 		local exit_wp = waypoint(pos, through_pt)
 		shared.goal = {x = exit_wp.x, y = exit_wp.y, until_t = t_now + 2.5}
 		-- Use Blink / Phase Boots / Bearings / Drums / Force Boots / Shukuchi / instant speed buffs to storm the open door!
+		if run._is_cm and not carrying_crystal(hero) then
+			local slack=(fleft and fleft>0 and fleft or 18)-math.max(dist_exit,eff_exit)/math.max(200,NPC.GetMoveSpeed(hero))
+			local rush=finale_phase==3 or (roshan_live and roshan_dist<1550) or rush_s>5.5 or is_boss_room_now
+			if scope.cm_depart(hero,exit_wp,t_now,dist_exit,slack,rush,false,roshan_pos) then
+				set_task("backstage")
+				return true
+			end
+		end
 		if t_now>=(route.mobility_at or 0) and plates.use_door_mobility(hero,pos,through_pt,dist_exit,stalled(pos,exit_goal,1.2)) then
 			-- A rejected blink must not consume every tick at a closed corner.
 			route.mobility_at=t_now+0.5
@@ -1038,12 +1054,37 @@ local function stage_step(hero)
 				run.exit_commit_until = nil
 			end
 			local flood = flood_raw or (run.exit_commit_until ~= nil)
+			if run._is_cm and not free_wave and eff_d>460 and not run.survive_boss and not carrying_crystal(hero)
+				and (flood or left<=travel+buf+1) and not run.swing then
+				local via=bend or waypoint(pos,hold) or hold
+				if scope.cm_depart(hero,via,t_fl,eff_d,left-travel,left<=travel+1.35,false,nil,units,true) then
+					shared.goal={x=via.x,y=via.y,until_t=t_fl+0.65}
+					set_task("to_exit")
+					return true
+				end
+			end
 			if run._is_sb and ui.fight:Get() and eff_d>600 and not carrying_crystal(hero)
 				and ((not free_wave and (flood or left<=travel+buf+4)) or (in_danger and (hp_now<0.38 or overwhelmed)))
 				and (cw>=3 or (cw>0 and hp_now<0.48))
 				and scope.sb_exit_cover(hero,pos,bend or hold,t_fl) then
 				set_task("to_exit")
 				return true
+			end
+			-- Keep the next turn on the map. A desperate retreat may start
+			-- before the normal travel window, but only through a clear lane.
+			if ui.fight:Get() and cw>=4 and eff_d>600 and
+				((not free_wave and (flood or left<=travel+buf+4)) or (retreat_hint and hp_now<0.43))
+				and not (run.guard_zone or run.minigame or run.dialog or run.interaction or run.in_airlock
+					or fight.brawl or run.survive_boss or carrying_crystal(hero) or run.swing)
+				and t_fl>=(run.next_order or 0) then
+				local via=bend or waypoint(pos,hold) or hold
+				local slack=left-travel
+				if (run._is_bex and scope.bex_exit_cover(hero,units,via,t_fl,slack,hp_now))
+					or scope.exit_lane_step(hero,pos,units,via,t_fl,hp_now,slack) then
+					shared.goal={x=via.x,y=via.y,until_t=t_fl+0.65}
+					set_task("to_exit","pack")
+					return true
+				end
 			end
 			if not free_wave and not bend and run.hold and not carrying_crystal(hero) then
 				local approach=run.hold.crowd_approach
