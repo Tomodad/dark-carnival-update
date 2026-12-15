@@ -43,7 +43,12 @@ function fight.cm_mana(hero, ctx, allow_fn)
 	if not fight.brawl then
 		for _,u in ipairs(fight.heroes()) do if u ~= hero then consider(u) end end
 	end
-	if best then return hb.cast_tgt(aura,best,ctx) end
+	if best then
+		local mp=(NPC.GetMaxMana(best) or 0)-(NPC.GetMana(best) or 0)
+		ctx.aim_log=string.format(" mana=%s missing=%d gain<=%d",(NPC.GetUnitName(best) or "?"):gsub("^npc_dota_hero_",""),
+			math.floor(mp),math.floor(math.min(mp,amount)))
+		return hb.cast_tgt(aura,best,ctx)
+	end
 	return false
 end
 
@@ -96,10 +101,10 @@ end
 
 local function field_plan(hero, ctx, ff)
 	local hx,hy = origin(hero)
-	local arctic = has(hb.ab_beh(ff),B_POINT) or hb.has_mod(hero,"modifier_item_dark_carnival_relic_arctic_coat")
+	local arctic = has(hb.ab_beh(ff),B_POINT) or fight.has_relic(hero,"arctic_coat")
 	local protected = NPC.HasState(hero,MAGIC_IMMUNE) or hb.has_mod(hero,"modifier_item_glimmer_cape_fade")
 		or hb.has_mod(hero,"modifier_item_crimson_guard_extra")
-	if ctx.dodge_pending or ctx.dodge_only or (ctx.kiting and not protected)
+	if ctx.dodge_pending or ctx.dodge_only or ctx.exit_rush or (ctx.kiting and not protected and (arctic or not fight.has_scepter(hero)))
 		or (not protected and ctx.hp < (arctic and 0.42 or 0.50))
 		or (ctx.danger_fn and (ctx.danger_fn(hx,hy) or 0) > 0) then return end
 	local radius = value(ff,{"field_radius","radius","freezing_field_radius"},810)
@@ -120,7 +125,7 @@ local function field_plan(hero, ctx, ff)
 			if dist(x,y,bx,by)>radius-45 then return end
 		end
 	elseif hits < (ctx.formation and 6 or 4) then return end
-	return {x=x,y=y,radius=radius,arctic=arctic,speed=value(ff,{"center_move_speed","field_move_speed","move_speed","movement_speed"},400)}
+	return {x=x,y=y,radius=radius,hits=hits,arctic=arctic,speed=value(ff,{"center_move_speed","field_move_speed","move_speed","movement_speed"},400)}
 end
 
 function fight.cm_clone_pending(t)
@@ -128,8 +133,15 @@ function fight.cm_clone_pending(t)
 	return hb.cm_clone~=nil
 end
 
-function fight.cm_clear_field(t)
-	if hb.cm_field and t > hb.cm_field.next_scan + 0.25 then hb.cm_field=nil end
+function fight.cm_field_pending(t)
+	local f=hb.cm_field
+	return f and not f.confirmed and not f.stopping and t>=f.started and t<(f.await or 0)
+end
+
+function fight.cm_clear_field(t,interrupted)
+	local f=hb.cm_field
+	if not f then return end
+	if t<f.started or interrupted or (not fight.cm_field_pending(t) and t>f.next_scan+0.25) then hb.cm_field=nil end
 end
 
 function fight.cm_field_active(hero)
@@ -139,10 +151,20 @@ function fight.cm_field_active(hero)
 			and GameRules.GetGameTime()-hb.cm_field.started < 11)
 end
 
+-- When Arctic Coat redirects MOVE into steering, even Scepter cannot move the
+-- caster. Keep movement locks separate from permission to fire/cast.
+function fight.cm_field_steers(hero)
+	return (hb.cm_field and hb.cm_field.arctic==true) or fight.has_relic(hero,"arctic_coat")
+end
+
 function fight.cm_field_locks(hero)
-	return fight.cm_field_active(hero) and (NPC.IsChannellingAbility(hero) or not NPC.HasScepter(hero)
-		or NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_arctic_coat")
-		or (hb.cm_field and hb.cm_field.arctic==true))
+	return fight.cm_field_active(hero) and (not fight.has_scepter(hero) or fight.cm_field_steers(hero))
+end
+
+function fight.cm_field_actions(hero,t)
+	local f=hb.cm_field
+	return fight.has_scepter(hero) and fight.cm_field_active(hero)
+		and not (f and (f.stopping or (f.steered_at and t-f.steered_at<0.042)))
 end
 
 function fight.cm_cancel(hero,tag,push)
@@ -174,6 +196,7 @@ end
 function hb.cm_channel(hero,pos,t,tag,push,danger,low)
 	if not fight.cm_field_active(hero) then return false end
 	local f = hb.cm_field
+	if f then f.confirmed=true end
 	if danger or low or (f and f.stopping) then return fight.cm_cancel(hero,tag,push) end
 	if not f then return false end
 	if t < f.started or t-f.started > 12 then hb.cm_field=nil return false end
@@ -186,7 +209,7 @@ function hb.cm_channel(hero,pos,t,tag,push,danger,low)
 		return false
 	end
 	f.empty=nil
-	if not f.arctic then return false end
+	if not f.arctic or (f.hold and t<f.hold) then return false end
 	local dt=math.max(0,t-f.updated)
 	f.updated=t
 	if f.tx then
@@ -216,7 +239,7 @@ function hb.cm_channel(hero,pos,t,tag,push,danger,low)
 	if player and Player.PrepareUnitOrders(player,Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,
 		Vector(tx,ty,pos.z),nil,Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY,hero,
 		false,false,push==true,true,tag or "dc_chan")~=false then
-		f.tx,f.ty=tx,ty
+		f.tx,f.ty,f.steered_at=tx,ty,t
 	end
 	return false
 end
@@ -337,12 +360,20 @@ function fight.cm_follow(hero,ctx,allow_fn)
 	return sent,cp,inst
 end
 
+-- Protect a windup or cast point from the next steering command.
+function fight.cm_hold_steer(until_t)
+	if hb.cm_field then hb.cm_field.hold=until_t end
+end
+
 function hb.cm(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
 	local units = ctx.units
 	local t = GameRules.GetGameTime()
 
 	-- 1) Chilling Cane souvenir toggle (+spell dmg, +mana cost)
+	local active=fight.cm_field_active(hero)
+	if (active and not fight.has_scepter(hero)) or (not active and fight.cm_field_pending(t)) then return false end
+	if active and fight.cm_field_steers(hero) then ctx.no_dash=true end
 	local cane = hb.find_ab(hero, {"dark_carnival_chilling_cane"}, allow_fn)
 	if cane and (Ability.GetLevel(cane) or 0) > 0 and not Ability.IsHidden(cane) and (t - hb.last_cane_t) >= 0.8 then
 		local is_on = Ability.GetToggleState(cane)
@@ -360,15 +391,17 @@ function hb.cm(hero, ctx, allow_fn)
 	if hb.cm_clone then return false end
 	local jumped,jump_cp,jump_inst=clone_start(hero,ctx,allow_fn)
 	if jumped then return true,jump_cp,jump_inst end
-	local restored,cp,instant = fight.cm_mana(hero,ctx,allow_fn)
-	if restored then return true,cp,instant end
+
 
 	local fb = hb.find_ab(hero, {"crystal_maiden_frostbite_dc","crystal_maiden_frostbite"}, allow_fn)
 	local line,point,save
 	if fb and hb.ready_ok(hero,fb,ctx) then
-		if hb.has_mod(hero,"modifier_item_dark_carnival_relic_miniature_igloo") and has(hb.ab_beh(fb),B_UNIT) then
+		if fight.has_relic(hero,"miniature_igloo") and has(hb.ab_beh(fb),B_UNIT) then
 			save=hb.aid_target(hero,ctx,hb.ab_range(hero,fb,600),0.58,false)
-			if save then return hb.cast_tgt(fb,save,ctx) end
+			if save then
+				ctx.aim_log=" igloo="..(NPC.GetUnitName(save) or "?"):gsub("^npc_dota_hero_","")
+				return hb.cast_tgt(fb,save,ctx)
+			end
 		end
 		line,point=frost_line(hero,ctx,fb)
 	end
@@ -376,8 +409,8 @@ function hb.cm(hero, ctx, allow_fn)
 	local nova=hb.find_ab(hero,{"crystal_maiden_crystal_nova_dc","crystal_maiden_crystal_nova"},allow_fn)
 	local nx,ny,hits
 	if nova and hb.ready_ok(hero,nova,ctx) then
-		local locket=hb.has_mod(hero,"modifier_item_dark_carnival_relic_frosty_locket")
-		local rng=locket and 2200 or hb.ab_range(hero,nova,700)
+		local locket=fight.has_relic(hero,"frosty_locket")
+		local rng=locket and 40000 or hb.ab_range(hero,nova,700)
 		local radius=value(nova,{"nova_radius","radius","aoe"},425)
 		local lead=Ability.GetCastPoint(nova,false) or 0.3
 		local score
@@ -387,7 +420,9 @@ function hb.cm(hero, ctx, allow_fn)
 			if ally then
 				local ax,ay=origin(ally)
 				local covered=hb.future_hits(units,ax,ay,radius,lead)
-				if covered>0 and (covered>=hits or Entity.GetHealth(ally)<0.3*Entity.GetMaxHealth(ally)) then
+				local critical=Entity.GetHealth(ally)<0.30*Entity.GetMaxHealth(ally)
+				if critical or (covered>0 and covered>=(hits or 0)) then
+					ctx.aim_log=" barrier="..(NPC.GetUnitName(ally) or "?"):gsub("^npc_dota_hero_","")
 					return hb.cast_pos(nova,ax,ay,ctx)
 				end
 			end
@@ -403,8 +438,19 @@ function hb.cm(hero, ctx, allow_fn)
 	end
 
 	local function freeze()
+		ctx.aim_log=" line="..line.hits
 		if point then return hb.cast_pos(fb,line.x,line.y,ctx) end
 		return hb.cast_tgt(fb,line.target,ctx)
+	end
+	-- A low-health caster cannot afford an extra stationary mana top-up
+	-- when the next melee attack is already coming.
+	local pressure=ctx.exit_rush or ctx.trapped or ctx.kiting or ctx.hp<0.55
+	if line and pressure and line.hits>0 and (ctx.hp<0.65 or line.hits>=2 or ctx.exit_rush) then return freeze() end
+	if nx then ctx.aim_log=" nova="..hits end
+	if pressure and nx and hits>=2 then return hb.cast_pos(nova,nx,ny,ctx) end
+	if not ctx.exit_rush then
+		local restored,cp,instant = fight.cm_mana(hero,ctx,allow_fn)
+		if restored then return true,cp,instant end
 	end
 	if line and line.hits>=2 and (ctx.kiting or line.hits>=(hits or 0)) then return freeze() end
 	if nx and hits>=2 then return hb.cast_pos(nova,nx,ny,ctx) end
@@ -412,14 +458,18 @@ function hb.cm(hero, ctx, allow_fn)
 	if nx then return hb.cast_pos(nova,nx,ny,ctx) end
 
 	local ff=hb.find_ab(hero,{"crystal_maiden_freezing_field_dc","crystal_maiden_freezing_field"},allow_fn)
-	if ff and hb.ready_ok(hero,ff,ctx) and precious_ok(ctx) then
+	if not active and ff and hb.ready_ok(hero,ff,ctx) and precious_ok(ctx) then
 		local plan=field_plan(hero,ctx,ff)
 		if plan then
 			local sent,cp,inst
 			if plan.arctic then sent,cp,inst=hb.cast_pos(ff,plan.x,plan.y,ctx)
 			else sent,cp,inst=hb.cast_nt(ff,ctx) end
 			if sent then
+				inst=false
 				plan.started,plan.updated,plan.next_scan=t,t,t+(cp or 0)
+				plan.await=plan.next_scan+0.38
+				ctx.aim_log=string.format(" field=%d center=%.0f,%.0f coat=%d agh=%d",plan.hits,
+					plan.x,plan.y,plan.arctic and 1 or 0,fight.has_scepter(hero) and 1 or 0)
 				hb.cm_field=plan
 			end
 			return sent,cp,inst

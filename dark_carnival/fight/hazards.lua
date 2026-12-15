@@ -626,7 +626,7 @@ local TRACK_RULES = {
 	{pat = "poison_touch", t = TIER_HEAVY, dt = "magic", dmax = 1400, ability = "dark_carnival_morphling_automaton_dazzle_poison_touch"},
 	{pat = "spark_wraith", t = TIER_LETHAL, dt = "magic", cc = true, dmax = 910, ability = "dark_carnival_morphling_automaton_arc_warden_spark_wraith"},
 	{pat = "dead_in_the_water", t = TIER_HEAVY, dt = "magic", cc = true, ability = "dark_carnival_tidehunter_automaton_dead_in_the_water"},
-	{pat = "broodmother_kidnap", t = TIER_HEAVY, dt = "magic", cc = true, ability = "dark_carnival_broodmother_kidnap"},
+	{pat = "broodmother_kidnap", t = TIER_HEAVY, dt = "phys", bkb = true, cc = true, ability = "dark_carnival_broodmother_kidnap"},
 	{pat = "chain_frost",         t = TIER_LETHAL, dt = "magic", anti_clump = 520, dmax = 1550, ability = "dark_carnival_lich_automaton_chain_frost_linear"},
 	{pat = "storm_bolt",          t = TIER_LETHAL, dt = "magic", cc = true, anti_clump = 300, dmax = 1100, ability = "dark_carnival_sven_automaton_storm_hammer"},
 	{pat = "storm_hammer",        t = TIER_LETHAL, dt = "magic", cc = true, anti_clump = 300, dmax = 1100, ability = "dark_carnival_sven_automaton_storm_hammer"},
@@ -1258,6 +1258,16 @@ local function on_track_proj(data)
 		if ok_p and p then sx, sy, sz = p.x, p.y, p.z end
 	end
 	if not sx or not sy then return end
+	if not rule and safe_uname(data.source)=="npc_dota_dark_carnival_broodmother" then
+		local ok,name=false,nil
+		if data.ability then ok,name=pcall(Ability.GetName,data.ability) end
+		local pos=Entity.GetAbsOrigin(tgt)
+		if (ok and name=="dark_carnival_broodmother_kidnap") or
+			(not name and math.abs(spd-1200)<15 and pos and (pos.x-sx)^2+(pos.y-sy)^2<=315^2) then
+			rule=match_rule(TRACK_RULES,"broodmother_kidnap")
+			fn="broodmother_kidnap"
+		end
+	end
 	local t = gt_now()
 	local id = "trk:" .. tostring(data.handle or (math.floor(t * 1000) .. "_" .. math.floor(sx)))
 	active[id] = {
@@ -2308,6 +2318,7 @@ function H.on_entity_destroy(ent)
 	active["cast:" .. tostring(idx)] = nil
 	active["aura:"..tostring(idx)]=nil
 	active["song:"..tostring(idx)]=nil
+	active["drain:"..idx],active["kidnap:"..idx]=nil,nil
 	active["flame:"..idx],active["onslaught:"..idx]=nil,nil
 end
 
@@ -2427,7 +2438,24 @@ function H.flame_lane(npc,idx,p,t,channel)
 	return true
 end
 
+-- The copied Field can land explosions up to 1175 away, each with a
+-- 320 radius. The 1000 slow aura is not the damage boundary.
+function H.morph_field(npc,idx,np,t)
+	if safe_uname(npc)~="npc_dota_morphling_automaton" or is_ally_npc(npc) then return false end
+	local id="cast:"..idx
+	local h=active[id]
+	if not h or not h.morph_field or t<h.t0 or t>=h.t_exp then
+		h={id=id,layer="cast",sh="zone",t=TIER_LETHAL,dt="magic",dmax=1400,guarded=true,
+			src_ent=npc,source_idx=idx,label="morph_freezing_field",ability_name=MORPH.."crystal_maiden_freezing_field",
+			t0=t,t_hit=0,morph_field=true,r=1175+320,exact_tti=false}
+		active[id]=h
+	end
+	h.x,h.y,h.z,h.t_exp=np.x,np.y,np.z or 0,t+0.20
+	return true
+end
+
 local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
+	if anm==MORPH.."crystal_maiden_freezing_field" then return H.morph_field(npc,idx,np,t) end
 	if anm=="dark_carnival_primal_beast_trample" then
 		return H.escape.trample(active,npc,idx,np,t,true)
 	end
@@ -2693,6 +2721,7 @@ function H.on_npc_dying(npc)
 	active["unit:" .. tostring(idx)] = nil
 	active["aura:" .. tostring(idx)] = nil
 	active["song:"..tostring(idx)]=nil
+	active["drain:"..idx],active["kidnap:"..idx]=nil,nil
 	active["flame:"..idx],active["onslaught:"..idx]=nil,nil
 	active["infest:" .. tostring(idx)] = nil
 	active["drain:" .. tostring(idx)] = nil
@@ -2775,7 +2804,15 @@ local function scan_casts_and_units(hero, t)
 			if ok_p and np then
 				local cast_hit = false
 				local un_s = safe_uname(npc)
-				if un_s=="npc_dota_morphling_automaton" then H.hw_lane(npc,idx,np,t) end
+				if un_s=="npc_dota_morphling_automaton" then
+					H.hw_lane(npc,idx,np,t)
+					if NPC.HasModifier(npc,"modifier_dark_carnival_morphling_automaton_freezing_field") then
+						cast_hit=H.morph_field(npc,idx,np,t)
+					end
+				end
+				if un_s=="npc_dota_dark_carnival_broodmother" and not is_ally_npc(npc) then
+					H.escape.kidnap(active,hero,npc,idx,np,hpos,t)
+				end
 				for slot = 0, H.EXTRA_SLOTS[un_s] or 9 do
 					local ok_a, ab = pcall(NPC.GetAbilityByIndex, npc, slot)
 					if ok_a and ab and Entity.IsAbility(ab) and not Ability.IsPassive(ab) then
@@ -2960,21 +2997,24 @@ local function scan_casts_and_units(hero, t)
 								local ok_sp, sp = pcall(Entity.GetAbsOrigin, src)
 								if ok_sp and sp then
 									local s_idx = Entity.GetIndex(src)
-									local is_ward = (safe_uname(src) == "npc_dota_pugna_nether_ward")
-									local id = "drain:" .. tostring(s_idx)
-									active[id] = {
-										id = id, layer = "cast", sh = "zone",
-										t = TIER_LETHAL, dt = "magic", bkb = false, cc = false,
-										dmax = 1800,
-										x = sp.x, y = sp.y, z = sp.z or 0,
-										-- Spirit Siphon: 500 cast range + 150 buffer, plus hero hull in query.
-										r = siphon and 650 or (is_ward and 1260 or 1460),
-										src_ent = src, break_tether = true,
-										exact_tti = false,
-										t0 = t, t_hit = 0, t_exp = t + (siphon and 0.12 or 0.35),
-										label = siphon and "spirit_siphon" or "pugna_life_drain",
-										ability_name = siphon and "dark_carnival_death_prophet_spirit_siphon" or "dark_carnival_pugna_automaton_life_drain",
-									}
+									if siphon then
+										H.escape.siphon(active,src,s_idx,sp,t,false)
+									else
+										local is_ward = (safe_uname(src) == "npc_dota_pugna_nether_ward")
+										local id = "drain:" .. tostring(s_idx)
+										active[id] = {
+											id = id, layer = "cast", sh = "zone",
+											t = TIER_LETHAL, dt = "magic", bkb = false, cc = false,
+											dmax = 1800,
+											x = sp.x, y = sp.y, z = sp.z or 0,
+											r = is_ward and 1260 or 1460,
+											src_ent = src, break_tether = true,
+											exact_tti = false,
+											t0 = t, t_hit = 0, t_exp = t + 0.35,
+											label = "pugna_life_drain",
+											ability_name = "dark_carnival_pugna_automaton_life_drain",
+										}
+									end
 								end
 							end
 						end
@@ -3198,7 +3238,15 @@ function H.tick(hero)
 
 	-- Only genuinely entity-attached effects follow their owner (never drag static ground zones like Whoopee Cloud onto the boss!).
 	for id, hz in pairs(active) do
-		if hz.slide then H.track_slide(hz,t)
+		if hz.siphon or hz.kidnap then
+			local src=hz.src_ent
+			local p=Entity.IsEntity(src) and Entity.IsAlive(src) and not is_ally_npc(src) and Entity.GetAbsOrigin(src)
+			if not p or (hz.siphon and (not Entity.IsAlive(hero) or (p.x-hero_x)^2+(p.y-hero_y)^2>680^2)) then
+				active[id]=nil
+			else
+				hz.x,hz.y,hz.z=p.x,p.y,p.z
+			end
+		elseif hz.slide then H.track_slide(hz,t)
 		elseif hz.layer=="song" then
 			if Entity.IsEntity(hz.src_ent) and Entity.IsAlive(hz.src_ent) and not Entity.IsDormant(hz.src_ent) then
 				local p=Entity.GetAbsOrigin(hz.src_ent)
@@ -4085,7 +4133,9 @@ local function match_hit(name, source, t)
 end
 
 function H.on_entity_hurt(data)
-	if not (hero_ref and data and data.target == hero_ref and data.damage and data.damage >= 40) then return end
+	if not (hero_ref and data and data.target and data.damage and data.damage>0 and data.ability) then return end
+	if data.target~=hero_ref and not (Entity.IsEntity(data.target) and Entity.IsEntity(hero_ref)
+		and Entity.GetIndex(data.target)==Entity.GetIndex(hero_ref)) then return end
 	if shared.in_airlock then return end
 	-- Only validate ability/spell/boss hits (ignore plain creep right-clicks with no ability)
 	local ab_n = nil
@@ -4094,6 +4144,18 @@ function H.on_entity_hurt(data)
 		if ok_a and type(nm) == "string" and nm ~= "" then ab_n = nm end
 	end
 	if not ab_n then return end
+	if ab_n=="dark_carnival_death_prophet_spirit_siphon" then
+		local src=data.source
+		if safe_uname(src)=="npc_dota_dark_carnival_death_prophet" and not is_ally_npc(src)
+			and Entity.IsAlive(src) and Entity.IsAlive(hero_ref) then
+			local p,hp=Entity.GetAbsOrigin(src),Entity.GetAbsOrigin(hero_ref)
+			if p and hp and (p.x-hp.x)^2+(p.y-hp.y)^2<=675^2 then
+				H.escape.siphon(active,src,Entity.GetIndex(src),p,gt_now(),true)
+				next_scan_t=0
+			end
+		end
+	end
+	if data.damage<40 then return end
 	-- Skip non-spatial cast-backlash damage (e.g. Pugna Nether Ward zap) from Shadow AoE-dodge miss count
 	if ab_n == "dark_carnival_pugna_automaton_summon_wards" or ab_n == "pugna_nether_ward" then return end
 	local src_u = (data.source and safe_uname(data.source)) or "unknown"

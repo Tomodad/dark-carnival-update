@@ -4519,6 +4519,69 @@ local function combat_spell_enabled(ab)
 end
 
 -- A second order in the same frame can cancel a summon before the server sees it.
+-- Freezing Field can keep a native channel flag on Scepter. With Arctic
+-- Coat MOVE controls the field and the regular attack mover cannot run.
+-- Use only stationary, in-range actions. All emergencies go through D first.
+function scope.cm_field_step(hero,t)
+	if not ui.fight:Get() or run.in_airlock or run.dialog or run.interaction or run.minigame
+		or run.backstage_since or shared.dc_spotlight_active or shared.dc_dodger_pending
+		or not Entity.IsAlive(hero) or scope.ext.control_locked(hero)
+		or not fight.cm_field_actions(hero,t) then return false end
+	local fixed=fight.cm_field_steers(hero)
+	if not fixed and not NPC.IsChannellingAbility(hero) then return false end
+	if t<(run.next_order or 0) or (run.cm_action_at and t<run.cm_action_at and t>=run.cm_action_at-0.09) then return true end
+	run.cm_action_at=t+0.055
+	local p=Entity.GetAbsOrigin(hero)
+	if shared.danger_at and (shared.danger_at(p.x,p.y) or 0)>0 then return false end
+	local reach=(NPC.GetAttackRange(hero) or 150)+(NPC.GetAttackRangeBonus(hero) or 0)
+	local swinging,ready=attack_clock(hero,t,p.x,p.y,reach,attack_interval(hero))
+	if swinging then return true end
+	local units=fight.enemies(hero,p,math.max(1300,reach+90))
+	local ctx=fight.engagement(hero,units,run.focus,TAG)
+	ctx.caster,ctx.no_dash,ctx.danger_fn=true,fixed,shared.danger_at
+	local fired,cp
+	if not NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_SILENCED) then
+		if #units>0 then fired,cp=fight.hero_brain_step(hero,ctx,combat_spell_enabled)
+		else fired,cp=fight.cm_mana(hero,ctx,combat_spell_enabled) end
+	end
+	if fired then
+		run.last_move,run.next_order=nil,t+(cp or 0)+0.085
+		fight.cm_hold_steer(run.next_order)
+		scope.ext.pt_on_cast(hero,cp or 0)
+		think_log("BRAIN","cm_field:"..(ctx.cast_name or ""), "Freezing Field + "..(ctx.cast_name or "spell")..(ctx.aim_log or ""),0.25)
+		return true
+	end
+	if ready and not NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_DISARMED) then
+		local target=spot.elite_finish(hero,units,p,reach) or target_in_range(hero,units,p.x,p.y,reach,p.z)
+		if target and target.npc and Entity.IsAlive(target.npc) and (target.hp or 1)>0
+			and fight.dist(p.x,p.y,target.x,target.y)<=reach+(target.hull or 0)
+			and start_swing(hero,target.npc,t,attack_point(hero),units,false,true) then
+			if run.swing then fight.cm_hold_steer(run.swing.release) end
+			think_log("BRAIN","cm_field_shot","Freezing Field + attack "..(target.name or "?"),0.35)
+			return true
+		end
+	end
+	return fixed
+end
+
+-- The exit route owns movement even when surrounded. Only use brief CC
+-- from the current position, then carry on towards the same path bend.
+function scope.cm_exit_cover(hero,units,t,slack,hp)
+	if shared.dc_dodger_pending or shared.dc_spotlight_active or scope.hero_restricted(hero) then return false end
+	if run.cm_exit_cast and t<run.cm_exit_cast and t>=run.cm_exit_cast-0.7 then return true end
+	if (slack<0.65 and hp>=0.40) or t<(run.next_order or 0) or fight.busy(hero)
+		or (run.cm_exit_at and t>=run.cm_exit_at and t-run.cm_exit_at<0.82) then return false end
+	local ctx=fight.engagement(hero,units,run.focus,TAG)
+	ctx.caster,ctx.no_dash,ctx.kiting,ctx.exit_rush=true,true,true,true
+	ctx.max_cast_point,ctx.danger_fn=0.36,shared.danger_at
+	local fired,cp=fight.hero_brain_step(hero,ctx,combat_spell_enabled)
+	if not fired then return false end
+	run.cm_exit_at,run.cm_exit_cast=t,t+(cp or 0)+0.085
+	run.next_order,run.last_move=run.cm_exit_cast,nil
+	think_log("BRAIN","cm_exit","Exit + "..(ctx.cast_name or "spell")..(ctx.aim_log or ""),0.25)
+	return true
+end
+
 function scope.ext.book_order(name)
 	local hero=Heroes.GetLocal()
 	local t=now()

@@ -2,6 +2,45 @@ return function()
 local E = {}
 local TRAMPLE="dark_carnival_primal_beast_trample"
 
+-- Some matches omit the client-side tether modifier. Refresh on each
+-- confirmed damage tick (250 ms) but never turn one hit into a six-second zone.
+function E.siphon(active,src,idx,p,t,hit)
+	local key="drain:"..idx
+	local h=active[key]
+	if not h or h.src_ent~=src or t<h.t0 or h.t_exp<t or not h.siphon then
+		h={id=key,layer="cast",sh="zone",t=3,dt="magic",bkb=false,cc=false,dmax=1800,
+			r=650,src_ent=src,source_idx=idx,break_tether=true,siphon=true,guarded=true,
+			exact_tti=false,t0=t,t_hit=0,label="spirit_siphon",
+			ability_name="dark_carnival_death_prophet_spirit_siphon"}
+		active[key]=h
+	end
+	h.x,h.y,h.z=p.x,p.y,p.z or 0
+	if hit then h.tick_until=t+0.42 end
+	h.t_exp=math.max(h.tick_until or 0,t+0.12)
+end
+
+-- Keep ranged damage dealers just outside Kidnap reach when the spell
+-- is ready. This is positioning, not a confirmed projectile in coverage.
+function E.kidnap(active,hero,npc,idx,p,hpos,t)
+	local key="kidnap:"..idx
+	local h=active[key]
+	local ab=NPC.GetAbility(npc,"dark_carnival_broodmother_kidnap")
+	if (p.x-hpos.x)^2+(p.y-hpos.y)^2>710^2 or not (ab and Entity.IsAbility(ab))
+		or not NPC.IsRanged(hero) or NPC.GetAttackRange(hero)<350
+		or NPC.IsStunned(npc) or NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_SILENCED)
+		or (Ability.GetLevel(ab) or 0)<1 or (Ability.GetCooldown(ab) or 0)>0.22 then
+		active[key]=nil
+		return
+	end
+	if not h or h.src_ent~=npc or t<h.t0 or t>h.t_exp then
+		h={id=key,layer="guard",sh="zone",t=2,dt="phys",bkb=true,cc=true,dmax=600,
+			r=288,src_ent=npc,source_idx=idx,guarded=true,kidnap=true,
+			exact_tti=false,t0=t,t_hit=0,label="kidnap_range"}
+		active[key]=h
+	end
+	h.x,h.y,h.z,h.t_exp=p.x,p.y,p.z or 0,t+0.14
+end
+
 function E.urgent(h)
 	return h and (h.trample or h.burn or h.bounce or h.acid)
 end

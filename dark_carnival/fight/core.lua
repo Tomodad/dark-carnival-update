@@ -10,6 +10,43 @@ function fight.has_relic(hero,key)
 		or NPC.GetItem(hero,"item_"..stem,true)~=nil
 end
 
+-- Read equipped upgrades at decision time. A Scepter parked in the
+-- backpack must not silently unlock abilities. Also accept absorbed ones.
+function fight.has_scepter(hero)
+	return (NPC.HasScepter and NPC.HasScepter(hero)) or NPC.HasModifier(hero,"modifier_item_ultimate_scepter_consumed")
+		or NPC.HasModifier(hero,"modifier_item_ultimate_scepter")
+end
+
+-- Debug-only snapshot. Keep the two inventories separate from souvenirs:
+-- moving an item during the theft phase can temporarily disable a combo.
+function fight.loadout(hero)
+	local main,pack,relics,seen={},{},{},{}
+	local function remember(key)
+		if key and not seen[key] then seen[key]=true; relics[#relics+1]=key end
+	end
+	for slot=0,16 do
+		if slot<9 or slot==16 then
+			local it=NPC.GetItemByIndex(hero,slot)
+			if it then
+				local name=(Ability.GetName(it) or ""):gsub("^item_","")
+				local list=(slot<6 or slot==16) and main or pack
+				list[#list+1]=slot.."="..name
+				remember(name:match("^dark_carnival_relic_(.+)$"))
+			end
+		end
+	end
+	for _,m in ipairs(NPC.GetModifiers(hero) or {}) do
+		local name=Modifier.GetName(m) or ""
+		remember(name:match("^modifier_item_dark_carnival_relic_(.+)$") or name:match("^modifier_dark_carnival_relic_(.+)$"))
+	end
+	table.sort(relics)
+	local shard=(NPC.HasShard and NPC.HasShard(hero)) or NPC.HasModifier(hero,"modifier_item_aghanims_shard")
+		or NPC.HasModifier(hero,"modifier_item_aghanims_shard_consumed")
+	return string.format("%s agh=%d shard=%d gear=[%s] pack=[%s] relics=[%s]",
+		(NPC.GetUnitName(hero) or ""):gsub("^npc_dota_hero_",""),fight.has_scepter(hero) and 1 or 0,shard and 1 or 0,
+		table.concat(main,","),table.concat(pack,","),table.concat(relics,","))
+end
+
 local _dbg_w
 local function log(...)
 	if not (Log and Log.Write) then return end

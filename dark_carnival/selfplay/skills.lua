@@ -13,6 +13,18 @@ local function next_skill(hero)
 	local h_lvl = NPC.GetCurrentLevel(hero)
 	local npc_name = NPC.GetUnitName(hero)
 	local hkey = hero_key(hero)
+	if hkey=="crystal_maiden" or hkey=="crystal_maiden_dc" then
+		local function first(id)
+			local nm="crystal_maiden_"..id
+			local ab=NPC.GetAbility(hero,nm.."_dc") or NPC.GetAbility(hero,nm)
+			if ab and Ability.GetLevel(ab)==0 and not Ability.IsHidden(ab)
+				and Ability.CanBeUpgraded(ab) and t>=(run.train_blocked[Entity.GetIndex(ab)] or 0) then return ab end
+		end
+		local ab=(fight.has_relic(hero,"arctic_coat") and first("freezing_field"))
+			or (fight.has_relic(hero,"miniature_igloo") and first("frostbite"))
+			or first("crystal_nova") or first("frostbite") or first("brilliance_aura")
+		if ab then return ab,"cm_open" end
+	end
 	if hkey=="gyrocopter" or hkey=="gyrocopter_dc" then
 		local function first(id)
 			local nm="gyrocopter_"..id

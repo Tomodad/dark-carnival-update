@@ -503,8 +503,8 @@ local function on_event(name, data)
 		end
 	elseif name == "dark_carnival_respawn_used" then
 		-- the server took our revive spot; only mark done when it matches our hero (teammates' revives fire it too!)
-		local explicit_other = hero and data.entindex_hero ~= nil and data.entindex_hero ~= Entity.GetIndex(hero)
-		if not explicit_other and run.revive_cast then
+		local explicit_other = hero and data.entindex_hero ~= nil and tonumber(data.entindex_hero) ~= Entity.GetIndex(hero)
+		if not explicit_other and run.revive_cast and run.revive_cast~="done" then
 			run.revive_cast = "done"
 			run.revive_done_at = now()
 		end

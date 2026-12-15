@@ -972,6 +972,8 @@ local function stage_step(hero)
 				run.progress,run.walk_detour,run.walk_direct,run.walk_osc=nil,nil,nil,nil
 				set_task("to_exit")
 				shared.goal={x=bend.x,y=bend.y,until_t=t_fl+0.6}
+				if run._is_cm and ui.fight:Get() and cw>0 and (overwhelmed or hp_now<0.7 or cw>=3)
+					and scope.cm_exit_cover(hero,units,t_fl,left-travel,hp_now) then return true end
 				move_to(bend,false)
 				return true
 			end
@@ -1737,20 +1739,27 @@ local function revive_spot(hero, center, rings, goal, goal_w, units)
 	return best, best_c
 end
 
+function ext.revive_pending(t,fell)
+	if not run.revive_cast then return false end
+	local age=t-(run.revive_at or t)
+	if age<0 then return false end
+	local v=run.revive_target
+	if v and fell and (fell-v.from):Length2D()>85 and (fell-v.to):Length2D()<135 then v.moved=true end
+	-- Position changes before IsAlive. Wait for the full respawn animation
+	-- after acknowledgement but retry quickly if no confirmation arrived.
+	if run.revive_cast=="done" or (v and v.moved) then
+		local since=run.revive_done_at or run.revive_at or t
+		return age<7.5 and t-since<6.2
+	end
+	return age<1.75
+end
+
 local function pick_revive(hero)
 	local ab = NPC.GetAbility(hero, "dark_carnival_respawn")
 	if not ab or Ability.IsHidden(ab) or Ability.GetCooldown(ab) > 0 then return end
 	local t = now()
-	-- If "done" came from a teammate's revive event and we're STILL dead after 4.5s with ability ready, retry next tier!
-	if run.revive_cast == "done" then
-		if t - (run.revive_done_at or run.revive_at or t) < 4.5 then return end
-		run.revive_cast = nil
-		log("revive: still dead after 4.5s, retrying next tier")
-	end
-	-- Give each candidate 1.75s for the server to accept before stepping back one tier
-	if run.revive_cast and t - (run.revive_at or t) < 1.75 then return end
-
-	local fell = Entity.GetAbsOrigin(hero)
+	local fell=Entity.GetAbsOrigin(hero)
+	if ext.revive_pending(t,fell) then return end
 	local goal, gate_open = revive_goal(hero)
 	-- Boss stages: the fight happens at the ARENA CENTER — revive roughly in the middle.
 	-- Survive waves (even with wave minibosses like gaoler/giga_clown/primal_beast) & open gates ALWAYS revive at the EXIT!
@@ -1830,8 +1839,9 @@ local function pick_revive(hero)
 		end
 	end
 	if not best then return end
-	order(ORDER.DOTA_UNIT_ORDER_CAST_POSITION, nil, best, ab)
-	run.revive_cast, run.revive_at = tag_name, t
+	if order(ORDER.DOTA_UNIT_ORDER_CAST_POSITION,nil,best,ab)==false then return end
+	run.revive_cast,run.revive_at,run.revive_done_at=tag_name,t,nil
+	run.revive_target={from=fell,to=best}
 	local goal_lbl = boss_mid and "arena" or "exit"
 	local dex = goal and string.format(", %.0f from %s", (best - goal):Length2D(), goal_lbl) or ""
 	log("revive spot", string.format("[%s] %.0f,%.0f (%.0f from body%s, cost %.1f)",
@@ -1948,7 +1958,7 @@ local function think(hero)
 		return
 	end
 	if run.was_dead then
-		run.was_dead, run.revived, run.revive_cast, run.revive_step, run.revive_done_at = false, now(), nil, 0, nil
+		run.was_dead,run.revived,run.revive_cast,run.revive_step,run.revive_done_at,run.revive_target=false,now(),nil,0,nil,nil
 	end
 	if fight.ship_pending(hero,TAG) and (fight.busy(hero) or ext.ship_followup(hero)) then return end
 	if ui.level:Get() and level_up(hero) then return end
@@ -2192,6 +2202,14 @@ local function selfplay_on_update_body()
 	end
 	-- Repeated dodge steps return before think(). Keep the gate and room
 	-- state fresh even during a continuous barrage.
+	if run._ui_debug and (not run.gear_at or t>=run.gear_at or t<run.gear_at-1.1) then
+		run.gear_at=t+1
+		local gear=fight.loadout(hero)
+		if run.gear_last~=gear then
+			run.gear_last=gear
+			log("loadout",gear)
+		end
+	end
 	if run._is_cm then fight.cm_observe(hero,t) end
 	-- Sample during dodges too. The brief lock only affects ordinary follow-up orders.
 	local book_lock=ext.book_pending(hero,t)
@@ -2315,7 +2333,8 @@ local function selfplay_on_update_body()
 			if took and dd.state=="lifesteal" then return end
 			if took then
 				if run._is_snapfire and run.kisses_at and dd.issued_step then scope.stop_kisses(hero,t) end
-				ext.dodge_step(t,dd.issued_step)
+				if run._is_cm and dd.issued_step and not fight.cm_field_active(hero) then fight.cm_clear_field(t,true) end
+			ext.dodge_step(t,dd.issued_step)
 				if not run._was_dc_dodge then
 					-- Give our Frame-0 dodge move exclusive Humanizer priority for the first 0.12s!
 					run.next_dodge_cast = math.max(run.next_dodge_cast or 0, t + 0.12)
@@ -2351,9 +2370,10 @@ local function selfplay_on_update_body()
 		elseif fight.check_channel_stop and (NPC.IsChannellingAbility(hero)
 			or NPC.HasModifier(hero, "modifier_crystal_maiden_freezing_field")
 			or NPC.HasModifier(hero, "modifier_crystal_maiden_freezing_field_dc")) then
-			fight.check_channel_stop(hero, TAG, false, shared.danger_at)
-			if run._is_cm and fight.cm_field_locks(hero) then return end
+			local stopped=fight.check_channel_stop(hero,TAG,false,shared.danger_at)
+			if run._is_cm and (stopped or scope.cm_field_step(hero,t) or fight.cm_field_locks(hero)) then return end
 		elseif run._is_cm and fight.cm_clear_field then
+			if fight.cm_field_pending(t) then return end
 			fight.cm_clear_field(t)
 		end
 	end
@@ -2451,8 +2471,10 @@ local function selfplay_on_update_body()
 		and not shared.dc_dodger_pending and not run.backstage_since and not sready.has_ready_mod(hero)
 		and Entity.IsAlive(hero) and not hero_restricted(hero) and not fight.busy(hero)
 		and not NPC.HasState(hero, Enum.ModifierState.MODIFIER_STATE_SILENCED) and not NPC.IsStunned(hero) then
-		local fired, cp = fight.cm_mana(hero, fight.context(hero, {}, nil, TAG, false), scope.spell_user_enabled)
+		local mana_ctx=fight.context(hero,{},nil,TAG,false)
+		local fired,cp=fight.cm_mana(hero,mana_ctx,scope.spell_user_enabled)
 		if fired then
+			think_log("BRAIN","cm_ooc","Arcane Aura"..(mana_ctx.aim_log or ""),0.4)
 			ext.pt_on_cast(hero, cp or 0)
 			run.next_order, run.last_move = t + (cp or 0) + 0.10, nil
 			return
@@ -2717,7 +2739,8 @@ function selfplay.OnGameEnd()
 	run.barrier_cache, run.barrier_locked, run.barrier_tgt, run.in_vestibule, run.exit_commit_until, run.cap_peel_until = nil, nil, nil, nil, nil, nil
 	run.plate_unmet_since, run.shop_click_at = nil, nil
 	run.explore_steps, run.plate_settled, run.plate_recheck, run.plate_ready_cnt = 0, nil, nil, 0
-	run.revive_cast, run.revive_step, run.revive_at, run.revive_done_at = nil, 0, nil, nil
+	run.revive_cast,run.revive_step,run.revive_at,run.revive_done_at,run.revive_target=nil,0,nil,nil,nil
+	run.gear_at,run.gear_last,run.cm_action_at,run.cm_exit_at,run.cm_exit_cast=nil,nil,nil,nil,nil
 	run.book_order,run.book_watch=nil,nil
 	run.next_order, run.next_pickup_scan, run.hazard_hold = 0, 0, nil
 	run.next_think, run.next_ground, run.focus, run.last_shot, run.err_seen = 0, 0, nil, nil, nil
