@@ -4398,7 +4398,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 				at_end = impact and impact >= arrive
 			elseif h.sh == "zone" or h.sh == "circle" or h.sh == "wheel_proj"
 				or (h.sh == "moving_unit" and (h.lead == 0 or ((h.vx or 0)^2+(h.vy or 0)^2 < 1))) then
-				if (h.bounce or h.flop or h.lob or h.hammer) and h.landing and (not filter_fn or filter_fn(h,math.max(0,(h.eta or t0)-t0))) then
+				if (h.bounce or h.flop or h.lob or h.hammer or h.landing=="smash") and h.landing and (not filter_fn or filter_fn(h,math.max(0,(h.eta or t0)-t0))) then
 					local g=H.escape.impact_gap(h,x0,y0,dx,dy,t0,turn,walk,hull,lag,wheels and wheels.dot)
 					if g then seg.bounce_gap=math.min(seg.bounce_gap or 128,g) end
 				end

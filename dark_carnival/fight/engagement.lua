@@ -29,7 +29,15 @@ function fight.engagement(hero, units, intended, tag)
 	local hx, hy = origin(hero)
 	local valid, near, major = {}, 0, false
 	local focus, best = nil, -math.huge
+	local wards,closest=0,math.huge
 	for _, u in ipairs(units) do
+		-- The ward is an attack-only target and will be filtered from the
+		-- spell list. Price its response before filtering the list.
+		if tag=="dc_selfplay" and u.name=="npc_dota_pugna_nether_ward" and u.visible~=false
+			and not u.decoy and (u.hp or 1)>0 and u.npc and Entity.IsAlive(u.npc) then
+			local d=dist(hx,hy,u.x,u.y)
+			if d<=1400 then wards,closest=wards+1,math.min(closest,d) end
+		end
 		if u.visible ~= false and not u.decoy and not u.attack_only and (u.hp or 1) > 0 then
 			valid[#valid+1] = u
 			local dx, dy = u.x-hx, u.y-hy
@@ -48,6 +56,15 @@ function fight.engagement(hero, units, intended, tag)
 	end
 	local ctx = fight.context(hero, valid, focus, tag, false)
 	ctx.attack_units = units
+	if wards>0 then
+		local mr=NPC.GetMagicalArmorValue and NPC.GetMagicalArmorValue(hero)
+		if type(mr)~="number" or mr>1 or mr< -1 then mr=0.25 end
+		local attack_range=(NPC.GetAttackRange(hero) or 150)+(NPC.GetAttackRangeBonus(hero) or 0)
+		local state=Enum.ModifierState.MODIFIER_STATE_DISARMED
+		ctx.ward_response=math.min(wards,2)*(1-mr)
+		ctx.ward_in_range=closest<=attack_range+20 and not (state and NPC.HasState(hero,state))
+		ctx.ward_hp,ctx.ward_max=Entity.GetHealth(hero),Entity.GetMaxHealth(hero)
+	end
 	ctx.big = major or near >= 4
 	ctx.near_count = near
 	-- Hold expendable damage when an ordinary enemy is already in reach of
@@ -87,7 +104,29 @@ local hold_damage = {
 	snapfire_scatterblast=true, hoodwink_acorn_shot=true, techies_sticky_bomb=true,
 	sniper_headshot=true, arc_warden_spark_wraith=true, windrunner_shackleshot=true,
 }
+-- The boss ward zaps for 88..123 plus the mana cost per cast.
+-- Save a margin for incoming physical damage and keep free spells,
+-- transitions and dedicated defensive actions available.
+local function ward_hold(ab,ctx)
+	if not ctx or not ctx.ward_response or ctx.ward_response<=0 or ctx.dodge_only or not ab then return false end
+	local cost=Ability.GetManaCost(ab) or 0
+	if cost<=0 then return false end
+	local name=Ability.GetName(ab) or ""
+	if name:find("^item_") or name:find("_release$") or name:find("_stop$") then return false end
+	local after=ctx.ward_hp-(123+cost)*ctx.ward_response
+	if after<=0 then return true end
+	local basic=name:gsub("_dc$","")
+	if basic=="crystal_maiden_brilliance_aura" or basic=="crystal_maiden_crystal_clone"
+		or basic=="snapfire_firesnap_cookie" or basic=="dazzle_shallow_grave" or basic=="oracle_false_promise"
+		or basic=="legion_commander_press_the_attack" or basic=="dark_seer_surge"
+		or basic=="dawnbreaker_solar_guardian" or basic=="troll_warlord_battle_trance" then return false end
+	if after<ctx.ward_max*(ctx.trapped and 0.17 or 0.40) then return true end
+	if not ctx.ward_in_range or ctx.trapped then return false end
+	return (ctx.near_count or 0)<3 or after<ctx.ward_max*0.58
+end
+
 function fight.hold_damage(ab,ctx)
+	if ward_hold(ab,ctx) then return true end
 	if not (ctx and ctx.last_hit) or ctx.kiting or ctx.trapped or ctx.dodge_only then return false end
 	return hold_damage[(Ability.GetName(ab) or ""):gsub("_dc$","")] == true
 end
@@ -132,6 +171,7 @@ local managed = {
 }
 
 function fight.cast_window(ab, ctx)
+	if ward_hold(ab,ctx) then return false end
 	if not ctx.max_cast_point then return true end
 	return (Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0) <= ctx.max_cast_point
 end

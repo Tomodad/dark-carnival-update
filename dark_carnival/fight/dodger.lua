@@ -1649,7 +1649,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 
 	local swinging=HAZ.escape.cleave(q.primary)
 	local moving=NPC.IsRunning and NPC.IsRunning(hero)
-	if moving and (q.escape or is_wheel) then
+	if moving and (q.escape or is_wheel or (q.primary and q.primary.landing=="smash")) then
 		local fx,fy=hero_forward(hero)
 		if fx and fy then cur_ux,cur_uy=fx,fy end
 		if cur_ux then
@@ -1662,6 +1662,21 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	if swinging and cur_ux and NPC.IsRunning and NPC.IsRunning(hero) then
 		local len=math.max(135,math.min(430,ms*(q.min_tti or 0)+65))
 		cands[#cands+1]={x=hx+cur_ux*len,y=hy+cur_uy*len,bonus=380}
+	end
+	-- If a route was blocked, test both sides of the actual obstruction.
+	-- The normal geometry, collision and exposure checks still apply.
+	local stuck=stall_dirs[#stall_dirs]
+	if stuck and stuck.until_t>clock_now and (hx-stuck.x)^2+(hy-stuck.y)^2<=115^2
+		and not (spot_sz or is_wheel or q.outside_safe or def.tethered) then
+		local step=math.max(76,math.min(128,ms*0.28))
+		for _,side in ipairs({1,-1}) do
+			for i=1,2 do
+				local turn=i==1 and 0.6 or 0
+				local x=stuck.ux*turn-side*stuck.uy
+				local y=stuck.uy*turn+side*stuck.ux
+				cands[#cands+1]={x=hx+x*step,y=hy+y*step,bonus=250}
+			end
+		end
 	end
 	local best, best_sc, best_t_reach = nil, -math.huge, 99
 	for i = 1, #cands do
@@ -1895,11 +1910,19 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			if #stall_dirs > 0 and dist > 20 then
 				for si = 1, #stall_dirs do
 					local sd = stall_dirs[si]
-					if clock_now < sd.until_t then
+					if clock_now < sd.until_t and (hx-sd.x)^2+(hy-sd.y)^2<=115^2 then
 						local dot_s = (dx * sd.ux + dy * sd.uy) / dist
 						if dot_s > 0.55 then
 							sc = sc - 4200
-							if rank > 1.5 and not (urgent and rank>=2.8) then rank = 1.5 end
+							-- A geometrically clear ray is not an escape if the hero
+								-- cannot walk it. Prefer any other safe ray after one
+								-- failure. Never demote an in-light route below an exit.
+								if dot_s>0.92 and not spot_sz and not q.outside_safe and not is_wheel then
+									local blocked=stall_streak.n>=2 and q.primary and q.primary.bubble_lane
+									local cap=blocked and 1.45 or 2.67
+									if rank>cap then rank=cap end
+									strictly_safe=false
+								elseif rank > 1.5 and not (urgent and rank>=2.8) then rank = 1.5 end
 							break
 						end
 					end
@@ -1966,7 +1989,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			local ax,ay = hx+RAY_COS[i]*96, hy+RAY_SIN[i]*96
 			local ok, clear = check_walkable(hx,hy,ax,ay,hz_z)
 			for _,sd in ipairs(stall_dirs) do
-				if clock_now < sd.until_t and RAY_COS[i]*sd.ux + RAY_SIN[i]*sd.uy > 0.55 then clear = false end
+				if clock_now < sd.until_t and (hx-sd.x)^2+(hy-sd.y)^2<=115^2 and RAY_COS[i]*sd.ux + RAY_SIN[i]*sd.uy > 0.55 then clear = false end
 			end
 			if ok and clear and not segment_bodyblocked(hx,hy,ax,ay,def.hull,blockers) then
 				local first = 96/ms + face_time(hero,ax,ay,hz_z)
@@ -1979,7 +2002,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 					local dx,dy = bx-ax,by-ay
 					local travel = first + 0.12 + math.sqrt(dx*dx+dy*dy)/ms
 					local deadline=pri.bounce and pri.eta and pri.eta-t or q.min_tti
-					local timed=pri.nether_pre or meteor(pri) or pri.bounce or (pri.whip and deadline>0)
+					local timed=pri.nether_pre or meteor(pri) or pri.bounce or pri.landing=="smash" or (pri.whip and deadline>0)
 					local early=travel+w_lag+((meteor(pri) or pri.bounce) and 0.09 or 0.03)<deadline
 					local detour_ok=not (pri.burn or pri.gaoler or pri.time_field) or not best or travel<best_t_reach-0.09
 					if (not timed or early) and detour_ok and length > 0 and travel < shortest and dx*RAY_COS[i]+dy*RAY_SIN[i] > -12 then
@@ -2439,7 +2462,14 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, for
 		local d = (hx and hy) and math.sqrt((pt.x - hx) ^ 2 + (pt.y - hy) ^ 2) or 0
 		local extra=""
 		local h=forecast and forecast.primary
-		if h and h.wheel and def and hx and hy then
+		if h and h.landing=="smash" and def and hx and hy then
+			local turn=face_time(hero,pt.x,pt.y,pt.z or 0)
+			local fx,fy=hero_forward(hero)
+			local dot=running and fx and fy and d>0 and (fx*(pt.x-hx)+fy*(pt.y-hy))/d or nil
+			local gap=HAZ.escape.impact_gap(h,hx,hy,pt.x-hx,pt.y-hy,def.gt,turn,d/math.max(1,def.ms),def.hull,WHEEL_ORDER.lag,dot)
+			extra=string.format(" center=(%.0f,%.0f) r=%.0f gap=%s turn=%.0fms v=%.0f",
+				h.x,h.y,h.r or 0,gap and string.format("%.0f",gap) or "?",turn*1000,def.ms)
+		elseif h and h.wheel and def and hx and hy then
 			local a=face_time(hero,pt.x,pt.y,pt.z or 0)
 			local segment=HAZ.eval_segment(hx,hy,pt.x,pt.y,def.gt,def.ms,filter_fn,a,
 				{transit=pt.waypoint,lag=WHEEL_ORDER.lag,other_ms=def.other_ms})
@@ -3100,7 +3130,8 @@ function D.tick(hero, ctx)
 			local left=q.min_tti-remaining/math.max(1,def.ms)-live_lat
 			stall_wait=math.max(0.13,math.min(stall_wait,left+0.07))
 		end
-		local backwards=D.commit.progress and remaining>(D.commit.remaining or remaining)+28
+		local backwards=(D.commit.progress or smash or D.commit.escape)
+			and remaining>(D.commit.remaining or remaining)+28
 			and (smash or D.commit.escape or q.has_cc) and not def.tethered
 		if remaining < (D.commit.remaining or math.huge) - math.min(16,def.ms*0.08) then
 			D.commit.remaining, D.commit.stall_t, D.commit.progress = remaining, t_now, true
@@ -3125,7 +3156,7 @@ function D.tick(hero, ctx)
 					if t_now < stall_dirs[si].until_t then alive[#alive + 1] = stall_dirs[si] end
 				end
 				while #alive >= 4 do table.remove(alive, 1) end
-				alive[#alive + 1] = {ux = fdx / fl, uy = fdy / fl, until_t = t_now + 1.4}
+				alive[#alive + 1] = {ux = fdx / fl, uy = fdy / fl, x=hx, y=hy, until_t = t_now + 1.4}
 				stall_dirs = alive
 			end
 			local sdx, sdy = hx - stall_streak.x, hy - stall_streak.y

@@ -644,7 +644,7 @@ function hb.cm(hero, ctx, allow_fn)
 	-- Already on the wheel, or ready to mount immediately after R.
 	-- Don't spend that window blinking away or topping off a little mana.
 	local riding=fight.cm_riding(hero)
-	local cycle=not active and not ctx.exit_rush and not ctx.dodge_pending and not ctx.dodge_only
+	local cycle=not active and not ctx.exit_rush and not ctx.breakout and not ctx.dodge_pending and not ctx.dodge_only
 		and (riding or (ctx.auto_cycle and fight.has_scepter(hero) and fight.cm_cycle_ready(hero)~=nil))
 	if cycle then
 		local fired,cp,inst=open_field(hero,ctx,allow_fn,t,true)
@@ -698,6 +698,7 @@ function hb.cm(hero, ctx, allow_fn)
 	if line and pressure and line.hits>0 and (ctx.hp<0.65 or line.hits>=2 or ctx.exit_rush) then return freeze() end
 	if nx then ctx.aim_log=" nova="..hits end
 	if pressure and nx and hits>=2 then return hb.cast_pos(nova,nx,ny,ctx) end
+	if ctx.breakout then return false end
 	if not ctx.exit_rush then
 		local restored,cp,instant = fight.cm_mana(hero,ctx,allow_fn)
 		if restored then return true,cp,instant end

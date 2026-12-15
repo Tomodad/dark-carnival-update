@@ -376,7 +376,7 @@ function E.ball_landing(m,p,base,t,dt,vx,vy)
 end
 
 function E.impact_gap(h,x,y,dx,dy,t,turn,walk,hull,lag,dot)
-	if not ((h.bounce or h.flop or h.lob or h.hammer) and h.landing and h.eta and h.eta>=t) then return end
+	if not ((h.bounce or h.flop or h.lob or h.hammer or h.landing=="smash") and h.landing and h.eta and h.eta>=t) then return end
 	local rx,ry=x-h.x,y-h.y
 	local edge=(h.r or 225)+hull
 	local eta=h.eta-t

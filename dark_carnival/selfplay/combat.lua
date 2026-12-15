@@ -3396,6 +3396,16 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 				return true
 			end
 		end
+		if boxed and run._is_cm and t>=(run.cm_unpin_after or 0) and t>=(shared.dodge_until or 0)
+			and not (shared.dc_dodger_pending or spot.active or shared.dc_spotlight_active or fight.busy(hero))
+			and spot.point_hazard(hx,hy,t)<0.8 and t>=(run.next_order or 0) then
+			run.cm_unpin_after=t+0.18
+			if fight_step(hero,close_u,true,true,{breakout=true,trapped=true,kiting=true,max_cp=0.36}) then
+				run.cm_unpin_after=t+0.76
+				run.breakout,run.body_jam=nil,nil
+				return true
+			end
+		end
 		if largo and boxed and not shared.dc_dodger_pending and not fight.busy(hero)
 			and not fight.largo_active(hero) and spot.point_hazard(hx,hy,t)<0.8
 			and fight_step(hero,units,true,true,{breakout=true,trapped=true,no_dash=true,max_cp=0.35}) then
@@ -5117,7 +5127,20 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 			return true
 		end
 	end
-	if opts.breakout then return false end
+	if opts.breakout then
+		if run._is_cm and not ctx.dodge_pending and fight.hero_brain_step then
+			ctx.breakout=true
+			local cast,cp=fight.hero_brain_step(hero,ctx,combat_spell_enabled)
+			if cast then
+				think_log("BRAIN","cm_unpin","Выход из окружения · "..(ctx.cast_name or "cm")..(ctx.aim_log or ""),0.5)
+				scope.ext.pt_on_cast(hero,cp or 0)
+				run.next_order=now()+math.max(0.06,(cp or 0)+0.05)
+				run.last_move=nil
+				return true
+			end
+		end
+		return false
+	end
 	local largo_in_song = (largo_state == "songmode")
 	local hkl = hero_key(hero):lower()
 	if run._is_sb or hkl=="spirit_breaker" or hkl=="spirit_breaker_dc" then
