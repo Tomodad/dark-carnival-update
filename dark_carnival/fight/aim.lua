@@ -34,7 +34,7 @@ end
 function hb.future_hits(units,x,y,radius,delay)
 	local n,score=0,0
 	for _,u in ipairs(units) do
-		if u.visible~=false and not u.decoy and not u.attack_only then
+		if u.visible~=false and not u.decoy and not u.attack_only and (u.hp or 1)>0 then
 			local dx,dy=u.x-x+(u.vx or 0)*delay,u.y-y+(u.vy or 0)*delay
 			if dx*dx+dy*dy<=radius*radius then
 				n,score=n+1,score+(u.weight or 1)
@@ -62,12 +62,70 @@ function hb.can_channel(ctx, clearance)
 	return true
 end
 
+-- Only count enemies that will still be in reach after the wind-up.
+function hb.contact(ctx,radius,delay)
+	local x,y=origin(ctx.hero)
+	local n,elite=0,false
+	for _,u in ipairs(ctx.units) do
+		if u.visible~=false and not u.decoy and not u.attack_only and (u.hp or 1)>0 then
+			local r=radius+math.min(48,(u.hull or 0)*0.5)
+			if dist(x,y,u.x+(u.vx or 0)*delay,u.y+(u.vy or 0)*delay)<=r then
+				n=n+1
+				if scope.fight.elite(u) then elite=true end
+			end
+		end
+	end
+	return n,elite
+end
+
+-- Keep recent placements per caster. A -> B -> A must not burn a third charge.
+local function active_zones(key,hero,t)
+	hb.zones=hb.zones or {}
+	local list=hb.zones[key]
+	if not list or list.owner~=hero then
+		list={owner=hero}
+		hb.zones[key]=list
+	end
+	for i=#list,1,-1 do
+		if t<list[i].at or t>=list[i].expires then table.remove(list,i) end
+	end
+	return list
+end
+
+function hb.new_zone(key,ctx,radius,range,delay,spacing,minimum,weight)
+	local hx,hy=origin(ctx.hero)
+	local list=active_zones(key,ctx.hero,GameRules.GetGameTime())
+	local function free(x,y)
+		for _,p in ipairs(list) do
+			if dist(x,y,p.x,p.y)<spacing then return false end
+		end
+		return true
+	end
+	local x,y,score,hits=scope.fight.best_circle(hx,hy,ctx.units,radius,range,delay,ctx.focus)
+	if not x or (hits<minimum and score<weight) then return end
+	if free(x,y) then return x,y end
+	-- Try a distinct pack instead of giving up on the whole room.
+	local other={}
+	for _,u in ipairs(ctx.units) do
+		if free(u.x+(u.vx or 0)*delay,u.y+(u.vy or 0)*delay) then other[#other+1]=u end
+	end
+	if #other==0 then return end
+	x,y,score,hits=scope.fight.best_circle(hx,hy,other,radius,range,delay,nil)
+	if x and free(x,y) and (hits>=minimum or score>=weight) then return x,y end
+end
+
 -- Cache a placement only after the engine accepts it. A blocked order must not
 -- create a phantom mine, Shrapnel zone or a follow-up at an unused position.
-function hb.place(key,ab,x,y,ctx)
+function hb.place(key,ab,x,y,ctx,duration)
 	local ok,cp,inst = hb.cast_pos(ab,x,y,ctx)
 	if ok then
-		hb[key.."_x"],hb[key.."_y"],hb[key.."_t"] = x,y,GameRules.GetGameTime()
+		local t=GameRules.GetGameTime()
+		hb[key.."_x"],hb[key.."_y"],hb[key.."_t"] = x,y,t
+		if duration then
+			local list=active_zones(key,ctx.hero,t)
+			if #list>=8 then table.remove(list,1) end
+			list[#list+1]={x=x,y=y,at=t,expires=t+duration}
+		end
 	end
 	return ok,cp,inst
 end

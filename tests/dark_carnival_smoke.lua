@@ -1280,6 +1280,148 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3837()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,1100
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,hb=api.play,assert(world.hero),api.axe
+    local fight=play.fight
+    local ally=npc("npc_dota_hero_shredder",2,550,0,{is_hero=true})
+    local second=npc("npc_dota_hero_mars",2,-530,0,{is_hero=true})
+    local team,cast=fight.heroes,Ability.CastPosition
+    fight.heroes=function() return {hero,ally,second} end
+    local last,where
+    Ability.CastPosition=function(ab,p) last,where=ab,p return true end
+    local function equip(...)
+        world.t=world.t+3
+        local kit={}
+        for i,ab in ipairs({...}) do kit[ab.name],kit[i-1]=ab,ab end
+        last,where,hero.abilities=nil,nil,kit
+    end
+    local function creep(x,y)
+        return {npc=npc("npc_dota_test_creep",3,x,y),x=x,y=y,hull=18,vx=0,vy=0,hp=500,weight=1}
+    end
+    local function context(units) return fight.context(hero,units,nil,"dc_selfplay",false) end
+    local special={invoker=fight.invoker_step,largo=fight.largo_step,bex=fight.bex_step}
+    local seen,n={},0
+    for _,path in ipairs(require("dark_carnival.core.catalog").groups.fight) do
+        local key=path:match("^heroes/(.+)$")
+        if key then
+            assert(fight.engage_radius[key] and not seen[key],path)
+            assert(type(hb.DISPATCH[key] or special[key])=="function",key)
+            seen[key],n=true,n+1
+        end
+    end
+    for key in pairs(fight.engage_radius) do assert(seen[key],key) end
+    assert(n==31)
+    local nt,tgt=Ability.CastNoTarget,Ability.CastTarget
+    Ability.CastNoTarget,Ability.CastTarget=Ability.CastPosition,Ability.CastPosition
+    local function step(key,units,options,allow)
+        hero.name="npc_dota_hero_"..key.."_dc"
+        local ctx=context(units)
+        for k,v in pairs(options or {}) do ctx[k]=v end
+        last,where=nil,nil
+        local fired=fight.hero_brain_step(hero,ctx,allow)
+        assert((last~=nil)==fired,key)
+        return last
+    end
+    local pack={creep(330,0),creep(330,40),creep(330,-30),creep(380,0)}
+    local stun=ability("lina_light_strike_array",{behavior=B_POINT,range=625})
+    local slave=ability("lina_dragon_slave_dc",{behavior=B_POINT,range=1075})
+    equip(stun,slave)
+    assert(step("lina",pack)==stun,"stun before nuke")
+    world.t=world.t+1
+    assert(step("lina",pack,nil,function(ab) return ab~=stun end)==slave,"disabled stun blocked slave")
+    assert(fight.managed_spell("lina_light_strike_array") and fight.managed_spell("mars_arena_of_blood_dc"))
+    local a,b=creep(140,0),creep(-140,0)
+    a.vx,b.vx=1000,-1000
+    local far=creep(920,0)
+    far.big,far.weight=true,4
+    local ult=ability("marci_unleash",{behavior=B_NO_TARGET})
+    equip(ult)
+    assert(not step("marci",{a,b,far},{big=true}),"distant boss triggered melee ult")
+    a.vx,b.vx=0,0
+    assert(step("marci",{a,b,far},{big=true})==ult,"contact lost")
+    equip(ability("snapfire_scatterblast",{behavior=B_POINT,range=800}))
+    assert(not step("snapfire",pack,{snap_volley=true}),"interrupted volley")
+    local sh=ability("sniper_shrapnel",{behavior=B_POINT,range=1600})
+    local other={creep(-650,0),creep(-650,40)}
+    equip(sh)
+    assert(step("sniper",pack)==sh and where.x>0)
+    world.t=world.t+1
+    assert(step("sniper",{pack[1],pack[2],pack[3],pack[4],other[1],other[2]})==sh and where.x<0,"missed uncovered pack")
+    world.t=world.t+1
+    assert(not step("sniper",pack),"overlap A-B-A")
+    world.t=world.t+3
+    assert(step("sniper",pack)==sh,"expired coverage")
+    hb.reset()
+    assert(not next(hb.zones))
+    local mine=ability("techies_land_mines",{behavior=B_POINT,range=450})
+    equip(mine)
+    local send=Ability.CastPosition
+    Ability.CastPosition=function() return false end
+    assert(not step("techies",pack) and not hb.mine_x,"failed mine remembered")
+    Ability.CastPosition=send
+    assert(step("techies",pack)==mine)
+    local sg=ability("dawnbreaker_solar_guardian",{behavior=B_POINT,specials={radius=500,max_offset_distance=350}})
+    equip(sg)
+    local wave={}
+    for i=1,6 do wave[i]=creep(510,i*10) end
+    assert(not step("dawnbreaker",wave,{wave_left=1}),"ult at wave end")
+    ally.hp=1
+    assert(step("dawnbreaker",wave,{wave_left=1})==sg,"rescue at wave end")
+    ally.hp=500
+    local arena=ability("mars_arena_of_blood_dc",{behavior=B_POINT,range=550})
+    equip(arena)
+    assert(not step("mars",pack,{dodge_pending=true}))
+    assert(step("mars",pack)==arena)
+    local charge=ability("spirit_breaker_charge_of_darkness_dc",{behavior=B_UNIT})
+    equip(charge)
+    far.vy=400
+    assert(not step("spirit_breaker",{far},{danger_fn=function(x,y) return y>200 and 1 or 0 end}),"unsafe intercept")
+    far.vy=0
+    assert(step("spirit_breaker",{far})==charge)
+    local dance=ability("kez_raptor_dance")
+    equip(dance)
+    assert(not step("kez",{a,far},{big=true}),"Raptor Dance on a lone creep")
+    assert(step("kez",pack)==dance)
+    local call=ability("muerta_the_calling",{behavior=B_POINT,range=800})
+    local blast=ability("muerta_spectral_blast",{behavior=B_POINT,range=800})
+    equip(call,blast)
+    assert(step("muerta",pack)==call,"slow before blast")
+    local e=ability("crystal_maiden_brilliance_aura_dc",{behavior=B_UNIT,range=800,specials={mana_amount=150}})
+    equip(e)
+    ally.mana,second.mana=50,90
+    ally.abilities[0]=ability("shredder_chakram",{mana_cost=300})
+    second.abilities[0]=ability("mars_spear_dc",{mana_cost=180})
+    assert(fight.cm_mana(hero,context(pack)) and where==second,"mana did not unlock a cast")
+    equip(ability("keeper_of_the_light_chakra_magic",{behavior=B_UNIT,range=800}))
+    hero.mana=500
+    assert(step("keeper_of_the_light",pack) and where==ally,"missed mana-starved teammate")
+    hero.mana=900
+    ally.hp,second.hp=280,100
+    ally.mods.modifier_oracle_false_promise=true
+    second.mods.modifier_oracle_false_promise_timer=true
+    equip(ability("oracle_purifying_flames_dc",{behavior=B_UNIT,range=850}))
+    assert(step("oracle",pack) and where==second,"promised target chosen by list order")
+    ally.mods.modifier_oracle_false_promise,second.mods.modifier_oracle_false_promise_timer=nil,nil
+    ally.hp,second.hp=330,600
+    local heal=ability("dazzle_shadow_wave_dc",{behavior=B_UNIT,range=800})
+    equip(heal,ability("dazzle_poison_touch",{behavior=B_UNIT,range=700}))
+    assert(step("dazzle",pack)==heal and where==ally,"poison before pressured heal")
+    equip(ability("arc_warden_tempest_double_dc"))
+    assert(not step("arc_warden",pack,{wave_left=1}),"clone at wave end")
+    local odds=ability("legion_commander_gladiators_unite",{behavior=B_POINT,range=500})
+    equip(odds)
+    assert(not step("legion_commander",pack,{dodge_pending=true}))
+    assert(step("legion_commander",pack)==odds)
+    fight.heroes,Ability.CastPosition,Ability.CastNoTarget,Ability.CastTarget=team,cast,nt,tgt
+    io.stdout:write("3.8.37: 31 hero modules, combos, contact, placement, rescue and intercept OK\n")
+end
+
 local function regressions3836()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -6039,7 +6181,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

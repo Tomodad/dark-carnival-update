@@ -122,7 +122,7 @@ function hb.dark_seer(hero, ctx, allow_fn)
 	local wall_ready=wall and hb.ready_ok(hero,wall,ctx)
 	local wr=wall and hb.ab_range(hero,wall,1000) or 0
 	local wall_cd=wall and not wall_ready and (Ability.GetCooldown(wall) or 0) or 0
-	local sync=wall_cd>0 and wall_cd<=4 and Ability.GetLevel(wall)>0 and precious_ok(ctx)
+	local sync=wall_cd>0 and wall_cd<=4 and (not ctx.wave_left or ctx.wave_left>wall_cd+1) and Ability.GetLevel(wall)>0 and precious_ok(ctx)
 		and ctx.hp>=0.68 and not (ctx.kiting or ctx.trapped or ctx.dodge_pending)
 		and hb.future_hits(units,hx,hy,350,0.2)<3
 	if wall_ready and hb.vac_x and t>=hb.vac_t and t-hb.vac_t<=1.2 and dist(hx,hy,hb.vac_x,hb.vac_y)<=wr then
@@ -147,7 +147,7 @@ function hb.dark_seer(hero, ctx, allow_fn)
 		local budget=NPC.GetMana(hero)-(Ability.GetManaCost(vac) or 0)
 		local pair=can_combo and budget>=(Ability.GetManaCost(wall) or 0)
 		local x,y,sc,hits=fight.best_circle(hx,hy,units,rad,pair and math.min(wr,rng) or rng,delay,ctx.focus,true)
-		local hold=sync and x and hits<=3 and dist(hx,hy,x,y)<=wr
+		local hold=sync and x and hits<=3 and hb.future_hits(units,x,y,rad,math.min(1.2,wall_cd+delay))>=hits and dist(hx,hy,x,y)<=wr
 			and budget>=(Ability.GetManaCost(wall) or 0)
 		if x and not hold and (hits>=3 or (hits>=2 and sc>=2.8) or sc>=3.5
 			or (press and (hits>=2 or (important and sc>=2.9))))
@@ -195,10 +195,5 @@ function hb.dark_seer(hero, ctx, allow_fn)
 	return chase()
 end
 
-hb.DISPATCH.oracle              = hb.oracle
-hb.DISPATCH.dazzle              = hb.dazzle
-hb.DISPATCH.keeper_of_the_light = hb.kotl
-hb.DISPATCH.crystal_maiden      = hb.cm
-hb.DISPATCH.dark_seer           = hb.dark_seer
---#endregion
+hb.DISPATCH.dark_seer = hb.dark_seer
 end

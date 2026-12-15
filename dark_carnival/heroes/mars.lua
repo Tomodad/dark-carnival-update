@@ -48,10 +48,11 @@ function hb.mars(hero, ctx, allow_fn)
 
 	-- 1) Arena of Blood (dense pack or boss; Colosseum creates concentric rings!)
 	local arena = hb.find_ab(hero, {"mars_arena_of_blood_dc", "mars_arena_of_blood"}, allow_fn)
-	if arena and hb.ready_ok(hero, arena, ctx) and precious_ok(ctx) then
+	if arena and not ctx.dodge_pending and not ctx.kiting and hb.ready_ok(hero,arena,ctx) and precious_ok(ctx) then
 		local rng = hb.ab_range(hero, arena, 450)
-		local x, y, sc, hits = fight.best_circle(hx, hy, units, 520, rng, 0.35, ctx.focus)
-		if x and (hits >= 4 or sc >= 3.8) then
+		local radius=hb.radius(arena,520)
+		local x,y,sc,hits=fight.best_circle(hx,hy,units,radius,rng,0.35,ctx.focus,true)
+		if x and (hits>=4 or sc>=3.8) and hb.future_hits(units,x,y,radius,0.65)>=math.min(3,hits) then
 			return hb.cast_pos(arena, x, y, ctx)
 		end
 	end
@@ -99,8 +100,5 @@ function hb.mars(hero, ctx, allow_fn)
 	return false
 end
 
--- =============================================================================
--- DAWNBREAKER: Active Luminosity (Solar Battery) -> Solar Guardian (ally save / Pulsar) ->
---              Starbreaker (fire_wreath) -> Celestial Hammer (Gleaming Hammer aware!)
--- =============================================================================
+hb.DISPATCH.mars = hb.mars
 end

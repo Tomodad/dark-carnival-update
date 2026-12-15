@@ -5,7 +5,6 @@ local has, B_POINT, B_UNIT, fighting_range = scope.has, scope.B_POINT, scope.B_U
 function hb.sniper(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
 	local units = ctx.units
-	local t = GameRules.GetGameTime()
 
 	-- 1) Concussive Grenade (Shard knockback peel when melee approaches!)
 	local cg = hb.find_ab(hero, {"sniper_concussive_grenade"}, allow_fn)
@@ -62,13 +61,8 @@ function hb.sniper(hero, ctx, allow_fn)
 	local sh = hb.find_ab(hero, {"sniper_shrapnel"}, allow_fn)
 	if sh and hb.ready_ok(hero, sh, ctx) then
 		local rng = hb.ab_range(hero, sh, 1600)
-		local x, y, sc, hits = fight.best_circle(hx, hy, units,hb.radius(sh,450),rng,0.8,ctx.focus)
-		if x and (hits >= 2 or sc >= 2.2) then
-			local same_spot = hb.shrap_x and (t - hb.shrap_t) < 4.5 and dist(x, y, hb.shrap_x, hb.shrap_y) < 340
-			if not same_spot then
-				return hb.place("shrap",sh, x, y, ctx)
-			end
-		end
+		local x,y=hb.new_zone("shrap",ctx,hb.radius(sh,450),rng,0.8,340,2,2.2)
+		if x then return hb.place("shrap",sh,x,y,ctx,4.5) end
 	end
 
 	-- 4) Safe Take Aim (slows Sniper; Drum Magazine stacks +50 AS/attack so allow at >= 300u if no melee is adjacent!)
@@ -95,8 +89,5 @@ function hb.sniper(hero, ctx, allow_fn)
 	return false
 end
 
--- =============================================================================
--- LINA: Flame Cloak (Scepter) -> Dragon Slave (+ Dancing Dragon LSA!) ->
---       Light Strike Array (+ Brightest Core!) -> Laguna Blade (+ Splintered Bolt!)
--- =============================================================================
+hb.DISPATCH.sniper = hb.sniper
 end

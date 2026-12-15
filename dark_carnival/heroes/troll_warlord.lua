@@ -9,9 +9,9 @@ function hb.troll_warlord(hero, ctx, allow_fn)
 
 	-- 1) Battle Trance (undying lifesteal save at low HP OR boss DPS melt; Hypnotic Salts extends on kill!)
 	local bt = hb.find_ab(hero, {"troll_warlord_battle_trance"}, allow_fn)
-	if bt and hb.ready_ok(hero, bt, ctx) then
+	if bt and hb.ready_ok(hero, bt, ctx) and not hb.has_mod(hero,"modifier_troll_warlord_battle_trance") then
 		local n_close = hb.enemies_in(units, hx, hy, 550)
-		if (ctx.hp < (ctx.formation and 0.40 or 0.38) and n_close >= 1) or (not ctx.formation and precious_ok(ctx) and ctx.big and n_close >= 1 and ctx.hp < 0.72) then
+		if (ctx.hp < (ctx.formation and 0.40 or 0.38) and n_close >= 1) or (not ctx.formation and not ctx.kiting and not ctx.dodge_pending and precious_ok(ctx) and ctx.big and hb.contact(ctx,math.max(310,NPC.GetAttackRange(hero) or 0),0.4)>=1 and ctx.hp < 0.72) then
 			return hb.cast_nt(bt, ctx)
 		end
 	end
@@ -62,10 +62,5 @@ function hb.troll_warlord(hero, ctx, allow_fn)
 	return false
 end
 
-hb.DISPATCH.kez           = hb.kez
-hb.DISPATCH.marci         = hb.marci
-hb.DISPATCH.void_spirit   = hb.void_spirit
-hb.DISPATCH.ursa          = hb.ursa
 hb.DISPATCH.troll_warlord = hb.troll_warlord
---#endregion
 end

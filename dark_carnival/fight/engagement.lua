@@ -11,6 +11,18 @@ fight.engage_radius = {
 	arc_warden=850, invoker=1100, largo=800, bex=750,
 }
 
+fight.tactical_spells = {
+	axe_culling_blade=true, troll_warlord_battle_trance=true, legion_commander_gladiators_unite=true,
+	crystal_maiden_crystal_nova=true, crystal_maiden_freezing_field=true, crystal_maiden_brilliance_aura=true,
+	venomancer_venomous_gale=true, venomancer_noxious_plague=true, venomancer_snakekiss=true
+}
+
+function fight.elite(u)
+	if u.decoy or u.prio_destroy or u.visible == false then return false end
+	return u.hero or u.big or (u.name and u.name:find("captain", 1, true) ~= nil)
+		or (u.npc and NPC.IsConsideredHero and NPC.IsConsideredHero(u.npc))
+end
+
 function fight.engagement(hero, units, intended, tag)
 	local key = (NPC.GetUnitName(hero) or ""):lower():gsub("^npc_dota_hero_", ""):gsub("_dc$", "")
 	local reach = fight.engage_radius[key] or 700
@@ -82,6 +94,13 @@ end
 
 -- Keep generic casts from bypassing a hero-specific safety check.
 local managed = {
+	-- A declined hero combo must not be re-issued by the generic autocaster.
+	lina_light_strike_array=true, lina_dragon_slave=true, gyrocopter_call_down=true,
+	mars_arena_of_blood=true, legion_commander_gladiators_unite=true, legion_commander_overwhelming_odds=true,
+	kunkka_torrent_storm=true, kunkka_tidal_wave=true, snapfire_scatterblast=true,
+	arc_warden_tempest_double=true, muerta_the_calling=true, dazzle_nothl_projection=true,
+	oracle_false_promise=true, dazzle_shallow_grave=true, void_spirit_dissimilate=true,
+	kez_switch_weapons=true, hoodwink_acorn_shot=true,
 	largo_frogstomp=true, largo_croak_of_genius=true, largo_dc_catchy_lick=true, largo_catchy_lick=true,
 	kunkka_x_marks_the_spot=true, kunkka_return=true,
 	kunkka_ghostship=true, kunkka_torrent=true, kunkka_tidebringer=true,

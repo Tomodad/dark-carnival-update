@@ -363,7 +363,8 @@ function hb.kunkka(hero, ctx, allow_fn)
 
 	-- Torrent Storm (Scepter AoE on big pack/boss)
 	local ts = hb.find_ab(hero, {"kunkka_torrent_storm"}, allow_fn)
-	if ts and hb.ready_ok(hero, ts, ctx) and precious_ok(ctx) then
+	if ts and not ctx.dodge_pending and (not ctx.wave_left or ctx.wave_left>2)
+		and hb.ready_ok(hero,ts,ctx) and precious_ok(ctx) then
 		local x, y, sc, hits = fight.best_circle(hx, hy, units, 750, 1100, 0.5, ctx.focus)
 		if x and (hits >= 4 or sc >= 3.8) then
 			return hb.cast_pos(ts, x, y, ctx)
@@ -378,7 +379,7 @@ function hb.kunkka(hero, ctx, allow_fn)
 
 	-- Tidal Wave (Shard knockback wave)
 	local tw = hb.find_ab(hero, {"kunkka_tidal_wave"}, allow_fn)
-	if tw and not fight.kunkka_wave_blocked(hero) and hb.ready_ok(hero, tw, ctx) then
+	if tw and not fight.ship_pending(hero,ctx.tag) and not fight.kunkka_wave_blocked(hero) and hb.ready_ok(hero, tw, ctx) then
 		local x, y, sc, hits = fight.best_line(hx, hy, units, 550, 1100, 700, 0.2, ctx.focus)
 		if x and (hits >= 2 or sc >= 2.4) then
 			return hb.cast_pos(tw, x, y, ctx)
@@ -388,11 +389,5 @@ function hb.kunkka(hero, ctx, allow_fn)
 	return false
 end
 
-hb.DISPATCH.axe              = hb.axe
-hb.DISPATCH.legion_commander = hb.legion
-hb.DISPATCH.mars             = hb.mars
-hb.DISPATCH.dawnbreaker      = hb.dawnbreaker
-hb.DISPATCH.spirit_breaker   = hb.spirit_breaker
-hb.DISPATCH.kunkka           = hb.kunkka
---#endregion
+hb.DISPATCH.kunkka = hb.kunkka
 end

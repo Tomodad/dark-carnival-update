@@ -30,7 +30,8 @@ function fight.cm_mana(hero, ctx, allow_fn)
 		for slot = 0, 5 do
 			local ab = NPC.GetAbilityByIndex(u, slot)
 			if ab and Ability.GetLevel(ab) > 0 and not Ability.IsHidden(ab)
-				and (Ability.GetCooldown(ab) or 0) <= 1 and (Ability.GetManaCost(ab) or 0) > mana then
+				and (Ability.GetCooldown(ab) or 0)<=1 and (Ability.GetManaCost(ab) or 0)>mana
+				and (Ability.GetManaCost(ab) or 0)<=math.min(cap,mana+amount) then
 				rank = rank + 32
 				break
 			end
@@ -427,4 +428,6 @@ function hb.cm(hero, ctx, allow_fn)
 	if line and ctx.mana>=0.25 then return freeze() end
 	return false
 end
+
+hb.DISPATCH.crystal_maiden = hb.cm
 end

@@ -576,8 +576,18 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		local range = math.max((ok_r and cr) or 950, 950) + bonus
 		local x, y, score, hits = fight.best_circle(hx, hy, units, 600, range, 1.35, ctx.focus)
 		if not x or hits <= 0 then return false, 0 end
-		local post_torn = (t - (invoker_mem.tornado_at or -99)) <= 2.2
-		if not post_torn and hits < 2 and score < 2.2 and (ctx.mana or 1) > 0.72 and not ctx.big then return false, 0 end
+		local post_torn = invoker_mem.tornado_at and t>=invoker_mem.tornado_at and t-invoker_mem.tornado_at<=2.2
+		if not post_torn and hits<2 and score<2.2 and not ctx.big then
+			-- Single-target EMP is a mana recovery option only against a mana carrier.
+			if (ctx.mana or 1)>0.72 then return false,0 end
+			local drain=false
+			for _,u in ipairs(units) do
+				if u.npc and not u.immune and not u.decoy and not u.attack_only and u.visible~=false
+					and dist(x,y,u.x+(u.vx or 0)*1.2,u.y+(u.vy or 0)*1.2)<=600
+					and (NPC.GetMana(u.npc) or 0)>0 then drain=true; break end
+			end
+			if not drain then return false,0 end
+		end
 		if do_cast and ab then
 			local cp = inv_clamp_pos(hx, hy, x, y, math.max(400, range - 20), hz)
 			if inv_safe_cast_pos(hero, ab, cp, push, ctx.tag) then
@@ -1215,33 +1225,6 @@ function fight.invoker_pick_aghanim(hero)
 				return true
 			end
 		end
-	end
-	return false
-end
-
--- KotL safety helper: if channeling regular Illuminate while swarmed at low HP or standing in danger,
--- release Illuminate early so it blasts the wave AND lets KotL dodge instead of dying mid-channel!
-function fight.kotl_check_release(hero, units, tag, push, danger_fn)
-	if not hero or not Entity.IsAlive(hero) then return false end
-	local hname = (NPC.GetUnitName(hero) or ""):lower()
-	if not hname:find("keeper_of_the_light", 1, true) then return false end
-	if not NPC.IsChannellingAbility(hero) then return false end
-	local rel = NPC.GetAbility(hero, "keeper_of_the_light_illuminate_end")
-		or NPC.GetAbility(hero, "keeper_of_the_light_spirit_form_illuminate_end")
-	if not rel or Ability.IsHidden(rel) or not ready(hero, rel) then return false end
-	local hx, hy = origin(hero)
-	local hp = Entity.GetHealth(hero) / math.max(1, Entity.GetMaxHealth(hero))
-	local in_hazard = danger_fn and (danger_fn(hx, hy) or 0) > 0
-	local swarmed = false
-	if hp < 0.58 and units then
-		for i = 1, #units do
-			if dist(hx, hy, units[i].x, units[i].y) <= 270 then swarmed = true; break end
-		end
-	end
-	if in_hazard or swarmed then
-		Ability.CastNoTarget(rel, false, push == true, true, tag or "dc_kotl")
-		mark(rel)
-		return true
 	end
 	return false
 end

@@ -4,10 +4,7 @@ local mark, has, B_NO_TARGET, cast_route_ok = scope.mark, scope.has, scope.B_NO_
 local cast_point, cast_vector, SILENCED, B_AUTOCAST = scope.cast_point, scope.cast_vector, scope.SILENCED, scope.B_AUTOCAST
 local MAGIC_IMMUNE, log, rd = scope.MAGIC_IMMUNE, scope.log, scope.rd
 
---#region Hero Brains Core
--- Shared helpers, generic AutoCast enforcer, 60 Hz channel-cancel safety guard, controllable
--- summon/clone micro dispatcher, and hero brain registry (all 32 Dark Carnival Act 2 heroes
--- live in modular files 11..16 with zero extra top-level locals).
+-- Ordinary heroes register their own handler. Largo, Invoker and Bex also run between casts.
 local hb = {
 	DISPATCH = {},
 	vac_x = nil, vac_y = nil, vac_t = -99,
@@ -34,6 +31,7 @@ local hb = {
 
 function hb.reset()
 	hb.ship=nil
+	hb.zones={}
 	hb.tide_hit,hb.tide_charged=nil,nil
 	hb.vac_x, hb.vac_y, hb.vac_t = nil, nil, -99
 	hb.acorn_x, hb.acorn_y, hb.acorn_t = nil, nil, -99
@@ -44,7 +42,7 @@ function hb.reset()
 	hb.last_ac_t = -99
 	hb.last_cane_t = -99
 	hb.chan_stop_t = -99
-	hb.cm_field, hb.cm_clone = nil, nil
+	hb.cm_field, hb.cm_clone, hb.cm_observe = nil, nil, nil
 	hb.clone_micro_t = -99
 	hb.clone_atk_t = -99
 	hb.clone_target = {}
@@ -115,6 +113,28 @@ function hb.enemies_in(units, px, py, r)
 		end
 	end
 	return n, score
+end
+
+-- Rank both the caster and allies. Do not spend two emergency saves on the same unit.
+function hb.urgent_save(hero, ctx, rng)
+	local hx,hy = origin(hero)
+	local pick, best
+	local function consider(a)
+		if not Entity.IsAlive(a) or Entity.IsDormant(a) or NPC.IsIllusion(a)
+			or Entity.GetTeamNum(a) ~= Entity.GetTeamNum(hero)
+			or NPC.HasState(a, Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then return end
+		local hp = Entity.GetHealth(a) / math.max(1,Entity.GetMaxHealth(a))
+		if hp >= 0.34 or hb.has_mod(a,"modifier_dazzle_shallow_grave")
+			or hb.has_mod(a,"modifier_oracle_false_promise") or hb.has_mod(a,"modifier_oracle_false_promise_timer") then return end
+		local x,y = origin(a)
+		if dist(hx,hy,x,y) > rng then return end
+		local pressure = hb.enemies_in(ctx.units,x,y,480)
+		local score = 1-hp + math.min(3,pressure)*0.04 + (NPC.IsStunned(a) and 0.10 or 0)
+		if not best or score > best then best,pick = score,a end
+	end
+	consider(hero)
+	for _,a in ipairs(fight.heroes()) do if a ~= hero then consider(a) end end
+	return pick
 end
 
 function hb.best_ally(hero, rng, mode, units)
@@ -285,23 +305,8 @@ function fight.check_channel_stop(hero, tag, push, danger_fn)
 		return hb.cm_channel(hero,pos,t,tag,push,in_hazard,hp < 0.30 and not magic_imm)
 	end
 
-	-- 2) Hoodwink: Sharpshooter early release (fires charged arrow AND frees movement!)
-	if hname:find("hoodwink", 1, true) then
-		local rel = NPC.GetAbility(hero, "hoodwink_sharpshooter_release")
-		if rel and hb.valid_ab(rel) and not Ability.IsHidden(rel) and ready(hero, rel) then
-			local units = fight.enemies(hero, pos, 340)
-			if in_hazard or hp < 0.34 or #units > 0 then
-				Ability.CastNoTarget(rel, false, push == true, true, tag or "dc_chan")
-				mark(rel)
-				hb.chan_stop_t = t
-				log("chan_stop: Hoodwink sharpshooter_release")
-				if rd and rd.shared and rd.shared.think_log then
-					rd.shared.think_log("CHAN", "hw_ss", "60Hz Досрочно выпустил Sharpshooter (опасность/ближний враг)", 1.0)
-				end
-				return true
-			end
-		end
-		return false
+	if hname:find("hoodwink",1,true) then
+		return hb.hoodwink_release(hero,pos,t,tag,push,in_hazard,hp)
 	end
 
 	-- 3) Snapfire / Mirana (Starcaller's Sight) / Windranger (Powershot) / Oracle (Fortune's End):
@@ -347,7 +352,6 @@ end
 fight.brain_resets[3] = hb.reset
 
 
---#endregion
 
 scope.hb = hb
 end

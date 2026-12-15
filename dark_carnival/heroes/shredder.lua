@@ -1,7 +1,9 @@
 return function(scope)
-local hb, origin, has, B_NO_TARGET = scope.hb, scope.origin, scope.has, scope.B_NO_TARGET
-local fight, attack_damage, dist = scope.fight, scope.attack_damage, scope.dist
-local special, B_POINT = scope.special, scope.B_POINT
+local hb, origin, fight, dist = scope.hb, scope.origin, scope.fight, scope.dist
+local has, attack_damage, B_POINT, B_NO_TARGET = scope.has, scope.attack_damage, scope.B_POINT, scope.B_NO_TARGET
+local mark, chakram_spot, special, CHAKRAMS = scope.mark, scope.chakram_spot, scope.special, scope.CHAKRAMS
+local lead = scope.lead
+
 local saw_names = {"shredder_chakram", "shredder_chakram_2", "shredder_twisted_chakram"}
 
 local function nearby_trees(hero, hx, hy, rng)
@@ -211,4 +213,69 @@ function hb.timber(hero, ctx, allow_fn)
 	end
 	return false
 end
+
+-- Only track our own launches. A subsequent manual launch takes ownership.
+function fight.manual_chakram(ability)
+	if next(chakram_spot) and ability then
+		local ok, name = pcall(Ability.GetName, ability)
+		if ok and name then chakram_spot[name] = nil end
+	end
+end
+
+local function recall_reason(hero, saw, t)
+	local chain = NPC.GetAbility(hero, "shredder_timber_chain_dc") or NPC.GetAbility(hero, "shredder_timber_chain")
+	local reserve = chain and Ability.GetLevel(chain) > 0 and (Ability.GetManaCost(chain) or 0) or 0
+	if NPC.GetMana(hero) <= math.max(NPC.GetMaxMana(hero)*0.15, reserve) then return "mana" end
+	local hx, hy = origin(hero)
+	local pos = saw.pos
+	if dist(hx, hy, pos.x, pos.y) > 1100 then return "range" end
+	if t < saw.land then return end
+	local useful = false
+	for _, u in ipairs(fight.enemies(hero, pos, saw.radius + 165)) do
+		if u.visible ~= false and not u.decoy and not u.attack_only and not u.immune
+			and (dist(pos.x,pos.y,u.x,u.y)<=saw.radius+math.min(64,(u.hull or 24)*0.5)
+				or (t-saw.land<6 and dist(pos.x,pos.y,u.x+(u.vx or 0)*0.32,u.y+(u.vy or 0)*0.32)<=saw.radius)) then
+			if u.big or u.hero then return end
+			useful = true
+		end
+	end
+	if not useful then return "empty" end
+	if t - saw.land >= 6 then return "reposition" end
+end
+
+function fight.recall_chakram(hero, tag, push, moving)
+	if not next(chakram_spot) then return false end
+	local t = GameRules.GetGameTime()
+	for _, pair in ipairs(CHAKRAMS) do
+		local saw = chakram_spot[pair[1]]
+		if saw and (saw.owner ~= hero or t < saw.at) then
+			chakram_spot[pair[1]] = nil
+		elseif saw then
+			local back = NPC.GetAbility(hero, pair[2])
+			if not back or Ability.IsHidden(back) then
+				-- The return button can appear late. After a launch, wait for the swap.
+				if (back and saw.visible) or t > saw.land + 3 then chakram_spot[pair[1]] = nil end
+			else
+				saw.visible = true
+				-- Return is a sub-ability. Its displayed level need not match the ultimate.
+				if t >= saw.retry and (not moving or (Ability.GetCastPoint(back, false) or 0) <= 0.03)
+					and (not Ability.IsActivated or Ability.IsActivated(back))
+					and Ability.IsCastable(back, NPC.GetMana(hero)) then
+					local reason = recall_reason(hero, saw, t)
+					if reason then
+						-- An order can be cancelled by the next step. Keep tracking until the button hides.
+						saw.retry = t + 0.45
+						if Ability.CastNoTarget(back, false, push == true, true, tag) ~= false then
+							mark(back)
+							return true, pair[1], reason
+						end
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
+hb.DISPATCH.shredder = hb.timber
 end

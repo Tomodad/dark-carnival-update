@@ -1,0 +1,306 @@
+return function(scope)
+local origin, fight, dist, has = scope.origin, scope.fight, scope.dist, scope.has
+local B_UNIT, attack_damage, B_POINT, B_NO_TARGET = scope.B_UNIT, scope.attack_damage, scope.B_POINT, scope.B_NO_TARGET
+local fighting_range, MUTED, mark, cast_route_ok = scope.fighting_range, scope.MUTED, scope.mark, scope.cast_route_ok
+local disabled, __hero_channel_like, sent, chakram_spot = scope.disabled, scope.__hero_channel_like, scope.sent, scope.chakram_spot
+local inv_reset_mem, shell_mem, item_is_active, gate = scope.inv_reset_mem, scope.shell_mem, scope.item_is_active, scope.gate
+local cast_friendly_item, cast_point, circle_score, worth = scope.cast_friendly_item, scope.cast_point, scope.circle_score, scope.worth
+local special, ROLE_RANK, clone_spell, B_TOGGLE = scope.special, scope.ROLE_RANK, scope.clone_spell, scope.B_TOGGLE
+local B_HIDDEN, motion = scope.B_HIDDEN, scope.motion
+
+fight.brain_resets[1] = function()
+	for id in pairs(sent) do sent[id] = nil end
+	for id in pairs(chakram_spot) do chakram_spot[id] = nil end
+	inv_reset_mem(0)
+	scope.reset_bex()
+	shell_mem.self_at, shell_mem.ally, shell_mem.last_seen = -99, {}, 0
+end
+
+-- the ultimate (or any long cooldown) is down, so Refresher gets it back
+local function refresh_worth(hero)
+	for i = 0, 5 do
+		local ab = NPC.GetAbilityByIndex(hero, i)
+		if ab and Ability.IsUltimate(ab) and Ability.GetLevel(ab) > 0 and Ability.GetCooldown(ab) > 10 then return true end
+	end
+	return false
+end
+
+-- Use one item from the shared table (or an auto-inferred active mode item). True when an order went out.
+---@param item CAbility
+---@param ctx CarnivalFightCtx
+---@return boolean
+function fight.use_item(item, ctx)
+	local hero = ctx.hero
+	local spec, name = fight.item_spec(item)
+	-- Do not silence spell-dependent heroes even if a mask was acquired manually.
+	if name=="item_mask_of_madness" or name=="item_dc_mask_of_madness" then
+		local unit=NPC.GetUnitName(hero) or ""
+		if unit:find("venomancer",1,true) or unit:find("snapfire",1,true) then return false end
+	end
+	if not spec or NPC.HasState(hero, MUTED) or not Ability.IsCastable(item, NPC.GetMana(hero)) then return false end
+	local active, beh = item_is_active(item)
+	if not active then return false end
+	local idx = Entity.GetIndex(item)
+	local last = sent[idx]
+	if last then
+		local dt = GameRules.GetGameTime() - last
+		if dt < 0 then sent[idx] = nil elseif dt < 0.5 then return false end
+	end
+	if spec.role == "heal" then
+		if not gate(spec, ctx, nil, item) then return false end
+		return cast_friendly_item(item, beh, ctx, spec.when == "sustain_hp" or spec.when == "team_hurt")
+	end
+	if #ctx.units == 0 then return false end
+	local hx, hy = origin(hero)
+	local target = ctx.focus or fight.best_unit(hx, hy, ctx.units, 99999, 0, nil, false)
+	if not gate(spec, ctx, target, item) then return false end
+	local role = spec.role
+	local range = Ability.GetCastRange(item) + NPC.GetCastRangeBonus(hero)
+
+	if role == "blink" then
+		-- ESCAPE-ONLY (user: blinking face-first into the pack got the hero killed).
+		-- Only while fleeing/kiting or on the brink of death; land on the far side of the enemy crowd,
+		-- never toward it, and never on a contested landing zone. No forward-aggressive blinks, ever.
+		local escape_mode = (ctx.kiting == true) or (ctx.trapped == true) or (ctx.hp or 1) <= 0.30
+		if not escape_mode then return false end
+		local sx, sy, sc = 0, 0, 0
+		for _, u in ipairs(ctx.units) do
+			local d2 = dist(hx, hy, u.x, u.y)
+			if d2 < 950 then sx, sy, sc = sx + u.x, sy + u.y, sc + 1 end
+		end
+		if sc == 0 then return false end
+		local cx, cy = sx / sc, sy / sc
+		local away = math.atan(hy - cy, hx - cx)
+		local blink_range = math.max(Ability.GetLevelSpecialValueFor(item, "blink_range", 1), 1200)
+		local hop = math.min(blink_range, 1150)
+		local x, y = hx + math.cos(away) * hop, hy + math.sin(away) * hop
+		local contested = 0
+		for _, u in ipairs(ctx.units) do
+			if dist(x, y, u.x, u.y) < 550 then contested = contested + 1 end
+		end
+		if contested >= 2 then return false end
+		return cast_point(item, x, y, ctx)
+	elseif role == "toggle" then
+		if Ability.GetToggleState(item) then return false end
+		local iname = Ability.GetName(item) or ""
+		if iname == "item_armlet" or iname == "item_berserkers_sabatons" then
+			-- Yield toggling to any active external Armlet Abuse script
+			if fight.ext_armlet_active and fight.ext_armlet_active(iname) then return false end
+			if (ctx.hp or 1) < 0.22 then return false end
+			if not target or dist(hx, hy, target.x, target.y) > math.max(fighting_range(ctx), 750) then return false end
+		elseif iname == "item_revenants_brooch" then
+			if (ctx.mana or 1) < 0.22 then return false end
+		end
+		Ability.Toggle(item, false, ctx.push == true, true, ctx.tag)
+		mark(item)
+		return true
+	elseif spec.when == "necronomicon" then
+		-- The gate already checked nearby targets. A distant focus must not veto a local wave.
+		return cast_friendly_item(item, beh, ctx, false)
+	elseif role == "buff" or role == "self" then
+		local max_d = (spec.when == "hurt" or ctx.hp < 0.65) and 1200 or math.max(fighting_range(ctx), 950)
+		if not target or dist(hx, hy, target.x, target.y) > max_d then return false end
+		return cast_friendly_item(item, beh, ctx, role == "self" and (spec.when == "hurt" or spec.when == "danger"))
+	elseif role == "aoe" then
+		local radius = spec.key and Ability.GetLevelSpecialValueFor(item, spec.key, 1) or 0
+		if radius <= 0 then radius = 500 end
+		local score, hits = circle_score(ctx.units, hx, hy, radius, 0)
+		if not worth(score, hits, ctx) then return false end
+		if has(beh, B_POINT) and not has(beh, B_NO_TARGET) then
+			local x, y = fight.best_circle(hx, hy, ctx.units, math.max(radius, 180), math.max(range, 250), 0, ctx.focus)
+			return x ~= nil and cast_point(item, x, y, ctx)
+		end
+		Ability.CastNoTarget(item, false, ctx.push == true, true, ctx.tag)
+		mark(item)
+		return true
+	elseif role == "ground" then
+		local radius = math.max((spec.key and Ability.GetLevelSpecialValueFor(item, spec.key, 1)) or special(item, {"radius", "area_of_effect", "impact_radius"}), 180)
+		local x, y, score, hits = fight.best_circle(hx, hy, ctx.units, radius, math.max(range, 250), 0, ctx.focus)
+		if not x or not worth(score, hits, ctx) then return false end
+		return cast_point(item, x, y, ctx)
+	elseif role == "midas" then
+		local best_u, best_hp = nil, -1
+		local lim = math.max(range, 550) + 120
+		for _, c in ipairs(ctx.units) do
+			if not c.big and not c.hero and not c.immune and dist(hx, hy, c.x, c.y) <= lim and (c.hp or 0) > best_hp then
+				best_u, best_hp = c, c.hp or 0
+			end
+		end
+		if not best_u then return false end
+		if not cast_route_ok(ctx.tag, item, Entity.GetAbsOrigin(best_u.npc)) then return false end
+		Ability.CastTarget(item, best_u.npc, false, ctx.push == true, true, ctx.tag)
+		mark(item)
+		return true
+	elseif role == "disable" or role == "nuke" or role == "pull" then
+		-- Mode-reworked items like item_dc_minotaur_horn may be NO_TARGET self-buffs instead of unit disables
+		if has(beh, B_NO_TARGET) and not has(beh, B_UNIT) then
+			if not target or dist(hx, hy, target.x, target.y) > math.max(fighting_range(ctx), 950) then return false end
+			Ability.CastNoTarget(item, false, ctx.push == true, true, ctx.tag)
+			mark(item)
+			return true
+		end
+		---@type table?
+		local u = target
+		if role ~= "nuke" and not (u and (u.big or u.hero)) then
+			-- lockdown items are for the dangerous ones; find one in reach
+			u = nil
+			for _, c in ipairs(ctx.units) do
+				if c.big and (not u or c.weight > u.weight) then u = c end
+			end
+		end
+		if not u or u.immune or dist(hx, hy, u.x, u.y) > range + 150 then return false end
+		-- don't stack a lockdown on one that is already locked down or Mad (hitting their own team)
+		if role == "disable" and (disabled(u.npc) or (u.hero and fight.bex_is_mad(u.npc))) then return false end
+		if role == "nuke" and not u.big and u.hp <= attack_damage(hero) * 1.2 then return false end
+		if role == "pull" and dist(hx, hy, u.x, u.y) <= fighting_range(ctx) then return false end
+		if not cast_route_ok(ctx.tag, item, Entity.GetAbsOrigin(u.npc)) then return false end
+		Ability.CastTarget(item, u.npc, false, ctx.push == true, true, ctx.tag)
+		mark(item)
+		return true
+	elseif role == "refresh" then
+		if not ctx.big or not refresh_worth(hero) then return false end
+		Ability.CastNoTarget(item, false, ctx.push == true, true, ctx.tag)
+		mark(item)
+		return true
+	end
+	return false
+end
+
+-- The equipped items the caller allows, in the order a fight should use them.
+---@param hero CHero
+---@param allowed fun(name: string, spec?: table): boolean
+---@return CAbility[]
+function fight.items_in_order(hero, allowed)
+	local list = {}
+	for slot = 0, 5 do
+		local item = NPC.GetItemByIndex(hero, slot)
+		if item then
+			local spec, name = fight.item_spec(item)
+			if spec and name and allowed(name, spec) then
+				list[#list + 1] = {item = item, rank = ROLE_RANK[spec.role] or 5, slot = slot}
+			end
+		end
+	end
+	-- Also check neutral item slot (16) for activatable neutral relics/items (e.g. Loomkeeper's Chausses / Shukuchi)
+	local neutral = NPC.GetItemByIndex(hero, 16)
+	if neutral then
+		local spec, name = fight.item_spec(neutral)
+		if spec and name and allowed(name, spec) then
+			list[#list + 1] = {item = neutral, rank = ROLE_RANK[spec.role] or 5, slot = 16}
+		end
+	end
+	table.sort(list, function(a, b)
+		if a.rank ~= b.rank then return a.rank < b.rank end
+		return a.slot < b.slot
+	end)
+	local out = {}
+	for i, e in ipairs(list) do out[i] = e.item end
+	return out
+end
+
+-- Spells the hero can actually press, in slot order (talents, stat bonus and the event toys are skipped).
+---@param hero CHero
+---@return CAbility[]
+-- Universal combo press order for EVERY hero:
+--   2 = summons/clones, 3 = defensive buffs/saves/shells, 4 = debuffs & setups (Vacuum/Maledict/Ancient Seal/Boomerang/Gale/Plague/Call),
+--   5 = single-target nukes/lockdowns, 6 = AoE/ground bursts, 7-8 = heavy ultimates.
+function fight.combo_order(hero)
+	local idx = Entity.GetIndex(hero)
+	local tc = os.clock()
+	local c = fight._combo_order
+	if c and c.idx == idx and tc < c.until_t then return c.out end
+	local raw = fight.hero_spells(hero)
+	local scored = {}
+	for i, ab in ipairs(raw) do
+		local summon = clone_spell(ab)
+		local info = fight.spell_info(ab)
+		local kind = info and info.kind or nil
+		local ab_nm = (Ability.GetName(ab) or ""):lower()
+		local is_debuff = ab_nm:find("maledict", 1, true)
+			or ab_nm:find("ancient_seal", 1, true)
+			or ab_nm:find("vacuum", 1, true)
+			or ab_nm:find("hunters_boomerang", 1, true)
+			or ab_nm:find("venomous_gale", 1, true)
+			or ab_nm:find("noxious_plague", 1, true)
+			or ab_nm:find("gladiators_unite", 1, true)
+			or ab_nm:find("berserkers_call", 1, true)
+			or ab_nm:find("lil_shredder", 1, true)
+			or ab_nm:find("solar_flare", 1, true)
+			or ab_nm:find("the_calling", 1, true)
+			or ab_nm:find("spectral_blast", 1, true)
+			or ab_nm:find("amplify_damage", 1, true)
+			or ab_nm:find("decrepify", 1, true)
+			or ab_nm:find("radiant_bind", 1, true)
+			or ab_nm:find("cosmic_horrors", 1, true)
+		local phase
+		if summon then
+			phase = 2 -- clones fight on their own from the first second; cast them first, even the R-slot one
+		elseif kind == "save" or kind == "self" or kind == "buff" or kind == "shell" or kind == "toggle" or kind == "chakra" then
+			phase = 3
+		elseif is_debuff then
+			phase = 4 -- debuffs & setups strictly BEFORE nukes and damage ultimates
+		elseif kind == "unit" or kind == "edict" or kind == "flames" then
+			phase = 5
+		elseif kind == "around" or kind == "ground" or kind == "line" then
+			phase = 6
+		else
+			phase = 5
+		end
+		-- Transformation/buff/setup ults stay early; pure damage ults fire after debuffs
+		if Ability.IsUltimate(ab) and not summon and kind ~= "buff" and not is_debuff then phase = phase + 2 end
+		scored[#scored + 1] = {ab = ab, phase = phase, i = i}
+	end
+	table.sort(scored, function(a, b)
+		if a.phase ~= b.phase then return a.phase < b.phase end
+		return a.i < b.i
+	end)
+	local flat = {}
+	for _, e in ipairs(scored) do flat[#flat + 1] = e.ab end
+	fight._combo_order = {idx = idx, until_t = tc + 0.5, out = flat}
+	return flat
+end
+
+function fight.hero_spells(hero)
+	local idx = Entity.GetIndex(hero)
+	local tc = os.clock()
+	local c = fight._hspells
+	if c and c.idx == idx and tc < c.until_t then return c.out end
+	local out = {}
+	for i = 0, 23 do
+		local ab = NPC.GetAbilityByIndex(hero, i)
+		if ab and (not Entity.IsAbility or (pcall(Entity.IsAbility, ab) and Entity.IsAbility(ab))) then
+			local ok_n, name = pcall(Ability.GetName, ab)
+			if ok_n and type(name) == "string" and not name:find("^special_bonus") and not name:find("^seasonal_") and not Ability.IsAttributes(ab) and not fight.skipped(name)
+				and not (Ability.IsInnate(ab) and Ability.IsHidden(ab)) then
+				-- Use dynamic runtime behavior (`from_static_data = false`) so souvenirs/affixes that turn a static
+				-- passive (e.g. Axe's Counter Helix 3rd skill!) into an active pressable spell are detected & cast!
+				local dflags = Ability.GetBehavior(ab, false) or Ability.GetBehavior(ab) or 0
+				local has_active = has(dflags, B_NO_TARGET) or has(dflags, B_POINT) or has(dflags, B_UNIT) or has(dflags, B_TOGGLE)
+				local is_pass = Ability.IsPassive(ab, false) and not has_active
+				if not is_pass and (not has(dflags, B_HIDDEN) or not Ability.IsHidden(ab)) then
+					out[#out + 1] = ab
+				end
+			end
+		end
+	end
+	fight._hspells = {idx = idx, until_t = tc + 0.2, out = out}
+	return out
+end
+
+---@param hero CHero
+---@return boolean
+function fight.busy(hero)
+	if __hero_channel_like(hero) then return true end
+	if NPC.HasModifier(hero, "modifier_spirit_breaker_charge_of_darkness") then return true end
+	for i = 0, 15 do
+		local ab = NPC.GetAbilityByIndex(hero, i)
+		if ab and (not Entity.IsAbility or (pcall(Entity.IsAbility, ab) and Entity.IsAbility(ab))) and Ability.IsInAbilityPhase(ab) then return true end
+	end
+	return false
+end
+
+fight.dist = dist
+fight.origin = origin
+fight.motion = motion
+return fight
+end

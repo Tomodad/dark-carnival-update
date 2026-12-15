@@ -984,13 +984,18 @@ function fight.largo_step(hero, ctx)
 		if ab==croak then
 			return not ctx.kiting and (bossish or heavy>0) and not has_croak_buff(hero)
 		end
-		local u=best_enemy_for(ab,range)
-		if not u then return false end
 		if ab==frog and has(Ability.GetBehavior(ab,false) or 0,B_NO_TARGET) then
 			local radius=special(ab,RADIUS_KEYS) or 0
-			return dist(hx,hy,u.x,u.y)<=(radius>0 and radius or 260)+(u.hull or 24)*0.5
+			local delay=(Ability.GetCastPoint(ab,false) or 0.25)+0.18
+			-- Use the same impact test as Frogstomp, even with a distant boss in focus.
+			for _,v in ipairs(ctx.units) do
+				if not v.immune and not v.decoy and not v.attack_only and v.visible~=false
+					and dist(hx,hy,v.x+(v.vx or 0)*delay,v.y+(v.vy or 0)*delay)
+						<=(radius>0 and radius or 260)+(v.hull or 24)*0.5 then return true end
+			end
+			return false
 		end
-		return true
+		return best_enemy_for(ab,range)~=nil
 	end
 	local since_strum = t - (largo_mem.last_strum_at or 0)
 	local clean_exit_win = (since_strum >= 0.08 and since_strum <= 0.45) or since_strum > 2.5

@@ -1,7 +1,136 @@
 return function(scope)
-local hb, origin, fight, ready = scope.hb, scope.origin, scope.fight, scope.ready
-local has, B_POINT, B_UNIT, special = scope.has, scope.B_POINT, scope.B_UNIT, scope.special
-local B_NO_TARGET, dist, precious_ok = scope.B_NO_TARGET, scope.dist, scope.precious_ok
+local hb, origin, precious_ok, fight = scope.hb, scope.origin, scope.precious_ok, scope.fight
+local dist, has, B_UNIT, B_POINT = scope.dist, scope.has, scope.B_UNIT, scope.B_POINT
+local B_NO_TARGET, MUTED, ready, mark = scope.B_NO_TARGET, scope.MUTED, scope.ready, scope.mark
+local cast_route_ok, special, is_dc_boss_name, MAGIC_IMMUNE = scope.cast_route_ok, scope.special, scope.is_dc_boss_name, scope.MAGIC_IMMUNE
+
+function fight.lc_item_managed(iname)
+	return iname == "item_berserkers_sabatons"
+		or iname == "item_armlet"
+		or iname == "item_phase_boots"
+		or iname == "item_satanic"
+		or iname == "item_blade_mail"
+		or iname == "item_ristuls_devotion"
+		or iname == "item_crimson_guard"
+		or iname == "item_pipe"
+		or iname == "item_black_king_bar"
+		or iname == "item_shivas_guard"
+		or iname == "item_watchers_gaze"
+		or iname == "item_manta"
+		or iname == "item_harpoon"
+		or iname == "item_mask_of_madness"
+end
+
+function fight.legion_burst_items(hero, ctx, allow_fn, spell_enabled)
+	if not hero or not ctx or not ctx.units or #ctx.units == 0 then return 0, nil end
+	if NPC.HasState(hero, MUTED) then return 0, nil end
+	local hx, hy = origin(hero)
+	local units = ctx.units
+	local focus = ctx.focus or fight.nearest(hx, hy, units)
+	local d_foc = focus and dist(hx, hy, focus.x, focus.y) or 9999
+	local n350 = hb.enemies_in(units, hx, hy, 350)
+	local n600 = hb.enemies_in(units, hx, hy, 600)
+	local n950 = hb.enemies_in(units, hx, hy, 950)
+	if n950 == 0 and d_foc > 1150 then return 0, nil end
+
+	local fired, first_nm = 0, nil
+	local function can_use(iname, panic)
+		local it = NPC.GetItem(hero, iname, true)
+		if not it then return nil end
+		local spec = fight.item_spec(it)
+		if allow_fn and spec and not allow_fn(iname, spec, panic) then return nil end
+		if not ready(hero, it) or fight.item_buff_active(hero,it) then return nil end
+		return it
+	end
+	local function fire_nt(iname, panic)
+		if fired >= 3 then return false end
+		local it = can_use(iname, panic)
+		if not it then return false end
+		Ability.CastNoTarget(it, false, ctx.push == true, true, ctx.tag)
+		mark(it)
+		fired = fired + 1
+		if not first_nm then first_nm = iname end
+		return true
+	end
+	local function fire_toggle_on(iname)
+		if fired >= 3 then return false end
+		if fight.ext_armlet_active and fight.ext_armlet_active(iname) then return false end
+		local it = can_use(iname)
+		if not it or (Ability.GetToggleState and Ability.GetToggleState(it)) then return false end
+		Ability.Toggle(it, false, ctx.push == true, true, ctx.tag)
+		mark(it)
+		fired = fired + 1
+		if not first_nm then first_nm = iname end
+		return true
+	end
+
+	-- Reserve the three instant orders for survival before boots and damage.
+	-- Satanic: pop only when actually in melee range so Moment of Courage + right-clicks heal to 100%
+	if (ctx.hp or 1) <= 0.58 and (n350 >= 1 or d_foc <= 310) then
+		fire_nt("item_satanic")
+	end
+	-- BKB when trapped, low HP in heavy pack, or low HP on boss
+	local immune = NPC.HasState(hero, MAGIC_IMMUNE)
+	if not immune and (
+		(ctx.trapped and (ctx.hp or 1) < 0.72)
+		or ((ctx.hp or 1) < 0.44 and n600 >= 3)
+		or (ctx.big and (ctx.hp or 1) < 0.55 and d_foc <= 600)
+	) then
+		immune = fire_nt("item_black_king_bar", true)
+	end
+	-- Manta Style: save the dispel when BKB has already covered the emergency
+	local is_rooted = (Enum and Enum.ModifierState and Enum.ModifierState.MODIFIER_STATE_ROOTED
+		and NPC.HasState(hero, Enum.ModifierState.MODIFIER_STATE_ROOTED)) == true
+	if not immune and (is_rooted or (ctx.trapped and ctx.hp < 0.55)) then
+		fire_nt("item_manta", true)
+	end
+	-- Berserker's Sabatons / Armlet toggle ON while fighting healthy
+	if (ctx.hp or 1) >= 0.24 and (n600 >= 1 or d_foc <= 750) then
+		fire_toggle_on("item_berserkers_sabatons")
+		fire_toggle_on("item_armlet")
+	end
+	-- Phase Boots: pop for gap-close, body-phasing in packs, or armor while brawling
+	if (d_foc >= 220 and d_foc <= 1150) or n350 >= 2 or ctx.kiting or (ctx.hp or 1) < 0.78 then
+		fire_nt("item_phase_boots")
+	end
+	-- Blade Mail / Ristul's Devotion / Crimson Guard / Pipe / Shiva's Guard / Watcher's Gaze
+	if n350 >= 2 or ctx.trapped or (n350 >= 1 and ((ctx.hp or 1) < 0.74 or ctx.big)) then
+		fire_nt("item_blade_mail")
+	end
+	if n600 >= 2 or ctx.trapped or ctx.big or (n600 >= 1 and (ctx.hp or 1) < 0.78) then
+		fire_nt("item_ristuls_devotion")
+		fire_nt("item_crimson_guard")
+		fire_nt("item_pipe")
+	end
+	if n600 >= 2 or (ctx.big and d_foc <= 650) or ctx.trapped then
+		fire_nt("item_shivas_guard")
+		fire_nt("item_watchers_gaze")
+	end
+	-- Harpoon: instant gap-close pull onto priority target/boss out of melee range
+	if fired < 3 and not ctx.kiting and (ctx.hp or 1) >= 0.40 and focus and not focus.immune
+		and d_foc >= 270 and d_foc <= 720 then
+		local harp = can_use("item_harpoon")
+		if harp and focus.npc and cast_route_ok(ctx.tag, harp, Entity.GetAbsOrigin(focus.npc)) then
+			Ability.CastTarget(harp, focus.npc, false, ctx.push == true, true, ctx.tag)
+			mark(harp)
+			fired = fired + 1
+			if not first_nm then first_nm = "item_harpoon" end
+		end
+	end
+	-- Mask of Madness: ONLY when PTA, Overwhelming Odds & Gladiators Unite are all on CD/unavailable
+	if fired < 3 and (n350 >= 1 or d_foc <= 320) and (ctx.hp or 1) >= 0.48 and not ctx.kiting
+		and NPC.GetItem(hero, "item_mask_of_madness", true) then
+		local pta_m = hb.find_ab(hero, {"legion_commander_press_the_attack"}, spell_enabled)
+		local oo_m = hb.find_ab(hero, {"legion_commander_overwhelming_odds_dc", "legion_commander_overwhelming_odds"}, spell_enabled)
+		local ult_m = hb.find_ab(hero, {"legion_commander_gladiators_unite"}, spell_enabled)
+		local spells_ready = (pta_m and ready(hero, pta_m)) or (oo_m and ready(hero, oo_m))
+			or (ult_m and ready(hero, ult_m) and precious_ok(ctx))
+		if not spells_ready then
+			fire_nt("item_mask_of_madness")
+		end
+	end
+	return fired, first_nm
+end
 
 local function eligible(u)
 	return u.visible ~= false and not u.decoy and not u.attack_only and not u.prio_destroy
@@ -96,14 +225,15 @@ function hb.legion(hero, ctx, allow_fn)
 	local active = fight.lc_arena and t < fight.lc_arena.until_t
 	local ult = hb.find_ab(hero, {"legion_commander_gladiators_unite"}, allow_fn)
 	-- Establish the arena before using AoE, so kills can earn permanent damage.
-	if #units >= 4 and ult and not active and not ctx.exit_rush and ready(hero, ult) then
+	if #units>=4 and ult and not active and not ctx.exit_rush and not ctx.dodge_pending
+		and not ctx.kiting and (not ctx.wave_left or ctx.wave_left>1.5) and ready(hero,ult) then
 		local delay = Ability.GetCastPoint(ult, false) or 0.3
 		if not ctx.max_cast_point or delay <= ctx.max_cast_point then
 			local r = special(ult, {"radius", "arena_radius"})
 			if r < 280 or r > 900 then r = 625 end
 			local reach = math.max(0, math.min(hb.ab_range(hero, ult, 500) - 8, r - 125))
 			local x,y,count = cluster(hero, units, r - 42, reach, delay)
-			if x and count >= 4 then
+			if x and count>=4 and hb.future_hits(units,x,y,r,delay+0.45)>=3 then
 				local duration = special(ult, {"duration"})
 				if duration < 3 or duration > 25 then duration = 12 end
 				local ok, cast, inst = hb.cast_pos(ult, x, y, ctx)
@@ -154,8 +284,5 @@ function hb.legion(hero, ctx, allow_fn)
 	return false
 end
 
--- =============================================================================
--- MARS: Legion Standard Bulwark Formation -> Arena of Blood (+ Colosseum) ->
---       Spear of Mars (+ Boomstick) -> God's Rebuke (+ Total Rebuke blink safety)
--- =============================================================================
+hb.DISPATCH.legion_commander = hb.legion
 end

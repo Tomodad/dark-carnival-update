@@ -1,37 +1,19 @@
 return function(scope)
-local fight, hb, ready, MUTED = scope.fight, scope.hb, scope.ready, scope.MUTED
-local mark, dist, is_dc_boss_name, origin = scope.mark, scope.dist, scope.is_dc_boss_name, scope.origin
-local has, B_NO_TARGET, B_PASSIVE, special = scope.has, scope.B_NO_TARGET, scope.B_PASSIVE, scope.special
-local B_UNIT, B_POINT, MAGIC_IMMUNE, cast_route_ok = scope.B_UNIT, scope.B_POINT, scope.MAGIC_IMMUNE, scope.cast_route_ok
-local precious_ok = scope.precious_ok
-
---#region Heroes: Tanks (Axe, Legion Commander, Mars, Dawnbreaker, Spirit Breaker, Kunkka)
-
--- =============================================================================
--- AXE: Call + Blade Mail first on boss contact, Helix first on packs ->
---      Friendly Battle Hunger -> Point-AoE Culling Blade Leap-Dunk
--- =============================================================================
-fight.tactical_spells = {
-	axe_culling_blade=true, troll_warlord_battle_trance=true, legion_commander_gladiators_unite=true,
-	crystal_maiden_crystal_nova=true, crystal_maiden_freezing_field=true, crystal_maiden_brilliance_aura=true,
-	venomancer_venomous_gale=true, venomancer_noxious_plague=true, venomancer_snakekiss=true
-}
+local hb, origin, fight, dist = scope.hb, scope.origin, scope.fight, scope.dist
+local has, B_UNIT, B_POINT, B_NO_TARGET = scope.has, scope.B_UNIT, scope.B_POINT, scope.B_NO_TARGET
+local B_PASSIVE, MUTED, ready, mark = scope.B_PASSIVE, scope.MUTED, scope.ready, scope.mark
+local special, is_dc_boss_name = scope.special, scope.is_dc_boss_name
 
 function hb.axe_call(hero, call, ctx)
 	local bm = NPC.GetItem(hero, "item_blade_mail", true)
-	if bm and ready(hero, bm) and not NPC.HasState(hero, MUTED) then
-		Ability.CastNoTarget(bm, false, ctx.push == true, true, ctx.tag)
+	if bm and ready(hero,bm) and not NPC.HasState(hero,MUTED)
+		and not hb.has_mod(hero,"modifier_item_blade_mail_reflect")
+		and Ability.CastNoTarget(bm,false,ctx.push==true,true,ctx.tag)~=false then
 		mark(bm)
 	end
 	return hb.cast_nt(call, ctx)
 end
 
--- Use the actual behavior flags. Different upgrades can change the targeting type.
-function fight.elite(u)
-	if u.decoy or u.prio_destroy or u.visible == false then return false end
-	return u.hero or u.big or (u.name and u.name:find("captain", 1, true) ~= nil)
-		or (u.npc and NPC.IsConsideredHero and NPC.IsConsideredHero(u.npc))
-end
 function hb.cull_target(units, x, y, reach, radius, stationary)
 	local best, best_score
 	for _, u in ipairs(units) do
@@ -65,7 +47,7 @@ function hb.axe(hero, ctx, allow_fn)
 	if call and hb.ready_ok(hero, call, ctx) then
 		local n, score, hits = fight.contact_targets(call, units, hx, hy, 315)
 		for _, u in ipairs(hits) do
-			if u.big then return hb.axe_call(hero, call, ctx) end
+			if u.big or (n>=2 and ctx.hp<0.45) then return hb.axe_call(hero, call, ctx) end
 		end
 		call_pack = n >= 3 or score >= 3.0 or (n >= 1 and ctx.hp < 0.60)
 	end
@@ -171,139 +153,5 @@ function hb.axe(hero, ctx, allow_fn)
 	return false
 end
 
--- =============================================================================
--- LEGION COMMANDER: Max-DPS Melee Tank Combo
---   Instant Tank Item Burst (Sabatons/Armlet, Phase, Satanic, Blade Mail, Ristul,
---   Crimson, Pipe, BKB, Shiva, Harpoon, MoM-guard) ->
---   Press the Attack (Strong Dispel / Approach MS+AS / Ally Save / Pyrebrand) ->
---   Overwhelming Odds (AoE Burst + Shard Barrier + AS/MS, even while moving!) ->
---   Gladiators, Unite! (Self+Pack/Boss centered arena + Warhorn Troopers + Arena Anchor)
--- =============================================================================
-function fight.lc_item_managed(iname)
-	return iname == "item_berserkers_sabatons"
-		or iname == "item_armlet"
-		or iname == "item_phase_boots"
-		or iname == "item_satanic"
-		or iname == "item_blade_mail"
-		or iname == "item_ristuls_devotion"
-		or iname == "item_crimson_guard"
-		or iname == "item_pipe"
-		or iname == "item_black_king_bar"
-		or iname == "item_shivas_guard"
-		or iname == "item_watchers_gaze"
-		or iname == "item_manta"
-		or iname == "item_harpoon"
-		or iname == "item_mask_of_madness"
-end
-
-function fight.legion_burst_items(hero, ctx, allow_fn, spell_enabled)
-	if not hero or not ctx or not ctx.units or #ctx.units == 0 then return 0, nil end
-	if NPC.HasState(hero, MUTED) then return 0, nil end
-	local hx, hy = origin(hero)
-	local units = ctx.units
-	local focus = ctx.focus or fight.nearest(hx, hy, units)
-	local d_foc = focus and dist(hx, hy, focus.x, focus.y) or 9999
-	local n350 = hb.enemies_in(units, hx, hy, 350)
-	local n600 = hb.enemies_in(units, hx, hy, 600)
-	local n950 = hb.enemies_in(units, hx, hy, 950)
-	if n950 == 0 and d_foc > 1150 then return 0, nil end
-
-	local fired, first_nm = 0, nil
-	local function can_use(iname, panic)
-		local it = NPC.GetItem(hero, iname, true)
-		if not it then return nil end
-		local spec = fight.item_spec(it)
-		if allow_fn and spec and not allow_fn(iname, spec, panic) then return nil end
-		if not ready(hero, it) or fight.item_buff_active(hero,it) then return nil end
-		return it
-	end
-	local function fire_nt(iname, panic)
-		if fired >= 3 then return false end
-		local it = can_use(iname, panic)
-		if not it then return false end
-		Ability.CastNoTarget(it, false, ctx.push == true, true, ctx.tag)
-		mark(it)
-		fired = fired + 1
-		if not first_nm then first_nm = iname end
-		return true
-	end
-	local function fire_toggle_on(iname)
-		if fired >= 3 then return false end
-		if fight.ext_armlet_active and fight.ext_armlet_active(iname) then return false end
-		local it = can_use(iname)
-		if not it or (Ability.GetToggleState and Ability.GetToggleState(it)) then return false end
-		Ability.Toggle(it, false, ctx.push == true, true, ctx.tag)
-		mark(it)
-		fired = fired + 1
-		if not first_nm then first_nm = iname end
-		return true
-	end
-
-	-- Reserve the three instant orders for survival before boots and damage.
-	-- Satanic: pop only when actually in melee range so Moment of Courage + right-clicks heal to 100%
-	if (ctx.hp or 1) <= 0.58 and (n350 >= 1 or d_foc <= 310) then
-		fire_nt("item_satanic")
-	end
-	-- BKB when trapped, low HP in heavy pack, or low HP on boss
-	local immune = NPC.HasState(hero, MAGIC_IMMUNE)
-	if not immune and (
-		(ctx.trapped and (ctx.hp or 1) < 0.72)
-		or ((ctx.hp or 1) < 0.44 and n600 >= 3)
-		or (ctx.big and (ctx.hp or 1) < 0.55 and d_foc <= 600)
-	) then
-		immune = fire_nt("item_black_king_bar", true)
-	end
-	-- Manta Style: save the dispel when BKB has already covered the emergency
-	local is_rooted = (Enum and Enum.ModifierState and Enum.ModifierState.MODIFIER_STATE_ROOTED
-		and NPC.HasState(hero, Enum.ModifierState.MODIFIER_STATE_ROOTED)) == true
-	if not immune and (is_rooted or (ctx.trapped and ctx.hp < 0.55)) then
-		fire_nt("item_manta", true)
-	end
-	-- Berserker's Sabatons / Armlet toggle ON while fighting healthy
-	if (ctx.hp or 1) >= 0.24 and (n600 >= 1 or d_foc <= 750) then
-		fire_toggle_on("item_berserkers_sabatons")
-		fire_toggle_on("item_armlet")
-	end
-	-- Phase Boots: pop for gap-close, body-phasing in packs, or armor while brawling
-	if (d_foc >= 220 and d_foc <= 1150) or n350 >= 2 or ctx.kiting or (ctx.hp or 1) < 0.78 then
-		fire_nt("item_phase_boots")
-	end
-	-- Blade Mail / Ristul's Devotion / Crimson Guard / Pipe / Shiva's Guard / Watcher's Gaze
-	if n350 >= 2 or ctx.trapped or (n350 >= 1 and ((ctx.hp or 1) < 0.74 or ctx.big)) then
-		fire_nt("item_blade_mail")
-	end
-	if n600 >= 2 or ctx.trapped or ctx.big or (n600 >= 1 and (ctx.hp or 1) < 0.78) then
-		fire_nt("item_ristuls_devotion")
-		fire_nt("item_crimson_guard")
-		fire_nt("item_pipe")
-	end
-	if n600 >= 2 or (ctx.big and d_foc <= 650) or ctx.trapped then
-		fire_nt("item_shivas_guard")
-		fire_nt("item_watchers_gaze")
-	end
-	-- Harpoon: instant gap-close pull onto priority target/boss out of melee range
-	if fired < 3 and not ctx.kiting and (ctx.hp or 1) >= 0.40 and focus and not focus.immune
-		and d_foc >= 270 and d_foc <= 720 then
-		local harp = can_use("item_harpoon")
-		if harp and focus.npc and cast_route_ok(ctx.tag, harp, Entity.GetAbsOrigin(focus.npc)) then
-			Ability.CastTarget(harp, focus.npc, false, ctx.push == true, true, ctx.tag)
-			mark(harp)
-			fired = fired + 1
-			if not first_nm then first_nm = "item_harpoon" end
-		end
-	end
-	-- Mask of Madness: ONLY when PTA, Overwhelming Odds & Gladiators Unite are all on CD/unavailable
-	if fired < 3 and (n350 >= 1 or d_foc <= 320) and (ctx.hp or 1) >= 0.48 and not ctx.kiting
-		and NPC.GetItem(hero, "item_mask_of_madness", true) then
-		local pta_m = hb.find_ab(hero, {"legion_commander_press_the_attack"}, spell_enabled)
-		local oo_m = hb.find_ab(hero, {"legion_commander_overwhelming_odds_dc", "legion_commander_overwhelming_odds"}, spell_enabled)
-		local ult_m = hb.find_ab(hero, {"legion_commander_gladiators_unite"}, spell_enabled)
-		local spells_ready = (pta_m and ready(hero, pta_m)) or (oo_m and ready(hero, oo_m))
-			or (ult_m and ready(hero, ult_m) and precious_ok(ctx))
-		if not spells_ready then
-			fire_nt("item_mask_of_madness")
-		end
-	end
-	return fired, first_nm
-end
+hb.DISPATCH.axe = hb.axe
 end
