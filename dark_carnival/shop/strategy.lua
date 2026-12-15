@@ -397,6 +397,7 @@ end
 function build.OnUpdate()
 	routines.unlock_parts(not ui.enable:Get() or not in_mode())
 	if not ui.enable:Get() or not in_mode() then
+		if in_mode() and (ui.auto_swap:Get() or ui.box_swap:Get() or B.box_layout) then B.try_swap_backpack() end
 		if shop.batch or shop.state then B.release_shop() end
 		return
 	end
@@ -431,6 +432,11 @@ function build.OnUpdate()
 				B._upd_next=0
 			end
 		end
+	end
+	-- A swap acknowledgement should not wait behind the shop/overlay tick.
+	if (B.pending_swap or B.box_layout) and not buyer.socket and not buyer.tool_job
+		and t_upd < (B._upd_next or 0) then
+		B.try_swap_backpack()
 	end
 	if t_upd < (B._upd_next or 0) then return end
 	B._upd_next = t_upd + (active_b and 0.08 or 0.14)
@@ -519,6 +525,7 @@ function build.OnGameEnd()
 			buyer.reroll_spent, buyer.visit_money = 0, nil
 	B.shop_rerolls_done = 0
 	B.swap_hero,B.swap_origin,B.swap_retry,B.pending_swap=nil,nil,nil,nil
+	B.box_tracks,B.box_layout,B.box_until=nil,nil,nil
 	B.sockets_full_sig,B._swap_skip_sig=nil,nil
 	B.deferred_loose, B.last_inv_sig, B.inv_sig_changed_at = {}, nil, nil
 	B.bad_affix_fails, B.perm_bad_affixes, B.need_hud_loose_click, B.hud_loose_next = {}, {}, nil, 0

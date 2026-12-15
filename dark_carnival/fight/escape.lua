@@ -3,7 +3,31 @@ local E = {}
 local TRAMPLE="dark_carnival_primal_beast_trample"
 
 function E.urgent(h)
-	return h and (h.trample or h.burn or h.bounce)
+	return h and (h.trample or h.burn or h.bounce or h.acid)
+end
+
+-- The jelly dies well before its burst particle exists. A confirmed pool
+-- replaces only a nearby prediction. Overlapping pools keep separate timers.
+function E.jelly(active,idx,p,t)
+	local key="jelly:"..idx
+	local old=active[key]
+	if old and t>=old.t0 and t-old.t0<0.7 then return end
+	active[key]={id=key,layer="death",sh="circle",t=2,dt="magic",dmax=740,
+		r=345,x=p.x,y=p.y,z=p.z or 0,t0=t,t_hit=t+1.25,t_exp=t+2.18,
+		exact_tti=false,guarded=true,acid=true,source_idx=idx,label="jelly_burst",
+		ability_name="dark_carnival_cosmic_jelly_acid_burst"}
+end
+
+function E.pool(active,h)
+	if h.matched or not h.x or not h.y then return end
+	local key,dist=nil,82^2
+	for id,v in pairs(active) do
+		if v.acid and v.layer=="death" and h.t0>=v.t0+0.9 then
+			local d=(v.x-h.x)^2+(v.y-h.y)^2
+			if d<dist then key,dist=id,d end
+		end
+	end
+	if key then active[key]=nil; h.matched=true end
 end
 
 -- Keep one sample per boss across the short cast and the moving modifier.

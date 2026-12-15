@@ -645,6 +645,7 @@ function spot.reset()
 	spot.lights, spot.tracks, spot.particles, spot.hooks = {}, {}, {}, {}
 	spot.active, spot.aim, spot.best, spot.logged_far, spot.last_phase = false, nil, nil, 0, 0
 	spot._any_boss = nil
+	run.cog_chase=nil
 end
 
 function spot.is_boss_unit(name, npc)
@@ -730,7 +731,8 @@ function spot.find_any_boss(hero, pos)
 			local is_b = spot.is_boss_unit(un, npc)
 			if not is_b and want_boss then
 				local mh = Entity.GetMaxHealth(npc) or 0
-				if mh >= 18000 and un ~= "npc_dota_thinker" and not un:find("rescue_prison", 1, true) then
+				if mh >= 18000 and un ~= "npc_dota_thinker" and not un:find("rescue_prison", 1, true)
+					and not un:find("cogliacci_",1,true) and not un:find("summon_box",1,true) then
 					is_b = true
 				end
 			end
@@ -1724,6 +1726,34 @@ end
 
 local function bonus_chicken(u)
 	return u.name=="npc_dota_creature_bonus_chicken" and ui.chicken:Get() and not u.decoy
+end
+
+-- Finish dangerous side-objective enemies before chasing a different
+-- captain. Only interrupt target selection for a real, in-place hit.
+function spot.elite_finish(hero,units,pos,range)
+	local best,rank,dmg
+	local state=Enum.ModifierState
+	for _,u in ipairs(units) do
+		local n=u.npc
+		if u.prio_destroy and not u.decoy and u.visible~=false and (u.hp or 0)>0 then return end
+		if n and u.elite~=false and u.visible~=false and not (u.decoy or u.attack_only)
+			and (pos.x-u.x)^2+(pos.y-u.y)^2<=math.max(0,range+(u.hull or 24)-16)^2
+			and Entity.IsEntity(n) and Entity.IsAlive(n) and not Entity.IsDormant(n)
+			and (u.elite or NPC.HasModifier(n,"modifier_dark_carnival_elite")) then
+			dmg=dmg or math.max(1,(NPC.GetMinDamage(hero) or 0)+(NPC.GetBonusDamage(hero) or 0))
+			local hp=Entity.GetHealth(n)
+			local frac=hp/math.max(1,u.max_hp or Entity.GetMaxHealth(n))
+			local low=hp<=dmg*1.6 or (frac<=0.16 and hp<=dmg*4)
+			if hp>0 and low and not NPC.HasState(n,state.MODIFIER_STATE_INVULNERABLE)
+				and not (state.MODIFIER_STATE_ATTACK_IMMUNE and NPC.HasState(n,state.MODIFIER_STATE_ATTACK_IMMUNE))
+				and not NPC.HasState(n,state.MODIFIER_STATE_OUT_OF_GAME)
+				and clear_line(pos,Vector(u.x,u.y,u.z or pos.z)) then
+				local cost=hp/dmg+frac+face_time(hero,n)
+				if not rank or cost<rank then best,rank=u,cost end
+			end
+		end
+	end
+	return best
 end
 
 local function target_in_range(hero, units, hx, hy, range, z)
@@ -2780,6 +2810,79 @@ function spot.hit_shodo(hero,pos,units,target,range,ready,point,t,can_step)
 	return true
 end
 
+-- Follow the moving boss even while its model is temporarily untargetable.
+-- A summon_box with respawn_box belongs to a player, not to the moving boss.
+function spot.follow_cog(hero,boss,inv,units,pos,t)
+	if not boss or not Entity.IsEntity(boss) or not Entity.IsAlive(boss)
+		or not spot.finale({name=NPC.GetUnitName(boss)})
+		or Entity.IsDormant(boss) or Entity.GetHealth(boss)<=1 or run.in_airlock or run.minigame
+		or run.backstage_open or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending
+		or t<(shared.dodge_until or 0) or hp_frac(hero)<0.42 or run.guard_zone
+		or NPC.HasModifier(boss,"modifier_dark_carnival_boss_intro")
+		or NPC.HasModifier(boss,"modifier_dark_carnival_boss_cinematic_actor")
+		or NPC.HasModifier(boss,"modifier_dark_carnival_cogliacci_borrowed_time_fx")
+		or scope.hero_restricted(hero) or fight.busy(hero) or fight.ship_pending(hero,TAG)
+		or fight.largo_active(hero) or spot.point_hazard(pos.x,pos.y,t)>0.25 then
+		run.cog_chase=nil
+		return
+	end
+	local p=Entity.GetAbsOrigin(boss)
+	local d=(p-pos):Length2D()
+	local range=(NPC.GetAttackRange(hero) or 150)+(NPC.GetAttackRangeBonus(hero) or 0)
+	local contact=range+(NPC.GetHullRadius(hero) or 24)+(NPC.GetHullRadius(boss) or 24)
+	local riding=NPC.HasModifier(boss,"modifier_dark_carnival_cogliacci_unicycle_move")
+	if d>3300 or d<=contact-10 or ((inv or riding) and d<math.max(440,range)) then
+		run.cog_chase=nil
+		return
+	end
+	local nearby=0
+	for _,u in ipairs(units) do
+		if u.npc~=boss and u.visible~=false and (u.hp or 0)>0 and not u.decoy then
+			if u.prio_destroy or u.name=="npc_dota_cogliacci_summon_box" and inv and
+				NPC.HasModifier(u.npc,"modifier_dark_carnival_cogliacci_respawn_box") then return end
+			if (u.x-pos.x)^2+(u.y-pos.y)^2<345^2 then nearby=nearby+1 end
+		end
+	end
+	if nearby>=2 or (nearby>0 and hp_frac(hero)<0.64) then return end
+	if run.swing and attack_clock(hero,t,pos.x,pos.y,range,attack_interval(hero)) then return true end
+	local w=run.cog_chase
+	if not w or w.npc~=boss or t<w.at or t-w.at>0.62 then
+		w={npc=boss,at=t,sx=p.x,sy=p.y,vx=0,vy=0,here=pos,progress=t,side=1}
+		run.cog_chase=w
+	end
+	if t-w.at>=0.075 then
+		local dt=t-w.at
+		local vx,vy=(p.x-w.sx)/dt,(p.y-w.sy)/dt
+		if vx*vx+vy*vy>2000^2 then vx,vy=0,0 end
+		w.at,w.sx,w.sy,w.vx,w.vy=t,p.x,p.y,vx,vy
+	end
+	if (pos-w.here):Length2D()>=52 then w.progress,w.here,w.detour=t,pos,nil end
+	if t-w.progress>=0.55 then
+		w.side,w.progress,w.here,w.detour=-w.side,t,pos,t+0.38
+	end
+	local ux,uy=(p.x-pos.x)/d,(p.y-pos.y)/d
+	local side=w.detour and t<w.detour and 210*w.side or 0
+	local stop=math.max((inv or riding) and 370 or 90,range-65)
+	local lead=math.min(0.28,math.max(0,d-stop)/1350)
+	local forward=math.max(65,d-stop+(ux*w.vx+uy*w.vy)*lead)
+	if side~=0 then forward=math.min(forward,210) end
+	local dest=Vector(pos.x+ux*forward-uy*side+(-uy)*(ux*w.vy-uy*w.vx)*lead,
+		pos.y+uy*forward+ux*side+ux*(ux*w.vy-uy*w.vx)*lead,pos.z)
+	if w.last and t-w.sent<0.24 and (w.last-dest):Length2D()<125 then return true end
+	local function dangerous(pt)
+		return spot.point_hazard(pt.x,pt.y,t)>0.25 or (shared.danger_at and shared.danger_at(pt.x,pt.y)>0.25)
+	end
+	if dangerous(dest) or dangerous(pos+(dest-pos)*0.5) then return end
+	set_task("approach","cogliacci")
+	if clear_line(pos,dest) and plates.clear_line_wide(pos,dest,20) then
+		move_to(dest,false)
+	else
+		walk_to(dest,false)
+	end
+	w.last,w.sent=dest,t
+	return true
+end
+
 function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, door_left)
 	local t = now()
 	local pos = Entity.GetAbsOrigin(hero)
@@ -2889,7 +2992,13 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	end
 	run.cleave = hero_key(hero):find("kunkka", 1, true) and not exit_rush and not fight.brawl
 	local target = target_in_range(hero, units, hx, hy, range, pos.z)
-	local team_focus = (not fight.brawl) and TEAM.priority_target(units) or nil
+	local finish
+	if not (exit_rush or door_left or run.guard_zone or (goal and (pull or 0)>=1.4) or run.minigame or fight.brawl
+		or wants("DefeatBoss") or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending) then
+		finish=spot.elite_finish(hero,units,pos,range)
+		if finish then target=finish end
+	end
+	local team_focus = finish or ((not fight.brawl) and TEAM.priority_target(units) or nil)
 	if team_focus and team_focus.npc then
 		local my_role = TEAM.roles(hero) or "?"
 		local ok_fn, fnm = pcall(NPC.GetUnitName, team_focus.npc)
@@ -2899,7 +3008,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 				math.floor(team_focus.hp or 0), #units), 4.5)
 	end
 	local nearest = fight.nearest(hx, hy, units)
-	if not door_left and run.priority and not (target and (target.prio_destroy or bonus_chicken(target))) and not (team_focus and team_focus.prio_destroy) then
+	if not finish and not door_left and run.priority and not (target and (target.prio_destroy or bonus_chicken(target))) and not (team_focus and team_focus.prio_destroy) then
 		team_focus = run.priority
 		if target and not run.swing and not goal and not fight.elite(target)
 			and not (run.snap_physical and not run.priority.prio_destroy and not fight.elite(run.priority))
@@ -2936,6 +3045,19 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		run.body_trapped_pos = nil
 	end
 	local stuck_bodies = (run.body_trapped_until ~= nil and t < run.body_trapped_until and close_melee >= 1.8)
+	if finish and t>=(shared.dodge_until or 0) and not is_tethered and hp>=0.35
+		and not NPC.IsStunned(hero) and not NPC.HasState(hero,ms_st.MODIFIER_STATE_DISARMED)
+		and not fight.busy(hero) and not fight.largo_active(hero)
+		and spot.point_hazard(hx,hy,t)<0.8 and (not shared.danger_at or shared.danger_at(hx,hy)<0.8) then
+		local swinging,ready=attack_clock(hero,t,hx,hy,range,attack_interval(hero))
+		if swinging then return true end
+		if ready and start_swing(hero,finish.npc,t,attack_point(hero),units,false,true) then
+			run.breakout=nil
+			set_task("fight","finish_elite")
+			log("elite finish",finish.name,"hp",Entity.GetHealth(finish.npc),"d",math.floor(fight.dist(hx,hy,finish.x,finish.y)))
+			return true
+		end
+	end
 	local close_u,press,blocked,walls=pressure_ring(pos,units)
 	local largo=hero_key(hero):gsub("_dc$","")=="largo"
 	local boxed=press>=2 and (stuck_bodies or (walls>=3 and blocked>=6)

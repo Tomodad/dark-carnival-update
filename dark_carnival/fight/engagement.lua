@@ -19,7 +19,7 @@ fight.tactical_spells = {
 
 function fight.elite(u)
 	if u.decoy or u.prio_destroy or u.visible == false then return false end
-	return u.hero or u.big or (u.name and u.name:find("captain", 1, true) ~= nil)
+	return u.elite or u.hero or u.big or (u.name and u.name:find("captain", 1, true) ~= nil)
 		or (u.npc and NPC.IsConsideredHero and NPC.IsConsideredHero(u.npc))
 end
 

@@ -447,7 +447,8 @@ function fight.enemies(hero, center, radius)
 						weight = weight + (1 - hp / max) * 0.5
 						-- a local server shows units in the dark too, but only visible ones can be targeted
 						all[#all + 1] = {npc = npc, name = name, x = x, y = y, z = oz, vx = vx, vy = vy, track = track, hero = is_hero, big = big, hp = hp,
-							weight = weight, hull = NPC.GetHullRadius(npc) or 24,
+							weight = weight, hull = NPC.GetHullRadius(npc) or 24, max_hp=max,
+						elite = NPC.HasModifier(npc,"modifier_dark_carnival_elite"),
 							immune = NPC.HasState(npc, MAGIC_IMMUNE) or atk_only,
 							visible = NPC.IsVisible(npc),
 							prio_destroy = prio_d, attack_only = atk_only}

@@ -891,7 +891,7 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 
 	local pri = q.primary
 	if pri and pri.trample then HAZ.escape.candidates(pri,hx,hy,hull,add) end
-	if pri and (pri.burn or (pri.bounce and pri.landing)) then
+	if pri and (pri.acid or pri.burn or (pri.bounce and pri.landing)) then
 		local edge=pri.r+hull+68
 		local bearing=math.atan(hy-pri.y,hx-pri.x)
 		for i=-2,2 do
@@ -2286,6 +2286,7 @@ function D.tick(hero, ctx)
 		D.commit = nil
 		D.last_preview = nil
 		D.last_reason = ctx_reason
+		if ctx_reason=="disabled" then D.after_control=GameRules.GetGameTime()+0.38 end
 		last_move_x, last_move_y = nil, nil
 		return false
 	end
@@ -2359,6 +2360,10 @@ function D.tick(hero, ctx)
 	end
 	-- 2) Exit Hysteresis: brief +18u clearance cushion only on HEAVY/LETHAL/CC so hero releases & resumes attacking fast!
 	local finishing_commit = false
+	if q.danger<=0 and not q.outside_safe and D.after_control and def.gt<=D.after_control then
+		local padded=HAZ.query(hx,hy,def.gt,filter_fn,62)
+		if padded.escape then q,finishing_commit=padded,true end
+	end
 	if D.commit and q.danger <= 0 and not q.outside_safe then
 		local cdx, cdy = D.commit.x - hx, D.commit.y - hy
 		local cd = math.sqrt(cdx * cdx + cdy * cdy)
@@ -2925,6 +2930,7 @@ function D.draw_preview()
 end
 
 function D.reset()
+	D.after_control=nil
 	D.cm_until=nil
 	D.cookie_guard,D.cookie_until,D.cookie_poll,D.light_until=nil,nil,nil,nil
 	D.issued_step = false

@@ -1281,6 +1281,243 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3845()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local elite=unit("npc_dota_dark_carnival_elite_creep",298,137)
+        elite.npc.mods.modifier_dark_carnival_elite=true
+        local captain=unit("npc_dota_dark_carnival_cosmic_void",958,7993)
+        captain.big=true
+        local creep=unit("npc_dota_creep",145,19)
+        local list={captain,creep,elite}
+        run.priority=captain
+        local finish=play.spot.elite_finish
+        assert(finish(hero,list,hero.pos,389)==elite,"missed visible elite")
+        elite.npc.states[Enum.ModifierState.MODIFIER_STATE_INVULNERABLE]=true
+        assert(not finish(hero,list,hero.pos,389),"invulnerable elite")
+        elite.npc.states={}
+        assert(not finish(hero,list,hero.pos,192),"chased distant elite")
+        creep.prio_destroy=4000
+        assert(not finish(hero,list,hero.pos,389),"bypassed mandatory objective")
+        creep.prio_destroy=nil
+        world.t=world.t+0.22
+        play.combat_step(hero,list)
+        assert(run.swing and run.swing.target==elite.npc,"captain stole a safe elite finish")
+        run.swing,run.priority=nil,nil
+        world.t=world.t+1
+        local boss=unit("npc_dota_boss_cogliacci",1363,32700)
+        run.objectives,run.encounter={DefeatBoss=false},"combat_15_cogliacci"
+        local chase=play.spot.follow_cog
+        assert(chase(hero,boss.npc,true,{boss},hero.pos,world.t),"lost moving boss")
+        local prev=#orders
+        for i=1,3 do
+            world.t=world.t+0.06
+            assert(chase(hero,boss.npc,true,{boss},hero.pos,world.t))
+        end
+        assert(prev==#orders,"spam on approach")
+        world.t=world.t+0.5
+        assert(chase(hero,boss.npc,false,{boss},hero.pos,world.t) and run.cog_chase.detour,"no lateral escape")
+        play.shared.dc_dodger_pending={free_window=0}
+        assert(not chase(hero,boss.npc,false,{boss},hero.pos,world.t),"pursuit overrode dodge")
+        play.shared.dc_dodger_pending=nil
+        boss.npc.pos=Vector(300,0,128)
+        assert(not chase(hero,boss.npc,false,{boss},hero.pos,world.t),"ran past attack range")
+        boss.npc.alive,elite.npc.alive,captain.npc.alive,creep.npc.alive=false,false,false,false
+    end
+    do
+        local m={slot=0,item="item_satanic",pinned=true,cost=5512,parts_sum=5512,
+            parts={{item="item_reaver",index=0,price=2912}},mult=1}
+        local up={slot=1,item="item_mjollnir",pinned=false,cost=2672,is_upgrade=true,is_core=true,mult=1.1,
+            parts={{item="item_maelstrom",owned=true,index=0},{item="item_hyperstone",index=1,price=2100},
+                {item="item_recipe_mjollnir",recipe=true,index=2,price=572}}}
+        s.ui.auto_pin:Set(true)
+        s.ui.manual_pin:Set(true)
+        B.sync_pin(m,1)
+        local counts={item_maelstrom=1}
+        s.shop.offers,s.shop.counts,s.shop.state={m,up},counts,{free=3,items={},counts=counts}
+        local sends=0
+        local send,final=B.send_lock_item,B.is_final_shop
+        B.is_final_shop=function() return false end
+        B.send_lock_item=function(slot,name,want)
+            assert(slot==1 and name==up.item and want,"manual pin changed")
+            sends=sends+1
+            return true
+        end
+        local pick,save=B.manual_choice(1048,false)
+        assert(not pick and save==m,"manual reserve lost")
+        assert(B.manage_pins(1048,save) and sends==1 and up.pinned and B.keep_pin(m),"lost Maelstrom upgrade")
+        up.parts[1].owned=false
+        assert(B.has_upgrade_part(up,counts) and not B.has_upgrade_part(up,{}),"stale component state")
+        assert(not B.has_upgrade_part({parts={{item="item_boots",owned=true},{recipe=true,owned=true}}},{}))
+        assert(B.manual_choice(5512,false)==m,"manual save did not complete")
+        s.ui.auto_pin:Set(false)
+        assert(not B.manage_pins(1048,save) and sends==1,"pin switch ignored")
+        B.is_final_shop,B.send_lock_item=final,send
+    end
+    do
+        local panel0,engine=Panorama.GetPanelByName,Engine.RunScript
+        Panorama.GetPanelByName=function() return {IsValid=function() return true end} end
+        Engine.RunScript=function() return true end
+        local box=npc("npc_dota_cogliacci_summon_box",3,350,0)
+        NPCs.InRadius=function() return {box} end
+        local original={}
+        hero.items={}
+        for i,name in ipairs({"phase_boots","dc_ballista","hydras_breath","greater_crit","mjollnir"}) do
+            original[i-1]=ability("item_"..name)
+            hero.items[i-1]=original[i-1]
+        end
+        local function swap(dt)
+            world.t=world.t+dt
+            B.try_swap_backpack()
+            local p=B.pending_swap
+            if p then hero.items[p.src],hero.items[p.dst]=hero.items[p.dst],hero.items[p.src] end
+            return p
+        end
+        s.ui.box_swap:Set(false)
+        s.ui.auto_swap:Set(false)
+        assert(not swap(0.20))
+        s.ui.box_swap:Set(true)
+        for i=6,8 do assert(swap(0.10).dst==i,"missed backpack slot with five equipped") end
+        assert(hero.items[0]==original[0])
+        box.mods.modifier_dark_carnival_cogliacci_respawn_box=true
+        for i=1,5 do swap(0.16) end
+        for i=0,4 do assert(hero.items[i]==original[i],"slow or incorrect restore") end
+        assert(not hero.items[6] and not hero.items[7] and not hero.items[8])
+        box.mods={}
+        assert(swap(0.2))
+        s.ui.box_swap:Set(false)
+        swap(0.12)
+        swap(0.16)
+        assert(not hero.items[6],"disabled while sheltered")
+        s.ui.auto_swap:Set(true)
+        NPCs.InRadius=function() return {} end
+        Panorama.GetPanelByName,Engine.RunScript=panel0,engine
+    end
+    do
+        world.t=world.t+1
+        hero.hp,hero.mana=hero.max_hp,hero.max_mana
+        hero.pos=Vector(0,0,128)
+        local t=world.t
+        run.in_airlock,play.shared.in_airlock,run.airlock_at,run.al_read_at,run.al_clock=true,true,t-4,t,60
+        run.objectives={GoShopping=true,OpenEliteChest=true,StandOnPressurePlate=false}
+        run.chest_opened,run.chest_loot_until=t-1,t+10
+        run.pickup_skip,run.pickup_skip_temp,run.pickup_meta={},{},{}
+        local item=add({kind="physical",class="CDOTA_Item_Physical",alive=true,pos=Vector(1050,0,128),
+            item=ability("item_dark_carnival_life_pickup")})
+        local old_en,old_path,old_danger=play.fight.enemies,play.plates.near_path_ok,play.shared.danger_at
+        play.fight.enemies=function() return {} end
+        play.plates.near_path_ok=function() return true end
+        play.shared.danger_at=function() return 0 end
+        run.next_pickup_scan,run.pickups=t+0.3,{{e=item,idx=item.idx,phys=true}}
+        local e,info=play.plates.chest_drop(hero,60)
+        assert(e==item and info.kind=="life","full hp hero ignored a heart")
+        assert(not play.plates.chest_drop(hero,12),"late chest detour")
+        run.dialog={npc=play.SHOPKEEPER,opened=t-0.8,entindex=21}
+        local phase=play.phase_left
+        play.phase_left=function() return run.al_clock end
+        assert(play.shared.chest_before_shop()==item,"bought before chest")
+        run.chest_detour=true
+        assert(not play.shared.chest_before_shop(),"repeat detour")
+        run.dialog=nil
+        local root=panel("CustomUIRoot")
+        world.hud=panel("DotaHud",{},{root,panel("DarkCarnivalGameHUD",{"Airlock"})})
+        run.clear_hud_cache()
+        local heroes=Heroes.GetAll
+        local ally=npc("npc_dota_hero_mars",hero.team,620,0,{is_hero=true})
+        Heroes.GetAll=function() return {hero,ally} end
+        local check=play.shared.backstage_update_window
+        run.objectives.StandOnPressurePlate,hero.mods[play.PLATE]=true,true
+        assert(not play.plates.chest_drop(hero,60) and check()==run.airlock_at,"waiting at plate")
+        ally.mods[play.PLATE]=true
+        assert(not check(),"all players ready")
+        ally.mods[play.PLATE]=nil
+        run.al_clock=31
+        assert(not check(),"late reload")
+        run.al_clock=65
+        root.classes.ShopIsOpen=true
+        assert(not check(),"shop reload")
+        Heroes.GetAll,play.phase_left=heroes,phase
+        play.fight.enemies,play.plates.near_path_ok,play.shared.danger_at=old_en,old_path,old_danger
+    end
+    do
+        hero.pos=Vector(0,0,128)
+        run.in_airlock,play.shared.in_airlock,hero.mods[play.PLATE]=false,false,nil
+        play.shared.run_stage="combat_12_cosmic_voids"
+        H.reset()
+        H.tick(hero)
+        local jelly=npc("npc_dota_dark_carnival_cosmic_jelly",3,172,0)
+        local ally=npc("npc_dota_dark_carnival_cosmic_jelly",hero.team,30,0)
+        H.on_npc_dying(jelly)
+        H.on_npc_dying(ally)
+        jelly.alive=false
+        world.t=world.t+0.09
+        H.tick(hero)
+        local q=H.query(0,0,world.t)
+        assert(q.count==1 and q.escape and q.primary.acid and q.min_tti>1.0,"no early jelly warning")
+        world.t=world.t+1.3
+        H.on_particle_create({index=4500,fullName="particles/alchemist_acid_spray.vpcf"})
+        H.on_particle_update({index=4500,controlPoint=0,position=Vector(170,0,128)})
+        H.on_particle_update({index=4500,controlPoint=1,position=Vector(330,0,0)})
+        H.tick(hero)
+        q=H.query(0,0,world.t)
+        assert(q.count==1 and q.primary.acid and q.primary.sh=="zone","missing or duplicate pool")
+        world.t=world.t+2
+        H.tick(hero)
+        assert(H.query(0,0,world.t).escape and not H.query(-360,0,world.t).escape,"bad pool boundary")
+        H.reset()
+        play.shared.run_stage="combat_16_cogliacci_transformed"
+        local D=play.use("assets.dc_dodger")
+        D.reset()
+        H.tick(hero)
+        H.on_particle_create({index=4501,fullName="particles/cogliacci_bounce_burn.vpcf"})
+        H.on_particle_update({index=4501,controlPoint=0,position=Vector(165,0,128)})
+        H.on_particle_update({index=4501,controlPoint=1,position=Vector(195,-195,-195)})
+        local stun=NPC.IsStunned
+        NPC.IsStunned=function() return true end
+        world.t=world.t+0.13
+        H.tick(hero)
+        assert(play.ext.control_locked(hero) and not D.tick(hero,{items=false,diff=5}),"orders during stun")
+        H.on_particle_destroy({index=4501})
+        NPC.IsStunned=stun
+        world.t=world.t+1.0
+        H.tick(hero)
+        q=H.query(0,0,world.t)
+        assert(q.escape and q.primary.burn and D.tick(hero,{items=false,diff=5}),"lost fire after impact")
+        world.t=world.t+2.6
+        H.tick(hero)
+        assert(not H.query(0,0,world.t).escape,"phantom burn")
+        H.reset()
+        D.reset()
+    end
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    io.stdout:write("3.8.45: elite, moving boss, upgrade pins, theft protection, chest heart, backstage, jelly and Bounce OK\n")
+end
+
 local function regressions3844()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -7162,7 +7399,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

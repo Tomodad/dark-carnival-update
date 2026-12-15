@@ -216,29 +216,58 @@ end
 
 -- Remember equipped instances before the boss takes them. Two identical
 -- items can have different socket contents, so a name alone is not an ID.
-local function box_near(hero)
-	local units=NPCs.InRadius(Entity.GetAbsOrigin(hero),850,Entity.GetTeamNum(hero),Enum.TeamType.TEAM_ENEMY)
-	local near=false
+-- Only the four chase boxes can steal. A lingering box, an ally's box
+-- and a respawn box must not stall recovery for the whole summoning phase.
+local function box_near(hero,t)
+	local h=Entity.GetAbsOrigin(hero)
+	local team=Entity.GetTeamNum(hero)
+	local units=NPCs.InRadius(h,1050,team,Enum.TeamType.TEAM_ENEMY)
+	local tracks=B.box_tracks
+	local near,threat=false,false
+	for key,w in pairs(tracks) do
+		if t-w.seen>4 then tracks[key]=nil end
+	end
 	for _,u in ipairs(units or {}) do
-		if Entity.IsAlive(u) and not Entity.IsDormant(u) and NPC.GetUnitName(u)=="npc_dota_cogliacci_summon_box"
-			and not NPC.HasModifier(u,"modifier_dark_carnival_cogliacci_respawn_box") then
+		if Entity.IsAlive(u) and not Entity.IsDormant(u) and NPC.GetUnitName(u)=="npc_dota_cogliacci_summon_box" then
+			if NPC.HasModifier(u,"modifier_dark_carnival_cogliacci_respawn_box") then
+				tracks[Entity.GetIndex(u)]=nil
+				goto next_box
+			end
 			local p=Entity.GetAbsOrigin(u)
-			local d=(p-Entity.GetAbsOrigin(hero)):Length2D()
-			if d<=720 then
-				if d<=420 then return true,true end
-				local closest=true
-				for _,ally in ipairs(Heroes.InRadius(p,d,Entity.GetTeamNum(hero),Enum.TeamType.TEAM_FRIEND,true,true) or {}) do
-					if ally~=hero and Entity.IsAlive(ally) and (Entity.GetAbsOrigin(ally)-p):Length2D()+40<d then
-						closest=false
-						break
+			local d=(p-h):Length2D()
+			local key=Entity.GetIndex(u)
+			local w=tracks[key]
+			if not w or w.npc~=u then
+				w={npc=u,start=t,x=p.x,y=p.y,at=t,speed=0,closing=0}
+				tracks[key]=w
+			end
+			w.seen=t
+			local dt=t-w.at
+			if dt>=0.075 then
+				local dx,dy=p.x-w.x,p.y-w.y
+				w.speed=math.sqrt(dx*dx+dy*dy)/dt
+				w.closing=(dx*(h.x-p.x)+dy*(h.y-p.y))/math.max(1,d*dt)
+				w.x,w.y,w.at=p.x,p.y,t
+			end
+			if d<=125 then w.hit=w.hit or t end
+			local chasing=w.closing>80 and w.closing>w.speed*0.68
+			local live=(not w.hit or t-w.hit<=0.55) and t-w.start<3.6
+				and (t-w.start<1.28 or w.speed>60) and (d<=215 or w.closing>=-60)
+			if live and d<=math.min(1000,math.max(720,w.closing*0.65+160)) then
+				local mine=true
+				if d>215 then
+					for _,ally in ipairs(Heroes.InRadius(p,d,team,Enum.TeamType.TEAM_FRIEND,true,true) or {}) do
+						if ally~=hero and Entity.IsAlive(ally) and not NPC.IsIllusion(ally)
+							and (Entity.GetAbsOrigin(ally)-p):Length2D()+40<d then mine=false; break end
 					end
 				end
-				if closest then return true,true end
-				if d<=560 then near=true end
+				if mine and (d<=720 or chasing) then threat=true end
+				if d<=520 then near=true end
 			end
 		end
+		::next_box::
 	end
-	return near,false
+	return near,threat
 end
 
 local function retry_swap(ps,t)
@@ -263,7 +292,10 @@ local function send_swap(hero,best_bp,worst_main,t)
 		math.floor(ps.dst),math.floor(item_idx),math.floor(hero_idx)
 	)
 	local ok,result=pcall(Engine.RunScript,js,hud)
-	if ok and result~=false then B.pending_swap=ps else retry_swap(ps,t) end
+	if ok and result~=false then
+		B.pending_swap=ps
+		B.swap_next=t+0.045
+	else retry_swap(ps,t) end
 end
 
 -- Protect only free backpack slots. Never displace equipped items on return.
@@ -273,7 +305,7 @@ local function shelter(hero,t)
 		if not NPC.GetItemByIndex(hero,i) then dst=i;break end
 	end
 	if not dst then return end
-	local best,value=nil,0
+	local best,value=nil,-1
 	for i=0,5 do
 		local item=NPC.GetItemByIndex(hero,i)
 		if item then
@@ -284,7 +316,7 @@ local function shelter(hero,t)
 				and not name:find("satanic",1,true) and not name:find("armlet",1,true)
 				and (not retry or t>=retry.after) then
 				local ok,cost=pcall(Item.GetCost,item)
-				local price=B.item_cost(name,(ok and tonumber(cost)) or 0)
+				local price=B.item_cost(name,(ok and tonumber(cost)) or 0) or 0
 				if price>value then best,value={slot=i,item=item,name=name},price end
 			end
 		end
@@ -342,9 +374,11 @@ function B.try_swap_backpack()
 	if hero~=B.swap_hero or t<(B.swap_last or -1) then
 		B.swap_hero,B.swap_origin,B.swap_retry,B.box_layout=hero,{},{},nil
 		B.pending_swap,B._swap_skip_sig,B.swap_next,B.box_until=nil,nil,0,nil
+		B.box_tracks={}
 	end
 	if t<B.swap_next then return end
-	B.swap_last,B.swap_next=t,t+((B.pending_swap or B.box_layout) and 0.075 or 0.18)
+	if not (ui.box_swap:Get() or ui.auto_swap:Get() or B.pending_swap or B.box_layout) then return end
+	B.swap_last,B.swap_next=t,t+((B.pending_swap or B.box_layout) and 0.045 or 0.14)
 	local free={}
 	for slot=0,5 do
 		local item=NPC.GetItemByIndex(hero,slot)
@@ -400,10 +434,11 @@ function B.try_swap_backpack()
 		end
 	end
 	if NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero) then return end
-	local near,threat=box_near(hero)
+	local near,threat=false,false
+	if ui.box_swap:Get() then near,threat=box_near(hero,t) end
 	if threat then
 		if not B.box_layout then
-			local layout={owned={}}
+			local layout={owned={},guard_last=not reserved or #free<5}
 			for i=0,5 do
 				local original=B.swap_origin[i]
 				if original and t-original.seen<=0.4 then
@@ -413,14 +448,15 @@ function B.try_swap_backpack()
 			B.box_layout=layout
 		end
 		B.box_layout.expires=t+15
-		B.box_until=t+0.38
-		B.swap_next=t+0.075
-		if #free<3 then shelter(hero,t) end
+		B.box_until=t+0.27
+		B.swap_next=t+0.045
+		-- An empty MAIN slot does not consume any backpack capacity.
+		if #free<5 or (#free==5 and B.box_layout.guard_last) then shelter(hero,t) end
 		return
 	end
-	if t<(B.box_until or 0) then return end
+	if ui.box_swap:Get() and t<(B.box_until or 0) then return end
 	if recover_layout(hero,t) then return end
-	if near then return end
+	if near or not ui.auto_swap:Get() then return end
 	if not restore and (reserved or #bp_cands==0) then B._swap_skip_sig=nil return end
 	if restore then
 		send_swap(hero,restore.entry,{slot=restore.dst,name="<empty>"},t)
@@ -965,8 +1001,8 @@ function B.send_lock_item(slot_idx, item_name, want_lock)
 	if idx < 0 then return false end
 	B.locked_slots = B.locked_slots or {}
 	B.lock_pending = B.lock_pending or {}
-	local ok = pcall(net.send, "dark_carnival_lock_item", {{"item_index", idx}})
-	if not ok then return false end
+	local ok,sent = pcall(net.send, "dark_carnival_lock_item", {{"item_index", idx}})
+	if not ok or sent==false then return false end
 	local wl = want_lock == true
 	B.lock_pending[idx] = {item = item_name, want = wl, until_t = os.clock() + 1.4}
 	if wl then
@@ -979,7 +1015,20 @@ end
 
 -- Score every shop card to choose up to 2 best unaffordable wanted cards (plus any actively started crafts!)
 -- Works at ANY gold level (even 249g!) while respecting the max-items cap (default 7) and capping to top 2 pins.
-function B.manage_pins(money)
+-- UI may still be rendering the owned row on the first frame after a purchase.
+function B.has_upgrade_part(o,counts)
+	for _,p in ipairs(o.parts or {}) do
+		if p.item and not p.recipe and p.item~="item_boots" and p.item~=o.item then
+			if p.owned then return true end
+			for name,n in pairs(counts or {}) do
+				if n>0 and B.same_item(name,p.item) then return true end
+			end
+		end
+	end
+	return false
+end
+
+function B.manage_pins(money,reserve)
 	if not (ui.auto_pin and ui.auto_pin:Get()) then return false end
 	local t = os.clock()
 	if t < (buyer.pin_next or 0) then return false end
@@ -993,6 +1042,7 @@ function B.manage_pins(money)
 
 	-- Score every shop card once and cache per-offer metadata so Pass 1 & Pass 2 NEVER disagree.
 	local want_map, cands, meta = {}, {}, {}
+	local manual_slots=0
 	for _, o in ipairs(shop.offers or {}) do
 		if o.item and o.slot ~= nil then
 			local owned_all, owned_real, missing_n = B.card_part_counts(o)
@@ -1003,14 +1053,14 @@ function B.manage_pins(money)
 			local c_parent, _, c_depth, c_boot_p = B.core_part_of(o.item, v, counts)
 			local c_pair = B.owned_pair_upgrade(o.item, counts, v)
 			local is_guided_boot = o.is_boots_upgrade and (o.is_core or c_boot_p or (o.mult or 0) >= 1.0)
-			local started_craft = owned_real > 0 or buyer.crafted_items[o.item] == true
+			local started_craft = B.has_upgrade_part(o,counts) or buyer.crafted_items[o.item] == true
 			local is_ach_relic = B.target_relic(o.item) and (o.aug_fit ~= "curse") and (not already_have)
 			local ach_rp_pin, ach_rp_sib_pin = nil, 0
 			if not is_ach_relic and o.aug_fit ~= "curse" then
 				ach_rp_pin, ach_rp_sib_pin = B.target_relic_part(o.item, counts)
 			end
 			local is_ach_part = ach_rp_pin ~= nil
-			local cap_ok = B.cap_allows(o.item, eff_owned, st, o.is_core, o.cost, c_pair ~= nil, o.pinned)
+			local cap_ok = B.cap_allows(o.item, eff_owned, st, o.is_core, o.cost, c_pair ~= nil, o.pinned, v)
 			local why_pin = started_craft and "начатый крафт"
 				or (is_ach_relic and "реликвия")
 				or (is_ach_part and "часть реликвии")
@@ -1026,8 +1076,12 @@ function B.manage_pins(money)
 			-- Preserve an already-pinned wanted card even once affordable (don't unpin it right before buying it!)
 			-- In the final shop before Cogliacci, NEVER pin unaffordable cards (no future shop exists -> unpin them so rerolls refresh all 4 slots!)
 			local final_unaffordable = final_s and ((o.cost or 0) > money)
-			if not o.defer and (not already_have) and (not is_banned) and (not is_curse_noncore) and (not final_unaffordable)
-				and (started_craft or cap_ok or is_ach_relic or is_ach_part) and ((o.cost or 0) > money or o.pinned) then
+			if B.keep_pin(o) then
+				want_map[o]=true
+				manual_slots=manual_slots+1
+			elseif not o.defer and (not already_have) and (not is_banned) and (not is_curse_noncore) and (not final_unaffordable)
+				and (started_craft or cap_ok or is_ach_relic or is_ach_part)
+				and ((o.cost or 0) > money or o.pinned or (reserve and started_craft)) then
 				local gain_ok = started_craft or (o.gain == nil) or (o.gain > 0)
 				local is_good_part = c_parent ~= nil and c_depth == 1 and (o.mult or 0) >= 0.90 and not B.is_raw_component(o.item)
 				local is_good_upg = (o.is_upgrade and owned_real > 0 and (o.mult or 0) >= 0.85) or is_guided_boot
@@ -1074,7 +1128,7 @@ function B.manage_pins(money)
 	-- so we do not unpin a suitable core item just because 2 other good cards are already pinned!
 	local base_pins = 2
 	local max_pins = 3
-	local kept_pins, kept_relic_pins = 0, 0
+	local kept_pins, kept_relic_pins = manual_slots, 0
 	for _, c in ipairs(cands) do
 		local is_premium = c.force
 			or (c.o.is_core and (c.o.mult or 0) >= 1.00)
@@ -1116,7 +1170,7 @@ function B.manage_pins(money)
 			local hard_invalid = o.defer or m.already_have or m.is_banned or m.is_curse_noncore
 				or (final_s and ((o.cost or 0) > money))
 			local ach_exempt = m.is_ach_relic or m.is_ach_part
-			local do_pin = want_pin and (not o.pinned)
+			local do_pin = want_pin and (not o.pinned) and #pinned_list < max_pins
 			local unpin_why = nil
 			if (not want_pin) and o.pinned then
 				if o.defer=="ally_aura" then unpin_why = "аура уже есть у союзника"
@@ -3353,6 +3407,10 @@ local function auto_buy()
 		buyer.final.bought = nil
 	end
 	local sh_act = use("assets.dc_shared")
+	if sh_act and sh_act.chest_before_shop and sh_act.chest_before_shop() then
+		buyer.next=t+0.20
+		return
+	end
 	local life = shop.specials and shop.specials.life
 	local life_key = life and pick_key(life) or "life:0"
 	local want_life_prio, life_why = B.want_life_priority(life)
@@ -3382,6 +3440,12 @@ local function auto_buy()
 		local save
 		pick,save=B.manual_choice(money,final_s)
 		if save then
+			-- Saving for a manual target blocks spending but must not lose available upgrades.
+			if B.manage_pins(money,save) then
+				if sh_act then sh_act.shop_active_at = t end
+				buyer.next = t + 0.45
+				return
+			end
 			finish_shopping("копим на закреплённый вручную "..save.item)
 			return
 		end

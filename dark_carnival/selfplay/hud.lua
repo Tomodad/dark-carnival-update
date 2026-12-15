@@ -66,21 +66,37 @@ function ext.live_wave_over_airlock(raw,left,t)
 end
 
 -- Revalidate on download completion and again immediately before reloading.
+local function waiting_for_team(hero)
+	local pos=Entity.GetAbsOrigin(hero)
+	for _,ally in pairs(Heroes.GetAll() or {}) do
+		if ally~=hero and Entity.IsEntity(ally) and Entity.IsAlive(ally) and not Entity.IsDormant(ally)
+			and Entity.GetTeamNum(ally)==Entity.GetTeamNum(hero) and not NPC.IsIllusion(ally)
+			and not (scope.optional.isDouble and scope.optional.isDouble(ally))
+			and not NPC.HasModifier(ally,PLATE) and (Entity.GetAbsOrigin(ally)-pos):Length2D()>300 then
+			return true
+		end
+	end
+end
+
 function shared.backstage_update_window(check_only)
 	local t=now()
 	if not run.in_airlock or not shared.in_airlock or not run.airlock_at or t-run.airlock_at<2
 		or run.al_suspect or run.al_wave or not in_mode()
 		or not run.al_read_at or t<run.al_read_at or t-run.al_read_at>0.75 then return nil end
 	local o=run.objectives or {}
-	if o.StandOnPressurePlate~=false or o.Survive~=nil or o.DefeatBoss~=nil then return nil end
+	if o.StandOnPressurePlate==nil or o.Survive~=nil or o.DefeatBoss~=nil then return nil end
 	local left=scope.phase_left()
 	if not left or left<20 or left>180 or not run.al_clock or left>run.al_clock+2 then return nil end
 	local hero=Heroes.GetLocal()
 	local panel,root=hud_panel("DarkCarnivalGameHUD"),hud_panel("CustomUIRoot")
 	if not panel or not panel:HasClass("Airlock") or not root
-		or not hero or not Entity.IsAlive(hero) or NPC.IsChannellingAbility(hero) or NPC.HasModifier(hero,PLATE)
+		or not hero or not Entity.IsAlive(hero) or NPC.IsChannellingAbility(hero)
 		or has_hostiles(hero,900) then return nil end
-	if not check_only and (run.dialog or shared.shop_entindex or root:HasClass("ShopIsOpen")
+	local on_plate=NPC.HasModifier(hero,PLATE)
+	if on_plate or o.StandOnPressurePlate then
+		if not on_plate or not o.StandOnPressurePlate or left<35 or not waiting_for_team(hero) then return nil end
+	end
+	if not check_only and (run.dialog or run.interaction or (run.task=="pickup" and run.pickup_watch) or shared.shop_entindex or root:HasClass("ShopIsOpen")
 		or o.GoShopping==false or o.OpenEliteChest==false or o.TalkToEventNPC==false) then return nil end
 	return run.airlock_at
 end
@@ -120,6 +136,7 @@ local function read_hud()
 		run.nav_cache, run.nav_cache_n, run.path_ok_cache, run.ent_cache, run.walk_detour, run.walk_osc = nil, 0, nil, nil, nil, nil
 		run.opened_chests, run.chest_watch, run.chest_loot_until = {}, nil, nil
 		run.pickup_watch, run.pickup_skip_temp, run.pickup_skip, run.pickup_meta = nil, {}, {}, nil
+		run.chest_site,run.chest_detour,run.chest_opened,run.next_pickup_scan=nil,nil,nil,0
 		run.airlock_entry = hero and Entity.GetAbsOrigin(hero) or nil
 		run.last_al_pos = run.airlock_entry
 		if run.airlock_entry and plates.mark_entry_airlock then
@@ -300,6 +317,11 @@ local function read_hud()
 		if wave then
 			out.GoShopping,out.OpenEliteChest,out.StandOnPressurePlate,out.TalkToEventNPC=nil,nil,nil,nil
 			if out.DefeatBoss==nil and out.Survive==nil then out.Survive=false end
+		end
+		-- Objective completion can come from an ally while we are still walking
+		-- to the chest, or already looking at the shop.
+		if run.in_airlock and out.OpenEliteChest==true and not run.chest_opened then
+			run.chest_opened,run.chest_loot_until,run.next_pickup_scan=now(),now()+18,0
 		end
 		run.objectives = out
 	end

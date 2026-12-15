@@ -141,6 +141,12 @@ local function airlock_step(hero)
 	local required = wants("OpenEliteChest")
 	local skip_loot = run.al_suspect or NPC.HasModifier(hero,PLATE) or (al_left and al_left<=15)
 		or ext.loot_unsafe(hero,fight.enemies(hero,Entity.GetAbsOrigin(hero),650))
+	if not skip_loot then
+		local item,info=plates.chest_drop(hero,al_left)
+		if item and plates.approach_pickup(hero,item,info,math.max(4.2,info.d/math.max(200,NPC.GetMoveSpeed(hero) or 300)+1.4)) then
+			return true
+		end
+	end
 	if (required and not run.al_suspect) or (not skip_loot and run.in_airlock and run.objectives.OpenEliteChest == nil and now() - (run.airlock_at or now()) < 70) then
 		local chest = pick_room_npc(function(name, n)
 			return is_backstage_chest(name, n, true)
@@ -1218,6 +1224,8 @@ local function stage_step(hero)
 			end
 			raw_units = filtered
 		end
+		if is_boss_stage and live_boss and not is_brawl and not run.survive_boss and
+			spot.follow_cog(hero,live_boss,live_boss_inv,raw_units,pos,now()) then return true end
 		local units, has_reach = spot.filter_reachable(pos, raw_units, now())
 		if #units > 0 and (has_reach or not is_boss_stage) then
 			run.combat_since = run.combat_since or now()
@@ -1925,6 +1933,13 @@ function ext.can_break_crate(hero,boss_stage)
 	return not boss_stage and not fight.ship_pending(hero,TAG)
 end
 
+function ext.control_locked(hero)
+	local ms=Enum.ModifierState
+	return NPC.IsStunned(hero) or (ms.MODIFIER_STATE_COMMAND_RESTRICTED and NPC.HasState(hero,ms.MODIFIER_STATE_COMMAND_RESTRICTED))
+		or (ms.MODIFIER_STATE_FEARED and NPC.HasState(hero,ms.MODIFIER_STATE_FEARED))
+		or (ms.MODIFIER_STATE_TAUNTED and NPC.HasState(hero,ms.MODIFIER_STATE_TAUNTED))
+end
+
 local function think(hero)
 	if not Entity.IsAlive(hero) then
 		set_task("dead")
@@ -2290,6 +2305,12 @@ local function selfplay_on_update_body()
 				dctx.target_x, dctx.target_y = nil, nil
 			end
 			local took = dd.tick(hero, dctx)
+			if not took and dd.last_reason=="disabled" and ext.control_locked(hero) and Entity.IsAlive(hero) then
+				run.swing,run.last_move,run.cog_chase=nil,nil,nil
+				run.next_think=t
+				set_task("dc_dodge","control")
+				return
+			end
 			if took and dd.state=="lifesteal" then return end
 			if took then
 				if run._is_snapfire and run.kisses_at and dd.issued_step then scope.stop_kisses(hero,t) end

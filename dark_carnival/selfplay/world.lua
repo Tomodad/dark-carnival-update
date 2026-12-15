@@ -779,7 +779,7 @@ function plates.classify_pickup(e)
 	-- Check bonus lives & revives FIRST so "heart_container"/"life" is never mistaken for an HP orb
 	if s:find("extra_life", 1, true) or s:find("bonus_life", 1, true) or s:find("life_pickup", 1, true)
 		or s:find("item_dark_carnival_life", 1, true) or s:find("revive", 1, true) or s:find("aegis", 1, true)
-		or s:find("1up", 1, true) or s:find("heart_container", 1, true) or s:find("phoenix_ash", 1, true) then
+		or s:find("1up", 1, true) or s:find("heart001.vmdl",1,true) or s:find("heart_container", 1, true) or s:find("phoenix_ash", 1, true) then
 		return "life", s
 	end
 	-- Affixes / scrolls / socket tools / souvenirs / relics
@@ -944,7 +944,7 @@ local function nearest_pickup(hero, radius, opts)
 				local d = (o - pos):Length2D()
 				if d <= radius then
 					local meta = run.pickup_meta[idx]
-					if not meta or meta.e ~= e then
+					if not meta or meta.e ~= e or (meta.refresh and t>=meta.refresh) then
 						local other_own = (not rec.rune) and plates.is_other_owner(hero, e) or false
 						local k_p, d_p = nil, nil
 						if rec.rune then
@@ -953,6 +953,7 @@ local function nearest_pickup(hero, radius, opts)
 							k_p, d_p = plates.classify_pickup(e)
 						end
 						meta = {e = e, other = other_own, kind = k_p, desc = d_p}
+						if k_p=="other" and run.in_airlock then meta.refresh=t+0.35 end
 						run.pickup_meta[idx] = meta
 					end
 					if meta.other then
@@ -973,10 +974,16 @@ local function nearest_pickup(hero, radius, opts)
 						if hp_yield then
 							think_log("TEAM", "yield_hp", string.format("Уступаю HP-орб более просевшему союзнику (мой HP=%d%%)", math.floor(hp * 100)), 4.0)
 						end
+						-- Some CDOTA_DarkCarnival_Pickup entities expose neither an item
+						-- nor a model on spawn. Only inspect those right by a fresh chest.
+						local site=run.chest_site
+						local fresh_drop=kind=="other" and run.in_airlock and site and t>=site.at and t-site.at<=22
+							and t<(run.chest_loot_until or 0) and (o-site.p):Length2D()<=440
 						local skip_kind = (kind == "hazard")
+							or (opts and opts.chest_only and kind~="life" and not fresh_drop)
 							or (kind == "hp" and (hp >= allow_hp_t or hp_yield))
 							or (kind == "mana" and mp >= allow_mp_t)
-							or ((not boss_sweep) and kind == "other" and not rec.phys and hp >= 0.84 and mp >= 0.78 and d > 180)
+							or ((not boss_sweep) and not fresh_drop and kind == "other" and not rec.phys and hp >= 0.84 and mp >= 0.78 and d > 180)
 							or (heal_only and kind ~= "hp" and kind ~= "life" and kind ~= "rune" and not (kind == "other" and hp < 0.45 and not rec.phys))
 							or (coins_only and kind ~= "coin" and kind ~= "life" and kind ~= "tome" and kind ~= "affix" and kind ~= "rune" and (kind ~= "other" or (not rec.phys and not boss_sweep)))
 							or (coins_only and not boss_sweep and kind == "other" and hp >= 0.90 and mp >= 0.85 and not rec.phys and d > 220)
@@ -1025,7 +1032,7 @@ local function nearest_pickup(hero, radius, opts)
 									or (kind == "hp" and hp < 0.48 and -520)
 									or 0
 							end
-							local sc = d + bonus
+							local sc = d + bonus - ((run.in_airlock and kind=="life") and 3000 or 0)
 							if sc < best_sc then
 								best_sc, pick, pick_info = sc, e, {idx = idx, phys = rec.phys, rune = rec.rune or (kind == "rune"), kind = kind, pos = o, d = d}
 							end
@@ -1040,6 +1047,16 @@ end
 
 -- Walk to or interact with a ground pickup with strict timeout protection against teammate-owned affixes
 -- and full-HP/MP orbs that cannot be consumed. Returns true if an action was taken.
+function plates.chest_drop(hero,left)
+	if not run.in_airlock or run.al_suspect or run.al_wave or run.minigame
+		or (left and left<=15) or NPC.HasModifier(hero,PLATE)
+		or (run.objectives and run.objectives.StandOnPressurePlate==true) then return end
+	local t=now()
+	if t-(run.airlock_at or t)>70 and t>=(run.chest_loot_until or 0) then return end
+	return nearest_pickup(hero,2400,{fast=t<(run.chest_loot_until or 0),
+		chest_only=true,check_path=true,safe_only=true,include_physical=true})
+end
+
 function plates.approach_pickup(hero, e, info, max_walk_s)
 	if not (e and Entities.Contains(e) and not Entity.IsDormant(e)) then
 		run.pickup_watch = nil
@@ -1058,6 +1075,9 @@ function plates.approach_pickup(hero, e, info, max_walk_s)
 
 	local pw = run.pickup_watch
 	if not pw or pw.idx ~= idx then
+		if run.in_airlock and (kind=="life" or t<(run.chest_loot_until or 0)) then
+			log("chest drop",kind,idx,"d",math.floor(d),is_phys and "physical" or "touch")
+		end
 		pw = {idx = idx, started = t, arrived = nil, clicked = 0, last_pos = pos, move_t = t}
 		run.pickup_watch = pw
 	end
@@ -1069,6 +1089,7 @@ function plates.approach_pickup(hero, e, info, max_walk_s)
 		pw.arrived = pw.arrived or t
 		local hold_s = t - pw.arrived
 		local max_hold = (is_phys or is_rune) and 1.15 or 0.90
+		if kind=="life" then max_hold=1.6 end
 		if hold_s >= max_hold then
 			-- Still on the ground after standing right on it / clicking PICKUP_ITEM/PICKUP_RUNE:
 			-- if unknown pickup while hero is near-full HP/MP, assume full heal/mana orb (temp skip 10s);
@@ -1112,7 +1133,11 @@ function plates.approach_pickup(hero, e, info, max_walk_s)
 			end
 		end
 	elseif d <= 130 then
-		move_to(o, false)
+		-- A touch pickup has a small trigger. Do not stop a body width short.
+		if kind=="life" and d>22 and t>=(pw.clicked or 0) then
+			pw.clicked=t+0.27
+			move_to(o,true)
+		else move_to(o,false) end
 	else
 		scope.walk_to(o, false)
 	end

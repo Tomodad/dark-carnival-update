@@ -140,6 +140,9 @@ function I.chest(hero, target)
 	local name = NPC.GetUnitName(target)
 	if not I.chest_available(target,name) then return false end
 	local point = Entity.GetAbsOrigin(target)
+	if run.in_airlock and name==elite then
+		run.chest_site={p=point,at=now()}
+	end
 	set_task("chest")
 	if (point-Entity.GetAbsOrigin(hero)):Length2D() > 155 then
 		if not scope.plates.watch_approach(hero,target,name) then return false end

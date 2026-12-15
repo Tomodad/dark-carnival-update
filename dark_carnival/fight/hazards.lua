@@ -33,7 +33,7 @@ local KV_ABILITIES = {
 	["dark_carnival_cogliacci_weak_man_tonic"] = {t=2, sh="tracking", dt="none", cc=true, cp=0.5, spd=1200, dur=0.4},
 	["dark_carnival_cogliacci_wheel_of_wonder"] = {t=3, sh="donut", dt="pure", bkb=true, cp=2, ch=10, dly=0.4, r=70, d=400, spd=800, dmin=1500, dmax=2000},
 	["dark_carnival_cogliacci_whip"] = {t=3, sh="cone", dt="magic", cc=true, ch=1.55, dly=1.66, r=350, w=450, ew=225, dur=0.5, dmin=2100, dmax=3100},
-	["dark_carnival_cosmic_jelly_acid_burst"] = {t=1, sh="passive", dt="magic", dly=1.25, r=330, dur=3},
+	["dark_carnival_cosmic_jelly_acid_burst"] = {t=2, sh="passive", dt="magic", dly=1.25, r=330, dur=5},
 	["dark_carnival_cosmic_roshan_roar"] = {t=2, sh="circle", dt="magic", cc=true, r=5000, spd=2500, dur=10, dmin=200, dmax=200},
 	["dark_carnival_death_prophet_spirit_siphon"] = {t=2, sh="target", dt="magic", cp=0.3, dur=6},
 	["dark_carnival_event_npc_rubick_portal"] = {t=1, sh="passive", dt="none", r=72, dur=6.1},
@@ -543,8 +543,8 @@ local PARTICLE_RULES = {
 	-- Gaoler Shock reuses razor_plasmafield (live hurt: 633..1274 dmg, expanding + retracting rings 300->780u, cp1=(radius/speed)!):
 	-- Treat as solid LETHAL circle (NEVER a donut, because stepping inward behind pulse N eats pulse N+1 AND the return ring!).
 	{pat = "razor_plasmafield",                            sh = "circle",    t = TIER_LETHAL, dt = "magic", r = 460, dly = 0.0, ttl = 1.0, dmax = 1274, cp_rad = 1, cp_rad_any = true, enemy_only = true, ally_hero = "razor"},
-	-- Cosmic Jelly Acid Pool reuses alchemist_acid_spray (cp1 = 330; KV pool_damage_pct=59 -> ~23 dmg/0.5s live, NOT heavy!)
-	{pat = "alchemist_acid_spray",                         sh = "zone",      t = TIER_CHIP,   dt = "magic", r = 330, ttl = 5.2, dmax = 75, cp_rad = 1, enemy_only = true, ally_hero = "alchemist"},
+	-- Reused pool particle. Difficulty 5 produced 219 damage per tick in this room.
+	{pat = "alchemist_acid_spray",                         sh = "zone",      t = TIER_HEAVY, dt = "magic", r = 330, ttl = 5.2, dmax = 740, cp_rad = 1, enemy_only = true, ally_hero = "alchemist", acid=true, guarded=true, ability="dark_carnival_cosmic_jelly_acid_burst"},
 	-- Note: slardar_crush.vpcf is POST-IMPACT VFX of frog_emerge (telegraphed earlier by calldown_marker) — NOT a pre-impact hazard!
 	{pat = "sun_strike_team",                              sh = "circle",    t = TIER_LETHAL, dt = "pure",  bkb = true, r = 200, dly = 1.65, exact_tti = true, ttl = 2.0, dmax = 1500, cp_rad = 1, enemy_only = true, ally_hero = "invoker"},
 	{pat = "kunkka_spell_torrent_bubbles",                 sh = "circle",    t = TIER_HEAVY,  dt = "magic", cc = true, r = 250, dly = 1.55, exact_tti = true, ttl = 2.0, dmax = 900, cp_rad = 1, enemy_only = true, ally_hero = "kunkka"},
@@ -701,7 +701,7 @@ local THINKER_MOD_RULES = {
 	{pat = "elite_meteoric",          sh = "circle",  t = TIER_LETHAL, dt = "magic", cc = true, r = 275, dly = 2.30, dmax = 1400},
 	{pat = "elite_clumsy_net",        sh = "circle",  t = TIER_HEAVY,  dt = "magic", cc = true, r = 240, dly = 0.85, dmax = 600},
 	{pat = "elite_shock_bolt",        sh = "circle",  t = TIER_HEAVY,  dt = "magic", r = 250, dly = 0.80, dmax = 900},
-	{pat = "cosmic_jelly_acid_pool",  sh = "zone",    t = TIER_CHIP,   dt = "magic", r = 330, dmax = 75},
+	{pat = "cosmic_jelly_acid_pool", sh = "zone", t = TIER_HEAVY, dt = "magic", r = 330, dmax = 740, acid=true, ability="dark_carnival_cosmic_jelly_acid_burst"},
 	{pat = "bounce_attack",         sh = "circle",    t = TIER_LETHAL, dt = "magic", cc = true, r = 220, dly = 1.25, dmax = 2500, ability = "dark_carnival_cogliacci_bounce_attack"},
 	{pat = "cogliacci_whip",        sh = "circle",    t = TIER_LETHAL, dt = "magic", cc = true, r = 360, dly = 1.66, dmax = 3100, ability = "dark_carnival_cogliacci_whip"},
 	{pat = "nether_blast",          nether_pre = true, sh = "circle",    t = TIER_HEAVY,  dt = "magic", r = 250, dly = 1.50, dmax = 475, enemy_only = true, ally_hero = "pugna", ability = "dark_carnival_pugna_automaton_nether_blast"},
@@ -1362,7 +1362,12 @@ local function retain_strike(h, t)
 	-- A missing twirl gives no reliable series clock. Treat disappearance
 	-- as the earliest possible hit and preserve one damage interval.
 	if not h.series_end then h.t_hit = math.min(h.t_hit, t) end
-	h.t_exp = h.series_end or (t + (h.whip and 0.50 or 0.18))
+	if h.burn then
+		-- An effect handle can end on impact while its ground damage persists.
+		h.t_exp=math.max(t+0.18,h.t0+3.50)
+	else
+		h.t_exp=h.series_end or (t+(h.whip and 0.50 or 0.18))
+	end
 	if h.t_exp > t then active[h.id] = h end
 end
 local pie_catapult_seen_t = -999
@@ -1482,7 +1487,7 @@ local function retain_landing(hz, t)
 		if hz.bounce then
 			-- A disappearing marker can precede impact. Keep each landing
 			-- independent, including several waves reusing the same particle ID.
-			hz.t_exp = math.max(t, math.min(hz.eta or t, t+1.50)) + 0.18
+			hz.t_exp = math.max(t, math.min(hz.eta or t, t+1.50)) + 0.34
 		else
 			hz.t_exp = math.min(hz.t_exp or (t + guard), t + guard)
 		end
@@ -1579,7 +1584,7 @@ function H.on_particle_create(data)
 	active[id] = {
 		id = id, pt_idx = tostring(data.index), layer = "pt", sh = rule.sh,
 		ability_name = rule.ability,
-		burn = rule.pat=="cogliacci_bounce_burn",
+		burn = rule.pat=="cogliacci_bounce_burn", acid=rule.acid,
 		guarded = rule.whip or rule.guarded or rule.pat=="cogliacci_bounce_burn", whip = rule.whip, series_end = series_end,
 		icicle_warning=rule.icicle_warning, nether_pre = rule.nether_pre, pugna_warning = rule.pugna_warning, landing = rule.landing, wheel = (rule.sh == "wheel_proj") or (rule.wheel == true),
 		t = is_cog_marker and TIER_LETHAL or rule.t, dt = rule.dt or "magic",
@@ -1749,6 +1754,7 @@ local function on_pt_cp(data)
 	-- Position CP (usually cp0, or cp1 for cogliacci_whip_aoe & frog_mystic_bubble_lob)
 	if cp == (hz.cp_pos or 0) then
 		hz.x, hz.y, hz.z = p.x, p.y, p.z or hz.z or 0
+		if hz.acid then H.escape.pool(active,hz) end
 		if hz.rolling then hz.ball_cp_t = t end
 		if hz.nether_pre then merge_blast(hz) end
 		-- Deduplicate frog_mystic_bubble_lob against calldown_marker on the exact same landing spot (< 75u)
@@ -1858,8 +1864,10 @@ local function on_pt_cp(data)
 				nr = math.max(275, nr)
 			elseif hz.nether_pre then
 				nr = math.max(nr, hz.r)
-			elseif hz.label and hz.label:find("bounce_burn", 1, true) then
-				nr = math.max(nr+16,215)
+			elseif hz.acid then
+				nr = math.max(nr,330)
+			elseif hz.burn then
+				nr = math.max(nr+32,232)
 			elseif hz.label and hz.label:find("whip_aoe", 1, true) then
 				nr = nr + 18
 			elseif hz.label == "calldown_marker" and in_cogliacci() then
@@ -2199,10 +2207,11 @@ function H.on_modifier_create(npc, mod, updating)
 		exact_tti = has_die and (exp - t) >= 0.85,
 		src_ent = npc,
 		t0 = t, t_hit = (has_die or is_morph_spell(rule.ability)) and t_hit or 0, t_exp = exp,
-		guarded = is_morph_spell(rule.ability),
+		guarded = rule.acid or is_morph_spell(rule.ability), acid=rule.acid,
 		label = short_label(mn), ability_name = rule.ability,
 		source_idx = caster and Entity.GetIndex(caster) or nil,
 	}
+	if rule.acid then H.escape.pool(active,active[id]) end
 end
 
 function H.on_modifier_update(npc, mod)
@@ -2660,6 +2669,10 @@ function H.on_npc_dying(npc)
 	if not npc then return end
 	local ok_i, idx = pcall(Entity.GetIndex, npc)
 	if not (ok_i and idx) then return end
+	if safe_uname(npc)=="npc_dota_dark_carnival_cosmic_jelly" and not is_ally_npc(npc) then
+		local ok,p=pcall(Entity.GetAbsOrigin,npc)
+		if ok and p then H.escape.jelly(active,idx,p,gt_now()) end
+	end
 	moving_ents[idx] = nil
 	active["unit:" .. tostring(idx)] = nil
 	active["aura:" .. tostring(idx)] = nil
@@ -3858,7 +3871,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 					end
 				end
 			end
-			if (h.burn or (h.bounce and h.landing)) and (not h.t_exp or t0<h.t_exp) then
+			if (h.acid or h.burn or (h.bounce and h.landing)) and (not h.t_exp or t0<h.t_exp) then
 				local dist2=(x1-h.x)^2+(y1-h.y)^2
 				if dist2<(h.r+hull+150)^2 then clearance=math.sqrt(dist2)-h.r-hull end
 			end

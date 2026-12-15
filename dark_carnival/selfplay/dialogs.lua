@@ -14,6 +14,23 @@ local function published_pick(entindex)
 end
 
 -- True while a dialog holds us.
+-- A teammate can finish the chest as the shop opens. Look once before
+-- spending, release the shop and return after the drop. Never leave a pad.
+function shared.chest_before_shop()
+	local d=run.dialog
+	local t=now()
+	if not d or d.npc~=SHOPKEEPER or run.chest_detour or not run.on or not scope.ui.enable:Get() or not scope.ui.objectives:Get()
+		or not run.in_airlock or run.al_suspect or run.al_wave or next(run.shop_finishes or {})
+		or not run.chest_opened or t-run.chest_opened>12 or t-d.opened>7
+		or (run.manual_until and run.manual_until>t) then return end
+	local hero=Heroes.GetLocal()
+	if not hero or not Entity.IsAlive(hero) or NPC.IsChannellingAbility(hero) or NPC.IsStunned(hero) then return end
+	local item,info=scope.plates.chest_drop(hero,scope.phase_left())
+	if not item or (info.kind~="life" and not run.chest_site) then return end
+	if scope.ext.loot_unsafe(hero,scope.fight.enemies(hero,Entity.GetAbsOrigin(hero),650)) then return end
+	return item,info
+end
+
 local function handle_dialog(hero)
 	local d = run.dialog
 	if not d then return false end
@@ -29,6 +46,19 @@ local function handle_dialog(hero)
 		if ok_so and not shop_vis and t - d.opened > 2.2 then
 			scope.ext.shop_exit(d, done)
 			return false
+		end
+		if not done then
+			local item,info=shared.chest_before_shop()
+			if item then
+				run.chest_detour=true
+				log("shop: first collect chest drop",info.kind,info.idx)
+				net.pick_option(0,d.entindex)
+				shared.shop_entindex,run.dialog=nil,nil
+				run.shop_premature,run.shop_closed=1,t-2.8
+				Config.WriteString("dc_shared","shop_done","")
+				scope.plates.approach_pickup(hero,item,info,6.0)
+				return true
+			end
 		end
 		local shop_busy = shared.shop_active_at and (os.clock() - shared.shop_active_at < 9.0)
 		local shop_limit = shop_busy and 54 or 26

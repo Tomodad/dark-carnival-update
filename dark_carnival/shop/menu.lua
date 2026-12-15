@@ -124,6 +124,16 @@ do
 		and "Загрузить свежую статистику сборок и винрейтов."
 		or "Re-download latest replay stats and item builds.")
 
+	local inventory = PAGES.group(PAGES.shop, "Inventory")
+	inventory:ForceLocalization(language_code=="ru" and "Инвентарь" or "Inventory")
+	ui.auto_swap = inventory:Find("Auto Swap Backpack") or inventory:Switch("Auto Swap Backpack", true, "\u{f362}")
+	ui.auto_swap:ForceLocalization(language_code=="ru" and "Автосвап предметов" or "Auto swap backpack")
+	ui.auto_swap:ToolTip(language_code=="ru" and "В автоигре заполняет пустые слоты и возвращает более сильные вещи из рюкзака. Защита от кражи настраивается отдельно."
+		or "During autoplay, fill empty slots and equip better items from the backpack. Theft protection is independent.")
+	ui.box_swap = inventory:Find("Protect Items From Cogliacci") or inventory:Switch("Protect Items From Cogliacci", true, "\u{f3ed}")
+	ui.box_swap:ForceLocalization(language_code=="ru" and "Прятать вещи от Кольяччи" or "Protect items from Cogliacci")
+	ui.box_swap:ToolTip(language_code=="ru" and "В автоигре прячет до трёх ценных предметов в свободные ячейки рюкзака. После угрозы возвращает их в исходные слоты, даже если отключить защиту."
+		or "During autoplay, hide up to three valuable items in free backpack slots. Restore their original positions after the threat, even if switched off mid-swap.")
 	local ab_menu = PAGES.group(PAGES.shop, "Auto-Buy")
 	ab_menu:ForceLocalization(language_code == "ru" and "Автозакупка" or "Auto-buy")
 	-- Hide legacy widgets moved into Overlay Settings gear on hot-reload
