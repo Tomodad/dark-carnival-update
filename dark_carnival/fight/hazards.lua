@@ -850,7 +850,7 @@ local function short_label(s)
 end
 
 local function rebuild_dense(t)
-	local n, sn, has_particle_light = 0, 0, false
+	local n, sn, light_rank = 0, 0, 0
 	for id, hz in pairs(active) do
 		-- Advance homing shots towards the real hero, never towards a candidate point.
 		if hz.sh == "tracking" and hz.target_ent == hero_ref then
@@ -882,12 +882,14 @@ local function rebuild_dense(t)
 			-- Meta controller (its child "sp:<idx>:<1..6>" records populate safe_zones)
 		elseif hz.sh == "safe_zone" then
 			-- Never treat a lagging thinker and its live particle as two different circles.
-			if hz.layer=="pt" and not has_particle_light then
-				has_particle_light,sn=true,0
-			end
-			if hz.x and hz.y and (not has_particle_light or hz.layer=="pt") then
-				sn = sn + 1
-				safe_zones[sn] = hz
+			-- Arena slots carry the actual centers and radius. A stale
+			-- backup shaft must not create a second, stationary safe area.
+			local rank=hz.arena_slot and 3 or (hz.layer=="pt" and 2 or 1)
+			if hz.x and hz.y and rank>=light_rank then
+				if rank>light_rank then light_rank,sn=rank,0 end
+				if hz.vt and t-hz.vt>0.20 then hz.vx,hz.vy=0,0 end
+				sn=sn+1
+				safe_zones[sn]=hz
 			end
 		else
 			n = n + 1
@@ -1464,7 +1466,7 @@ local pie_catapult_seen_t = -999
 local scanned_live = false
 
 local function is_pie_marker(hz, t)
-	if not hz or hz.open_wounds then return false end
+	if not hz or hz.open_wounds or hz.lob or hz.hammer then return false end
 	if hz.landing == "pie" then return true end
 	if math.abs((hz.r or 0) - PIE_RADIUS) > 2 then return false end
 	-- Do not infer a pie from radius alone during a boss encounter.
@@ -1620,7 +1622,7 @@ local function retain_landing(hz, t)
 	if not hz.rock and hz.landing ~= "pie" and not is_pie_marker(hz, t) then
 		local boss_nm = shared.boss_active_name
 		local guard = (boss_nm and boss_nm:find("cogliacci", 1, true)) and 0.26 or 0.15
-		if hz.eta and hz.guarded and (hz.hammer or is_morph_spell(hz.ability_name)) then
+		if hz.eta and hz.guarded and (hz.hammer or hz.lob or is_morph_spell(hz.ability_name)) then
 			hz.t_exp=math.max(t,hz.eta)+0.18
 			active[hz.id]=hz
 			return
@@ -1638,6 +1640,16 @@ local function retain_landing(hz, t)
 		hz.t_exp = math.max(t, until_hit) + LANDING_PAD
 	end
 	active[hz.id] = hz
+end
+
+-- Bubble Lob flies for 1.5 s. CP0 belongs to the thrower; only CP1
+-- describes impact. Preserve the earlier timestamp if a marker arrived first.
+function H.bubble_impact(h,arc)
+	local when=math.min(h.lob and h.eta or math.huge,math.min(h.t0,arc.t0)+1.50)
+	h.r,h.t,h.cc=math.max(h.r or 0,275),TIER_LETHAL,true
+	h.lob,h.guarded,h.landing,h.exact_tti=true,true,"marker",false
+	h.source_idx,h.ability_name=arc.source_idx,"dark_carnival_frog_mystic_bubble_lob"
+	h.eta,h.t_hit,h.t_exp=when,when,when+0.20
 end
 
 function H.on_particle_create(data)
@@ -1768,6 +1780,11 @@ function H.on_particle_create(data)
 		-- covers that disk. Individual moving spirits need a short lead.
 		if a.revenant then a.r=235 end
 	end
+	if rule.pat=="frog_mystic_bubble_lob" then
+		local lob=active[id]
+		lob.x,lob.y,lob.z=nil,nil,nil
+		lob.lob,lob.guarded=true,true
+	end
 	if rule.rolling and x then
 		active[id].last_x, active[id].last_y, active[id].last_t = x,y,t
 	end
@@ -1785,7 +1802,17 @@ end
 -- CPs may arrive every frame or multiple times in one tick. Keep the
 -- position used for velocity in sync with its timestamp, not with rendering.
 local function light_motion(cur,p,t)
+	if not cur.vt then
+		cur.sample_x,cur.sample_y,cur.vt=p.x,p.y,t
+		cur.vx,cur.vy=0,0
+	end
 	local dt=t-cur.vt
+	-- A second update between game ticks often repeats the prior origin.
+	-- Keep the last speed briefly, without advancing the sampling clock.
+	if dt<0.10 and cur.sample_x==p.x and cur.sample_y==p.y then
+		cur.x,cur.y,cur.z=p.x,p.y,p.z or 0
+		return
+	end
 	if dt>=0.03 then
 		local vx,vy=(p.x-(cur.sample_x or cur.x))/dt,(p.y-(cur.sample_y or cur.y))/dt
 		if dt>0.60 or vx*vx+vy*vy>650^2 then
@@ -1824,7 +1851,7 @@ local function update_spotlight_slot(hz, cp, p, t)
 		cur.t_exp = t + 1.5
 	else
 		active[sid] = {
-			id = sid, layer = "pt", sh = "safe_zone",
+			id = sid, layer = "pt", sh = "safe_zone", arena_slot=true,
 			t = TIER_LETHAL, dt = "magic", bkb = false, cc = false, dmax = 2000,
 			x = p.x, y = p.y, z = pz, vx = 0, vy = 0, vt = t, sample_x=p.x, sample_y=p.y,
 			r = hz.r or 305,
@@ -1895,12 +1922,14 @@ local function on_pt_cp(data)
 
 	-- Position CP (usually cp0, or cp1 for cogliacci_whip_aoe & frog_mystic_bubble_lob)
 	if cp == (hz.cp_pos or 0) then
+		if hz.sh=="safe_zone" then light_motion(hz,p,t); return end
 		hz.x, hz.y, hz.z = p.x, p.y, p.z or hz.z or 0
 		if hz.landing=="marker" and cp==0 then H.sven_mark(hz,t) end
 		if hz.acid then H.escape.pool(active,hz) end
 		if hz.rolling then hz.ball_cp_t = t end
 		if hz.nether_pre then merge_blast(hz) end
 		-- Deduplicate frog_mystic_bubble_lob against calldown_marker on the exact same landing spot (< 75u)
+		if hz.lob then H.bubble_impact(hz,hz) end
 		if hz.merge_calldown then
 			for oid, ohz in pairs(active) do
 				if oid ~= hz.id and ohz.layer == "pt" and ohz.sh == "circle" and ohz.x and ohz.y and ohz.label == "calldown_marker" then
@@ -1911,6 +1940,7 @@ local function on_pt_cp(data)
 						if hz.cc then ohz.cc = true end
 						if hz.linger and (hz.linger > (ohz.linger or 0)) then ohz.linger = hz.linger end
 						if (hz.dmax or 0) > (ohz.dmax or 0) then ohz.dmax = hz.dmax end
+						if hz.lob then H.bubble_impact(ohz,hz) end
 						if hz.icicle_warning then
 							ohz.icicle_warning,ohz.ability_name,ohz.source_idx=true,hz.ability_name,hz.source_idx
 							ohz.guarded,ohz.t_exp=true,math.max(ohz.t_exp,hz.t_exp)
@@ -1931,6 +1961,7 @@ local function on_pt_cp(data)
 						if ohz.cc then hz.cc = true end
 						if ohz.linger and (ohz.linger > (hz.linger or 0)) then hz.linger = ohz.linger end
 						if (ohz.dmax or 0) > (hz.dmax or 0) then hz.dmax = ohz.dmax end
+						if ohz.lob then H.bubble_impact(hz,ohz) end
 						if ohz.icicle_warning then
 							hz.icicle_warning,hz.ability_name,hz.source_idx=true,ohz.ability_name,ohz.source_idx
 							hz.guarded,hz.t_exp=true,math.max(hz.t_exp,ohz.t_exp)
@@ -2004,7 +2035,9 @@ local function on_pt_cp(data)
 		end
 		if nr then
 			-- Add edge clearance on Cogliacci Whip AoE (+18u), Cogliacci Bounce markers (+32u), and keep Pugna Decrepify >= 680u!
-			if hz.label == "elite_meteoric_target" then
+			if hz.lob then
+				nr=math.max(275,nr)
+			elseif hz.label == "elite_meteoric_target" then
 				-- Do not shrink the blast to the animated marker's initial size.
 				nr = math.max(275, nr)
 			elseif hz.nether_pre then
@@ -3591,7 +3624,10 @@ function H.tick(hero)
 				local follow_ball = hz.rolling and (not hz.ball_cp_t or t - hz.ball_cp_t > 0.15)
 				if follow_ball or hz.sh == "safe_zone" or hz.sh == "cone" or (hz.sh == "zone" and (hz.follow_ent or is_thinker)) then
 					local ok_p, p = pcall(Entity.GetAbsOrigin, hz.src_ent)
-					if ok_p and p then hz.x, hz.y, hz.z = p.x, p.y, p.z end
+					if ok_p and p then
+						if hz.sh=="safe_zone" then light_motion(hz,p,t)
+						else hz.x,hz.y,hz.z=p.x,p.y,p.z end
+					end
 					if hz.sh == "cone" then hz.fx, hz.fy = ent_forward(hz.src_ent) end
 				end
 			elseif hz.sh == "zone" and hz.src_is_thinker then
@@ -4268,7 +4304,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 				at_end = impact and impact >= arrive
 			elseif h.sh == "zone" or h.sh == "circle" or h.sh == "wheel_proj"
 				or (h.sh == "moving_unit" and (h.lead == 0 or ((h.vx or 0)^2+(h.vy or 0)^2 < 1))) then
-				if (h.bounce or h.flop) and h.landing and (not filter_fn or filter_fn(h,math.max(0,(h.eta or t0)-t0))) then
+				if (h.bounce or h.flop or h.lob or h.hammer) and h.landing and (not filter_fn or filter_fn(h,math.max(0,(h.eta or t0)-t0))) then
 					local g=H.escape.impact_gap(h,x0,y0,dx,dy,t0,turn,walk,hull,lag,wheels and wheels.dot)
 					if g then seg.bounce_gap=math.min(seg.bounce_gap or 128,g) end
 				end
@@ -4355,7 +4391,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 			if exposure and (not filter_fn or filter_fn(h,exposure)) then
 				-- Clearing a disk eventually does not mean clearing it before
 				-- impact. Keep the tightest deadline across overlapping pies.
-				if (h.bounce or h.flop) and h.eta and h.eta>=t0 then
+				if (h.bounce or h.flop or h.lob or h.hammer) and h.eta and h.eta>=t0 then
 					local slack=h.eta-t0-exposure-lag-0.09
 					seg.bounce_slack=math.min(seg.bounce_slack or math.huge,slack)
 				end

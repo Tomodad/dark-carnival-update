@@ -261,7 +261,14 @@ local function box_near(hero,t)
 							and (Entity.GetAbsOrigin(ally)-p):Length2D()+40<d then mine=false; break end
 					end
 				end
-				if mine and (d<=720 or chasing) then threat=true end
+				if mine and (d<=720 or chasing) then
+					w.mine_at=t
+					threat=true
+				elseif w.mine_at and t-w.mine_at<0.33 and d<=720 and w.closing>=-50 then
+					-- Nearby teammates can alternate as the nearest hero on consecutive frames.
+					-- Keep the existing shelter only while the same box is still approaching.
+					if B.box_layout then threat=true end
+				end
 				if d<=520 then near=true end
 			end
 		end
@@ -272,7 +279,17 @@ end
 
 local function retry_swap(ps,t)
 	local n=math.min(4,ps.failures+1)
-	B.swap_retry[ps.idx]={failures=n,after=t+0.25*2^(n-1)}
+	B.swap_retry[ps.idx]={failures=n,after=t+0.25*2^(n-1),src=ps.src}
+	local layout=B.box_layout
+	if layout and not ps.restore and ps.src<6 and ps.dst>=6 then
+		layout.failed=(layout.failed or 0)+1
+		layout.rejected=ps.dst
+		if layout.failed<=2 then
+			Log.Write(string.format("[Build] Ящик · %.2f нет подтверждения %s %d → Р%d за %.2f с",t,ps.bp_name,ps.src+1,ps.dst-5,t-ps.sent))
+		end
+		-- Back off across different items too. No delay for returning equipment.
+		if layout.failed>=2 then layout.defer=t+math.min(0.7,0.17*(layout.failed-1)) end
+	end
 	B._swap_skip_sig=nil
 end
 
@@ -369,18 +386,23 @@ end
 
 local function shelter(hero,t)
 	local layout=B.box_layout
-	local dst
+	if layout.defer and t<layout.defer then return end
+	local dst,spare
 	for i=6,8 do
 		local item=NPC.GetItemByIndex(hero,i)
-		if not item then dst={slot=i,name="<empty>"}; break end
-		local name=Ability.GetName(item)
-		if B.swap_substitute(hero,name,item)
+		if not item then
+			if i~=layout.rejected then dst={slot=i,name="<empty>"}; break end
+			spare={slot=i,name="<empty>"}
+		end
+		local name=item and Ability.GetName(item)
+		if item and B.swap_substitute(hero,name,item)
 			and not layout.owned[Entity.GetIndex(item)] then
 			-- Only an explicitly marked backpack item may be exposed to theft.
 			local price=B.item_cost(name,0) or 0
 			if not dst or price<dst.price then dst={slot=i,item=item,name=name,price=price} end
 		end
 	end
+	if spare and (not dst or dst.item) then dst=spare end
 	if not dst then
 		if not layout.warned and layout.hidden==0 then
 			layout.warned=true
@@ -412,6 +434,7 @@ local function recover_layout(hero,t)
 	local layout=B.box_layout
 	if not layout then return false end
 	if t>layout.expires then
+		B.swap_report={hero=hero,at=t,timeout=true,peak=layout.peak or 0}
 		Log.Write(string.format("[Build] %.2f истекло время ожидания исходных предметов",t))
 		B.box_layout=nil
 		return false
@@ -455,8 +478,13 @@ local function recover_layout(hero,t)
 	if not misplaced and not missing then
 		if layout.hidden>0 or layout.seen_count>0 or layout.orders>0 then
 			local hp=Entity.GetMaxHealth(hero)
-			Log.Write(string.format("[Build] %.2f раскладка восстановлена, переносов в рюкзак %d, возврат %.2f с, максимум HP %d/%d",
-				t,layout.hidden,t-(layout.clear or t),hp,layout.hp))
+			B.swap_report={hero=hero,at=t,peak=layout.peak,elapsed=t-(layout.clear or t)}
+			if layout.peak==0 then
+				Log.Write(string.format("[Build] %.2f ящик · ни один перенос не подтверждён, команд %d",t,layout.orders))
+			else
+				Log.Write(string.format("[Build] %.2f раскладка восстановлена, переносов в рюкзак %d, возврат %.2f с, максимум HP %d/%d",
+					t,layout.hidden,t-(layout.clear or t),hp,layout.hp))
+			end
 			Log.Write(string.format("[Build] Ящик · команд %d, подтверждено %d, в рюкзаке замечено %d, одновременно %d, контроль %.2f с, всего %.2f с",
 				layout.orders,layout.hidden,layout.seen_count,layout.peak,layout.locked,t-layout.started))
 			if hp<layout.hp then B.box_recovery={at=t,hp=layout.hp} end
@@ -478,7 +506,7 @@ function B.try_swap_backpack()
 	if hero~=B.swap_hero or t<(B.swap_last or -1) then
 		B.swap_hero,B.swap_origin,B.swap_retry,B.box_layout=hero,{},{},nil
 		B.pending_swap,B._swap_skip_sig,B.swap_next,B.box_until=nil,nil,0,nil
-		B.box_tracks,B.box_recovery={},nil
+		B.box_tracks,B.box_recovery,B.swap_report={},nil,nil
 	end
 	if t<B.swap_next then return end
 	local check=B.box_recovery
@@ -497,7 +525,8 @@ function B.try_swap_backpack()
 		if item then
 			local idx=Entity.GetIndex(item)
 			B.swap_origin[slot]={idx=idx,name=Ability.GetName(item),seen=t}
-			if not B.swap_retry[idx] or t>=B.swap_retry[idx].after then B.swap_retry[idx]=nil end
+			local retry=B.swap_retry[idx]
+			if retry and (retry.src~=slot or t>retry.after+5) then B.swap_retry[idx]=nil end
 		else
 			free[#free+1]=slot
 		end
@@ -510,7 +539,10 @@ function B.try_swap_backpack()
 			if ps.src and ps.src<6 and ps.dst<6 then
 				Log.Write(string.format("[Build] Вернул %s из слота %d в %d",ps.bp_name,ps.src,ps.dst))
 			elseif ps.dst>=6 and ps.src<6 and not ps.restore then
-				if B.box_layout then B.box_layout.hidden=B.box_layout.hidden+1 end
+				if B.box_layout then
+					B.box_layout.hidden=B.box_layout.hidden+1
+					B.box_layout.failed,B.box_layout.rejected,B.box_layout.defer=nil,nil,nil
+				end
 				Log.Write(string.format("[Build] Убрал %s в рюкзак, слот %d",ps.bp_name,ps.dst))
 			else
 				Log.Write(string.format("[Build] Переложил %s из рюкзака в слот %d вместо %s",ps.bp_name,ps.dst,ps.old_name))
@@ -524,7 +556,9 @@ function B.try_swap_backpack()
 				local old=layout[ps.dst]
 				if cur and Entity.GetIndex(cur)==old.idx then layout.owned[old.idx],layout[ps.dst]=nil,nil end
 			end
-			retry_swap(ps,t)
+			-- A delayed update may report a different backpack destination.
+			local source=NPC.GetItemByIndex(hero,ps.src)
+			if source and Entity.GetIndex(source)==ps.idx then retry_swap(ps,t) end
 		end
 		B.pending_swap=nil
 		B._swap_skip_sig=nil

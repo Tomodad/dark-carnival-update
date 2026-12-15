@@ -153,6 +153,9 @@ do
 	ui.swap_rules:ForceLocalization(ru and "Что свапать" or "What to swap")
 	ui.swap_hint=ui.swap_rules:Find("Swap Rules Hint") or ui.swap_rules:Label("Swap Rules Hint")
 	ui.swap_plan=ui.swap_rules:Find("Swap Preview") or ui.swap_rules:Label("Swap Preview")
+	ui.swap_result=ui.swap_rules:Find("Last Box Pass") or ui.swap_rules:Label("Last Box Pass")
+	ui.swap_result:ToolTip(ru and "Последний проезд. Сколько вещей одновременно было в рюкзаке и за сколько секунд после опасности они вернулись в свои слоты. Игровая задержка бонусов считается отдельно."
+		or "Last pass. Peak number of sheltered items and time to restore their slots after the threat. Item bonuses can reactivate later.")
 	ui.swap_plan:ToolTip(ru and "Показаны номера слотов в порядке переноса от ящика. Доступны свободные места и разрешённые подмены. При равной цене первым идёт меньший номер."
 		or "Main slots in hiding order, limited by empty backpack slots and allowed substitutes. Equal prices use the lower slot first.")
 	local ab_menu = PAGES.group(PAGES.shop, "Auto-Buy")
@@ -314,7 +317,7 @@ do
 	local custom,native,disabled=0,1,2
 	local rows,choices={},ru and {"Авто","Не трогать","Прятать первым","В основу","Подмена"} or {"Auto","Never move","Hide first","Equip","Substitute"}
 	local last_native,initialized,busy,waiting
-	local next_read,next_rows,previous_status,previous_hint,previous_plan=0,0
+	local next_read,next_rows,previous_status,previous_hint,previous_plan,previous_result=0,0
 	local titles={item_ultimate_scepter="Aghanim's Scepter",item_ultimate_scepter_2="Aghanim's Blessing",
 		item_greater_crit="Daedalus",item_lesser_crit="Crystalys",item_travel_boots="Boots of Travel",
 		item_travel_boots_2="Boots of Travel 2",item_assault="Assault Cuirass",item_sheepstick="Scythe of Vyse",
@@ -391,6 +394,32 @@ do
 					plan=ru and "Нет вещей для ящика" or "No items to hide"
 				end
 			end
+		end
+		local result
+		if hero and show and ui.box_swap:Get() then
+			local layout,last=B.box_layout,B.swap_report
+			if layout then
+				if layout.failed and layout.failed>=2 then
+					result=ru and "Перенос не подтверждён" or "Move unconfirmed"
+				elseif layout.clear then
+					result=ru and "Возвращаю в слоты" or "Restoring slots"
+				elseif B.pending_swap then
+					result=ru and "Жду подтверждения" or "Waiting for confirmation"
+				end
+			elseif last and last.hero==hero and GameRules.GetGameTime()>=last.at then
+				if last.timeout then
+					result=ru and "Вернулись не все вещи" or "Restore incomplete"
+				elseif last.peak==0 then
+					result=ru and "Ящик · перенос не подтверждён" or "Box · no confirmed move"
+				else
+					result=string.format(ru and "Ящик · %d шт. · возврат %.2f с" or "Box · %d held · back in %.2fs",last.peak,last.elapsed)
+				end
+			end
+		end
+		if previous_result~=(result or false) then
+			if result then ui.swap_result:ForceLocalization(result) end
+			ui.swap_result:Visible(result~=nil)
+			previous_result=result or false
 		end
 		if previous_plan~=(plan or false) then
 			if plan then ui.swap_plan:ForceLocalization(plan) end

@@ -1281,6 +1281,168 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3860()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    local D=play.use("assets.dc_dodger")
+    do
+        local frog=npc("npc_dota_dark_carnival_frog_mystic",3,-590,0)
+        local function tick(dt)
+            world.t=world.t+(dt or 0.10)
+            H.tick(hero)
+            return H.query(hero.pos.x,hero.pos.y,world.t)
+        end
+        local function mark(id)
+            H.on_particle_create({index=id,fullName="particles/calldown_marker.vpcf",entity=frog})
+            H.on_particle_update({index=id,controlPoint=0,position=Vector(0,0,128)})
+            H.on_particle_update({index=id,controlPoint=1,position=Vector(275,-275,-275)})
+        end
+        for i=1,3 do
+            hero.pos=Vector(0,0,128)
+            H.reset();D.reset()
+            tick()
+            local at=world.t
+            if i==2 then mark(9841);tick() end
+            H.on_particle_create({index=9840,fullName="particles/frog_mystic_bubble_lob.vpcf",entity=frog})
+            H.on_particle_update({index=9840,controlPoint=0,position=Vector(-590,0,128)})
+            tick()
+            assert(not H.query(-590,0,world.t).primary,"Bubble Lob: CP0 is the caster")
+            H.on_particle_update({index=9840,controlPoint=1,position=Vector(0,0,128)})
+            if i==3 then tick();mark(9841) end
+            local q=tick()
+            assert(q.count==1 and q.primary and q.primary.lob and q.primary.guarded and q.has_cc,"Bubble Lob: one cc zone")
+            assert(q.primary.r==275 and math.abs(q.primary.eta-at-1.50)<0.02,"Bubble Lob: fixed travel")
+            H.on_particle_destroy({index=9840})
+            if i>1 then H.on_particle_destroy({index=9841}) end
+            q=tick(at+1.25-world.t)
+            assert(q.primary and q.primary.lob,"Bubble Lob: vanished before splash")
+            local seg=H.eval_segment(-330,0,0,0,world.t,520,nil,0.03)
+            assert(seg.bounce_gap and seg.bounce_gap<0,"Bubble Lob: unsafe return")
+            q=tick(0.52)
+            if q.primary then error(("Bubble Lob expired i%d %.2f %.2f %s %s"):format(i,world.t,q.primary.t_exp or 0,tostring(q.primary.id),tostring(q.primary.linger))) end
+        end
+        H.reset();D.reset()
+    end
+    do
+        local hp,max_hp=hero.hp,hero.max_hp
+        hero.hp,hero.max_hp,hero.ranged,hero.attack_range=25,3250,false,150
+        local boss=unit("npc_dota_boss_cogliacci",435,85000)
+        local ctx={diff=5,encounter="combat_16_cogliacci_transformed"}
+        local function tick(dt)
+            world.t=world.t+dt
+            H.tick(hero)
+        end
+        local function update(id,cp,x)
+            H.on_particle_update({index=id,controlPoint=cp,position=Vector(x,0,128)})
+        end
+        H.reset();D.reset()
+        H.on_particle_create({index=9844,fullName="particles/cogliacci_spotlight_lightshaft.vpcf"})
+        update(9844,0,0)
+        tick(0.1)
+        update(9844,0,30)
+        tick(0.04)
+        local light=H.safe_zones()[1]
+        assert(light.vx>280,"Lightshaft velocity missing")
+        update(9844,0,30)
+        assert(light.vx>280,"Duplicate position zeroed the prediction")
+        H.on_particle_create({index=9845,fullName="particles/cogliacci_spotlight_arena.vpcf"})
+        update(9845,0,0)
+        update(9845,1,125)
+        tick(0.1)
+        update(9845,1,155)
+        tick(0.01)
+        assert(#H.safe_zones()==1 and H.safe_zones()[1].x==155,"Ghost backup spotlight")
+        assert(D.spotlight_action(hero,435,0,boss.npc)=="wait","Chase boss at 25 HP")
+        assert(D.spotlight_action(hero,130,0,boss.npc)=="wait","Interrupt moving light at trailing edge")
+        boss.npc.pos=Vector(130,0,128)
+        assert(D.filter_order(hero,Enum.UnitOrder.DOTA_UNIT_ORDER_ATTACK_TARGET,boss.npc,nil,5,ctx)=="block","Basic attack underneath moving ring")
+        hero.move_to=nil
+        D.tick(hero,ctx)
+        assert(D.recentering and hero.move_to and hero.move_to.x>155,"Melee failed to lead spotlight")
+        hero.pos=Vector(231,0,128)
+        tick(0.04)
+        assert(D.spotlight_action(hero,330,0,boss.npc)=="attack","Safe attack suppressed")
+        assert(D.spotlight_action(hero,630,0,boss.npc)=="wait","Emergency approach")
+        hero.pos,hero.hp,hero.max_hp,hero.ranged,hero.attack_range,hero.move_to=Vector(0,0,128),hp,max_hp,true,365,nil
+        H.reset();D.reset()
+    end
+    do
+        local native=Menu.Create("Miscellaneous","Other","Dark Carnival","Main","Final Boss"):Switch("The Box Inventory Shuffle",false)
+        local panel0,engine=Panorama.GetPanelByName,Engine.RunScript
+        Panorama.GetPanelByName=function() return {IsValid=function() return true end} end
+        Engine.RunScript=function() return true end
+        local box=npc("npc_dota_cogliacci_summon_box",3,350,0)
+        local list={box}
+        NPCs.InRadius=function() return list end
+        local a,b=ability("item_octarine_core"),ability("item_ultimate_scepter")
+        hero.items={[0]=a,[1]=b,[6]=ability("item_belt_of_strength")}
+        local ui=s.ui
+        B.update_swap_ui(hero,world.t)
+        B.swap_rows[a.name].w:Set(2)
+        ui.swap_only:Set(true)
+        local function tick(dt)
+            world.t=world.t+dt
+            B.try_swap_backpack()
+            B.update_swap_ui(hero,world.t)
+        end
+        tick(0.10)
+        assert(B.pending_swap and B.pending_swap.dst==7)
+        tick(0.43)
+        assert(B.swap_retry[a.idx].failures==1 and not B.pending_swap)
+        tick(0.28)
+        assert(B.pending_swap and B.pending_swap.dst==8 and B.pending_swap.failures==1,"lost retry history or repeated rejected slot")
+        tick(0.42)
+        assert(B.swap_retry[a.idx].failures==2 and ui.swap_result.text=="Move unconfirmed","failed move misreported")
+        list={}
+        tick(0.40)
+        assert(not B.box_layout and B.swap_report.peak==0 and ui.swap_result.text=="Box · no confirmed move","no-op reported as success")
+        list={npc("npc_dota_cogliacci_summon_box",3,350,0)}
+        tick(1.0)
+        local dst=B.pending_swap.dst
+        hero.items[0],hero.items[dst]=nil,a
+        tick(0.38)
+        assert(B.box_layout.current==1 and not B.swap_retry[a.idx])
+        list={}
+        tick(0.4)
+        assert(B.pending_swap and B.pending_swap.restore)
+        hero.items[0],hero.items[dst]=a,nil
+        tick(0.45)
+        assert(ui.swap_result.text=="Box · 1 held · back in 0.45s",tostring(ui.swap_result.text))
+        ui.swap_mode:Set(1)
+        tick(0.5)
+        assert(not ui.swap_result:Visible() and native:Get())
+        ui.swap_mode:Set(0)
+        NPCs.InRadius=function() return {} end
+        Panorama.GetPanelByName,Engine.RunScript=panel0,engine
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.60: Swap feedback, Bubble Lob and Cogliacci light OK\n")
+end
+
 local function regressions3859()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -10315,7 +10477,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

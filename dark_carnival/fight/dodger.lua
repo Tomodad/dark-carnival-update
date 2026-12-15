@@ -785,10 +785,26 @@ end
 
 -- Keep the same margin in the planner, order filter and recentering test.
 local function light_core(sz,hero)
+	local hp=hero_defenses(hero).hp_frac
+	if hp<0.42 then return math.max(45,math.min(65,(sz.r or 305)*0.27)) end
 	if not NPC.IsRanged(hero) then
+		if (sz.vx or 0)^2+(sz.vy or 0)^2>45^2 then
+			return math.max(45,math.min(128,(sz.r or 305)*0.43))
+		end
 		return math.max(45,(sz.r or 305)-math.max(64,(NPC.GetHullRadius(hero) or 24)+42))
 	end
 	return math.max(45,math.min(100,(sz.r or 305)*0.32))
+end
+
+function D.light_attack_ok(hero,sz,hx,hy)
+	if not sz then return true end
+	local dx,dy=hx-sz.x,hy-sz.y
+	local vx,vy=sz.vx or 0,sz.vy or 0
+	local r=math.max(45,(sz.r or 305)-math.max(60,(NPC.GetHullRadius(hero) or 24)+36))
+	if dx*dx+dy*dy>r*r then return false end
+	if vx*vx+vy*vy<=45^2 then return true end
+	local limit=math.min(r,light_core(sz,hero)+48)
+	return (dx-vx*0.36)^2+(dy-vy*0.36)^2<=limit*limit
 end
 
 local function melee_hulls(hero,target)
@@ -2519,6 +2535,7 @@ function D.filter_order(hero, kind, target, pos, diff, context, active)
 		local dx, dy = tp.x - hx, tp.y - hy
 		-- Already in attack range (zero movement needed) -> ALLOW 100% DPS!
 		if dx * dx + dy * dy <= math.max(1, atk_r + melee_hulls(hero,target) - 8) ^ 2 then
+			if not D.light_attack_ok(hero,nearest_spotlight(hx,hy),hx,hy) then return "block",nil end
 			if inside.primary and (inside.primary.ice_aim or inside.primary.spire or inside.primary.wheel
 				or (inside.primary.guarded and inside.primary.sh=="capsule")) then return "block",nil end
 			return "allow", pos
@@ -2861,7 +2878,7 @@ function D.tick(hero, ctx)
 		local core = light_core(spot_sz,hero)
 		local moving = (spot_sz.vx or 0)^2+(spot_sz.vy or 0)^2 > 45^2
 		local threshold = D.recentering and 32 or (moving and math.min(60,core) or core)
-		if not NPC.IsRanged(hero) then threshold = core - (D.recentering and 14 or 0) end
+		if not moving and not NPC.IsRanged(hero) then threshold = core - (D.recentering and 14 or 0) end
 		local lead_d = math.sqrt((hx-lx)^2+(hy-ly)^2)
 		if q.outside_safe or lead_d > threshold or (spot_d > core and lead_d > 25) then
 			spotlight_drift = not q.outside_safe
@@ -2975,7 +2992,8 @@ function D.tick(hero, ctx)
 			end
 		end
 	end
-	if spot_sz and ctx and ctx.lifesteal and not (track or q.outside_safe or q.spread)
+	if spot_sz and ctx and ctx.lifesteal and not (track or q.outside_safe or q.spread or (D.moving_light and D.recentering))
+		and D.light_attack_ok(hero,spot_sz,hx,hy)
 		and q.danger<=0 and not (ctx_reason=="pchan" or NPC.IsChannellingAbility(hero))
 		and ctx.lifesteal(hero,hpos,def.gt,spot_sz) then
 		D.commit,last_move_x,last_move_y=nil,nil,nil
@@ -3550,7 +3568,11 @@ function D.spotlight_action(hero, tx, ty, target)
 	local dist = math.sqrt(dx*dx+dy*dy)
 	local range = (NPC.GetAttackRange(hero) or 150) + (NPC.GetAttackRangeBonus and NPC.GetAttackRangeBonus(hero) or 0)
 	range = range + melee_hulls(hero,target)
+	if not D.light_attack_ok(hero,sz,p.x,p.y) then return "wait" end
 	if dist <= range-8 then return "attack" end
+	-- At critical health, wait for the nearest target to enter attack range.
+	-- Chasing one more hit must never overwrite a tracking step.
+	if def.hp_frac<0.42 or D.recentering and (sz.vx or 0)^2+(sz.vy or 0)^2>45^2 then return "wait" end
 	local melee = not NPC.IsRanged(hero)
 	local radius = math.max(24,light_core(sz,hero)-20)
 	if not melee and math.sqrt((tx-sz.x)^2+(ty-sz.y)^2)>radius+range-8 then return "wait" end
