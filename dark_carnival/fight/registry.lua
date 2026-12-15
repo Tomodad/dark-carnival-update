@@ -8,7 +8,6 @@ local MAGIC_IMMUNE, log, rd = scope.MAGIC_IMMUNE, scope.log, scope.rd
 local hb = {
 	DISPATCH = {},
 	vac_x = nil, vac_y = nil, vac_t = -99,
-	acorn_x = nil, acorn_y = nil, acorn_t = -99,
 	ward_x = nil, ward_y = nil, ward_t = -99,
 	shrap_x = nil, shrap_y = nil, shrap_t = -99,
 	mine_x = nil, mine_y = nil, mine_t = -99,
@@ -34,7 +33,7 @@ function hb.reset()
 	hb.zones={}
 	hb.tide_hit,hb.tide_charged=nil,nil
 	hb.vac_x, hb.vac_y, hb.vac_t = nil, nil, -99
-	hb.acorn_x, hb.acorn_y, hb.acorn_t = nil, nil, -99
+	hb.hw = nil
 	hb.ward_x, hb.ward_y, hb.ward_t = nil, nil, -99
 	hb.shrap_x, hb.shrap_y, hb.shrap_t = nil, nil, -99
 	hb.mine_x, hb.mine_y, hb.mine_t = nil, nil, -99

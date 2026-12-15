@@ -2468,6 +2468,55 @@ function spot.clown_overrun(units,x,y,hp)
 	return false
 end
 
+-- Keep Scurry moving on a short arc. Check the entire chord, including the
+-- midpoint, and retain the turn direction until it becomes unsafe.
+function spot.caltrops_step(hero,units,pos,t)
+	if not NPC.HasModifier(hero,"modifier_hoodwink_scurry_active") or not fight.hw_relic(hero,"conifer_caltrops")
+		or NPC.HasModifier(hero,"modifier_item_satanic_unholy") or spot.point_hazard(pos.x,pos.y,t)>=0.5 then return end
+	local best,d
+	for _,u in ipairs(units) do
+		if u.npc and u.visible~=false and not (u.decoy or u.immune or u.attack_only or u.prio_destroy)
+			and Entity.IsAlive(u.npc) and (u.hp or 0)>0 then
+			local gap=fight.dist(pos.x,pos.y,u.x,u.y)
+			if gap<620 and (not d or gap<d) then d,best=gap,u end
+		end
+	end
+	if not best then return end
+	local function safe(x,y)
+		local dest=Vector(x,y,pos.z)
+		if not clear_line(pos,dest) then return end
+		for i=1,3 do
+			local px,py=pos.x+(x-pos.x)*i/3,pos.y+(y-pos.y)*i/3
+			if not walkable(px,py,pos.z,pos.x,pos.y,t) or spot.point_hazard(px,py,t)>=0.5 or spot.outside_penalty(px,py)>0 then return end
+			for _,u in ipairs(units) do
+				if u.visible~=false and (u.hp or 0)>0 and not u.decoy then
+					local gap=fight.dist(px,py,u.x+(u.vx or 0)*i*0.14,u.y+(u.vy or 0)*i*0.14)
+					if gap<math.min(235,d+10) or (gap<850 and u.name and u.name:find("flamethrower",1,true)
+						and spot.boss_front_dot(u.npc,px,py)>0.75) then return end
+				end
+			end
+		end
+		return dest
+	end
+	local prev=run.hw_arc
+	if prev and prev.hero==hero and t>=prev.at and t-prev.at<0.7 and prev.target==best.npc
+		and fight.dist(pos.x,pos.y,prev.x,prev.y)>55 and fight.dist(best.x,best.y,prev.x,prev.y)<=490 then
+		local kept=safe(prev.x,prev.y)
+		if kept then return kept end
+	end
+	local dir=prev and prev.dir or 1
+	local a=math.atan(pos.y-best.y,pos.x-best.x)
+	for _,turn in ipairs({dir,-dir,dir*0.6,-dir*0.6}) do
+		local angle=a+turn*(d>500 and 0.35 or 0.64)
+		local x,y=best.x+410*math.cos(angle),best.y+410*math.sin(angle)
+		local dest=safe(x,y)
+		if dest then
+			run.hw_arc={hero=hero,target=best.npc,x=x,y=y,at=t,dir=turn>0 and 1 or -1}
+			return dest
+		end
+	end
+end
+
 function spot.seer_step(hero,units,pos,target,t,range,ready,spa)
 	local boots=NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_proximity_mine")
 	local light=NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_wisp_spirits")
@@ -3255,6 +3304,13 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		end
 		set_task("spotlight_in")
 		return true
+	end
+	if run._is_hoodwink and hp>=0.5 and not (exit_rush or door_left or goal or run.guard_zone or run.minigame
+		or fight.brawl or evade or pinched or trapped or is_tethered or is_rooted or shield or prio_obj
+		or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending or run.survive_boss)
+		and t>=(shared.dodge_until or 0) then
+		local dest=spot.caltrops_step(hero,units,pos,t)
+		if dest then return move(dest.x,dest.y,"approach") end
 	end
 	-- After a hook the previous target may be a distant add. Close the gap
 	-- in short, filtered steps even while the next melee attack is on cooldown.
@@ -4340,7 +4396,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	if opts.breakout then return false end
 	local largo_in_song = (largo_state == "songmode")
 	local hkl = hero_key(hero):lower()
-	if hkl=="dark_seer" or hkl=="dark_seer_dc" then ctx.exit_rush=opts.exit_rush end
+	if hkl=="dark_seer" or hkl=="dark_seer_dc" or hkl=="hoodwink" or hkl=="hoodwink_dc" then ctx.exit_rush=opts.exit_rush end
 	if hkl=="venomancer" or hkl=="venomancer_dc" then
 		ctx.exit_rush=opts.exit_rush
 		local dd=run._dodger

@@ -693,6 +693,46 @@ function B.owned_pair_upgrade(name, counts, v)
 end
 
 -- Replay-driven multiplier aligning auto-buy with dc-build-brain advice + HERO_PLAN + survivability
+-- Additive preferences only after hard purchase filters. No changes to
+-- manual pins, team aura checks, survival items or other heroes' plans.
+local proc={item_maelstrom=true,item_mjollnir=true,item_desolator=true,item_lesser_crit=true,
+	item_greater_crit=true,item_monkey_king_bar=true,item_hydras_breath=true,item_daedalus=true,
+	item_javelin=true,item_demon_edge=true,item_mithril_hammer=true,item_broadsword=true}
+local function squirrel()
+	local hero=Heroes.GetLocal()
+	if not hero or not (NPC.GetUnitName(hero) or ""):match("^npc_dota_hero_hoodwink") then return end
+	return hero,scope.use("assets.dc_fight").hw_relic
+end
+function B.hw_mult(name,mult)
+	if mult<0.75 then return mult end
+	local hero,has=squirrel()
+	if not hero then return mult end
+	if has(hero,"conifer_caltrops") then
+		if proc[name] then return mult*1.38 end
+		if name=="item_yasha" or name=="item_butterfly" or name=="item_treads_of_ermacor" then return mult*1.18 end
+		if name=="item_aether_lens" or name=="item_kaya" or name=="item_octarine_core" then return mult*0.72 end
+	elseif has(hero,"seed_repeater") and (proc[name] or name=="item_butterfly" or name=="item_hyperstone") then
+		return mult*1.24
+	end
+	return mult
+end
+
+local function hw_affix(id)
+	if not (id:find("hoodwink_",1,true) or id:find("relic_",1,true)) then return 1 end
+	local hero,has=squirrel()
+	if not hero then return 1 end
+	if id:find("scurry",1,true) or id:find("conifer_caltrops",1,true) then
+		return has(hero,"conifer_caltrops") and 1.55 or 1
+	elseif id:find("acorn_shot",1,true) or id:find("seed_repeater",1,true) then
+		return (has(hero,"conifer_caltrops") or has(hero,"seed_repeater")) and 1.4 or 1
+	elseif id:find("bushw",1,true) or id:find("bandits_net",1,true) then
+		return has(hero,"bandits_net") and 1.45 or 1
+	elseif id:find("sharpshooter",1,true) or id:find("squirrel_scope",1,true) then
+		return has(hero,"squirrel_scope") and 1.45 or 1
+	end
+	return 1
+end
+
 function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_cost, is_upgrade, consumed_max_c, base_worth)
 	if not name or (B.is_banned_item and B.is_banned_item(name, v) or B.NEVER_BUY[name]) then return 0, "banned", false end
 	if prof and not prof.attacker and (name == "item_mask_of_madness" or name == "item_morbid_mask") then
@@ -1125,7 +1165,7 @@ function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_co
 			mult = mult * 1.04
 		end
 	end
-	return mult, tag, is_core
+	return B.hw_mult(name,mult), tag, is_core
 end
 
 ---@return number? worth, number? stats, number? effect  clamped base gold value this hero gets out of the item
@@ -1265,6 +1305,7 @@ local function augment_worth(aug, host, prof, v, state)
 	-- otherwise overpriced junk looks "valuable"! Compare real tier worth against offer price instead.
 	local base = is_scroll and math.max(aug.scroll_price * 0.72, tier_g) or tier_g
 	local id = aug.ability or ""
+	base=base*hw_affix(id)
 	local pct = 0
 	for _, line in ipairs(aug.lines) do pct = math.max(pct, tonumber(line:match("(%d+)%%")) or 0) end
 
@@ -1356,7 +1397,7 @@ local function augment_worth(aug, host, prof, v, state)
 		return 0, false, false
 	end
 
-	local factor, main = ability_factor(id)
+	local factor, main = ability_factor((id:gsub("^hoodwink_bushwack","hoodwink_bushwhack")))
 	aug.is_main = main == true
 	local kinds = 0
 	for _, line in ipairs(aug.lines) do
@@ -1389,7 +1430,7 @@ local function augment_worth(aug, host, prof, v, state)
 		return base * stat_mult * (0.76 + 0.24 * heur), main, top_scroll
 	end
 	if is_scroll then
-		local sc_base = math.max(aug.scroll_price * 0.64, tier_g)
+		local sc_base = math.max(aug.scroll_price * 0.64, tier_g)*hw_affix(id)
 		return sc_base * f * kinds, main, (main and kinds >= 1.25)
 	end
 	-- Item-attached augment: apply both ability/line fit AND dc-build-brain stat_mult!

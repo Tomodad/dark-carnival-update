@@ -122,7 +122,7 @@ local managed = {
 	void_spirit_astral_step=true, spirit_breaker_charge_of_darkness=true,
 	mirana_leap=true, techies_suicide=true,
 	marci_unleash=true, kez_raptor_dance=true, snapfire_mortimer_kisses=true,
-	hoodwink_sharpshooter=true, muerta_pierce_the_veil=true,
+	hoodwink_sharpshooter=true, hoodwink_scurry=true, hoodwink_hunters_boomerang=true, hoodwink_decoy=true, muerta_pierce_the_veil=true,
 }
 
 function fight.cast_window(ab, ctx)

@@ -13,6 +13,26 @@ local function next_skill(hero)
 	local h_lvl = NPC.GetCurrentLevel(hero)
 	local npc_name = NPC.GetUnitName(hero)
 	local hkey = hero_key(hero)
+	if hkey=="hoodwink" or hkey=="hoodwink_dc" then
+		local function learn(id,first)
+			local nm="hoodwink_"..id
+			local ab=NPC.GetAbility(hero,nm) or NPC.GetAbility(hero,nm.."_dc")
+			if ab and (not first or Ability.GetLevel(ab)==0) and not Ability.IsHidden(ab)
+				and Ability.CanBeUpgraded(ab) and t>=(run.train_blocked[Entity.GetIndex(ab)] or 0) then return ab end
+		end
+		local has=fight.hw_relic
+		local calt=has(hero,"conifer_caltrops")
+		local net=has(hero,"bandits_net")
+		local lens=has(hero,"squirrel_scope")
+		local seed=has(hero,"seed_repeater")
+		if calt or net or lens or seed then
+			local ab=(lens and learn("sharpshooter",true)) or (net and learn("bushwhack",true))
+				or learn("acorn_shot",true) or (calt and learn("scurry",true)) or learn("bushwhack",true)
+				or learn("scurry",true) or learn("sharpshooter") or (net and not calt and learn("bushwhack"))
+				or learn("acorn_shot") or (calt and learn("scurry"))
+			if ab then return ab,"hw_relic" end
+		end
+	end
 	if hkey=="venomancer" or hkey=="venomancer_dc" then
 		-- Unlock the whole kit before repeating E/W from the statistics build.
 		for _,name in ipairs({"venomancer_noxious_plague","venomancer_plague_ward","venomancer_snakekiss","venomancer_venomous_gale"}) do
@@ -191,7 +211,7 @@ local function level_up(hero)
 	if Log and Log.Write then
 		Log.Write(string.format("[SelfPlay] Прокачка: %s -> ур.%d (%s)",
 			tostring(Ability.GetName(ab) or "?"), math.floor((Ability.GetLevel(ab) or 0) + 1),
-			src_tag == "veno_open" and "Venomancer" or src_tag == "mirror" and "Pocket Mirror" or (src_tag == "brain" and "dc-build-brain" or "HERO_PLAN")))
+			src_tag == "hw_relic" and "Hoodwink souvenir" or src_tag == "veno_open" and "Venomancer" or src_tag == "mirror" and "Pocket Mirror" or (src_tag == "brain" and "dc-build-brain" or "HERO_PLAN")))
 	end
 	return true
 end

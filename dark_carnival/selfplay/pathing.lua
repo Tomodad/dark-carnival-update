@@ -1455,6 +1455,7 @@ function plates.use_door_mobility(hero, pos, through_pt, dist_exit, is_stalled)
 	if ui.fight:Get() and not NPC.HasState(hero, Enum.ModifierState.MODIFIER_STATE_SILENCED) and (dist_exit > 200 or is_stalled) then
 		for _, sp_nm in ipairs({"windrunner_windrun_dc", "windrunner_windrun", "hoodwink_scurry", "spirit_breaker_bulldoze", "dark_seer_surge_dc", "dark_seer_surge"}) do
 			local ab = NPC.GetAbility(hero, sp_nm)
+			if sp_nm=="hoodwink_scurry" and (NPC.HasModifier(hero,"modifier_hoodwink_scurry_active") or (ab and not scope.spell_user_enabled(ab))) then ab=nil end
 			if ab and (not Entity.IsAbility or (pcall(Entity.IsAbility, ab) and Entity.IsAbility(ab)))
 				and (Ability.GetLevel(ab) or 0) > 0 and not Ability.IsHidden(ab) and Ability.IsCastable(ab, mana_now) then
 				if sp_nm:find("surge", 1, true) then

@@ -1281,6 +1281,139 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3842()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,100
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hb,hero=api.play,api.axe,world.hero
+    local f=play.fight
+    hero.name="npc_dota_hero_hoodwink"
+    local function enemy(x,y,hp)
+        local e=npc("enemy",3,x,y,{hp=hp})
+        return {npc=e,x=x,y=y,hp=hp,vx=0,vy=0,weight=1,hull=24,visible=true}
+    end
+    local a,b,c=enemy(340,0,100),enemy(390,0,100),enemy(450,45,100)
+    local q=ability("hoodwink_acorn_shot",{behavior=B_POINT+B_UNIT,range=700,cast_point=0.2})
+    local w=ability("hoodwink_bushwhack",{behavior=B_POINT,range=1000,cast_point=0.2,specials={total_damage=150}})
+    local e=ability("hoodwink_scurry",{cast_point=0})
+    local r=ability("hoodwink_sharpshooter",{behavior=B_POINT,range=3000})
+    local rel=ability("hoodwink_sharpshooter_release",{hidden=true})
+    local pos,tgt,nt=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+    local mr,amp,regen=NPC.GetMagicalArmorValue,NPC.GetBaseSpellAmp,NPC.GetHealthRegen
+    local tt,trees=TempTrees,Trees
+    local old_enemies=f.enemies
+    local tree,refuse,last,arg
+    Trees={InRadius=function() return {} end}
+    TempTrees={InRadius=function() return tree and {1} or {} end}
+    NPC.GetMagicalArmorValue=function(n) return n.mr or 0.25 end
+    NPC.GetBaseSpellAmp=function() return 0 end
+    NPC.GetHealthRegen=function() return 0 end
+    local function record(ab,p)
+        if refuse then return false end
+        last,arg=ab,p
+        ab.cd=world.t+12
+        return true
+    end
+    Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=record,record,record
+    local function setup(relic,...)
+        world.t=world.t+20
+        hero.abilities,hero.mods={},{}
+        if relic then hero.mods["modifier_item_dark_carnival_relic_"..relic]=true end
+        for i,sp in ipairs({...}) do hero.abilities[sp.name]=sp hero.abilities[i-1]=sp sp.cd=0 end
+        hb.reset()
+        tree,refuse,last=false,false,nil
+    end
+    local function act(units,delay,allow)
+        world.t=world.t+(delay or 0.1)
+        last=nil
+        local ctx=f.engagement(hero,units,nil,"dc_selfplay")
+        local ok=f.hero_brain_step(hero,ctx,allow)
+        assert(ok==(last~=nil),"hw acceptance")
+        return last,ctx.aim_log
+    end
+    setup(nil,q)
+    assert(not act({a}) and not act({a,enemy(-400,0,100)}),"HW isolated Q")
+    b.immune=true
+    assert(not act({a,b}),"HW immune bounce")
+    b.immune=nil
+    assert(act({enemy(-460,0,100),a,b,c})==q and arg==b.npc,"HW dense Q")
+    setup(nil,q,w)
+    assert(act({a,b})==q and arg.x and hb.hw.tree,"HW plant")
+    assert(not act({a,b},0.24),"HW before arrival")
+    assert(not act({a,b},0.22),"HW missing tree")
+    tree=true
+    assert(act({a,b})==w and not hb.hw.tree,"HW follow up")
+    setup(nil,q,w)
+    refuse=true
+    assert(not act({a,b}) and not hb.hw.tree,"HW denied Q")
+    refuse=false
+    assert(act({a,b})==q)
+    tree=true
+    assert(not act({enemy(-500,0,120)},0.6),"HW departed target")
+    setup(nil,q,w)
+    tree=true
+    assert(act({a,b})==w and not act({a,b},0.3),"HW natural tree lethal W")
+    assert(act({a,b},0.8)==q,"HW missed W holds Q")
+    setup("bandits_net",q,w)
+    local cast,why=act({a,b,c})
+    assert(cast==w and why:find("lethal=3"),"HW Bandit W")
+    assert(not act({a,b,c},0.35),"HW wasted Q during flight")
+    for _,u in ipairs({a,b,c}) do u.npc.mods.modifier_hoodwink_bushwhack_trap=true u.hp=65 u.npc.hp=65 end
+    assert(not act({a,b,c},0.7),"HW wasted Q during DoT")
+    for _,u in ipairs({a,b,c}) do u.hp=100 u.npc.hp=100 end
+    assert(act({a,b,c},0.12)==q,"HW restored HP exceeds remaining damage")
+    setup("bandits_net",q,w)
+    assert(act({a,b,c})==w and act({a,b,c},2.5)==q,"HW expired net")
+    setup("bandits_net",q,w)
+    a.npc.mr,b.npc.mr=0.55,0.55
+    assert(act({a,b,c})==w and act({a,b,c},0.32)==q,"HW resistance")
+    setup("bandits_net",q,w)
+    b.npc.mr=0
+    assert(act({a,b,c})==w and not act({a,b,c},0.32),"HW solo survivor")
+    assert(act({a,b,c,enemy(270,0,200)},0.18)==q,"HW reinforcements")
+    a.npc.mr=nil
+    setup("conifer_caltrops",q,e)
+    assert(act({a,b})==e and api.B.hw_mult("item_greater_crit",1)>1.3,"HW run setup")
+    hero.mods.modifier_hoodwink_scurry_active=true
+    e.cd=0
+    assert(not act({a},1),"HW refreshed E")
+    local step=play.spot.caltrops_step(hero,{a,b},hero.pos,world.t)
+    assert(step and math.abs(f.dist(step.x,step.y,a.x,a.y)-410)<1,"HW firing arc")
+    local keep=play.spot.caltrops_step(hero,{a,b},hero.pos,world.t+0.1)
+    assert(keep and keep.x==step.x and keep.y==step.y,"HW unstable turn")
+    local danger=play.spot.point_hazard
+    play.spot.point_hazard=function(x,y) return math.abs(y)>20 and 1 or 0 end
+    assert(not play.spot.caltrops_step(hero,{a},hero.pos,world.t),"HW unsafe arc")
+    play.spot.point_hazard=danger
+    hero.mods.modifier_item_satanic_unholy=true
+    assert(not play.spot.caltrops_step(hero,{a},hero.pos,world.t),"HW lifesteal")
+    setup("seed_repeater",q)
+    assert(api.B.hw_mult("item_hyperstone",1)>1 and not act({a}),"HW seed")
+    setup(nil,r)
+    assert(act({enemy(530,0,500),enemy(630,0,500),enemy(730,0,500),enemy(840,0,500)})==r,"HW lined pack")
+    setup("squirrel_scope",r,rel,q,w)
+    local cap=enemy(720,0,120)
+    cap.name="npc_dota_dark_carnival_captain"
+    assert(act({cap})==r and hb.hw.shot,"HW scoped captain")
+    rel.hidden=false
+    f.enemies=function(_,_,radius) return radius<=340 and {} or {a,b} end
+    world.t=world.t+0.4
+    assert(f.hw_charge(hero,world.t,"dc_selfplay") and last==q,"HW Q during R")
+    world.t=world.t+0.5
+    tree=true
+    assert(f.hw_charge(hero,world.t,"dc_selfplay") and last==w,"HW W during R")
+    world.t=world.t+0.12
+    assert(f.hw_charge(hero,world.t,"dc_selfplay",nil,function() return 1 end) and last==rel,"HW unsafe release")
+    f.enemies=old_enemies
+    Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=pos,tgt,nt
+    NPC.GetMagicalArmorValue,NPC.GetBaseSpellAmp,NPC.GetHealthRegen=mr,amp,regen
+    TempTrees,Trees=tt,trees
+    io.stdout:write("3.8.42: Hoodwink bounce, planted tree, lethal W, four souvenirs, Scurry route and casts during R OK\n")
+end
+
 local function regressions3841()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -6687,7 +6820,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

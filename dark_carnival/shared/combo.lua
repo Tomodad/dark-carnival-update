@@ -130,12 +130,13 @@ end
 
 local function try_spells(ctx)
 	local name=NPC.GetUnitName(ctx.hero)
-	if name=="npc_dota_hero_kunkka" or name=="npc_dota_hero_kunkka_dc" then
+	local squirrel=name=="npc_dota_hero_hoodwink" or name=="npc_dota_hero_hoodwink_dc"
+	if squirrel or name=="npc_dota_hero_kunkka" or name=="npc_dota_hero_kunkka_dc" then
 		local fired,cp=fight.hero_brain_step(ctx.hero,ctx,function(ab)
 			return ui.abilities:Get(Ability.GetName(ab))
 		end)
 		if fired then return cp end
-		if fight.ship_pending(ctx.hero,TAG) then return nil end
+		if squirrel or fight.ship_pending(ctx.hero,TAG) then return nil end
 	end
 	for _, ab in ipairs(fight.hero_spells(ctx.hero)) do
 		if ui.abilities:Get(Ability.GetName(ab)) and fight.cast_spell(ab, ctx) then
