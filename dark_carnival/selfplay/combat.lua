@@ -5392,8 +5392,10 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	if gate and gate.room==run.encounter and now()>=gate.at and now()-gate.at<0.7 then
 		ctx.cm_gate_left=gate.left
 	end
-	if run._is_cm and not fight.has_scepter(hero) and not run.minigame then
-		ctx.hold_field=use("assets.dc_hazard").lich_channel_unsafe(hero,now())
+	if run._is_cm and not run.minigame then
+		local haz=use("assets.dc_hazard")
+		ctx.finale_volley=haz.finale_channel_unsafe(hero,now())
+		if not fight.has_scepter(hero) then ctx.hold_field=haz.lich_channel_unsafe(hero,now()) end
 	end
 	ctx.max_cast_point = opts.max_cp
 	ctx.snap_in_range,ctx.snap_shot,ctx.snap_volley=opts.snap_in_range,opts.snap_shot,opts.snap_volley

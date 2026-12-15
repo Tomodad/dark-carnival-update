@@ -474,11 +474,15 @@ end
 -- and forget it quickly after a reset, heal or loss of vision.
 function fight.sample_health(track,hp,cap,t)
 	local prev=track.hp_t
-	if not prev or t<prev or t-prev>1.25 or track.hp_cap~=cap or hp>track.hp_seen then
+	if not prev or t<prev or t-prev>1.25 or track.hp_cap~=cap then
+		track.hp_observed=t
+		track.hp_rate,track.hp_start=0,t
+	elseif hp-track.hp_seen>=math.max(60,cap*0.08) then
 		track.hp_rate,track.hp_start=0,t
 	elseif t>prev or hp<track.hp_seen then
 		local dt=t-prev
-		track.hp_rate=(track.hp_rate or 0)/(1+dt/0.8)+(track.hp_seen-hp)/0.8
+		-- Small regeneration ticks must not hide a preceding burst.
+		track.hp_rate=math.max(0,(track.hp_rate or 0)/(1+dt/0.8)+(track.hp_seen-hp)/0.8)
 	end
 	track.hp_seen,track.hp_t,track.hp_cap=hp,t,cap
 end

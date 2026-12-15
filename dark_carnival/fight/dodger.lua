@@ -1960,7 +1960,18 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 					-- An 8-unit correction near the rim wastes the next order.
 					sc=sc-1300*(1-dist/48)
 				end
-				if has_wheels and rank == 3 then
+				if is_wheel and q.primary.sh=="wheel_proj" and not spot_sz and #spawn_w>0 then
+				local dist0=math.sqrt((hx-q.primary.x)^2+(hy-q.primary.y)^2)
+				local dist1=math.sqrt((cx-q.primary.x)^2+(cy-q.primary.y)^2)
+				sc=sc+math.min(125,dist1-dist0)*14
+				-- Without a confirmed trajectory, a diagonal step creates
+				-- distance and side clearance. Do not outrun a wheel in line.
+				if #spawn_w==1 and dist0>1 then
+					local lateral=math.abs(dx*(hy-q.primary.y)-dy*(hx-q.primary.x))/dist0
+					sc=sc+math.min(150,lateral)*36
+				end
+			end
+			if has_wheels and rank == 3 then
 				sc = sc - wheel_future_risk(cx,cy,t+t_reach,t,def.hull,flying_w,spawn_w,w_ax,w_ay,hx,hy,ft,w_lag)
 			end
 			if is_wheel and rank>=2.5 and dist>10 and cur_ux then
@@ -3294,7 +3305,11 @@ function D.tick(hero, ctx)
 	if q.danger <= 0 and not q.outside_safe and can_walk then
 		local flying_w, spawn_w, w_ax, w_ay = collect_wheels(def.gt)
 		if #flying_w > 0 or #spawn_w > 0 then
-			local near_sw, near_d2 = nil, 310 * 310
+			-- A slowed hero needs more room before the first velocity sample.
+			-- At 153 speed, 0.22 seconds after release is too little even
+			-- for a 60-unit sidestep. Start walking while the wheel spawns.
+			local clearance=330+math.max(0,math.min(125,(370-def.ms)*0.62))
+			local near_sw, near_d2 = nil, clearance^2
 			for i = 1, #spawn_w do
 				local h = spawn_w[i]
 				local sdx, sdy = hx - h.x, hy - h.y
@@ -3303,6 +3318,7 @@ function D.tick(hero, ctx)
 			end
 			if near_sw then
 				q.primary, q.danger, q.max_tier, q.min_tti, q.all_exact_tti = near_sw, 3.0, TIER_LETHAL, 0.25, false
+				if near_d2>=310^2 and #flying_w==0 then q.precaution_only=true end
 			else
 				local cur_wrisk, incoming = wheel_future_risk(hx, hy, def.gt, def.gt, def.hull, flying_w, spawn_w, w_ax, w_ay)
 				local arrival=D.wheel_arrival(incoming,hx,hy,def.gt,def.hull)

@@ -110,10 +110,14 @@ function E.finale(active,hero,npc,idx,p,t,spell,hit)
 	local volley=spell==wheel or spell==ball
 	if not volley then
 		for _,w in pairs(active) do
-			if (w.wheel or w.bounce) and w.x and w.y and (not w.t_exp or t<w.t_exp)
-				and (w.x-p.x)^2+(w.y-p.y)^2<=820^2 then
-				volley=true
-				break
+			if (w.wheel or w.wheel_warning or w.bounce) and w.x and w.y and (not w.t_exp or t<w.t_exp) then
+				local elapsed=math.max(0,t-(w.t0 or t))
+				local dx=w.x+(w.vx or 0)*elapsed-p.x
+				local dy=w.y+(w.vy or 0)*elapsed-p.y
+				if dx*dx+dy*dy<=820^2 then
+					volley=true
+					break
+				end
 			end
 		end
 	end
@@ -379,19 +383,25 @@ function E.ball_landing(m,p,base,t,dt,vx,vy)
 	local z=p.z or 0
 	local prev=m.ball_z
 	m.ball_z=z
-	if not prev or dt<0.035 or dt>0.22 or z<base+22 or z>base+1900 then return end
+	-- Keep the measured impact while the ball crosses the last pixels
+	-- above the ground. The next rolling sample needs its own confirmation.
+	local old=m.airborne
+	if old and t>=old.t0 and t<old.t_exp and math.abs(t-old.eta)<=0.13
+		and z<=base+24 and (old.x-p.x)^2+(old.y-p.y)^2<=135^2 then
+		return old
+	end
+	if not prev or dt<0.035 or dt>0.22 or z<base+22 or z>base+2900 then return end
 	local dz=z-prev
 	if math.abs(dz)<1 and not m.airborne then return end
 	local speed2=vx*vx+vy*vy
 	if speed2>1750^2 or (speed2<80^2 and dz>=0) then return end
 	local g=(z-base>485 or speed2<80^2) and 3000 or 2572
 	local vz=dz/dt-g*dt*0.5
-	if vz>1660 or vz< -3800 then return end
+	if vz>1660 or vz< -4900 then return end
 	local time=(vz+math.sqrt(vz*vz+2*g*(z-base)))/g
-	if time<=0 or time>1.10 then return end
+	if time<=0 or time>1.48 then return end
 	local eta=t+time
 	local x,y=p.x+vx*time,p.y+vy*time
-	local old=m.airborne
 	if old and math.abs(old.eta-eta)<0.12 and (old.x-x)^2+(old.y-y)^2<96^2 then
 		x,y=x*0.72+old.x*0.28,y*0.72+old.y*0.28
 	end

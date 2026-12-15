@@ -458,7 +458,7 @@ local PARTICLE_RULES = {
 	{pat = "cogliacci_whip_aoe",                           sh = "circle",    t = TIER_LETHAL, dt = "magic", cc = true, r = 360, whip = true, dly = 1.66, ttl = 2.82, dmax = 3100, cp_pos = 1, cp_rad = 3, cp_rad_any = true, ability = "dark_carnival_cogliacci_whip"},
 	-- Wheel of Wonder: cp0=spawn on rim, cp1=velocity on release, cp4=arena anchor. KV wheel_radius=70 before hull and safety margin.
 	{pat = "cogliacci_wheel_projectile_linear",            sh = "wheel_proj", t = TIER_LETHAL, dt = "pure", bkb = true, r = 70, w = 70, ttl = 8.5, dmax = 2000, ability = "dark_carnival_cogliacci_wheel_of_wonder"},
-	{pat = "cogliacci_wheel_windup",                       sh = "circle",    t = TIER_LETHAL, dt = "pure",  bkb = true, r = 240, dly = 1.50, exact_tti = true, ttl = 2.4, dmax = 2000},
+	{pat = "cogliacci_wheel_windup",                       sh = "circle", wheel_warning=true,    t = TIER_LETHAL, dt = "pure",  bkb = true, r = 240, dly = 1.50, exact_tti = true, ttl = 2.4, dmax = 2000},
 	{pat = "ringmaster_wheel_aoe",                         sh = "circle",    t = TIER_LETHAL, dt = "pure",  bkb = true, wheel = true, r = 120, dly = 0.0, ttl = 1.4, dmax = 2000, cp_rad = 1},
 	-- Unicycle Move charge telegraph: primal_beast_onslaught_range_finder (cp0=boss, cp1=endpoint, hit_radius=225 -> w=240, immediate dodge!)
 	{pat = "primal_beast_onslaught_range_finder", guarded=true, sh = "capsule",   t = TIER_LETHAL, dt = "phys",  bkb = true, cc = true, w = 240, d = 1600, dly = 1.15, exact_tti = false, ttl = 2.8, dmax = 3120, cp_end = 1, static_beam = true, enemy_only = true, ally_hero = "primal_beast"},
@@ -1794,7 +1794,7 @@ function H.on_particle_create(data)
 		ability_name = rule.ability,
 		burn = rule.pat=="cogliacci_bounce_burn", acid=rule.acid,
 		guarded = rule.whip or rule.guarded or rule.pat=="cogliacci_bounce_burn" or rule.cp_cone_spec~=nil, whip = rule.whip, series_end = series_end,
-		icicle_warning=rule.icicle_warning, nether_pre = rule.nether_pre, pugna_warning = rule.pugna_warning, landing = rule.landing, wheel = (rule.sh == "wheel_proj") or (rule.wheel == true),
+		wheel_warning=rule.wheel_warning, icicle_warning=rule.icicle_warning, nether_pre = rule.nether_pre, pugna_warning = rule.pugna_warning, landing = rule.landing, wheel = (rule.sh == "wheel_proj") or (rule.wheel == true),
 		t = is_cog_marker and TIER_LETHAL or rule.t, dt = rule.dt or "magic",
 		bkb = rule.bkb == true, cc = is_cog_marker or (rule.cc == true),
 		dmax = is_cog_marker and 2500 or (rule.dmax or 800),
@@ -3053,10 +3053,12 @@ function H.on_unit_animation(data)
 			local ok_ch, in_ch = pcall(Ability.IsChannelling, ab)
 			if (ok_ph and in_ph) or (ok_ch and in_ch) then
 				local ok_an, anm = pcall(Ability.GetName, ab)
-				if ok_an and (anm=="dark_carnival_cogliacci_wheel_of_wonder" or anm=="dark_carnival_cogliacci_bounce_attack") then
-									volley=anm
-								end
-								local kv = ok_an and cast_spec(anm, ab)
+				if ok_an and (unit_name=="npc_dota_boss_cogliacci" or unit_name=="npc_dota_practice_cogliacci")
+					and (anm=="dark_carnival_cogliacci_wheel_of_wonder" or anm=="dark_carnival_cogliacci_bounce_attack") then
+					local hero=Heroes.GetLocal()
+					if hero then H.escape.finale(active,hero,npc,idx,np,t,anm) end
+				end
+				local kv = ok_an and cast_spec(anm, ab)
 				if kv and register_cast_hazard(npc, idx, np, anm, kv, ok_ch and in_ch, t) then
 					return
 				end
@@ -3855,6 +3857,27 @@ function H.active_list() return active_list end
 
 -- Several shots follow the first cast. The lane may rotate between
 -- shots, and control prevents a new channel from being useful.
+-- Hold long or slowing casts during the tell even if the hero is outside
+-- the point-blank guard. A projectile that has already gone by is harmless.
+function H.finale_channel_unsafe(hero,t)
+	if shared.in_airlock or not hero then return false end
+	local p=Entity.GetAbsOrigin(hero)
+	for _,h in ipairs(active_list) do
+		if (h.finale_center or h.wheel_warning or h.wheel or h.bounce)
+			and h.x and h.y and (not h.t_exp or t<h.t_exp) then
+			local dx,dy=p.x-h.x,p.y-h.y
+			if h.wheel and h.sh=="capsule" and h.ux and h.uy and h.spd then
+				local ahead=dx*h.ux+dy*h.uy-math.max(0,t-h.t0)*h.spd
+				if ahead>=-130 and ahead<h.spd*1.6 and math.abs(dx*h.uy-dy*h.ux)<360 then return true end
+			else
+				local reach=h.finale_center and 1740 or (h.bounce and 780 or 950)
+				if dx*dx+dy*dy<reach^2 then return true end
+			end
+		end
+	end
+	return false
+end
+
 function H.lich_channel_unsafe(hero,t)
 	if shared.in_airlock or not hero then return false end
 	if H.chain_hold and t>=H.chain_hold and t-H.chain_hold<1.38 then return true end

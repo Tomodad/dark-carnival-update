@@ -9,7 +9,7 @@ local special, ROLE_RANK, clone_spell, B_TOGGLE = scope.special, scope.ROLE_RANK
 local B_HIDDEN, motion = scope.B_HIDDEN, scope.motion
 
 fight.brain_resets[1] = function()
-	fight.meteor=nil
+	fight.meteor,fight.meteor_watch=nil,nil
 	for id in pairs(sent) do sent[id] = nil end
 	for id in pairs(chakram_spot) do chakram_spot[id] = nil end
 	inv_reset_mem(0)
@@ -102,6 +102,46 @@ function fight.meteor_wait(hero,t)
 	return false
 end
 
+-- Observe only the bot's own casts. This is a sample of the area before
+-- impact, not a damage event. Never infer an empty hit from a late frame.
+function fight.observe_meteor(hero,t,report)
+	local a=fight.meteor_watch
+	if not a then return end
+	local age=t-a.at
+	local function finish(msg)
+		fight.meteor_watch=nil
+		if report and msg then report("ITEM","meteor_result:"..a.name,a.name.." · "..msg,0) end
+	end
+	if a.hero~=hero or age<0 or age>a.channel+a.fall+1.5 then return finish() end
+	local active=NPC.IsChannellingAbility(hero)
+	if not a.start then
+		if not active then
+			if age>0.38 then return finish("подготовка не подтверждена") end
+			return
+		end
+		if age>0.45 then return finish() end
+		a.start=t
+	end
+	if not a.impact then
+		if active and Entity.IsAlive(hero) then return end
+		local elapsed=t-a.start
+		if elapsed<a.channel-0.18 then
+			return finish(string.format("подготовка прервана через %.2f с",elapsed))
+		end
+		a.impact=math.min(t,a.start+a.channel)+a.fall
+	end
+	local left=a.impact-t
+	if left>0.12 then return end
+	if left<=0 then return finish("нет кадра перед падением") end
+	local n,hp=0,0
+	for _,u in ipairs(fight.enemies(hero,a,a.radius)) do
+		if u.visible~=false and not (u.decoy or u.attack_only or u.immune) and u.hp>0 then
+			n,hp=n+1,hp+u.hp
+		end
+	end
+	return finish(string.format("за %.0f мс до падения в круге %d живых, ~%.0f HP, прогноз %d",left*1000,n,hp,a.hits))
+end
+
 function fight.meteor_cast(item,ctx,range)
 	local hero=ctx.hero
 	local t=GameRules.GetGameTime()
@@ -135,7 +175,14 @@ function fight.meteor_cast(item,ctx,range)
 			local hp=Entity.GetHealth(u.npc)
 			local after=fight.expected_health(u,hp,t,delay)
 			local heavy=u.big or u.hero or u.elite
-			local enough=after>math.max(120,attack*(heavy and 1.3 or 1.65))
+			-- A first sighting has no velocity or damage history yet. Do not
+			-- commit the whole channel to an apparently stationary wave.
+			local track=u.track
+			local observed=not track or not track.hp_observed or
+				(track.npc==u.npc and t-track.hp_observed>=0.18 and t-track.hp_t<=0.38)
+			local turning=not rooted and track and track.raw_x and track.raw_y and
+				((track.raw_x-vx)^2+(track.raw_y-vy)^2)*delay^2>(radius*0.6)^2
+			local enough=observed and not turning and after>math.max(120,attack*(heavy and 1.3 or 1.65))
 				and (heavy or after>Entity.GetMaxHealth(u.npc)*0.20)
 			if enough and not u.immune and not NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
 				and speed2<=(radius*0.68)^2 and (dx+vx*delay)^2+(dy+vy*delay)^2<=(reach+radius-25)^2 then
@@ -157,10 +204,15 @@ function fight.meteor_cast(item,ctx,range)
 	if ctx.tag=="dc_selfplay" then
 		local haz=scope.use("assets.dc_hazard")
 		local q=haz.query(hx,hy,t)
-		if q.outside_safe or (q.danger>0 and q.min_tti<=channel+0.25) then return false end
+		if q.outside_safe or (q.danger>0 and q.min_tti<=channel+0.25) or haz.finale_channel_unsafe(hero,t) then return false end
 	end
 	if not cast_point(item,x,y,ctx) then return false end
 	fight.meteor={hero=hero,at=t,until_t=t+channel+0.55}
+	if ctx.tag=="dc_selfplay" then
+		local _,name=fight.item_spec(item)
+		fight.meteor_watch={hero=hero,name=name,at=t,channel=channel,fall=delay-channel,
+			x=x,y=y,radius=radius,hits=hits}
+	end
 	ctx.meteor_hits,ctx.meteor_delay,ctx.meteor_hp,ctx.meteor_x,ctx.meteor_y=hits,delay,total,x,y
 	return true
 end

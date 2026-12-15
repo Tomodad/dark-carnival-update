@@ -2362,6 +2362,7 @@ local function selfplay_on_update_body()
 	if run._dodger and run._dodger.running and (not hero or not Entity.IsAlive(hero)) then run._dodger.reset() end
 	if not hero then return end
 	local t = now()
+	if fight.meteor_watch then fight.observe_meteor(hero,t,think_log) end
 	if run.manual_until and t < run.manual_until then scope.interact.cancel(); set_task("dodge_manual"); return end
 	-- Skip ALL heavy 30-60Hz combat/scanning during mode loading, hero pick, strategy, or victory/post-game screen!
 	local rt_gs = os.clock()

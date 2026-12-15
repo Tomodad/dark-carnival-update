@@ -1281,6 +1281,209 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3880()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local D=play.use("assets.dc_dodger")
+        local old_speed,old_range=hero.speed,hero.attack_range
+        local function start()
+            D.reset();H.reset();world.t=world.t+3
+            hero.speed,hero.attack_range,hero.pos=153,600,Vector(0,0,128)
+            H.tick(hero)
+            return H.active_list()
+        end
+        local ctx={diff=5,items=false,is_boss=true,encounter="combat_16_cogliacci_transformed"}
+        local list=start()
+        list[1]={sh="wheel_proj",layer="pt",t=3,dt="pure",wheel=true,w=70,r=70,
+            x=-326,y=72,t0=world.t,t_exp=world.t+4,bkb=true,label="cog_wheel_projectile_l"}
+        assert(H.finale_channel_unsafe(hero,world.t))
+        local reacts=D.tick(hero,ctx)
+        assert(reacts and D.commit and math.abs(D.commit.y)>55,"waited for the release or ran in line")
+        list=start()
+        list[1]={sh="capsule",layer="lin",t=3,dt="pure",wheel=true,w=70,spd=992,dist=3000,
+            x=-326,y=72,vx=992,vy=0,ux=1,uy=0,t0=world.t,t_exp=world.t+3.1,bkb=true,label="cog_wheel_projectile_l"}
+        assert(H.finale_channel_unsafe(hero,world.t))
+        assert(not H.finale_channel_unsafe(hero,world.t+0.9),"holding casts after wheel has passed")
+        assert(D.tick(hero,ctx) and D.commit,"ignored wheel from respawn")
+        assert(D.commit.y < -50 and -D.commit.y>math.abs(D.commit.x),"moved along the wheel")
+        list=start()
+        local boss=npc("npc_dota_boss_cogliacci",3,705,0,{hp=20000,max_hp=90000})
+        local wheel=ability("dark_carnival_cogliacci_wheel_of_wonder",{cast_point=2,phase=true})
+        boss.abilities={[0]=wheel,[wheel.name]=wheel}
+        H.on_unit_animation({unit=boss})
+        wheel.phase=false
+        world.t=world.t+0.07;H.tick(hero)
+        assert(H.finale_channel_unsafe(hero,world.t),"missed animation before scan")
+        assert(not H.query(0,0,world.t).primary,"backpedalled from a distant boss")
+        world.t=world.t+0.55;H.tick(hero)
+        assert(not H.finale_channel_unsafe(hero,world.t),"stale boss windup")
+        local active={w={wheel=true,x=100,y=0,t0=world.t-1,vx=1000,vy=0,t_exp=world.t+3}}
+        H.escape.finale(active,hero,boss,5,Vector(100,0,128),world.t)
+        assert(not active["cog_center:5"],"spent projectile forced a retreat")
+        -- First drop takes 1.35 seconds. Keep the impact for the hand-off to rolling.
+        local m={ball_z=128+1440*1.35^2,spec={}}
+        local p=Vector(0,0,128+1440*1.35^2-9.6)
+        local drop=H.escape.ball_landing(m,p,128,world.t,0.08,0,0)
+        assert(drop and drop.eta>world.t+1.15,"missed high drop")
+        local old={x=10,y=7,t0=world.t-0.09,t_exp=world.t+0.09,eta=world.t+0.01}
+        m.airborne=old
+        assert(H.escape.ball_landing(m,Vector(9,8,138),128,world.t,0.04,550,0)==old,"landing lost at floor")
+        assert(not H.escape.ball_landing(m,Vector(11,7,128),128,world.t+0.16,0.08,500,0),"stale ground marker")
+
+        D.reset();H.reset()
+        hero.speed,hero.attack_range=old_speed,old_range
+    end
+    do
+        local f=play.fight
+        local orig_cast,orig_chan,orig_units=Ability.CastPosition,NPC.IsChannellingAbility,f.enemies
+        local hero_hp,hero_max,hero_mana=hero.hp,hero.max_hp,hero.mana
+        hero.hp,hero.max_hp,hero.mana=2100,2100,1500
+        local a=unit("captain",468,4800)
+        a.big,a.track,a.npc.max_hp=true,{npc=a.npc},5000
+        local active,orders80=false,0
+        local function item(name)
+            return ability(name,{behavior=B_POINT+B_AOE,range=600,specials={impact_radius=400,land_time=0.5,max_duration=2}})
+        end
+        local hammer,star=item("item_meteor_hammer"),item("item_starforge")
+        local function meteor(i)
+            return f.use_item(i,f.context(hero,{a},a,"dc_selfplay",false))
+        end
+        Ability.CastPosition=function() orders80=orders80+1 return true end
+        NPC.IsChannellingAbility=function() return active end
+        local function hp(h,t)
+            world.t=world.t+(t or 0)
+            a.npc.hp,a.hp=h,h
+            f.sample_health(a.track,h,5000,world.t)
+        end
+        hp(4800)
+        assert(not meteor(hammer),"meteor on a first sighting")
+        hp(3100,0.12)
+        hp(3101,0.14)
+        assert(not meteor(star) and orders80==0,"tiny regen reset lethal incoming damage")
+        hp(4999,0.12)
+        a.track.raw_x,a.track.raw_y=245,0
+        assert(not meteor(star),"meteor aimed at a target turning away")
+        a.track.raw_x=0
+        assert(meteor(hammer) and orders80==1)
+        local at=world.t
+        local result={}
+        local function frame(dt,ch)
+            world.t,active=at+dt,ch
+            f.observe_meteor(hero,world.t,function(kind,_,s) assert(kind=="ITEM") result[#result+1]=s end)
+            return f.meteor_wait(hero,world.t)
+        end
+        local scans=0
+        f.enemies=function(_,pt,radius)
+            assert(pt.x>400 and radius==400)
+            scans=scans+1
+            return {a,unit("dead",410,0)}
+        end
+        assert(frame(0.06,true))
+        assert(frame(1.91,true))
+        assert(not frame(2.06,false))
+        frame(2.18,false)
+        assert(scans==0)
+        frame(2.5,false)
+        frame(2.52,false)
+        assert(scans==1 and #result==1 and result[1]:find("в круге 1 живых",1,true))
+        hp(4999)
+        assert(not meteor(star),"old observation after vision loss")
+        hp(4999,0.22)
+        assert(meteor(star))
+        at=world.t
+        frame(0.04,true)
+        frame(0.45,false)
+        assert(scans==1 and #result==2 and result[2]:find("прервана",1,true))
+        hp(4999,1)
+        hp(4999,0.20)
+        assert(meteor(hammer))
+        at=world.t
+        frame(0.41,false)
+        assert(scans==1 and #result==3 and result[3]:find("не подтверждена",1,true))
+        hero.hp,hero.max_hp,hero.mana=hero_hp,hero_max,hero_mana
+        Ability.CastPosition,NPC.IsChannellingAbility,f.enemies=orig_cast,orig_chan,orig_units
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            hb.DISPATCH[key](hero,ctx)
+            return which
+        end
+        local r=ability("crystal_maiden_freezing_field_dc",{behavior=B_NO_TARGET,cast_point=0,ult=true})
+        local pack={mob(505,0,18000,true)}
+        equip("crystal_maiden",r)
+        local has=NPC.HasScepter
+        NPC.HasScepter=function() return true end
+        assert(not step(pack,{finale_volley=true,big=true}),"began slowing field into a wheel with Aghanim")
+        local q=ability("crystal_maiden_crystal_nova",{behavior=B_POINT,range=800})
+        equip("crystal_maiden",q,r)
+        assert(step(pack,{finale_volley=true,big=true})==q,"held normal spell because ultimate was unsafe")
+        equip("crystal_maiden",r)
+        assert(step(pack,{big=true})==r,"did not resume field when clear")
+        NPC.HasScepter=has
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.80: meteor confirmation, wheel and bounce escape OK\n")
+end
+
 local function regressions3879()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -1526,10 +1729,13 @@ local function regressions3878()
         NPC.IsChannellingAbility=chan
         assert(not f.meteor_wait(hero,world.t),"interrupted channel stalled combat")
         a.big,a.vx=true,60
+        f.sample_health(a.track,1500,1600,world.t)
         assert(use(star,{a}) and aim.x>=535 and aim.x<=590 and chosen==star,"Starforge predicted impact")
         world.t=world.t+3
         assert(not f.meteor_wait(hero,world.t))
         a.vx=0
+        f.sample_health(a.track,1500,1600,world.t-0.25)
+        f.sample_health(a.track,1500,1600,world.t)
         hero.items={[0]=normal}
         chosen=nil
         play.ui.items:Set(true)
@@ -14331,7 +14537,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end
