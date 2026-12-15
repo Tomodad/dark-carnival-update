@@ -87,7 +87,20 @@ local function handle_dialog(hero)
 	end
 	local safe_only = d.npc:find("scrappy", 1, true) ~= nil or d.npc:find("life_broker", 1, true) ~= nil
 	local is_tuner = d.npc:find("augment_tuner", 1, true) ~= nil
-	local pick = published_pick(d.entindex)
+    local souvenir=shared.souvenir_npc(d.npc)
+    local pick
+    if souvenir then
+        if t-d.opened>0.45 and t>=(d.next_souvenir or 0) then
+            d.next_souvenir=t+0.12
+            local ok,idx=pcall(shared.souvenir_pick,d.npc,d.entindex,t-d.opened>1.8)
+            if ok then pick=idx end
+        end
+        -- An excluded or still unreadable reward must not become option 0
+        -- on a repeat visit, even with an active "Claim Door Prize" task.
+        if not pick and t-d.opened>2.2 then pick=-1 end
+    else
+        pick=published_pick(d.entindex)
+    end
 	-- Special signal -1 from Build Helper: option 0 looked destructive (e.g. Scrappy item card) and
 	-- no safe Leave button was found — step away without picking so we never destroy gear/lives.
 	if pick == -1 and t - d.opened > 0.55 then
@@ -106,18 +119,17 @@ local function handle_dialog(hero)
 	-- No recognized title in Build Helper (e.g. localized RU augment_tuner card): do NOT stall 3s + walk away + revisit!
 	-- Build Helper scans every 0.25s, so by 1.10s take option 0 right away when a quest/revisit or tuner dialog is open.
 	local need_talk = wants("TalkToEventNPC") or wants("ClaimDoorPrize")
-	if not pick and not safe_only and (need_talk or is_tuner or d.visit > 1) and t - d.opened > 1.10 then
+	if not pick and not souvenir and not safe_only and (need_talk or is_tuner or d.visit > 1) and t - d.opened > 1.10 then
 		pick = 0
 	end
 	-- Free-choice funhouse NPCs (Zappy/Tonko/Bashy/Splashy/Tubby/OgreMagi/Ditto/Doozy/ScrollDealer/Crumpy/
 	-- Egg Keeper): when Build Helper publishes no pick, take option 0 anyway — every option is a free gain,
 	-- walking away grants nothing. Rubick spends gold, Scrappy/LifeBroker are destructive (handled above).
-	if not pick and not safe_only then
+	if not pick and not souvenir and not safe_only then
 		local ln = d.npc:lower()
 		local free = ln:find("zappy", 1, true) or ln:find("tonko", 1, true) or ln:find("bashy", 1, true)
 			or ln:find("tubby", 1, true) or ln:find("ogre_magi", 1, true)
 			or ln:find("ditto", 1, true) or ln:find("doozy", 1, true) or ln:find("scroll_dealer", 1, true)
-			or ln:find("crumpy", 1, true) or ln:find("souvenir_dealer", 1, true)
 			or ln:find("egg_keeper", 1, true) or ln:find("egg", 1, true)
 		if free and t - d.opened > (d.visit > 1 and 1.0 or 1.35) then
 			pick = 0
@@ -129,7 +141,7 @@ local function handle_dialog(hero)
 		d.picked = t
 		run.talked[d.entindex] = ((safe_only or is_tuner) and pick == 0) and "dismiss" or true
 		run.last_dialog_end = t
-	elseif t - d.opened > 1.45 then
+	elseif not souvenir and t - d.opened > 1.45 then
 		if not need_talk then
 			run.talked[d.entindex] = "walked"
 		end

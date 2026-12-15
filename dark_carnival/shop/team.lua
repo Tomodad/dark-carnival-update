@@ -160,10 +160,16 @@ function B.allow_partial_aura(o,money)
 	return n<2 or (total>0 and (money or 0)>=total)
 end
 
+-- Keep the collectible and manual choices visible. Only automated picks are excluded.
+function B.skip_souvenir(name)
+    return name=="unicycle" or name=="item_dark_carnival_relic_unicycle" or name=="item_dc_relic_unicycle"
+end
+
 function B.purchase_block(name,refresh)
 	if B.largo_crit(name) then return "largo_crit" end
 	if type(name)~="string" then return end
 	if name:sub(1,12)=="item_recipe_" then name="item_"..name:sub(13) end
+    if B.skip_souvenir(name) then return "skip_souvenir" end
 	if name=="item_mask_of_madness" or name=="item_dc_mask_of_madness"
 		or name=="item_slippers_of_the_abyss" or name=="item_dc_slippers_of_the_abyss" then
 		local key=hero_key()

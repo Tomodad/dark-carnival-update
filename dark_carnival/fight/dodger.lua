@@ -295,7 +295,18 @@ local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult, ctx)
 	local mult = (hz.barrage and barrage_mult and barrage_mult > 1) and barrage_mult or 1
 	-- The spell KV contains projectile geometry only. On high difficulty the
 	-- late waves hit for 630+ per shot, often three on the same line.
-	local scaled=hz.ranged_shot and d_idx>=4
+    -- A late clown deals far more than the static 275 in the ability table.
+    -- The HUD badge can still be loading when the first shot arrives.
+    local avoid_clown=false
+    if hz.ranged_shot then
+        if def.clown_guard==nil then
+            local name=def.hero and NPC.GetUnitName(def.hero)
+            local stage=tonumber(tostring((ctx and ctx.encounter) or shared.run_stage or ""):match("combat_(%d+)")) or 0
+            def.clown_guard=stage>=10 or name=="npc_dota_hero_sniper" or name=="npc_dota_hero_sniper_dc"
+        end
+        avoid_clown=d_idx>=4 or def.clown_guard
+    end
+    local scaled=hz.ranged_shot and d_idx>=4
 	local raw = math.max(tonumber(hz.dmax) or 650,scaled and 630 or 0) * (0.55 + d_idx * 0.10) * mult
 	if hz.ranged_shot then
         -- A ranged clown has 250–275 physical damage even on the first tier.
@@ -304,7 +315,8 @@ local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult, ctx)
             local p=Entity.GetAbsOrigin(def.hero)
             def.clown_pair=p and HAZ.clown_volley(p.x,p.y,def.gt,def.hull) or false
         end
-        raw=math.max(raw,275)*(def.clown_pair and 2 or 1)
+        avoid_clown=avoid_clown or def.clown_pair
+        raw=math.max(raw,avoid_clown and 630 or 275)*(def.clown_pair and 2 or 1)
     end
     if hz.hp_pct then raw = math.ceil(def.max_hp * hz.hp_pct / 100) end
 	local post = raw
@@ -335,7 +347,7 @@ local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult, ctx)
 	end
 	-- Pie slow matters even at full HP. A generic landing marker does not
 	-- carry reliable damage data and may be the only event for that shot.
-	if scaled and def.grave_rem<=t_in+0.30 then return true, "clown_volley" end
+	if avoid_clown and def.grave_rem<=t_in+0.30 then return true, "clown_volley" end
 	if hz.whoopie then return true, "whoopie" end
 	if hz.pie_size then
 		return true, "landing"

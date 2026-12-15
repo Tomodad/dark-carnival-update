@@ -1281,6 +1281,196 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3893()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local D=play.use("assets.dc_dodger")
+        local armor=NPC.GetPhysicalArmorValue
+        local hp,max_hp,ms,name=hero.hp,hero.max_hp,hero.speed,hero.name
+        hero.hp,hero.max_hp,hero.speed,hero.name=2446,2450,374,"npc_dota_hero_sniper"
+        for _,n in ipairs({1,2}) do for _,res in ipairs({12,19,32}) do
+            NPC.GetPhysicalArmorValue=function() return res end
+            D.reset(); H.reset();world.t=world.t+3
+            local mobs={}
+            for i=1,n do
+                local clown=npc("npc_dota_ranged_clown",3,-630-(i-1)*74,(i-1)*55)
+                clown.abilities[0]=ability("ranged_clown_attack",{phase=true})
+                mobs[#mobs+1]=clown
+            end
+            NPCs.InRadius=function() return mobs end
+            local ctx={diff=1,items=false,encounter="combat_13_holdout_stadium"}
+            H.tick(hero)
+            local q=H.query(0,0,world.t)
+            assert(q.primary and q.primary.windup and q.min_tti>1.3 and D.tick(hero,ctx),"Sniper tanked the opening shot")
+            for _,e in ipairs(mobs) do e.abilities[0].phase=false end
+            D.reset();H.reset();world.t=world.t+1
+            H.on_linear_create({handle=3920,source=mobs[1],origin=Vector(-480,0,128),velocity=Vector(950,0,0)})
+            H.tick(hero)
+            assert(D.tick(hero,ctx),"Sniper ignored flying shot")
+            D.reset();H.reset();world.t=world.t+1
+            H.on_linear_create({handle=3921,source=mobs[1],origin=Vector(-480,480,128),velocity=Vector(950,0,0)})
+            H.tick(hero)
+            assert(not D.tick(hero,ctx),"evaded a projectile which misses")
+        end end
+        NPC.GetPhysicalArmorValue=armor
+        hero.hp,hero.max_hp,hero.speed,hero.name=hp,max_hp,ms,name
+        D.reset(); H.reset()
+        NPCs.InRadius=function() return {} end
+    end
+    do
+        local old,ms=NPC.HasState,Enum.ModifierState
+        local inv,lock,out=ms.MODIFIER_STATE_INVULNERABLE,ms.MODIFIER_STATE_COMMAND_RESTRICTED,ms.MODIFIER_STATE_OUT_OF_GAME
+        ms.MODIFIER_STATE_INVULNERABLE,ms.MODIFIER_STATE_COMMAND_RESTRICTED,ms.MODIFIER_STATE_OUT_OF_GAME=911,912,913
+        local states={[911]=true,[912]=true}
+        NPC.HasState=function(_,k) return states[k] or false end
+        hero.name="npc_dota_hero_bex"
+        hero.mods.modifier_item_dark_carnival_relic_supernova=true
+        local t=world.t
+        run.in_airlock=true
+        assert(not play.ext.supernova_wait(hero,t),"Bex backstage locked by protection")
+        run.in_airlock=false
+        run.dialog={npc=play.SHOPKEEPER}
+        assert(not play.ext.supernova_wait(hero,t),"Bex locked on shop dialog")
+        run.dialog=nil
+        assert(play.ext.supernova_wait(hero,t),"missing combat Supernova fallback")
+        assert(not play.ext.supernova_wait(hero,t+6.6),"stale flags prevented recovery")
+        assert(not play.ext.supernova_wait(hero,t+8),"stale state restarted a timer")
+        states={}
+        assert(not play.ext.supernova_wait(hero,t+9))
+        hero.mods.modifier_item_dark_carnival_relic_supernova_egg=true
+        assert(play.ext.supernova_wait(hero,t+10) and play.ext.supernova_wait(hero,t+15.99))
+        hero.mods.modifier_item_dark_carnival_relic_supernova_egg=nil
+        assert(not play.ext.supernova_wait(hero,t+16.1))
+        hero.mods.modifier_item_dark_carnival_relic_supernova=nil
+        NPC.HasState=old
+        ms.MODIFIER_STATE_INVULNERABLE,ms.MODIFIER_STATE_COMMAND_RESTRICTED,ms.MODIFIER_STATE_OUT_OF_GAME=inv,lock,out
+        local guide={sub="Bex",core={{item="item_ogre_axe",note="20%",color=Color(1,2,3,255)}},situational={},souvenirs={},steps={},spent=0}
+        s.shop.counts=nil
+        assert(B._guide_layout(guide,{y=30},35,310,true,750)>0,"drawing before counts")
+        s.shop.counts={item_ogre_axe=1}
+        assert(B._guide_layout(guide,{y=30},35,310,true,750)>0,"second draw after inventory update")
+        local down=Input.IsKeyDown
+        Input.IsKeyDown=function() return true end
+        run.on,run.in_airlock,run.manual_until=true,true,nil
+        play.ui.yield_manual:Set(true)
+        play.selfplay.OnPrepareUnitOrders({order=Enum.UnitOrder.DOTA_UNIT_ORDER_TRAIN_ABILITY,npc=hero,player=world.player})
+        assert(not run.manual_until and run.on,"level up issued a manual pause")
+        play.selfplay.OnPrepareUnitOrders({order=Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,npc=hero,player=world.player,position=Vector(100,50,128)})
+        assert(run.manual_until and run.manual_until<world.t+3 and run.on,"intentional walking ignored")
+        run.in_airlock,run.manual_until=false,nil
+        Input.IsKeyDown=down
+    end
+    do
+        local sh,oldhud=play.shared,world.hud
+        local unicycle="item_dark_carnival_relic_unicycle"
+        assert(B.purchase_block(unicycle)=="skip_souvenir" and B.NEVER_BUY[unicycle])
+        assert(not B.purchase_block("item_dark_carnival_relic_flak_bombs"))
+        assert(not B.skip_souvenir("item_dark_carnival_affix_relic_unicycle_damage"))
+        local function card(i,name,src,vis)
+            return panel("EventOption"..i,{},
+                {panel("EventOptionSouvenirImage",{},{},{kind="Image",src=src or ""}),
+                 panel("Title",{},{},{kind="Label",text=name or ""})},{visible=vis~=false})
+        end
+        local npcname="npc_dota_dark_carnival_funhouse_event_npc_door_prize"
+        local id=733
+        local menu=panel("EventNPCDialog",{"EventDialogActive"})
+        s.cached.EventNPCDialog=menu
+        local mode,has=s.ACH.souvenir_mode,s.ACH.has_souvenir
+        s.ACH.souvenir_mode=function() return true end
+        s.ACH.has_souvenir=function(name) return name~="unicycle" end
+        local original=play.net.pick_option
+        local picks={}
+        play.net.pick_option=function(idx,n)
+            assert(n==id)
+            picks[#picks+1]=idx
+        end
+        local bike=card(0,"Unicycle")
+        local roll=card(1,"Flak Bombs","s2r://panorama/images/items/dark_carnival_relic_flak_bombs_png.vtex")
+        for _,name in ipairs({npcname,"npc_dota_dark_carnival_funhouse_event_npc_crumpy","npc_dota_dark_carnival_funhouse_event_npc_souvenir_dealer"}) do
+            s.dialog={npc=name,entindex=id,opened=0}
+            menu.children={bike,roll}
+            assert(sh.souvenir_pick(name,id)==1,"unchecked collection picked Unicycle")
+            menu.children={card(1,"","file://dark_carnival_relic_unicycle_png.vtex_c"),card(0,"Block of Cheese")}
+            assert(sh.souvenir_pick(name,id)==0,"allowed option 0 was skipped")
+        end
+        s.dialog={npc=npcname,entindex=id,opened=0}
+        run.talked={}
+        run.objectives={ClaimDoorPrize=false}
+        menu.children={bike,roll}
+        s.Config.WriteString("dc_shared","npc_pick",id..":0")
+        run.dialog={npc=npcname,entindex=id,opened=world.t-1.3,visit=2}
+        assert(play.handle_dialog(hero) and #picks==1 and picks[1]==1,"stale souvenir index")
+        menu.children={bike,card(1,"Block of Cheese",nil,false)}
+        assert(sh.souvenir_pick(npcname,id,true)==-1,"only bicycle is visible")
+        run.dialog={npc=npcname,entindex=id,opened=world.t-1.4,visit=2}
+        assert(play.handle_dialog(hero) and #picks==1,"blind repeat fallback selected item zero")
+        world.t=world.t+1.1
+        assert(play.handle_dialog(hero) and not run.dialog and #picks==1,"did not leave excluded card")
+        menu.children={bike,panel("EventOption2",{},{panel("Title",{},{},{kind="Label",text="Skip"})})}
+        assert(sh.souvenir_pick(npcname,id,true)==2,"explicit skip not found")
+        menu.children={card(0,"МОНОЦИКЛ"),card(1,"Flightless Tachi")}
+        assert(sh.souvenir_pick(npcname,id)==1)
+        play.net.pick_option=original
+        s.cached.EventNPCDialog=nil
+        s.ACH.souvenir_mode,s.ACH.has_souvenir=mode,has
+        s.dialog,world.hud=nil,oldhud
+    end
+    do
+        local oldhud,oldmod,ms=world.hud,NPC.HasState,Enum.ModifierState
+        local out=ms.MODIFIER_STATE_OUT_OF_GAME
+        ms.MODIFIER_STATE_OUT_OF_GAME=914
+        NPC.HasState=function(_,k) return k==914 end
+        local hud=panel("DarkCarnivalGameHUD",{"combat_6_submerge"})
+        world.hud=panel("DotaHud",{},{hud,panel("CustomUIRoot")})
+        run.on,run.in_airlock,run.dialog,run.manual_until=true,false,nil,nil
+        run.task,run.next_order,run.next_think="fight",0,0
+        hero.name="npc_dota_hero_bex"
+        hero.mods.modifier_item_dark_carnival_relic_supernova=true
+        world.t=world.t+30
+        play.selfplay.OnUpdate()
+        assert(run.supernova==hero,"no egg fallback: "..tostring(run.task))
+        hud.classes.Airlock=true
+        for i=1,7 do
+            world.t=world.t+0.04
+            play.selfplay.OnUpdate()
+        end
+        assert(run.in_airlock and not run.supernova and run.on,"backstage HUD starved while holding Supernova")
+        play.ui.enable:Set(false)
+        play.selfplay.OnUpdate()
+        assert(run.task=="off" and run.detail=="menu")
+        play.ui.enable:Set(true)
+        NPC.HasState,ms.MODIFIER_STATE_OUT_OF_GAME,world.hud=oldmod,out,oldhud
+        hero.mods.modifier_item_dark_carnival_relic_supernova=nil
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.93: Bex, shop, Unicycle and ranged clowns OK\n")
+end
+
 local function regressions3892()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -17178,7 +17368,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3892(); regressions3891(); regressions3890(); regressions3889(); regressions3888(); regressions3887(); regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3893(); regressions3892(); regressions3891(); regressions3890(); regressions3889(); regressions3888(); regressions3887(); regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

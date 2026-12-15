@@ -249,8 +249,14 @@ function B.scroll_option(entry, prof, v, init_state)
 end
 
 local function lto_option(entry, prof, v, is_bot)
-	entry.cost = entry.price
-	local item = entry.item
+    entry.cost = entry.price
+    local item = entry.item
+    if B.skip_souvenir(item) then
+        entry.defer,entry.tag,entry.is_good_souvenir="skip_souvenir","skip_souvenir",false
+        entry.worth=function() return -9999 end
+        entry.apply=function() end
+        return entry
+    end
 	if item == "item_aghanims_shard" then
 		local worth, note, ability = shard_worth()
 		if worth > 0 and B.plan_index(item) then worth = math.max(worth, 1750) end
@@ -1356,7 +1362,7 @@ local function guide_items(x, y, w, list, draw, clip_bottom)
 		local col, row = (i - 1) % per, math.floor((i - 1) / per)
 		local ix, iy = x + col * (iw + gap), y + row * row_h
 		if draw and (not clip_bottom or iy < clip_bottom) then
-			local owned = (shop.counts[e.item] or 0) > 0
+			local owned = B.same_count(shop.counts,e.item) > 0
 			-- souvenir pictures are square
 			local dx, dw = e.square and (iw - ih) / 2 or 0, e.square and ih or iw
 			local ico = e.icon
@@ -1379,7 +1385,7 @@ end
 local function guide_lists(v)
 	local d = v.data
 	local core = {}
-	for _, step in pairs(v.path) do core[#core + 1] = step end
+	for _, step in pairs(v.path) do if not B.skip_souvenir(step.item) then core[#core + 1] = step end end
 	table.sort(core, function(a, b) return a.round < b.round end)
 	local core_items = {}
 	for i = 1, math.min(#core, 12) do
@@ -1398,7 +1404,7 @@ local function guide_lists(v)
 	end
 	local souvenirs = {}
 	for _, sv in ipairs(d.souvenirs or {}) do
-		if #souvenirs < 6 and sv.n >= 2 then
+		if #souvenirs < 6 and sv.n >= 2 and not B.skip_souvenir(sv.souvenir) then
 			souvenirs[#souvenirs + 1] = {item = "item_dark_carnival_relic_" .. sv.souvenir, note = STATS.pct(sv.wr), color = STATS.tone(sv.wr, d.wr),
 				square = true}
 		end

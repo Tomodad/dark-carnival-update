@@ -1,6 +1,10 @@
 return function()
 -- runtime blackboard shared between self-play and helper modules
 local shared = {}
+function shared.souvenir_npc(name)
+    return type(name)=="string" and (name:find("door_prize",1,true)
+        or name:find("crumpy",1,true) or name:find("souvenir_dealer",1,true))~=nil
+end
 
 -- The clock every module keeps its deadlines on (next think, "dodging until", cooldown marks).
 -- GameRules.GetGameTime() starts over with each match while the scripts and their deadlines live on:

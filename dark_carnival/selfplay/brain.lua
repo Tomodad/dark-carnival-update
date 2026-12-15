@@ -2314,12 +2314,25 @@ function ext.supernova_wait(hero,t)
 	local removed=not egg and ms and ((ms.MODIFIER_STATE_OUT_OF_GAME and NPC.HasState(hero,ms.MODIFIER_STATE_OUT_OF_GAME))
 		or (ms.MODIFIER_STATE_INVULNERABLE and NPC.HasState(hero,ms.MODIFIER_STATE_INVULNERABLE)
 			and ms.MODIFIER_STATE_COMMAND_RESTRICTED and NPC.HasState(hero,ms.MODIFIER_STATE_COMMAND_RESTRICTED)))
-	if (egg or (removed and fight.has_relic(hero,"supernova"))) and Entity.IsAlive(hero) then
+    -- The backstage transition can impose the same restrictions as the
+    -- resurrection. Only trust the fallback during the fight. The item
+    -- lasts six seconds, so stale state bits must never suspend the AI.
+    local expected=not (run.in_airlock or run.in_vestibule or run.minigame
+        or (run.dialog and run.dialog.npc==SHOPKEEPER))
+        and (egg or (removed and fight.has_relic(hero,"supernova"))) and Entity.IsAlive(hero)
+    local gate=run.supernova_gate
+    if not expected then
+        run.supernova_gate=nil
+    elseif not gate or gate.hero~=hero or t<gate.at or (egg and not gate.confirmed) then
+        gate={hero=hero,at=t,confirmed=egg}
+        run.supernova_gate=gate
+    end
+    if expected and t-gate.at<=6.5 then
 		if run.supernova~=hero then
 			if run._dodger and run._dodger.running then run._dodger.reset() end
 			run.supernova,run.swing,run.last_move,run.progress,run.exit_jam=hero,nil,nil,nil,nil
 			ext.resume_after_dodge(t)
-			set_task("hold","Supernova")
+			set_task("hold",egg and "Supernova egg" or "Supernova state")
 		end
 		return true
 	end
@@ -2406,7 +2419,7 @@ local function selfplay_on_update_body()
 		run._ui_en = false
 		run.on, run.armed = false, false
 		ext.leave_countdown_at = nil
-		set_task("off")
+		set_task("off","menu")
 		if manual then manual_dodge() end
 		return
 	end
@@ -2425,7 +2438,7 @@ local function selfplay_on_update_body()
 	if not run.on or not in_mode() then
 		scope.interact.cancel()
 		if run._dodger and run._dodger.running then run._dodger.reset() end
-		set_task("off")
+		set_task("off",not run.on and "pause_key" or "outside_camp")
 		return
 	end
 	local hero = Heroes.GetLocal()
@@ -2478,7 +2491,6 @@ local function selfplay_on_update_body()
 			log("loadout",gear)
 		end
 	end
-	if ext.supernova_wait(hero,t) then return end
 	if run._is_cm then fight.cm_observe(hero,t) end
 	if run._is_axe then fight.axe_observe(hero,t) end
 	-- Sample during dodges too. The brief lock only affects ordinary follow-up orders.
@@ -2501,6 +2513,10 @@ local function selfplay_on_update_body()
 		run.minigame = not run.in_airlock and ui.sideshows:Get()
 			and ((run.encounter or ""):find("^bonus_") ~= nil or side.detect_kind(hero) ~= nil)
 	end
+	if ext.supernova_wait(hero,t) then
+        if polled then run.next_think=t+0.15 end
+        return
+    end
 	side.sample_drift(hero, t)
 	if run.interaction then
 		if combo_held() then scope.interact.cancel()
@@ -2930,7 +2946,9 @@ function selfplay.OnPrepareUnitOrders(data)
 			shared.ext_toggle_at = shared.ext_toggle_at or {}
 			shared.ext_toggle_at[name], shared.ext_armlet_t = now(), now()
 		end
-	elseif id == "" and ui.yield_manual:Get() and (Input.IsKeyDown(Enum.ButtonCode.KEY_MOUSE1)
+	elseif id == "" and ui.yield_manual:Get() and data.order and data.order~=ORDER.DOTA_UNIT_ORDER_TRAIN_ABILITY
+        and data.order~=ORDER.DOTA_UNIT_ORDER_MOVE_ITEM and data.order~=ORDER.DOTA_UNIT_ORDER_PURCHASE_ITEM
+        and data.order~=ORDER.DOTA_UNIT_ORDER_SELL_ITEM and (Input.IsKeyDown(Enum.ButtonCode.KEY_MOUSE1)
 		or Input.IsKeyDown(Enum.ButtonCode.KEY_MOUSE2)) then
 		local t = now()
 		if run.in_airlock or (run.dialog and run.dialog.npc==SHOPKEEPER)

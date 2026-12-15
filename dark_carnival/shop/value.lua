@@ -100,6 +100,7 @@ for key, value in pairs({
 	_pid = function(p) return p:GetID() end,
 	_pparent = function(p) return p:GetParent() end,
 	NEVER_BUY = {
+		item_dark_carnival_relic_unicycle = true,
 		item_flask = true, item_clarity = true, item_tango = true, item_tango_single = true,
 		item_enchanted_mango = true, item_faerie_fire = true, item_blood_grenade = true,
 		item_smoke_of_deceit = true, item_dust = true, item_ward_observer = true,

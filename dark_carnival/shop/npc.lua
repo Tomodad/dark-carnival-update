@@ -156,6 +156,7 @@ end
 
 -- souvenirs whose title is also a shop item's; the title table keeps the shop item
 local SOUVENIR_BY_TITLE = {
+    ["UNICYCLE"]="unicycle", ["МОНОЦИКЛ"]="unicycle", ["ВЕЛОСИПЕД"]="unicycle",
 	["BLOCK OF CHEESE"] = "block_of_cheese",
 	["БЛОК СЫРА"] = "block_of_cheese",
 	["СЫРНЫЙ БЛОК"] = "block_of_cheese",
@@ -184,7 +185,8 @@ local function card_souvenir(card)
 		local item = not relic and item_by_title(text)
 		if item and item:find("^item_dark_carnival_relic_") then relic = item:gsub("^item_dark_carnival_relic_", "") end
 	end)
-	return has_picture and (relic or src_relic) or nil
+	if B.skip_souvenir(src_relic) or B.skip_souvenir(relic) then return "unicycle" end
+    return has_picture and (relic or src_relic) or nil
 end
 
 local function souvenir_stats(v, relic)
@@ -206,8 +208,10 @@ local function best_souvenir(dialog_panel)
 	local ach_sv = ACH.souvenir_mode()
 	each_child(dialog_panel, function(p)
 		if not (p:GetID() or ""):match("^EventOption%d+$") then return end
-		local relic = card_souvenir(p)
-		local tier = relic and SOUVENIR_TIER[relic]
+		if not p:IsVisible() then return false end
+        local relic = card_souvenir(p)
+        if B.skip_souvenir(relic) then return false end
+        local tier = relic and SOUVENIR_TIER[relic]
 		local points = tier and TIER_POINTS[tier] or (relic and 1) or 0
 		local st = relic and souvenir_stats(v, relic)
 		if st then
@@ -227,6 +231,22 @@ local function best_souvenir(dialog_panel)
 		return best_new, best_new_points, best_new_panel
 	end
 	return best, best_points, best_panel
+end
+
+local shared=use("assets.dc_shared")
+-- The list may change after the ranking was published. Re-read it at
+-- dispatch time so a delayed first card never becomes a blind choice.
+function shared.souvenir_pick(npc,entindex,allow_skip)
+    if not shared.souvenir_npc(npc) then return end
+    local d=scope.dialog
+    if d and (d.npc~=npc or (d.entindex and entindex and d.entindex~=entindex)) then return end
+    local panel=find("EventNPCDialog")
+    if not panel or not B.npc_panel_visible(panel,true) then return end
+    local _,_,card=best_souvenir(panel)
+    if card and card:IsVisible() then
+        return tonumber((card:GetID() or ""):match("^EventOption(%d+)$"))
+    end
+    if allow_skip then return B.safe_dismiss_index(panel,true) end
 end
 
 local function option_panel(dialog_panel, key)
@@ -274,10 +294,11 @@ local function npc_target(panel)
 	if safe_dismiss then return nil, hint, true end
 	local relic, points, souvenir_panel
 	-- souvenir pictures linger in the dialog panel; Crumpy's event calls him souvenir_dealer
-	if dnpc:find("door_prize", 1, true) or dnpc:find("crumpy", 1, true) or dnpc:find("souvenir_dealer", 1, true) then
+	if shared.souvenir_npc(dnpc) then
 		relic, points, souvenir_panel = best_souvenir(panel)
+        if not relic then return nil,nil,false end
 	end
-	if relic and points and points > 0 then
+	if relic and points then
 		local tier
 		for letter, value in pairs(TIER_POINTS) do if value == points then tier = letter end end
 		hint = string.format(S.npc_hint.souvenir, item_title(relic), tier or "?")
@@ -355,7 +376,7 @@ local publish_next = 0
 -- Safe dismiss finder for destructive NPCs (Scrappy / Life Broker):
 -- returns Leave/Decline option index, 0 when option 0 is clearly not an item/trade card,
 -- or -1 when EventOption0 looks destructive so self-play walks away without breaking gear/lives.
-function B.safe_dismiss_index(panel)
+function B.safe_dismiss_index(panel,explicit_only)
 	local leave_words = {"LEAVE", "DECLINE", "WALK AWAY", "NO THANKS", "NEVERMIND", "NEVER MIND",
 		"NOTHING", "CANCEL", "SKIP", "CLOSE", "PASS", "BACK", "GOODBYE", "KEEP",
 		"УЙТИ", "ОТКАЗА", "НИЧЕГО", "НЕ НАДО", "ОТМЕНА", "ПРОПУСТ", "ЗАКРЫТЬ", "НАЗАД",
@@ -369,7 +390,8 @@ function B.safe_dismiss_index(panel)
 		local id = p:GetID() or ""
 		local idx = tonumber(id:match("^EventOption(%d+)$"))
 		if not idx then return end
-		local has_leave, has_danger = false, false
+		if explicit_only and card_souvenir(p) then return false end
+        local has_leave, has_danger = false, false
 		each_child(p, function(c)
 			if not c:IsVisible() then return false end
 			local t = text_of(c)
@@ -388,7 +410,7 @@ function B.safe_dismiss_index(panel)
 		return false
 	end)
 	if leave_idx ~= nil then return leave_idx end
-	return opt0_danger and -1 or 0
+	return (explicit_only or opt0_danger) and -1 or 0
 end
 
 local function publish_npc_pick()
@@ -425,7 +447,7 @@ end
 local function souvenir_npc()
 	if not scope.dialog then return false end
 	local npc = scope.dialog.npc
-	return npc:find("door_prize", 1, true) or npc:find("crumpy", 1, true) or npc:find("souvenir_dealer", 1, true)
+	return shared.souvenir_npc(npc)
 end
 
 -- per card id: win rate, runs, pick rate
