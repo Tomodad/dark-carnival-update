@@ -895,11 +895,11 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 
 	local pri = q.primary
 	if pri and (pri.trample or (pri.spire and pri.vx and pri.vy)) then HAZ.escape.candidates(pri,hx,hy,hull,add) end
-	if pri and (pri.burn or pri.whip or (pri.bounce and pri.landing)) then
+	if pri and (pri.burn or pri.whip or pri.gaoler or (pri.bounce and pri.landing)) then
 		HAZ.escape.field_edges(HAZ.active_list(),hx,hy,hull,t,RAY_COS,RAY_SIN,add)
 	end
-	if pri and (pri.acid or pri.burn or (pri.bounce and pri.landing)) then
-		local edge=pri.r+hull+68
+	if pri and (pri.acid or pri.burn or pri.gaoler or (pri.bounce and pri.landing)) then
+		local edge=pri.r+hull+(pri.gaoler and 115 or 68)
 		local bearing=math.atan(hy-pri.y,hx-pri.x)
 		for i=-2,2 do
 			local a=bearing+i*math.pi/6
@@ -1002,6 +1002,17 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 		local d_far  = math.max(64, (half_w + abs_p) + 38)
 		if pri.flame or pri.charge or pri.hook or pri.ice_aim then
 			-- Cross the near edge before trying to run along a moving stream.
+			if pri.flame then
+				-- At the far end, going past the edge can be quicker than crossing the fan.
+				local end_gap=pri.dist+pri.w+hull+64-along
+				if end_gap>0 and end_gap<d_near+140 then
+					add(hx+ux*end_gap,hy+uy*end_gap,815)
+				end
+				local back=math.min(math.max(0,along)+65,245)
+				local side=math.max(72,HAZ.line_radius(pri,along-back)+hull+78-abs_p)
+				add(hx+px*near_s*side-ux*back,hy+py*near_s*side-uy*back,790)
+				add(hx-px*near_s*(side+2*abs_p)-ux*back,hy-py*near_s*(side+2*abs_p)-uy*back,630)
+			end
 			local side=d_near+45
 			add(hx+px*near_s*side,hy+py*near_s*side,780)
 			add(hx-px*near_s*(d_far+45),hy-py*near_s*(d_far+45),590)
@@ -1252,7 +1263,7 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 		local dl = math.max(120, math.sqrt(dx * dx + dy * dy))
 		local base_a = math.atan(dy, dx)
 		local ha = (pri.ang or 0.65) + 0.36
-		if pri.ability_name=="dark_carnival_sven_automaton_cleaving_strike" then
+		if HAZ.escape.cleave(pri) then
 			-- A 140-degree cleave is often faster to leave through the arc.
 			local facing=math.atan(pri.fy or 0,pri.fx or 1)
 			local radius=(pri.r or 500)+hull+32
@@ -1441,6 +1452,22 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 		cur_ux, cur_uy = hero_forward(hero)
 	end
 
+	local swinging=HAZ.escape.cleave(q.primary)
+	local moving=NPC.IsRunning and NPC.IsRunning(hero)
+	if moving and (q.escape or is_wheel) then
+		local fx,fy=hero_forward(hero)
+		if fx and fy then cur_ux,cur_uy=fx,fy end
+		if cur_ux then
+			for i=1,2 do
+				local len=math.max(150,math.min(580,ms*(i==1 and 0.56 or 0.95)))
+				cands[#cands+1]={x=hx+cur_ux*len,y=hy+cur_uy*len,bonus=265}
+			end
+		end
+	end
+	if swinging and cur_ux and NPC.IsRunning and NPC.IsRunning(hero) then
+		local len=math.max(135,math.min(430,ms*(q.min_tti or 0)+65))
+		cands[#cands+1]={x=hx+cur_ux*len,y=hy+cur_uy*len,bonus=380}
+	end
 	local best, best_sc, best_t_reach = nil, -math.huge, 99
 	for i = 1, #cands do
 		local c = cands[i]
@@ -1464,6 +1491,8 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			local ft = face_time(hero, cx, cy, hz_z)
 			local t_reach = dist / ms + ft
 			wheels.safe_only = best_rank == 3
+				wheels.dot=moving and cur_ux and dist>10 and (dx*cur_ux+dy*cur_uy)/dist or nil
+				wheels.straight=swinging and wheels.dot and wheels.dot>0.98 and ft<0.05
 			local seg = HAZ.eval_segment(hx,hy,cx,cy,t,ms,filter_fn,ft,wheels)
 
 			local bonus = c.bonus
@@ -1479,7 +1508,14 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			local rank = strictly_safe and 3 or (seg.outside_safe and 0 or (seg.end_danger > 0 and 1 or 2))
 			local reach_w = radial and 750 or (spot_sz and q.danger <= 0) and 150 or (is_tether_break and 320 or ((is_wheel or has_wheels) and 520 or (multi_whip and 950 or 1850)))
 			local sc = bonus - t_reach*reach_w - seg.exposure*2000
-			local urgent=q.escape or HAZ.escape.urgent(q.primary)
+			if seg.cleave_gap then
+					-- Prefer a real margin at impact. When boxed in, maximize
+					-- progress across the edge instead of reversing for a shorter point.
+					sc=sc+math.min(60,seg.cleave_gap)*27-ft*1350
+					if seg.cleave_gap<0 then rank=math.min(rank,1.92) end
+					if cur_ux and dist>10 then sc=sc+680*(dx*cur_ux+dy*cur_uy)/dist end
+				end
+				local urgent=q.escape or HAZ.escape.urgent(q.primary) or swinging
 			if urgent then
 				sc=sc-seg.exposure*2600-ft*1350
 				if seg.escape_gap then
@@ -1494,7 +1530,11 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 					if dot<0 then sc=sc+dot*960 end
 				end
 			end
-			if seg.bounce_slack then
+			if seg.bounce_gap then
+					sc=sc+math.min(58,seg.bounce_gap)*28
+					if wheels.dot and wheels.dot<0 and seg.bounce_gap<42 then sc=sc+wheels.dot*1800 end
+				end
+				if seg.bounce_slack then
 				sc=sc+math.min(0.20,seg.bounce_slack)*2900
 				if strictly_safe and seg.bounce_slack<0 then rank,strictly_safe=2.8,false end
 			end
@@ -1561,7 +1601,11 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			-- A glancing route should lose to open space even if it preserves DPS.
 			-- When boxed in (rank == 2.5), centering the narrow gap dominates future risk along the lane!
 			if seg.wheel_gap then sc = sc - (HAZ.WHEEL_GAP-seg.wheel_gap)*(rank == 2.5 and 240 or 65) end
-			if is_wheel and dist<48 and not spot_sz then
+			if is_wheel and not spot_sz and wheels.dot and dist>10 then
+					if dist<94 then sc=sc-(94-dist)*14 end
+					if wheels.dot<0 then sc=sc+wheels.dot*(q.min_tti<0.7 and 2150 or 1000) end
+				end
+				if is_wheel and dist<48 and not spot_sz then
 					-- An 8-unit correction near the rim wastes the next order.
 					sc=sc-1300*(1-dist/48)
 				end
@@ -1673,7 +1717,11 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 					sc=sc-t_reach*1800
 				end
 			end
-			if rank > best_rank or (rank == best_rank and sc > best_sc) then
+			if seg.bounce_gap and seg.bounce_gap<0 then
+					-- An imminent impact is worse than a short crossing through a burn.
+					rank,strictly_safe=math.min(rank,0.92),false
+				end
+				if rank > best_rank or (rank == best_rank and sc > best_sc) then
 				best_rank, best_sc = rank, sc
 				best_t_reach = t_reach
 				best = {
@@ -1691,6 +1739,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	-- engine a distant destination through an obstacle.
 	local pri = q.primary
 	if best_rank < 3 and pri and (pri.sh == "circle" or pri.sh == "zone")
+		and not (best and (pri.bounce or pri.burn or pri.whip or pri.gaoler) and best_rank>=2.8)
 		and (not meteor(pri) or not best or (best.x-pri.x)^2+(best.y-pri.y)^2 < ((pri.r or 275)+def.hull+26)^2)
 		and not has_wheels and not spot_sz and not def.tethered and not q.spread
 		and pri.x and pri.y and q.count == 1 and (hx-pri.x)^2+(hy-pri.y)^2 < ((pri.r or 200)+def.hull)^2 then
@@ -1712,7 +1761,11 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 					local bx,by = ax+ux*length,ay+uy*length
 					local dx,dy = bx-ax,by-ay
 					local travel = first + 0.12 + math.sqrt(dx*dx+dy*dy)/ms
-					if (not (pri.nether_pre or meteor(pri)) or travel+w_lag+(meteor(pri) and 0.09 or 0.03)<q.min_tti) and length > 0 and travel < shortest and dx*RAY_COS[i]+dy*RAY_SIN[i] > -12 then
+					local deadline=pri.bounce and pri.eta and pri.eta-t or q.min_tti
+					local timed=pri.nether_pre or meteor(pri) or pri.bounce or (pri.whip and deadline>0)
+					local early=travel+w_lag+((meteor(pri) or pri.bounce) and 0.09 or 0.03)<deadline
+					local detour_ok=not (pri.burn or pri.gaoler) or not best or travel<best_t_reach-0.09
+					if (not timed or early) and detour_ok and length > 0 and travel < shortest and dx*RAY_COS[i]+dy*RAY_SIN[i] > -12 then
 						local dst,line = check_walkable(ax,ay,bx,by,hz_z)
 						if dst and line and not segment_bodyblocked(ax,ay,bx,by,def.hull,blockers) then
 							local function other(h,tti) return h ~= pri and filter_fn(h,tti) end
@@ -2856,7 +2909,7 @@ function D.tick(hero, ctx)
 							def.hull,lanes,spawns,nil,nil,hx,hy,ft,WHEEL_ORDER.lag)
 						replan = score >= 1800
 					end
-					if (cseg.bounce_slack and cseg.bounce_slack<0)
+					if (cseg.bounce_gap and cseg.bounce_gap<0) or (cseg.bounce_slack and cseg.bounce_slack<0)
 						or ((q.escape or D.commit.escape) and cseg.escape_gap and cseg.escape_gap<math.min(52,def.ms*0.10)) then replan=true end
 					if (cseg.pie_slack and cseg.pie_slack<0) or (cseg.blast_hit and not D.commit.corner) then replan=true end
 					if meteor(q.primary) and (cseg.meteor_late or (not D.commit.corner and

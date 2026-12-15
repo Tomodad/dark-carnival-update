@@ -1057,6 +1057,48 @@ function plates.chest_drop(hero,left)
 		chest_only=true,check_path=true,safe_only=true,include_physical=true})
 end
 
+-- Both the room planner and the combat fallback can pick up an orb.
+-- Check the actual route here so a fallback cannot walk back into a wave.
+function plates.loot_route(hero,pos,o,kind,t)
+	if run.in_airlock or run.minigame then return true end
+	local hp=Entity.GetHealth(hero)/math.max(1,Entity.GetMaxHealth(hero))
+	local dx,dy=o.x-pos.x,o.y-pos.y
+	local len2=dx*dx+dy*dy
+	local d=math.sqrt(len2)
+	local heal=kind=="hp"
+	local recent=run.hit_at and t>=run.hit_at and t-run.hit_at<2.6
+	if hp<0.40 and recent and not heal and d>65 then return false end
+	if d<=48 then return true end
+	local danger=shared.danger_at
+	if danger then
+		local steps=math.min(22,math.ceil(d/110))
+		for i=1,steps do
+			if (danger(pos.x+dx*i/steps,pos.y+dy*i/steps) or 0)>0.25 then return false end
+		end
+	end
+	if hp>0.46 then return true end
+	local enemies=fight.enemies(hero,pos,d+1100)
+	local speed=math.max(220,NPC.GetMoveSpeed(hero) or 300)
+	local lead=math.min(0.7,d/speed)
+	local nearby=0
+	for _,u in ipairs(enemies) do
+		if not (u.decoy or u.attack_only or u.visible==false) then
+			local ux,uy=u.x-pos.x,u.y-pos.y
+			local dist2=ux*ux+uy*uy
+			if dist2<650^2 then nearby=nearby+1 end
+			local tx,ty=ux+(u.vx or 0)*lead,uy+(u.vy or 0)*lead
+			local approaching=tx*dx+ty*dy
+			local f=math.min(1,math.max(0,approaching/len2))
+			local r=math.max(hp<0.22 and 560 or 375,(u.reach or 0)+120)
+			if u.big or u.elite or (u.name and u.name:find("giga_",1,true)) then r=math.max(r,690) end
+			if (approaching>0 and (tx-dx*f)^2+(ty-dy*f)^2<r*r)
+				or (ux*dx+uy*dy>0 and (ux-dx)^2+(uy-dy)^2<r*r) then return false end
+		end
+	end
+	if nearby>0 and not heal then return false end
+	return nearby<4 or (heal and d<=185)
+end
+
 function plates.approach_pickup(hero, e, info, max_walk_s)
 	if not (e and Entities.Contains(e) and not Entity.IsDormant(e)) then
 		run.pickup_watch = nil
@@ -1073,8 +1115,18 @@ function plates.approach_pickup(hero, e, info, max_walk_s)
 	run.pickup_skip = run.pickup_skip or {}
 	run.pickup_skip_temp = run.pickup_skip_temp or {}
 
+	if not plates.loot_route(hero,pos,o,kind,t) then
+		run.pickup_skip_temp[idx]=t+0.85
+		if run.pickup_watch and run.pickup_watch.idx==idx then
+			run.pickup_watch,run.last_move,run.path=nil,nil,nil
+		end
+		return false
+	end
 	local pw = run.pickup_watch
 	if not pw or pw.idx ~= idx then
+		if not run.in_airlock and Entity.GetHealth(hero)<Entity.GetMaxHealth(hero)*0.46 then
+			think_log("MOVE","loot_low",string.format("Подбор при низком HP: %s d=%d",kind,math.floor(d)),0.9)
+		end
 		if run.in_airlock and (kind=="life" or t<(run.chest_loot_until or 0)) then
 			log("chest drop",kind,idx,"d",math.floor(d),is_phys and "physical" or "touch")
 		end

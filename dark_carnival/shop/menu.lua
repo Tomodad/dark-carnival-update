@@ -139,8 +139,8 @@ do
 		or "During autoplay, fill empty slots and equip better items from the backpack. Theft protection is independent.")
 	ui.box_swap = inventory:Find("Protect Items From Cogliacci") or inventory:Switch("Protect Items From Cogliacci", true, "\u{f3ed}")
 	ui.box_swap:ForceLocalization(language_code=="ru" and "Прятать вещи от Кольяччи" or "Protect items from Cogliacci")
-	ui.box_swap:ToolTip(language_code=="ru" and "В автоигре прячет до трёх ценных предметов в свободные ячейки рюкзака. После угрозы возвращает их в исходные слоты, даже если отключить защиту."
-		or "During autoplay, hide up to three valuable items in free backpack slots. Restore their original positions after the threat, even if switched off mid-swap.")
+	ui.box_swap:ToolTip(language_code=="ru" and "В автоигре прячет до трёх вещей. Сначала занимает свободные ячейки, потом меняет с вещами «Подмена». После угрозы возвращает свои вещи в прежние слоты."
+		or "Hide up to three items during autoplay. Use empty backpack slots first, then slots marked Substitute. Restore the original positions when safe.")
 	ui.swap_only=inventory:Find("Only Prioritized Items") or inventory:Switch("Only Prioritized Items",false,"\u{f0ca}")
 	ui.swap_only:ForceLocalization(ru and "Прятать только выбранные" or "Hide priority items only")
 	ui.swap_only:ToolTip(ru and "От Кольяччи скрываются только предметы с пометкой «Прятать первым». Без отметок ничего не прячется."
@@ -305,7 +305,7 @@ local B = {} -- forward declaration so net handlers, read_craftable_specials & r
 do
 	local ru=PAGES.is_ru
 	local custom,native,disabled=0,1,2
-	local rows,choices={},ru and {"Авто","Не трогать","Прятать первым"} or {"Auto","Never move","Hide first"}
+	local rows,choices={},ru and {"Авто","Не трогать","Прятать первым","В основу","Подмена"} or {"Auto","Never move","Hide first","Equip","Substitute"}
 	local last_native,initialized,busy,waiting
 	local next_read,next_rows,previous_status,previous_hint=0,0
 	local titles={item_ultimate_scepter="Aghanim's Scepter",item_ultimate_scepter_2="Aghanim's Blessing",
@@ -325,8 +325,8 @@ do
 		if not row then
 			local id="Swap policy "..name
 			local w=ui.swap_rules:Find(id) or ui.swap_rules:Combo(id,choices,0)
-			w:ToolTip(ru and "«Не трогать» исключает вещь из обоих свапов. «Прятать первым» даёт приоритет от ящика, даже для сапог и Аганима. Правило запоминается для предмета во всех матчах."
-				or "Never move excludes this item from both swaps. Hide first overrides box defaults, even for boots or Scepter. Rules follow the item across matches.")
+			w:ToolTip(ru and "«Не трогать» запрещает оба свапа. «Прятать первым» действует даже для Аганима и сапог. «В основу» возвращает вещь в 1–6 и не прячет. «Подмена» разрешает временно вынуть вещь из рюкзака. Её может украсть ящик."
+				or "Never move excludes both swaps. Hide first includes boots and Scepter. Equip prioritizes slots 1–6 and never hides the item. Substitute allows temporary use of its backpack slot. The box may steal the substitute.")
 			w:SetCallback(invalidate)
 			w:ForceLocalization(title(name))
 			row={w=w}
@@ -338,11 +338,12 @@ do
 	B.swap_rows=rows
 	local function refresh_rows(hero)
 		local show=B.swap_custom and (ui.auto_swap:Get() or ui.box_swap:Get())
-		local visible,priority={},0
+		local visible,priority,capacity={},0,0
 		if hero and show then
 			for i=0,8 do
 				local it=NPC.GetItemByIndex(hero,i)
 				local name=it and Ability.GetName(it)
+				if i>=6 and (not name or rule(name)==4) then capacity=capacity+1 end
 				if name and not visible[name] then
 					if rule(name)==2 and i<6 then priority=priority+1 end
 					visible[name]=i
@@ -364,6 +365,7 @@ do
 		if show then
 			if not next(visible) then hint=ru and "Вещи появятся в матче" or "Items appear during play"
 			elseif ui.box_swap:Get() and ui.swap_only:Get() and priority==0 then hint=ru and "Нет выбранных в 1–6" or "No priorities in slots 1–6"
+			elseif ui.box_swap:Get() and capacity==0 then hint=ru and "Рюкзак полон · выберите «Подмена»" or "Full backpack · select Substitute"
 			else hint=ru and "1–6 · слоты, Р · рюкзак" or "1–6 · slots, B · backpack" end
 		end
 		if previous_hint~=(hint or false) then

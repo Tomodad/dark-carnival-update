@@ -1281,6 +1281,286 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3851()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    local D=play.use("assets.dc_dodger")
+    do
+        local channel=NPC.IsChannellingAbility
+        local flame=npc("npc_dota_ranged_clown_flamethrower",3,-499,0)
+        local ab=ability("dark_carnival_flamethrower",{phase=true})
+        flame.abilities[0]=ab
+        local list={flame}
+        NPCs.InRadius=function() return list end
+        NPC.IsChannellingAbility=function(n) return n.channel==true end
+        local function step(dt,x,y)
+            world.t=world.t+dt
+            H.tick(hero)
+            return H.query(x or 0,y or 0,world.t)
+        end
+        H.reset();D.reset()
+        assert(step(0.10).primary.flame)
+        assert(not H.query(0,335,world.t).primary)
+        ab.phase,flame.channel=false,true
+        assert(step(0.1,0,360).primary.flame,"late side hit outside narrow beam")
+        assert(not H.query(0,490,world.t).primary,"outside fire fan")
+        assert(not H.query(455,398,world.t).primary,"beyond end of fire")
+        flame.channel=false
+        assert(not step(0.11).primary)
+        H.reset()
+        local boss=npc("npc_dota_dark_carnival_gaoler",3,-345,0)
+        local shock=ability("dark_carnival_gaoler_shock",{phase=true})
+        boss.abilities[0],boss.abilities[shock.name]=shock,shock
+        list={boss}
+        local h=assert(step(0.12).primary,"shock missing")
+        assert(h.gaoler and h.r==425 and h.t_hit>world.t+1.4)
+        assert(not H.query(230,0,world.t).primary)
+        shock.phase,boss.channel=false,true
+        h=assert(step(1.50,143).primary,"first shock pulse")
+        assert(h.r==505 and h.gaoler and h.started)
+        assert(step(0.73,220).primary.r==585,"second shock pulse")
+        assert(not H.query(330,0,world.t).primary)
+        assert(H.query(330,0,world.t+1.46).primary,"late expanding shock ignored")
+        local expanding=H.eval_segment(370,0,310,0,world.t,28,nil,0.12,{lag=0.09})
+        assert(expanding.end_danger>0,"walking into expanding shock")
+        boss.channel=false
+        assert(not step(0.09).primary,"cancelled shock")
+        H.reset()
+        local sven=npc("npc_dota_sven_automaton",3,-403,0)
+        sven.abilities[0]=ability("dark_carnival_sven_automaton_cleaving_strike",{phase=true})
+        list={sven}
+        local cone=assert(step(0.1).primary)
+        assert(H.escape.cleave(cone) and H.escape.cleave_gap(cone,0,0,24)<-100)
+        local miss=H.eval_segment(0,0,170,0,world.t,400,nil,0.11,{lag=0.12})
+        assert(miss.imminent_mid and miss.cleave_gap<0,"safe endpoint but turn/lag missed cleave")
+        local outrun=H.eval_segment(0,0,170,0,world.t,400,nil,0.01,{lag=0.06})
+        assert(not outrun.imminent_mid and outrun.cleave_gap>0,"clear via arc")
+        local side=H.eval_segment(-240,293,-365,293,world.t,400,nil,0.02,{lag=0.09})
+        assert(side.max_danger==0,"leave through side")
+        local ignored=H.eval_segment(0,0,170,0,world.t,350,function() return false end,0.13,{lag=0.12})
+        assert(not ignored.cleave_gap and ignored.max_danger==0)
+        H.reset()
+        NPC.IsChannellingAbility=channel
+        NPCs.InRadius=function() return {} end
+    end
+    do
+        assert(api.party.report_difficulty({diff="5",diff_hud=false},{diff=1})==5,"lost lobby difficulty after Lua reload")
+        assert(api.party.report_difficulty({diff=1,diff_hud=true},{diff=5})==1)
+        local stage=play.shared.run_stage
+        play.shared.run_stage="combat_16_cogliacci_transformed"
+        hero.pos,hero.speed=Vector(0,0,128),420
+        local function bounce(id,x,y,delay)
+            H.on_particle_create({index=id,fullName="particles/calldown_marker.vpcf"})
+            H.on_particle_update({index=id,controlPoint=0,position=Vector(x,y,128)})
+            H.on_particle_update({index=id,controlPoint=1,position=Vector(195,-195,-195)})
+            H.on_particle_update({index=id,controlPoint=2,position=Vector(delay,0,0)})
+        end
+        H.reset();D.reset()
+        world.t=world.t+0.9
+        H.tick(hero)
+        bounce(8511,-80,0,0.65)
+        world.t=world.t+0.07
+        H.tick(hero)
+        local q=H.query(0,0,world.t)
+        assert(q.primary and q.primary.bounce)
+        local ahead=H.eval_segment(0,0,380,0,world.t,420,nil,0.02,{lag=0.11,dot=1})
+        local back=H.eval_segment(0,0,-410,0,world.t,420,nil,0.18,{lag=0.11,dot=-1})
+        assert(ahead.bounce_gap>0 and back.bounce_gap<0,"flipping direction misses landing")
+        world.t=world.t+0.39
+        D.reset();H.tick(hero)
+        assert(D.tick(hero,{items=false,diff=5}) and D.commit and not D.commit.corner,
+            "impossible two-leg detour with 190ms left")
+        H.reset();D.reset()
+        play.shared.run_stage=stage
+    end
+    do
+        local fight,hb=play.fight,api.axe
+        hero.name="npc_dota_hero_spirit_breaker"
+        hero.hp,hero.max_hp,hero.mana=520,2650,980
+        local q=ability("spirit_breaker_charge_of_darkness_dc",{behavior=B_UNIT,cast_point=0.1,mana_cost=80,range=0})
+        local w=ability("spirit_breaker_bulldoze",{behavior=B_NO,mana_cost=50})
+        hero.abilities={[0]=q,[1]=w,[q.name]=q,[w.name]=w}
+        hero.mods={}
+        local nt,ct=Ability.CastNoTarget,Ability.CastTarget
+        local last,target
+        local function capture(ab,p) last,target=ab,p;return true end
+        Ability.CastNoTarget,Ability.CastTarget=capture,capture
+        local a,b,c=unit("a",-1100,600),unit("b",205,800),unit("c",1190,850)
+        local goal=Vector(1800,0,128)
+        local function test(units,route,allowed,danger)
+            world.t=world.t+1
+            last,target=nil,nil
+            local ctx=fight.engagement(hero,units,nil,"dc_selfplay")
+            ctx.danger_fn=danger
+            return fight.sb_exit(hero,ctx,goal,allowed,route or function() return true end)
+        end
+        assert(test({a,b,c}) and last==w,"exit W before Q")
+        hero.mods.modifier_spirit_breaker_bulldoze=true
+        assert(test({a,b,c}) and last==q and target==c.npc,"charge in direction of exit")
+        assert(not test({a,b}),"do not rush backwards")
+        assert(not test({a,c},function() return false end),"closed exit")
+        assert(not test({a,c},nil,function(ab) return ab~=q end),"Q disabled")
+        assert(not test({b,c},nil,nil,function(x,y) return (x>360 and x<630) and 1 or 0 end),"unsafe crossing")
+        hero.mods.modifier_spirit_breaker_charge_of_darkness_dc=true
+        assert(fight.busy(hero) and not test({a,b,c}),"never cancel charge")
+        hero.mods={modifier_spirit_breaker_bulldoze=true,modifier_item_dark_carnival_relic_frenzied_whistle=true}
+        assert(not test({b,c}),"no random recharges on exit")
+        hero.mods={modifier_spirit_breaker_bulldoze=true}
+        local pack={c}
+        for i=1,10 do pack[#pack+1]=unit("mob",1090+i*15,750) end
+        assert(not test(pack),"exit does not lead into another pack")
+        local ctx=fight.context(hero,{b,c},nil,"dc_selfplay",false)
+        ctx.hp=0.97
+        ctx.landing_units=pack
+        assert(not hb.spirit_breaker(hero,ctx),"offensive charge into crowd")
+        ctx.landing_units,ctx.wave_left,ctx.exit_goal=nil,22,Vector(-800,0,128)
+        assert(not hb.spirit_breaker(hero,ctx),"don't double back from exit")
+        Ability.CastNoTarget,Ability.CastTarget=nt,ct
+        hero.abilities,hero.mods={},{}
+    end
+    do
+        local enemies,danger=play.fight.enemies,play.shared.danger_at
+        local giant=unit("npc_dota_giga_melee_frog",-941,700)
+        play.fight.enemies=function() return {giant} end
+        play.shared.danger_at=nil
+        local function allowed(x,kind)
+            return play.plates.loot_route(hero,hero.pos,Vector(x,0,128),kind,world.t)
+        end
+        assert(not allowed(-465,"hp"),"44hp: avoid return to slamming frog for heal")
+        assert(allowed(465,"hp"),"safe orb ahead")
+        run.hit_at=world.t-1.6
+        assert(not allowed(180,"coin"),"just escaped")
+        assert(allowed(140,"hp"),"safe heal under pressure")
+        run.in_airlock=true
+        assert(allowed(-465,"life"),"backstage chest unaffected")
+        run.hit_at,run.in_airlock=nil,false
+        play.shared.danger_at=function(x) return x>150 and x<285 and 1 or 0 end
+        assert(not allowed(500,"hp"),"clear endpoint behind AoE")
+        play.fight.enemies,play.shared.danger_at=enemies,danger
+    end
+    do
+        local buyer=s.buyer
+        local act={item="item_ultimate_scepter",before_count=0}
+        local part={item="item_ogre_axe",price=1000}
+        buyer.gold,buyer.bought_at,buyer.next=14000,{},0
+        hero.items={}
+        B.part_request(act,part,100)
+        assert(buyer.next>=100.3 and B.part_receipt(act,100.45,14000)=="wait")
+        assert(B.part_receipt(act,100.69,13000)=="paid" and not act.receipt)
+        B.part_request(act,part,101)
+        hero.items[2]=ability(part.item)
+        assert(B.part_receipt(act,102.10,14000)=="wait")
+        assert(B.part_receipt(act,102.50,14000)=="inventory","confirmed by inventory, don't buy twice")
+        B.part_request(act,part,103)
+        hero.items[2]=ability(act.item)
+        assert(B.part_receipt(act,104.5,14000)=="inventory","combined while waiting for gold")
+        hero.items,buyer.bought_at[part.item]={},104.6
+        B.part_request(act,part,104.6)
+        assert(B.part_receipt(act,105.8,14000)=="retry" and not buyer.bought_at[part.item],"rejected purchase must not blacklist ingredient")
+        buyer.gold,buyer.next=nil,0
+    end
+    do
+        local native=Menu.Create("Miscellaneous","Other","Dark Carnival","Main","Final Boss"):Switch("The Box Inventory Shuffle",false)
+        local panel0,engine=Panorama.GetPanelByName,Engine.RunScript
+        Panorama.GetPanelByName=function() return {IsValid=function() return true end} end
+        local sent=0
+        Engine.RunScript=function() sent=sent+1 return true end
+        local box=npc("npc_dota_cogliacci_summon_box",3,350,0)
+        NPCs.InRadius=function() return {box} end
+        hero.name="npc_dota_hero_crystal_maiden_dc"
+        local agh,force,pipe,blood=ability("item_ultimate_scepter"),ability("item_force_staff"),ability("item_pipe"),ability("item_bloodstone")
+        hero.items={[0]=agh,[1]=force,[2]=pipe,[3]=blood}
+        local ui=s.ui
+        local function swap(dt)
+            world.t=world.t+dt
+            B.update_swap_ui(hero,world.t)
+            B.try_swap_backpack()
+            local p=B.pending_swap
+            if p then hero.items[p.src],hero.items[p.dst]=hero.items[p.dst],hero.items[p.src] end
+            return p
+        end
+        B.update_swap_ui(hero,world.t)
+        assert(B.swap_custom and B.keep_for_fight(hero,agh.name) and not native:Get())
+        assert(B.swap_rows[force.name] and B.swap_rows[force.name].w:Visible())
+        local belt,mithril,cloak=ability("item_belt_of_strength"),ability("item_mithril_hammer"),ability("item_cloak")
+        local boots,robes=ability("item_boots"),ability("item_robe")
+        hero.items[4],hero.items[5]=boots,robes
+        hero.items[6],hero.items[7],hero.items[8]=belt,mithril,cloak
+        ui.auto_swap:Set(false)
+        B.update_swap_ui(hero,world.t+0.65)
+        B.swap_rows[force.name].w:Set(2)
+        B.swap_rows[pipe.name].w:Set(1)
+        ui.swap_only:Set(true)
+        assert(not swap(0.20) and sent==0,"full backpack requires explicit consent")
+        B.swap_rows[belt.name].w:Set(4)
+        local pending=assert(swap(0.10),"no swap with designated substitute")
+        assert(pending.src==1 and pending.dst==6 and hero.items[1]==belt and hero.items[6]==force)
+        assert(not swap(0.10) and sent==1,"substitute loop")
+        ui.swap_mode:Set(1)
+        assert(not native:Get() and not B.swap_custom)
+        assert(swap(0.08).dst==1)
+        swap(0.14);swap(0.12)
+        assert(hero.items[1]==force and hero.items[6]==belt and native:Get() and not B.swap_custom)
+        assert(not swap(0.4) and sent==2,"no custom while Umbrella owns box")
+        ui.swap_mode:Set(0)
+        box=npc("npc_dota_cogliacci_summon_box",3,350,0)
+        hero.items[7]=nil
+        assert(swap(0.20).dst==7 and hero.items[6]==belt,"free slot comes first")
+        ui.box_swap:Set(false)
+        swap(0.15);swap(0.15);swap(0.15)
+        assert(hero.items[1]==force and not hero.items[7])
+        hero.items[7]=mithril
+        ui.box_swap:Set(true)
+        box=npc("npc_dota_cogliacci_summon_box",3,350,0)
+        assert(swap(0.4).dst==6)
+        hero.items[1]=nil
+        ui.box_swap:Set(false)
+        swap(0.12);swap(0.12);swap(0.12)
+        assert(hero.items[1]==force and not hero.items[6] and not B.box_layout,"stolen decoy should not block return")
+        hero.items[6]=belt
+        NPCs.InRadius=function() return {} end
+        local old=play.fight.enemies
+        play.fight.enemies=function() return {} end
+        ui.auto_swap:Set(true)
+        B.swap_rows[mithril.name].w:Set(3)
+        B.swap_rows[cloak.name].w:Set(1)
+        B.swap_rows[blood.name].w:Set(1)
+        local equip=assert(swap(0.4),"requested item not equipped")
+        assert(equip.src==7 and equip.dst==5 and hero.items[5]==mithril,"replace weak item only")
+        swap(0.18)
+        assert(hero.items[0]==agh and hero.items[1]==force and hero.items[2]==pipe and hero.items[3]==blood)
+        hero.items={}
+        play.fight.enemies=old
+        Panorama.GetPanelByName,Engine.RunScript=panel0,engine
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.51: Gaoler Shock, fire lanes, wheels and exit routes OK\n")
+end
+
 local function regressions3850()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -8321,7 +8601,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

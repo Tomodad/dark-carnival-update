@@ -198,7 +198,7 @@ local function read_hud()
 		run.explore_steps, run.plate_settled, run.plate_recheck, run.plate_ready_cnt = 0, nil, nil, 0
 		run.plate_avoid, run.plate_entered_at, run.plate_overlap_since = nil, nil, nil
 		run.escort_vip, run.escort_since, run.escort_rocks, run.escort_watch, run.escort_roam, run.escort_waiting = nil, nil, nil, nil, nil, nil
-		run.hurt_by, run.opt_yield_until = nil, nil
+		run.hurt_by, run.opt_yield_until,run.hit_at = nil, nil,nil
 		if run.side_reset then run.side_reset() end
 		if run.sready_reset then run.sready_reset(run.encounter or "") end
 		if plates.get_scene_lists then plates.get_scene_lists(true) end
@@ -676,6 +676,7 @@ function selfplay.OnEntityHurt(data)
 		if sidx and sidx ~= hidx then
 			run.hurt_by = run.hurt_by or {}
 			run.hurt_by[sidx] = now()
+			run.hit_at=run.hurt_by[sidx]
 		end
 	end
 	if not run._ui_debug then return end

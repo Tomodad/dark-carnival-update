@@ -42,7 +42,7 @@ function E.kidnap(active,hero,npc,idx,p,hpos,t)
 end
 
 function E.urgent(h)
-	return h and (h.trample or h.burn or h.bounce or h.acid)
+	return h and (h.trample or h.burn or h.bounce or h.acid or h.gaoler or h.flame)
 end
 
 -- The jelly dies well before its burst particle exists. A confirmed pool
@@ -144,13 +144,110 @@ function E.sweep(h,x,y,dx,dy,t,turn,walk,hull,lag)
 	return hit,false,initial and exposure or nil,gap
 end
 
+-- Recheck the position at the actual impact. A straight walk may already
+-- be underway, but reversing needs a fresh order and a full turn.
+function E.impact_gap(h,x,y,dx,dy,t,turn,walk,hull,lag,dot)
+	if not (h.bounce and h.landing and h.eta and h.eta>=t) then return end
+	local rx,ry=x-h.x,y-h.y
+	local edge=(h.r or 225)+hull
+	local eta=h.eta-t
+	if rx*rx+ry*ry>(edge+math.sqrt(dx*dx+dy*dy)+120)^2 then return end
+	if dot and dot>0.97 and turn<0.05 then lag=math.min(0.03,lag) end
+	if dot and dot<0 then turn=math.max(turn,-dot*0.19) end
+	local f=math.max(0,math.min(1,(eta-turn-lag-0.045)/math.max(0.001,walk)))
+	local px,py=rx+dx*f,ry+dy*f
+	return math.sqrt(px*px+py*py)-edge
+end
+
+-- Signed clearance in game units. A positive value means the whole hull
+-- has crossed either a side or the outer arc of the one-shot swing.
+function E.cleave_gap(h,px,py,hull)
+	local x,y=px-h.x,py-h.y
+	local fx,fy=h.fx or 1,h.fy or 0
+	local a=h.ang or 1.22
+	local forward,side=x*fx+y*fy,math.abs(x*fy-y*fx)
+	local c,s=math.cos(a),math.sin(a)
+	local r=math.sqrt(x*x+y*y)
+	local edge=forward*c+side*s<=0 and r or side*c-forward*s
+	return math.max(r-(h.r or 500),edge)-hull
+end
+
+function E.cleave(h)
+	return h and h.sh=="cone" and (h.label=="cleave_warning"
+		or h.ability_name=="dark_carnival_sven_automaton_cleaving_strike"
+		or h.ability_name=="dark_carnival_life_stealer_automaton_swipe"
+		or h.ability_name=="dark_carnival_frog_shaman_swing")
+end
+
+-- Pulses continue after the first 0.7 seconds. A route that only clears
+-- the current ring can still end inside the next pulse.
+function E.shock_contact(h,x,y,dx,dy,t,turn,walk,hull,lag)
+	local starts=h.started or h.t_hit
+	if t>=h.ends then return end
+	local arrival=turn+lag+walk
+	local first=math.max(0,starts-t)
+	local last=math.min(h.ends-t,math.max(first,arrival+0.22))
+	local function gap(dt)
+		local f=math.max(0,math.min(1,(dt-turn-lag)/math.max(0.001,walk)))
+		local rx,ry=x+dx*f-h.x,y+dy*f-h.y
+		return math.sqrt(rx*rx+ry*ry)-E.shock_radius(h,t+dt)-hull
+	end
+	local inside=gap(first)<0
+	local exposure,contact
+	if inside and first>0 then contact=first end
+	local steps=math.max(1,math.min(32,math.ceil((last-first)/0.07)))
+	for i=1,steps do
+		local dt=first+(last-first)*i/steps
+		local hit=gap(dt)<0
+		if hit then
+			if not inside and not contact then contact=dt end
+			if inside and first==0 then exposure=dt end
+		else
+			inside=false
+		end
+	end
+	local at_end=h.ends-t>arrival and gap(last)<0
+	return contact or (at_end and math.max(first,arrival) or nil),at_end,exposure
+end
+
+function E.shock(active,npc,idx,p,t,channel)
+	local id="cast:"..idx
+	local h=active[id]
+	if not h or not h.gaoler or h.src_ent~=npc or h.t0>t or t>=h.t_exp or (not channel and h.started) then
+		h={id=id,layer="cast",gaoler=true,guarded=true,ability_name="dark_carnival_gaoler_shock",
+			label="gaoler_shock",src_ent=npc,source_idx=idx,t0=t,t=3,dt="magic",dmax=1274,cc=false,bkb=false}
+		active[id]=h
+	end
+	h.x,h.y,h.z=p.x,p.y,p.z or 0
+	h.t_exp=t+(channel and 1.65 or 0.65)
+	if channel then
+		h.started=h.started or t
+		h.sh,h.t_hit,h.exact_tti="zone",0,false
+		h.ends=h.started+5.0
+		-- While observations arrive, stay one pulse ahead of the current edge.
+		local age=math.max(0,t-h.started)
+		h.pulse=math.min(8,1+math.floor(age/0.70))
+		h.r=345+80*math.min(8,h.pulse+1)
+	else
+		h.sh,h.t_hit,h.exact_tti="circle",h.t0+1.5,true
+		h.ends,h.r=h.t_hit+5.0,425
+	end
+	return true
+end
+
+function E.shock_radius(h,t)
+	local age=t-(h.started or h.t_hit)
+	if age<0 then return h.r end
+	return math.max(h.r,345+80*math.min(8,1+math.floor((age+0.12)/0.70)))
+end
+
 -- Find the edge of overlapping landings and burns in one step. A small
 -- gap at the edge of a single marker can be inside the next marker.
 function E.field_edges(list,hx,hy,hull,t,cosines,sines,add)
 	local nearby={}
 	for i=1,#list do
 		local h=list[i]
-		if (h.burn or h.whip or (h.bounce and h.landing)) and h.r and h.x and h.y
+		if (h.burn or h.whip or h.gaoler or (h.bounce and h.landing)) and h.r and h.x and h.y
 			and (not h.t_exp or t<h.t_exp) then
 			local x,y,r=h.x-hx,h.y-hy,h.r+hull+62
 			if x*x+y*y<(r+630)^2 then nearby[#nearby+1]={x=x,y=y,c=x*x+y*y-r*r} end

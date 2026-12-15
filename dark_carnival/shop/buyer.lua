@@ -308,11 +308,26 @@ function B.keep_for_fight(hero,name)
 end
 
 local function shelter(hero,t)
+	local layout=B.box_layout
 	local dst
 	for i=6,8 do
-		if not NPC.GetItemByIndex(hero,i) then dst=i;break end
+		local item=NPC.GetItemByIndex(hero,i)
+		if not item then dst={slot=i,name="<empty>"}; break end
+		local name=Ability.GetName(item)
+		if name and B.swap_rule(name)==4 and B.is_cap_item(name,item) and not B.keep_for_fight(hero,name)
+			and not layout.owned[Entity.GetIndex(item)] then
+			-- Only an explicitly marked backpack item may be exposed to theft.
+			local price=B.item_cost(name,0) or 0
+			if not dst or price<dst.price then dst={slot=i,item=item,name=name,price=price} end
+		end
 	end
-	if not dst then return end
+	if not dst then
+		if not layout.warned and layout.hidden==0 then
+			layout.warned=true
+			Log.Write("[Build] Ящик: нет свободных мест или разрешённой подмены в рюкзаке")
+		end
+		return
+	end
 	local best,value=nil,-1
 	for i=0,5 do
 		local item=NPC.GetItemByIndex(hero,i)
@@ -324,7 +339,8 @@ local function shelter(hero,t)
 			local allowed=rule==2 or (rule==0 and not ui.swap_only:Get() and not (data and data.boots)
 				and not name:find("boots",1,true) and not name:find("satanic",1,true)
 				and not name:find("armlet",1,true) and not B.keep_for_fight(hero,name))
-			if allowed and B.is_cap_item(name,item) and (not retry or t>=retry.after) then
+			if allowed and layout[i] and layout[i].idx==Entity.GetIndex(item)
+				and B.is_cap_item(name,item) and (not retry or t>=retry.after) then
 				local ok,cost=pcall(Item.GetCost,item)
 				local price=B.item_cost(name,(ok and tonumber(cost)) or 0) or 0
 				if rule==2 then price=price+100000 end
@@ -332,7 +348,17 @@ local function shelter(hero,t)
 			end
 		end
 	end
-	if best then send_swap(hero,best,{slot=dst,name="<empty>"},t) end
+	if best then
+		if dst.item then
+			local idx=Entity.GetIndex(dst.item)
+			layout.owned[idx]=dst.name
+			layout[dst.slot]={idx=idx,name=dst.name}
+		end
+		send_swap(hero,best,dst,t)
+		if dst.item and not B.pending_swap then
+			layout.owned[Entity.GetIndex(dst.item)],layout[dst.slot]=nil,nil
+		end
+	end
 end
 
 -- Keep the pre-wave layout even if the game drops a stolen item into
@@ -347,7 +373,7 @@ local function recover_layout(hero,t)
 	end
 	local misplaced,missing=false,false
 	local choices={}
-	for dst=0,5 do
+	for dst=0,8 do
 		local original=layout[dst]
 		if original then
 			local cur=NPC.GetItemByIndex(hero,dst)
@@ -361,13 +387,13 @@ local function recover_layout(hero,t)
 					end
 				end
 				if not src then
-					missing=true
+					if dst<6 then missing=true end
 				else
 					misplaced=true
 					local retry=B.swap_retry[original.idx]
 					local other=cur and layout.owned[Entity.GetIndex(cur)]
 					if (not retry or t>=retry.after) and (not cur or other==Ability.GetName(cur)) then
-						local score=(not cur and 4 or 0)+(src.slot>=6 and 2 or 0)
+						local score=(dst<6 and 8 or 0)+(not cur and 4 or 0)+(src.slot>=6 and 2 or 0)
 						if not choices.score or score>choices.score then
 							choices={score=score,src=src,dst={slot=dst,item=cur,name=cur and other or "<empty>"}}
 						end
@@ -376,7 +402,11 @@ local function recover_layout(hero,t)
 			end
 		end
 	end
-	if choices.src then send_swap(hero,choices.src,choices.dst,t) return true end
+	if choices.src then
+		send_swap(hero,choices.src,choices.dst,t)
+		if B.pending_swap then B.pending_swap.restore=true end
+		return true
+	end
 	if not misplaced and not missing then
 		if layout.hidden>0 then
 			local hp=Entity.GetMaxHealth(hero)
@@ -431,7 +461,7 @@ function B.try_swap_backpack()
 		if cur and Entity.GetIndex(cur)==ps.idx then
 			if ps.src and ps.src<6 and ps.dst<6 then
 				Log.Write(string.format("[Build] Вернул %s из слота %d в %d",ps.bp_name,ps.src,ps.dst))
-			elseif ps.dst>=6 then
+			elseif ps.dst>=6 and ps.src<6 and not ps.restore then
 				if B.box_layout then B.box_layout.hidden=B.box_layout.hidden+1 end
 				Log.Write(string.format("[Build] Убрал %s в рюкзак, слот %d",ps.bp_name,ps.dst))
 			else
@@ -441,6 +471,11 @@ function B.try_swap_backpack()
 		elseif t-ps.sent<(B.box_layout and 0.38 or 0.85) and (not cur or Ability.GetName(cur)==ps.old_name) then
 			return
 		else
+			local layout=B.box_layout
+			if layout and ps.dst>=6 and not ps.restore and layout[ps.dst] then
+				local old=layout[ps.dst]
+				if cur and Entity.GetIndex(cur)==old.idx then layout.owned[old.idx],layout[ps.dst]=nil,nil end
+			end
 			retry_swap(ps,t)
 		end
 		B.pending_swap=nil
@@ -448,16 +483,17 @@ function B.try_swap_backpack()
 	end
 
 -- Check backpack slots 6..8 BEFORE reading Panorama grid so empty backpacks cost 0ms!
-	local bp_cands,restore,reserved={},nil,false
+	local bp_cands,restore,reserved,prefer={},nil,false,false
 	for slot=6,8 do
 		local it=NPC.GetItemByIndex(hero,slot)
 		if it then
 			local name,idx=Ability.GetName(it),Entity.GetIndex(it)
 			local retry=B.swap_retry[idx]
 			local consumable=name=="item_moon_shard" or name=="item_aghanims_shard" or name=="item_ultimate_scepter_roshan"
-			if not consumable and B.is_cap_item(name,it) and B.swap_rule(name)~=1 then
+			local rule=B.swap_rule(name)
+			if not consumable and B.is_cap_item(name,it) and rule~=1 and rule~=4 then
 				local ready=not retry or t>=retry.after
-				local candidate={slot=slot,item=it,name=name}
+				local candidate={slot=slot,item=it,name=name,equip=rule==3}
 				for _,dst in ipairs(free) do
 					local old=B.swap_origin[dst]
 					if old and old.idx==idx and old.name==name and t-old.seen<60 then
@@ -465,7 +501,10 @@ function B.try_swap_backpack()
 						if ready and (not restore or old.seen>restore.seen) then restore={entry=candidate,dst=dst,seen=old.seen} end
 					end
 				end
-				if ready and not B.is_raw_component(name) and not B.EARLY_JUNK[name] then bp_cands[#bp_cands+1]=candidate end
+				if ready and (candidate.equip or (not B.is_raw_component(name) and not B.EARLY_JUNK[name])) then
+					bp_cands[#bp_cands+1]=candidate
+					prefer=prefer or candidate.equip
+				end
 			end
 		end
 	end
@@ -520,10 +559,11 @@ function B.try_swap_backpack()
 			local is_b = d and d.boots == true
 			if is_b then boots_main = boots_main + 1 end
 			local is_aghs = (nm == "item_ultimate_scepter" or nm == "item_ultimate_scepter_2" or nm == "item_ultimate_scepter_roshan")
-			if nm and not is_aghs and B.swap_rule(nm)~=1 then
+			local rule=nm and B.swap_rule(nm)
+			if nm and not is_aghs and (rule==0 or rule==4) then
 				local ok_c, ic = pcall(Item.GetCost, it)
 				local mc = B.item_cost(nm, (ok_c and tonumber(ic)) or 1500)
-				if B.is_raw_component(nm) or (B.SEMI_COMPONENTS and B.SEMI_COMPONENTS[nm] == true)
+				if prefer or B.is_raw_component(nm) or (B.SEMI_COMPONENTS and B.SEMI_COMPONENTS[nm] == true)
 					or (B.EARLY_JUNK and B.EARLY_JUNK[nm] == true) or mc < 2600 or is_b then
 					any_maybe_swappable = true
 				end
@@ -574,12 +614,12 @@ function B.try_swap_backpack()
 	local best_bp
 	for _, bc in ipairs(bp_cands) do
 		local is_offbuild_relic = ACH and ACH.is_relic and ACH.is_relic(bc.name) and not (v and v.path and v.path[bc.name]) and not B.plan_index(bc.name)
-		if has_empty_main or not is_offbuild_relic then
-			local k = B.keep_score(bc.name, prof, v, nil) + (sock_bonus[bc.slot] or 0)
+		if bc.equip or has_empty_main or not is_offbuild_relic then
+			local k = B.keep_score(bc.name, prof, v, nil) + (sock_bonus[bc.slot] or 0) + (bc.equip and 1000000 or 0)
 			local bc_cost = B.item_cost(bc.name, 0)
 			if not best_bp or k > best_bp.keep then
 				best_bp = {slot = bc.slot, item = bc.item, name = bc.name, keep = k, cost = bc_cost,
-					offbuild_relic = is_offbuild_relic, boots = ITEM_DATA[bc.name] and ITEM_DATA[bc.name].boots == true}
+					equip=bc.equip, offbuild_relic = not bc.equip and is_offbuild_relic, boots = ITEM_DATA[bc.name] and ITEM_DATA[bc.name].boots == true}
 			end
 		end
 	end
@@ -606,9 +646,10 @@ function B.try_swap_backpack()
 			local is_weak_or_part = B.is_raw_component(name) or (B.SEMI_COMPONENTS and B.SEMI_COMPONENTS[name] == true)
 				or (B.EARLY_JUNK and B.EARLY_JUNK[name] == true) or (mc < 2600 and (sock_filled[slot] or 0) == 0)
 			local dup_boot_swap = best_bp.boots and is_b and (sock_filled[slot] or 0) == 0
-			if not is_aghs and B.swap_rule(name)~=1 and (is_weak_or_part or dup_boot_swap) then
+			local rule=B.swap_rule(name)
+			if not is_aghs and (rule==0 or rule==4) and (best_bp.equip or is_weak_or_part or dup_boot_swap) then
 				local k = B.keep_score(name, prof, v, nil) + (sock_bonus[slot] or 0)
-				if best_bp.boots then
+				if best_bp.boots and boots_main>0 then
 					if is_b and (not worst_main or k < worst_main.keep) then
 						worst_main = {slot = slot, name = name, keep = k, cost = mc}
 					end
@@ -620,13 +661,14 @@ function B.try_swap_backpack()
 			end
 		end
 	end
-	if not worst_main or (worst_main.name ~= "<empty>" and (best_bp.keep < worst_main.keep + 500 or (best_bp.cost or 0) < 2400)) then
+	if not worst_main or (not best_bp.equip and worst_main.name ~= "<empty>" and (best_bp.keep < worst_main.keep + 500 or (best_bp.cost or 0) < 2400)) then
 		B._swap_skip_sig = inv_sig_sw
 		return
 	end
 
 	worst_main.item=NPC.GetItemByIndex(hero,worst_main.slot)
 	if worst_main.name=="<empty>" and worst_main.item then return end
+	if worst_main.name~="<empty>" and (not worst_main.item or Ability.GetName(worst_main.item)~=worst_main.name) then return end
 	send_swap(hero,best_bp,worst_main,t)
 end
 
@@ -2835,6 +2877,32 @@ function B.try_auto_socket_loose(sync_only)
 	B.loose_open_next = t + 1.5
 end
 
+-- Panel gold and inventory are delivered on different frames. A direct
+-- buy and the next component of an active card need the same receipt check.
+function B.part_request(act,part,t)
+	if not act or not part then return end
+	act.receipt={sent=t,name=part.item,count=B.count_owned(part.item)}
+	buyer.next=math.max(buyer.next or 0,t+0.32)
+end
+
+function B.part_receipt(act,t,money)
+	local rec=act and act.receipt
+	if not rec then return end
+	local age=t-rec.sent
+	if age<0 then act.receipt=nil;return end
+	local delivered=(rec.name and B.count_owned(rec.name)>rec.count)
+		or B.count_owned(act.item)>(act.before_count or 0)
+	if money<buyer.gold then act.receipt=nil;return "paid" end
+	if age<0.92 or (delivered and age<1.38) then
+		buyer.next=t+0.10
+		return "wait"
+	end
+	act.receipt=nil
+	if delivered then return "inventory" end
+	if rec.name and buyer.bought_at then buyer.bought_at[rec.name]=nil end
+	return "retry"
+end
+
 local function send_purchase(pick, way, forced_part)
 	-- A teammate may have completed the aura since the cards were scored.
 	local blocked=B.purchase_block(pick.item,true) or (forced_part and B.purchase_block(forced_part.item,true))
@@ -2982,6 +3050,7 @@ local function send_purchase(pick, way, forced_part)
 		local part = forced_part or B.next_unowned_part(pick)
 		local id = part and part.item and ITEM_IDS[part.item]
 		if part and part.index ~= nil then
+			B.part_request(buyer.active,part,os.clock())
 			-- Rotate through 4 distinct delivery methods starting from the cached working one (`B.preferred_buy_way`):
 			-- 1 = net event + affix_id, 2 = native Panorama row button JS, 3 = net event without affix_id, 4 = DotaHud root JS by slot+vis_index
 			local pref = B.preferred_buy_way or 1
@@ -3179,6 +3248,8 @@ local function auto_buy()
 
 	-- Evaluate outcome of previous purchase packet (including 0g free inventory combines where gold doesn't drop!)
 	if buyer.gold ~= nil then
+		local receipt=B.part_receipt(buyer.active,t,money)
+		if receipt=="wait" then return end
 		local free_craft_ok = false
 		if buyer.craft_expect and (buyer.craft_expect.price or 0) == 0 then
 			local ce0 = buyer.craft_expect
@@ -3186,7 +3257,7 @@ local function auto_buy()
 			local sig0 = ce0.unknown and (B.inv_signature() ~= ce0.sig)
 			if got0 or sig0 then free_craft_ok = true end
 		end
-		if money < buyer.gold or free_craft_ok then
+		if money < buyer.gold or free_craft_ok or receipt=="inventory" then
 			local spent = math.max(0, buyer.gold - money)
 			local bought_life = buyer.key == "life:0"
 			local ce = buyer.craft_expect
@@ -3235,7 +3306,9 @@ local function auto_buy()
 			local buy_msg = string.format("[Build] Куплено %s за %d (осталось %d%s)",
 				buyer.last_part_name or buyer.key or "?", math.floor(spent), math.floor(money),
 				buyer.active and buyer.active.partial and ", часть" or "")
-			if exp_c and math.abs(spent-exp_c)>2 then
+			if receipt=="inventory" then
+				buy_msg=string.format("[Build] %s уже в инвентаре, жду обновления баланса",buyer.last_part_name or buyer.key or "?")
+			elseif exp_c and math.abs(spent-exp_c)>2 then
 				buy_msg=string.format("[Build] После запроса %s баланс изменился на %d, ожидалось %d, осталось %d",
 					buyer.last_part_name or buyer.key or "?",math.floor(spent),math.floor(exp_c),math.floor(money))
 			end
@@ -3286,7 +3359,7 @@ local function auto_buy()
 			end
 			-- The next decision reads the settled inventory and offers. A
 			-- second simulation here would only see the purchase animation.
-			buyer.next = t + (bought_life and 0.70 or 0.30)
+			buyer.next = t + (receipt=="inventory" and 0.62 or (bought_life and 0.70 or 0.30))
 			return
 		else
 			buyer.misses = buyer.misses + 1

@@ -968,6 +968,13 @@ local function stage_step(hero)
 				run.exit_commit_until = nil
 			end
 			local flood = flood_raw or (run.exit_commit_until ~= nil)
+			if run._is_sb and ui.fight:Get() and eff_d>600 and not carrying_crystal(hero)
+				and ((not free_wave and (flood or left<=travel+buf+4)) or (in_danger and (hp_now<0.38 or overwhelmed)))
+				and (cw>=3 or (cw>0 and hp_now<0.48))
+				and scope.sb_exit_cover(hero,pos,bend or hold,t_fl) then
+				set_task("to_exit")
+				return true
+			end
 			if bend and not free_wave and eff_d>600 and left<=travel+buf+4 then
 				run.progress,run.walk_detour,run.walk_direct,run.walk_osc=nil,nil,nil,nil
 				set_task("to_exit")
@@ -1964,6 +1971,7 @@ local function think(hero)
 	if ui.level:Get() and level_up(hero) then return end
 	if fight.invoker_pick_aghanim then fight.invoker_pick_aghanim(hero) end
 	if fight.busy(hero) then return end
+	if run._is_sb and run.sb_exit_cast and now()<run.sb_exit_cast and now()>=run.sb_exit_cast-0.5 then return end
 	if ui.fight:Get() then
 		local recalled, name, reason = fight.recall_chakram(hero, TAG, false)
 		if recalled then log("recall chakram", name, reason); return end
@@ -2194,6 +2202,7 @@ local function selfplay_on_update_body()
 		local hkl = hero_key(hero):lower()
 		run._is_hoodwink = hkl:gsub("_dc$","")=="hoodwink"
 		run._is_cm = hkl:gsub("_dc$","")=="crystal_maiden"
+		run._is_sb = hkl:gsub("_dc$","")=="spirit_breaker"
 		run._is_snapfire = hkl:gsub("_dc$","")=="snapfire"
 		run._is_legion = hkl:find("legion_commander", 1, true) ~= nil
 		run._is_largo = hkl:find("largo", 1, true) ~= nil
@@ -2713,6 +2722,7 @@ function selfplay.OnGameEnd()
 	scope.routines.summonFocus = nil
 	run.interaction, run.interact_retry = nil, nil
 	run.outposts_cleared,run.outpost_room,run.obj_done=nil,nil,nil
+	run.sb_exit_cast,run.sb_check,run.hit_at=nil,nil,nil
 	run.final_transition,run.boss_path = nil,nil
 	run.minigame, run.external_until, run.pt_cycle, run.pt_next = false, nil, nil, 0
 	run.breakout,run.phase_retry_at,run.boss_stop_at,run.body_trapped_until,run.body_trapped_pos=nil,nil,nil,nil,nil

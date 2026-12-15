@@ -2433,6 +2433,9 @@ function H.flame_lane(npc,idx,p,t,channel)
 		active[id]=h
 	end
 	if channel then h.t_hit=0 end
+	-- A 45-degree randomized salvo fans out. Keep the early warning narrow
+	-- enough to step around the caster, then account for the whole volley.
+	h.ew=h.w+h.dist*(channel and 0.4142 or 0.17)
 	h.x,h.y,h.z,h.ux,h.uy=p.x,p.y,p.z,fx,fy
 	h.t_exp=t+0.40
 	return true
@@ -2601,36 +2604,9 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 		-- Gaoler Shock ("Надзиратель"): 1.5s cast (start_radius=300) -> 5.0s channel pulsing +80u every 0.7s (300->380->460->540->620->700->780->860)!
 		-- Step out proactively +1 pulse ahead so hero keeps DPSing at safe range and NEVER eats 633..1274 Razor rings!
 		if anm == "dark_carnival_gaoler_shock" then
-			local g_r = 345
-			local g_sh = "circle"
-			local g_hit = t0 + 1.5
-			local g_exact = true
-			if in_ch then
-				local ch_k = tostring(idx) .. ":gaoler_ch"
-				local ch_t0 = cast_seen[ch_k]
-				if not ch_t0 or (t - ch_t0) > 6.5 then
-					ch_t0 = t
-					cast_seen[ch_k] = ch_t0
-				end
-				local pulse = math.floor(math.max(0, t - ch_t0) / 0.7) + 1
-				g_r = math.min(920, 300 + pulse * 80 + 45)
-				g_sh = "zone"
-				g_hit = 0
-				g_exact = false
-			end
-			active[id] = {
-				id = id, layer = "cast", sh = g_sh,
-				t = TIER_LETHAL, dt = "magic",
-				bkb = false, cc = false, dmax = 1274,
-				x = np.x, y = np.y, z = np.z or 0,
-				r = g_r, src_ent = npc,
-				exact_tti = g_exact,
-				t0 = t0, t_hit = g_hit, t_exp = t + 0.55,
-				label = "gaoler_shock", ability_name = anm, source_idx = idx,
-			}
-			return true
-		end
-		local is_zone = (sh == "zone") or (in_ch and ch >= 3.0 and dly == 0)
+		return H.escape.shock(active,npc,idx,np,t,in_ch)
+	end
+	local is_zone = (sh == "zone") or (in_ch and ch >= 3.0 and dly == 0)
 		local hit_delay = (dly > 0) and dly or ((ch > 0 and ch <= 2.5) and ch or math.max(0.25, cp))
 		active[id] = {
 			id = id, layer = "cast",
@@ -2903,6 +2879,13 @@ local function scan_casts_and_units(hero, t)
 							t0 = t, t_hit = 0, t_exp = t + 0.35,
 							label = "lich_frost_shield", ability_name="dark_carnival_lich_automaton_lich_frost_shield", source_idx=idx,
 						}
+					end
+				elseif un_s=="npc_dota_dark_carnival_gaoler" and not cast_hit then
+					local id="cast:"..idx
+					if NPC.IsChannellingAbility(npc) and NPC.GetAbility(npc,"dark_carnival_gaoler_shock") then
+						H.escape.shock(active,npc,idx,np,t,true)
+					elseif active[id] and active[id].gaoler then
+						active[id]=nil
 					end
 				elseif un_s=="npc_dota_ranged_clown_flamethrower" then
 					if not cast_hit then
@@ -3365,11 +3348,12 @@ end
 -- Returns: inside (bool), tti (seconds, 0 = active now), d_out (min distance to exit hitbox)
 local function eval_one(hz, px, py, t_eval, hull)
 	local hx, hy = hz.x, hz.y
-	if not hx or not hy or (hz.sh=="zone" and hz.t_exp and t_eval>=hz.t_exp) then return false, 99, 0 end
+	if not hx or not hy or (hz.gaoler and t_eval>=hz.ends)
+		or (hz.sh=="zone" and not hz.gaoler and hz.t_exp and t_eval>=hz.t_exp) then return false,99,0 end
 	local sh = hz.sh
 
 	if sh == "circle" or sh == "zone" or sh == "wheel_proj" then
-		local rad = (hz.r or 200) + hull + (hz.wheel and H.WHEEL_PAD or 0)
+		local rad = (hz.gaoler and H.escape.shock_radius(hz,t_eval) or hz.r or 200) + hull + (hz.wheel and H.WHEEL_PAD or 0)
 		local dx, dy = px - hx, py - hy
 		local d2 = dx * dx + dy * dy
 		if d2 >= rad * rad then return false, 99, 0 end
@@ -3391,6 +3375,7 @@ local function eval_one(hz, px, py, t_eval, hull)
 		-- Source 2 linear projectile `w` (fStartRadius) IS the true half-width (radius)! NEVER divide by 2!
 		-- Keep the FULL rear hemisphere + server/client lag tail so slow wide orbs (Pugna Decrepify w=200, spd=320)
 		-- are NEVER declared "passed" while their back half is still overlapping the hero on the server!
+		if hz.flame and rx*rx+ry*ry>(total_d+hz.w+hull+18)^2 then return false,99,0 end
 		local half_w = H.line_radius(hz,traveled+proj) + hull + (hz.wheel and H.WHEEL_PAD or 18)
 		local back_lag = (is_static or hz.wheel or hz.layer == "cast") and 0 or math.min(75, spd * 0.16)
 		local trail_cut = half_w + back_lag
@@ -3427,6 +3412,11 @@ local function eval_one(hz, px, py, t_eval, hull)
 		return true, tti, half_w - perp
 
 	elseif sh == "cone" then
+		if H.escape.cleave(hz) then
+			local gap=H.escape.cleave_gap(hz,px,py,hull)
+			if gap>=0 then return false,99,0 end
+			return true,math.max(0,(hz.t_hit or t_eval)-t_eval),-gap
+		end
 		local rad = (hz.r or 500) + hull
 		local dx, dy = px - hx, py - hy
 		local d2 = dx * dx + dy * dy
@@ -3874,11 +3864,32 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 			local impact, at_end, exposure, gap, clearance
 			if h.trample or (h.spire and h.vx and h.vy) then
 				impact,at_end,exposure,clearance=H.escape.sweep(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
+			elseif h.gaoler then
+				impact,at_end,exposure=H.escape.shock_contact(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
+			elseif H.escape.cleave(h) and h.t_hit and h.t_hit>=t0 then
+				-- Sven hits once. Evaluate the position at impact, including order
+				-- delay and turn, even if the destination itself is completely clear.
+				local eta=h.t_hit-t0
+				if not filter_fn or filter_fn(h,eta) then
+					local latency=(wheels and wheels.straight) and math.min(lag,0.025) or lag
+					local f=math.max(0,math.min(1,(eta-turn-latency-0.02)/math.max(0.001,walk)))
+					local g=H.escape.cleave_gap(h,x0+dx*f,y0+dy*f,hull)
+					if g<100 then seg.cleave_gap=math.min(seg.cleave_gap or 100,g) end
+					if g<0 then
+						impact=eta
+						at_end=H.escape.cleave_gap(h,x1,y1,hull)<0
+						if not at_end then seg.imminent_mid=true end
+					end
+				end
 			elseif h.wheel and h.sh == "capsule" then
 				impact,gap = wheel_contact(h,x0,y0,dx,dy,t0,turn,walk,hull,lag,wheels and wheels.look)
 				at_end = impact and impact >= arrive
 			elseif h.sh == "zone" or h.sh == "circle" or h.sh == "wheel_proj"
 				or (h.sh == "moving_unit" and (h.lead == 0 or ((h.vx or 0)^2+(h.vy or 0)^2 < 1))) then
+				if h.bounce and h.landing and (not filter_fn or filter_fn(h,math.max(0,(h.eta or t0)-t0))) then
+					local g=H.escape.impact_gap(h,x0,y0,dx,dy,t0,turn,walk,hull,lag,wheels and wheels.dot)
+					if g then seg.bounce_gap=math.min(seg.bounce_gap or 128,g) end
+				end
 				local spare
 				impact,at_end,exposure,spare = area_contact(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
 				if spare and (not filter_fn or filter_fn(h,h.t_hit-t0)) then
@@ -3935,9 +3946,10 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 					end
 				end
 			end
-			if (h.acid or h.burn or (h.bounce and h.landing)) and (not h.t_exp or t0<h.t_exp) then
+			if (h.acid or h.burn or h.gaoler or (h.bounce and h.landing)) and (not h.t_exp or t0<h.t_exp) then
 				local dist2=(x1-h.x)^2+(y1-h.y)^2
-				if dist2<(h.r+hull+150)^2 then clearance=math.sqrt(dist2)-h.r-hull end
+				local r=h.gaoler and H.escape.shock_radius(h,t0+arrive) or h.r
+				if dist2<(r+hull+150)^2 then clearance=math.sqrt(dist2)-r-hull end
 			end
 			if clearance and (not filter_fn or filter_fn(h,impact or arrive)) then
 				seg.escape_gap=math.min(seg.escape_gap or math.huge,clearance)

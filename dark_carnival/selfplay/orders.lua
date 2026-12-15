@@ -177,6 +177,7 @@ local function move_to(pos, attack_move, skip_clip)
 	if last and last.pos and last.attack == attack_move and (last.pos - pos):Length2D() < 60 and t < last.until_t then
 		if NPC.IsRunning(hero) then return end
 		if run.task=="to_exit" and last.sent_t and t>=last.sent_t and t-last.sent_t<0.16 then return end
+		if run.task=="pickup" and last.sent_t and t>=last.sent_t and t-last.sent_t<0.32 then return end
 		-- Never flood 15 move orders/sec while stunned or blocked against a counter/wall
 		if NPC.IsStunned(hero) and t < (last.sent_t or 0) + 0.45 then return end
 		if (run.in_airlock or not shared.dc_dodger_native_active) and t < (last.sent_t or 0) + 0.35 then return end

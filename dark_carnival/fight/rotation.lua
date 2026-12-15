@@ -305,7 +305,8 @@ end
 ---@return boolean
 function fight.busy(hero)
 	if __hero_channel_like(hero) then return true end
-	if NPC.HasModifier(hero, "modifier_spirit_breaker_charge_of_darkness") then return true end
+	if NPC.HasModifier(hero, "modifier_spirit_breaker_charge_of_darkness")
+		or NPC.HasModifier(hero,"modifier_spirit_breaker_charge_of_darkness_dc") then return true end
 	for i = 0, 15 do
 		local ab = NPC.GetAbilityByIndex(hero, i)
 		if ab and (not Entity.IsAbility or (pcall(Entity.IsAbility, ab) and Entity.IsAbility(ab))) and Ability.IsInAbilityPhase(ab) then return true end

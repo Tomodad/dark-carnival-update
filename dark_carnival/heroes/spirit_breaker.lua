@@ -6,18 +6,87 @@ local dist, has, B_UNIT, B_POINT = scope.dist, scope.has, scope.B_UNIT, scope.B_
 -- SPIRIT BREAKER: Bulldoze (+ Imperator's Regalia) -> Planar Pocket ->
 --                 Nether Strike (POINT AoE + Planeshifting!) -> Safe Charge
 -- =============================================================================
+local function charging(hero)
+	return hb.has_mod(hero,"modifier_spirit_breaker_charge_of_darkness")
+		or hb.has_mod(hero,"modifier_spirit_breaker_charge_of_darkness_dc")
+end
+local function bulldozing(hero)
+	return hb.has_mod(hero,"modifier_spirit_breaker_bulldoze")
+		or hb.has_mod(hero,"modifier_spirit_breaker_bulldoze_dc")
+end
+
+local function valid_charge(u)
+	return u.npc and Entity.IsAlive(u.npc) and u.visible~=false and (u.hp or 1)>0
+		and not (u.immune or u.attack_only or u.decoy or u.prio_destroy)
+end
+
+-- Don't pay for a chain of bashes by charging into a second pack. Count
+-- the units around the destination, including enemies outside attack range.
+local function landing(units,x,y,lead,except,cap)
+	local n=0
+	for _,v in ipairs(units) do
+		if v~=except and not v.decoy and not v.attack_only and v.visible~=false and (v.hp or 1)>0 then
+			local dx,dy=v.x+(v.vx or 0)*lead-x,v.y+(v.vy or 0)*lead-y
+			if dx*dx+dy*dy<430*430 then
+				n=n+((v.big or v.elite) and 2 or 1)
+				if n>cap then return n end
+			end
+		end
+	end
+	return n
+end
+
+function fight.sb_exit(hero,ctx,goal,allow_fn,route)
+	if not goal or ctx.dodge_pending or ctx.no_dash or charging(hero) then return false end
+	local hx,hy=origin(hero)
+	local gx,gy=goal.x-hx,goal.y-hy
+	local len=math.sqrt(gx*gx+gy*gy)
+	if len<360 then return false end
+	local chg=hb.find_ab(hero,{"spirit_breaker_charge_of_darkness_dc","spirit_breaker_charge_of_darkness"},allow_fn)
+	local best,score
+	if chg and len>=570 and not fight.has_relic(hero,"frenzied_whistle") and hb.ready_ok(hero,chg,ctx) then
+		local speed=math.max(500,(NPC.GetMoveSpeed(hero) or 300)+(scope.special(chg,{"movement_speed"}) or 0))
+		local cap=ctx.hp<0.33 and 1 or (ctx.hp<0.62 and 2 or 4)
+		for _,u in ipairs(ctx.units) do
+			local d=dist(hx,hy,u.x,u.y)
+			if d>=485 and d<=math.min(1900,len+85) and valid_charge(u) and not (u.big or u.hero or u.elite) then
+				local lead=math.min(1.45,0.10+d/speed)
+				local x,y=u.x+(u.vx or 0)*lead,u.y+(u.vy or 0)*lead
+				local progress=len-dist(x,y,goal.x,goal.y)
+				local side=math.abs((x-hx)*gy-(y-hy)*gx)/len
+				if progress>=385 and progress>=d*0.68 and side<=math.min(395,d*0.38)
+					and len-dist(u.x,u.y,goal.x,goal.y)>d*0.65 then
+					local pack=landing(ctx.units,x,y,lead,u,cap)
+					local sc=progress-side*0.85-pack*175
+					if pack<=cap and (not score or sc>score) and route(u.x,u.y) and route(x,y)
+						and fight.safe_dash(ctx,u.x,u.y,true) and fight.safe_dash(ctx,x,y,true) then
+						best,score=u,sc
+					end
+				end
+			end
+		end
+	end
+	local w=hb.find_ab(hero,{"spirit_breaker_bulldoze_dc","spirit_breaker_bulldoze"},allow_fn)
+	if w and not bulldozing(hero) and hb.ready_ok(hero,w,ctx)
+		and (not best or NPC.GetMana(hero)>=(Ability.GetManaCost(chg) or 0)+(Ability.GetManaCost(w) or 0)) then
+		return hb.cast_nt(w,ctx)
+	end
+	if best then
+		ctx.aim_log=string.format(" +%d",math.floor(len-dist(best.x,best.y,goal.x,goal.y)))
+		return hb.cast_tgt(chg,best.npc,ctx)
+	end
+	return false
+end
+
 function hb.spirit_breaker(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
 	local units = ctx.units
 	local regalia=fight.has_relic(hero,"imperators_regalia")
-	local charging=hb.has_mod(hero,"modifier_spirit_breaker_charge_of_darkness")
-		or hb.has_mod(hero,"modifier_spirit_breaker_charge_of_darkness_dc")
-	if charging then return false end
+	if charging(hero) then return false end
 
 	-- 1) Bulldoze (status resist + MS; Imperator's Regalia drops bash clones behind him -> keep active!)
 	local bull = hb.find_ab(hero, {"spirit_breaker_bulldoze_dc","spirit_breaker_bulldoze"}, allow_fn)
-	if bull and hb.ready_ok(hero, bull, ctx) and not hb.has_mod(hero,"modifier_spirit_breaker_bulldoze")
-			and not hb.has_mod(hero,"modifier_spirit_breaker_bulldoze_dc") then
+	if bull and hb.ready_ok(hero, bull, ctx) and not bulldozing(hero) then
 		local imp = regalia
 		if hb.enemies_in(units, hx, hy, imp and 1280 or 850) >= (imp and 1 or 2) or ctx.big or ctx.hp < 0.70 then
 			return hb.cast_nt(bull, ctx)
@@ -57,25 +126,30 @@ function hb.spirit_breaker(hero, ctx, allow_fn)
 
 	-- 4) Charge of Darkness (charge through enemy line when healthy & not already charging!)
 	local chg = hb.find_ab(hero, {"spirit_breaker_charge_of_darkness_dc", "spirit_breaker_charge_of_darkness"}, allow_fn)
-	if chg and not ctx.kiting and not ctx.dodge_pending and hb.ready_ok(hero, chg, ctx) and ctx.hp >= 0.46
+	if chg and not ctx.exit_rush and not ctx.kiting and not ctx.dodge_pending and hb.ready_ok(hero, chg, ctx) and ctx.hp >= 0.46
 		and not hb.has_mod(hero, "modifier_spirit_breaker_charge_of_darkness") then
 		local best_u, best_score = nil, -math.huge
 		local whistle=fight.has_relic(hero,"frenzied_whistle")
 		local dice=fight.has_relic(hero,"heavy_dice")
 		local speed=math.max(500,(NPC.GetMoveSpeed(hero) or 300)+(scope.special(chg,{"movement_speed"}) or 0))
 		local width=math.max(135,hb.radius(chg,275)-45)
+		local cap=ctx.hp<0.62 and 3 or (bulldozing(hero) and 7 or 5)
+		local landing_units=ctx.landing_units or units
 		for i = 1, #units do
 			local u = units[i]
 			local d = dist(hx, hy, u.x, u.y)
-			if d>420 and d<=1600 and u.npc and Entity.IsAlive(u.npc) and u.visible~=false and not (u.immune or u.attack_only or u.decoy)
+			if d>420 and d<=1600 and valid_charge(u)
 				and (u.big or u.hero or #units>=2) then
 				local lead=math.min(1.25,0.1+d/speed)
 				local x,y=u.x+(u.vx or 0)*lead,u.y+(u.vy or 0)*lead
 				local n = hb.line_hits(ctx,x,y,width,0.1,speed)
+				local beyond=ctx.exit_goal and ctx.wave_left and ctx.wave_left<=26
+					and dist(x,y,ctx.exit_goal.x,ctx.exit_goal.y)>dist(hx,hy,ctx.exit_goal.x,ctx.exit_goal.y)+225
 				local score=(u.weight or 1)+math.min(6,n)*(dice and 1.0 or 0.78)-d/1800
 				if regalia then score=score+math.floor(d/600)*0.65 end
 				if whistle and ctx.hp<0.62 and not u.big then score=score-3 end
-				if (u.big or u.hero or n>=2) and (not whistle or ctx.hp>=0.60 or u.big) and score>best_score and dist(hx,hy,x,y)<=1600
+				if not beyond and (u.big or u.hero or n>=2) and (not whistle or ctx.hp>=0.60 or u.big) and score>best_score and dist(hx,hy,x,y)<=1600
+					and landing(landing_units,x,y,lead,u,cap)<=cap
 					and fight.safe_dash(ctx,u.x,u.y) and fight.safe_dash(ctx,x,y) then
 					best_score,best_u=score,u
 				end

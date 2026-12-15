@@ -965,6 +965,9 @@ function scope.report_difficulty(snap,pg)
 	local live=tonumber(snap.diff) or 0
 	if snap.diff_hud and live>=1 and live<=6 then return live end
 	local result=tonumber(pg.diff) or 0
+	-- A real non-default lobby difficulty is also useful after reloading
+	-- backstage, when the live difficulty badge may no longer be present.
+	if result==1 and live>1 and live<=6 then return live end
 	if result>=1 and result<=6 then return result end
 	return live
 end
