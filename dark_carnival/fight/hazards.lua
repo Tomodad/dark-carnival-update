@@ -2476,7 +2476,7 @@ local function register_moving_ent(ent)
 	local t = gt_now()
 	moving_ents[idx] = {
 		ent = ent, spec = spec, name = un,
-		px = p.x, py = p.y, pt = t,
+		px = p.x, py = p.y, pt = t, ball_z=spec.ground_only and p.z or nil,
 		vx = 0, vy = 0,
 	}
 end
@@ -2921,7 +2921,10 @@ function H.on_unit_animation(data)
 			local ok_ch, in_ch = pcall(Ability.IsChannelling, ab)
 			if (ok_ph and in_ph) or (ok_ch and in_ch) then
 				local ok_an, anm = pcall(Ability.GetName, ab)
-				local kv = ok_an and cast_spec(anm, ab)
+				if ok_an and (anm=="dark_carnival_cogliacci_wheel_of_wonder" or anm=="dark_carnival_cogliacci_bounce_attack") then
+									volley=anm
+								end
+								local kv = ok_an and cast_spec(anm, ab)
 				if kv and register_cast_hazard(npc, idx, np, anm, kv, ok_ch and in_ch, t) then
 					return
 				end
@@ -3175,6 +3178,7 @@ local function scan_casts_and_units(hero, t)
 			if ok_p and np then
 				local cast_hit = false
 				local un_s = safe_uname(npc)
+				local volley
 				if un_s=="npc_dota_tidehunter_automaton" then H.tide_slide(npc,idx,np,t,false)
 				elseif un_s=="npc_dota_dark_carnival_undead_tusk" or un_s=="npc_dota_undead_tusk" then
 					H.tusk_windup(npc,idx,np,t)
@@ -3200,6 +3204,9 @@ local function scan_casts_and_units(hero, t)
 						local ok_ch, in_ch = pcall(Ability.IsChannelling, ab)
 						if (ok_ph and in_ph) or (ok_ch and in_ch) then
 							local ok_an, anm = pcall(Ability.GetName, ab)
+							if ok_an and (anm=="dark_carnival_cogliacci_wheel_of_wonder" or anm=="dark_carnival_cogliacci_bounce_attack") then
+								volley=anm
+							end
 							local kv = ok_an and cast_spec(anm, ab)
 							if kv and register_cast_hazard(npc, idx, np, anm, kv, ok_ch and in_ch, t) then
 								cast_hit = true
@@ -3209,6 +3216,9 @@ local function scan_casts_and_units(hero, t)
 					end
 				end
 				-- Special live boss/miniboss state tracking
+				if (un_s=="npc_dota_boss_cogliacci" or un_s=="npc_dota_practice_cogliacci") and not is_ally_npc(npc) then
+					H.escape.finale(active,hero,npc,idx,np,t,volley)
+				end
 				if un_s=="npc_dota_sven_automaton" and not is_ally_npc(npc) then H.sven_ready(hero,npc,idx,np,hpos,t,cast_hit) end
 				if not cast_hit and (un_s=="npc_dota_dark_carnival_stun_frog" or un_s=="npc_dota_dark_carnival_frog_shaman") then H.clear_tendrils(idx) end
 				if not cast_hit and (un_s=="npc_dota_dark_carnival_whoopie_clown" or un_s=="npc_dota_ranged_clown") then
@@ -3446,6 +3456,7 @@ local function update_moving_units(t)
 				if dt >= 0.04 then
 					local vx = (p.x - m.px) / dt
 					local vy = (p.y - m.py) / dt
+					if m.spec.ground_only then m.airborne=H.escape.ball_landing(m,p,hero_z,t,dt,vx,vy) end
 					if vx * vx + vy * vy < 3000 * 3000 then
 						m.vx = m.vx * 0.35 + vx * 0.65
 						m.vy = m.vy * 0.35 + vy * 0.65
@@ -3474,7 +3485,13 @@ local function update_moving_units(t)
 					suppress = true
 				end
 				if suppress then
-					active[id] = nil
+					local falling=m.airborne
+					if falling and t<falling.t_exp and t>=falling.t0 then
+						falling.id,falling.source_idx=id,idx
+						active[id]=falling
+					else
+						active[id]=nil
+					end
 				elseif sp.watch then
 					-- The 300-unit spawn ring is unrelated to the 1000x160 watch lane.
 					local fx,fy,known=ent_forward(ent)
@@ -4631,6 +4648,13 @@ function H.on_entity_hurt(data)
 		if ok_a and type(nm) == "string" and nm ~= "" then ab_n = nm end
 	end
 	if not ab_n then return end
+	if (ab_n=="dark_carnival_cogliacci_wheel_of_wonder" or ab_n=="dark_carnival_cogliacci_bounce_attack")
+		and data.source and Entity.IsEntity(data.source) and Entity.IsAlive(data.source) and not is_ally_npc(data.source)
+		and Entity.IsAlive(hero_ref) then
+		local src=data.source
+		local p=Entity.GetAbsOrigin(src)
+		if p then H.escape.finale(active,hero_ref,src,Entity.GetIndex(src),p,gt_now(),ab_n,true) end
+	end
 	if ab_n=="dark_carnival_death_prophet_spirit_siphon" then
 		local src=data.source
 		if safe_uname(src)=="npc_dota_dark_carnival_death_prophet" and not is_ally_npc(src)
@@ -4700,10 +4724,11 @@ local function tier_color(hz)
 	return COL_CHIP
 end
 
-local function draw_world_circle(wx, wy, wz, rad, col, thick)
+-- Project unique vertices only. Close the polygon with its first point.
+local function draw_world_circle(wx, wy, wz, rad, col, thick, stride)
 	local pts = {}
 	local vis_n = 0
-	for i = 1, SEG_N + 1 do
+	for i = 1, SEG_N, stride or 1 do
 		local sx, ok = Render.WorldToScreen(Vector(wx + SEG_COS[i] * rad, wy + SEG_SIN[i] * rad, wz))
 		if sx then
 			pts[#pts + 1] = sx
@@ -4711,6 +4736,7 @@ local function draw_world_circle(wx, wy, wz, rad, col, thick)
 		end
 	end
 	if vis_n > 0 and #pts >= 3 then
+		pts[#pts+1]=pts[1]
 		Render.PolyLine(pts, col, thick or 2.0)
 	end
 end
@@ -4800,7 +4826,15 @@ function H.draw(show_overlay)
 			local col = tier_color(hz)
 			local z = hz.z or 0
 			if hz.sh == "circle" or hz.sh == "zone" or hz.sh == "moving_unit" or hz.sh == "wheel_proj" then
-				draw_world_circle(hz.x, hz.y, z, hz.r or 200, col, hz.t == TIER_LETHAL and 2.4 or 1.8)
+				local r=hz.r or 200
+				-- The Void field is a square with 45° yaw. Use the same edges as time_gap.
+				local stride=1
+				if hz.time_field then
+					r,stride=r*math.sqrt(2),6
+				elseif r<=145 or (n_act>=10 and r<=340) then
+					stride=2
+				end
+				draw_world_circle(hz.x,hz.y,z,r,col,hz.t==TIER_LETHAL and 2.4 or 1.8,stride)
 				if hz.sh == "moving_unit" and hz.vx and hz.vy and (hz.vx * hz.vx + hz.vy * hz.vy > 2500) then
 					local lead = hz.lead or 0.4
 					local p0, v0 = Render.WorldToScreen(Vector(hz.x, hz.y, z))

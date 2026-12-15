@@ -494,7 +494,8 @@ local function recover_layout(hero,t)
 		if t<(layout.grace or 0) and next(layout.late) then return true end
 		if layout.hidden>0 or layout.seen_count>0 or layout.orders>0 then
 			local hp=Entity.GetMaxHealth(hero)
-			B.swap_report={hero=hero,at=t,peak=layout.peak,elapsed=t-(layout.clear or t)}
+			B.swap_report={hero=hero,at=t,peak=layout.peak,elapsed=t-(layout.clear or t),
+				locked=math.min(layout.restore_lock or 0,t-(layout.clear or t))}
 			if layout.peak==0 then
 				Log.Write(string.format("[Build] %.2f ящик · ни один перенос не подтверждён, команд %d",t,layout.orders))
 			else
@@ -503,7 +504,7 @@ local function recover_layout(hero,t)
 			end
 			Log.Write(string.format("[Build] Ящик · команд %d, подтверждено %d, в рюкзаке замечено %d, одновременно %d, контроль %.2f с, всего %.2f с",
 				layout.orders,layout.hidden,layout.seen_count,layout.peak,layout.locked,t-layout.started))
-			if hp<layout.hp then B.box_recovery={at=t,hp=layout.hp} end
+			if hp<layout.hp and layout.peak>0 then B.box_recovery={at=t,hp=layout.hp} end
 		end
 		B.box_layout=nil
 	end
@@ -526,7 +527,7 @@ function B.try_swap_backpack()
 	end
 	if t<B.swap_next then return end
 	local check=B.box_recovery
-	if check then
+	if check and not B.box_layout then
 		local hp=Entity.GetMaxHealth(hero)
 		if hp>=check.hp or t-check.at>=9 then
 			Log.Write(string.format("[Build] %.2f через %.2f с после возврата максимум HP %d/%d",t,t-check.at,hp,check.hp))
@@ -618,6 +619,7 @@ function B.try_swap_backpack()
 	if protect or B.box_layout then near,threat=box_near(hero,t) end
 	if B.box_layout then
 		local layout=B.box_layout
+		if threat then layout.restore_lock=0 end
 		if blocked then
 			layout.locked_since=layout.locked_since or t
 			if threat then
@@ -626,6 +628,9 @@ function B.try_swap_backpack()
 			return
 		end
 		if layout.locked_since then
+			if layout.clear and not threat then
+				layout.restore_lock=(layout.restore_lock or 0)+t-math.max(layout.locked_since,layout.clear)
+			end
 			layout.locked=layout.locked+t-layout.locked_since
 			layout.locked_since=nil
 		end
@@ -639,9 +644,13 @@ function B.try_swap_backpack()
 	end
 	if threat then
 		if not B.box_layout then
-			local layout={owned={},guard_last=not reserved or #free<5,hp=Entity.GetMaxHealth(hero),hidden=0,
+			-- A second box can arrive before the first set of item bonuses reactivates.
+			local baseline=Entity.GetMaxHealth(hero)
+			if check and check==B.box_recovery and t>=check.at and t-check.at<9 then
+				baseline=math.max(baseline,check.hp)
+			end
+			local layout={owned={},guard_last=not reserved or #free<5,hp=baseline,hidden=0,
 				main={},sent={},seen={},late={},orders=0,seen_count=0,peak=0,current=0,locked=0,started=t}
-			B.box_recovery=nil
 			for i=0,5 do
 				local original=B.swap_origin[i]
 				if original and t-original.seen<=0.4 then

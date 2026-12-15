@@ -242,6 +242,7 @@ local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult, ctx)
 		if hz.precaution and (hz.pulverize or hz.swipe_reach) then return false,"exit_reach" end
 		if ctx.exit_roshan and hz.roshan_body then return false,"exit_steer" end
 	end
+	if hz.finale_center and #HAZ.safe_zones()>0 then return false,"keep_spotlight" end
 	if hz.infest then return true,"infest" end
 	if hz.sh == "safe_zone" then return true, "spotlight" end
 	local t_in = tonumber(tti) or 0

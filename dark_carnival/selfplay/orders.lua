@@ -138,7 +138,11 @@ local function order(kind, target, pos, ability, skip_clip)
 		return (ok2 and n2) or "entity"
 	end)
 	local ok_ab, ab_n = pcall(function() return ability and Ability.GetName(ability) or "" end)
-	log("order", kind, (ok_nm and nm) or "", pos and string.format("%.0f,%.0f", pos.x, pos.y) or "", (ok_ab and ab_n) or "")
+	local details=ok_ab and ab_n or ""
+	if chase and not redirected and target and Entity.IsEntity(target) then
+		details=string.format("idx=%s hp=%d",tostring(Entity.GetIndex(target)),math.floor(Entity.GetHealth(target) or 0))
+	end
+	log("order", kind, (ok_nm and nm) or "", pos and string.format("%.0f,%.0f", pos.x, pos.y) or "", details)
 	local is_mv = kind == ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION or kind == ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE
 	run.next_order = now() + (is_mv and 0.06 or 0.03)
 	run.last_order_t = now()
@@ -178,7 +182,8 @@ local function move_to(pos, attack_move, skip_clip)
 	local last = run.last_move
 	local t = now()
 	attack_move = attack_move == true
-	local approach = (run.task=="approach" or run.task=="hunt" or run.task=="pull") and not attack_move and not skip_clip
+	local approach = (run.task=="approach" or run.task=="hunt" or run.task=="pull" or run.task=="optional")
+		and not attack_move and not skip_clip
 	if approach and scope.approaching(hero, pos, t) then return end
 	if run.backstage_since and run.task=="backstage" and not attack_move and last and last.pos
 		and last.attack==false and last.sent_t and t>=last.sent_t and t-last.sent_t<0.30

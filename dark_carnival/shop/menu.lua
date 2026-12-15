@@ -158,6 +158,9 @@ do
 	ui.swap_hint=ui.swap_rules:Find("Swap Rules Hint") or ui.swap_rules:Label("Swap Rules Hint")
 	ui.swap_plan=ui.swap_rules:Find("Swap Preview") or ui.swap_rules:Label("Swap Preview")
 	ui.swap_result=ui.swap_rules:Find("Last Box Pass") or ui.swap_rules:Label("Last Box Pass")
+	ui.swap_lock=ui.swap_rules:Find("Swap Delay") or ui.swap_rules:Label("Swap Delay")
+	ui.swap_lock:ToolTip(ru and "Часть времени возврата, когда герой был оглушён или поддерживал способность. Входит в общее время возврата."
+		or "Time spent stunned or channeling while restoring. Included in the total restore time.")
 	ui.swap_result:ToolTip(ru and "Последний проезд. Сколько вещей одновременно было в рюкзаке и за сколько секунд после опасности они вернулись в свои слоты. Игровая задержка бонусов считается отдельно."
 		or "Last pass. Peak number of sheltered items and time to restore their slots after the threat. Item bonuses can reactivate later.")
 	ui.swap_plan:ToolTip(ru and "Показаны номера слотов в порядке переноса от ящика. Доступны свободные места и разрешённые подмены. При равной цене первым идёт меньший номер."
@@ -321,7 +324,7 @@ do
 	local custom,native,disabled=0,1,2
 	local rows,choices={},ru and {"Авто","Не трогать","Прятать первым","В основу","Подмена"} or {"Auto","Never move","Hide first","Equip","Substitute"}
 	local last_native,initialized,busy,waiting
-	local next_read,next_rows,previous_status,previous_hint,previous_plan,previous_result=0,0
+	local next_read,next_rows,previous_status,previous_hint,previous_plan,previous_result,previous_lock=0,0
 	local titles={item_ultimate_scepter="Aghanim's Scepter",item_ultimate_scepter_2="Aghanim's Blessing",
 		item_greater_crit="Daedalus",item_lesser_crit="Crystalys",item_travel_boots="Boots of Travel",
 		item_travel_boots_2="Boots of Travel 2",item_assault="Assault Cuirass",item_sheepstick="Scythe of Vyse",
@@ -425,6 +428,20 @@ do
 					result=string.format(ru and "Ящик · %d шт. · возврат %.2f с" or "Box · %d held · back in %.2fs",last.peak,last.elapsed)
 				end
 			end
+		end
+		local lock
+		if hero and show and ui.box_swap:Get() then
+			local layout,last=B.box_layout,B.swap_report
+			if layout then
+				if layout.locked_since then lock=ru and "Ждём конца оглушения или каста" or "Waiting for stun or channel" end
+			elseif last and last.hero==hero and last.peak>0 and (last.locked or 0)>=0.05 and GameRules.GetGameTime()>=last.at then
+				lock=string.format(ru and "Из них под контролем · %.2f с" or "Stun or channel · %.2fs",last.locked)
+			end
+		end
+		if previous_lock~=(lock or false) then
+			if lock then ui.swap_lock:ForceLocalization(lock) end
+			ui.swap_lock:Visible(lock~=nil)
+			previous_lock=lock or false
 		end
 		if previous_result~=(result or false) then
 			if result then ui.swap_result:ForceLocalization(result) end

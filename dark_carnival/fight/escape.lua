@@ -85,8 +85,38 @@ function E.kidnap(active,hero,npc,idx,p,hpos,t,nearby)
 	h.x,h.y,h.z,h.t_exp=p.x,p.y,p.z or 0,t+0.17
 end
 
+-- Give the player time to move away from the caster before multiple
+-- wheels or balls reach the same spot. Real projectile checks remain active.
+function E.finale(active,hero,npc,idx,p,t,spell,hit)
+	local wheel="dark_carnival_cogliacci_wheel_of_wonder"
+	local ball="dark_carnival_cogliacci_bounce_attack"
+	local key="cog_center:"..idx
+	local h=active[key]
+	if h and (h.src_ent~=npc or t<h.t0) then active[key],h=nil,nil end
+	local volley=spell==wheel or spell==ball
+	if not volley then
+		for _,w in pairs(active) do
+			if (w.wheel or w.bounce) and w.x and w.y and (not w.t_exp or t<w.t_exp)
+				and (w.x-p.x)^2+(w.y-p.y)^2<=820^2 then
+				volley=true
+				break
+			end
+		end
+	end
+	if not volley and (not h or t>=h.t_exp) then active[key]=nil;return end
+	if not h then
+		h={id=key,layer="guard",sh="zone",t=2,dt="pure",bkb=true,dmax=0,precaution=true,
+			src_ent=npc,source_idx=idx,guarded=true,finale_center=true,
+			exact_tti=false,t0=t,t_hit=0,label="cog_clearance"}
+		active[key]=h
+	end
+	if volley then h.t_exp=math.max(h.t_exp or 0,t+(hit and 1.15 or 0.26)) end
+	h.r=NPC.IsRanged(hero) and math.min(390,math.max(235,(NPC.GetAttackRange(hero) or 400)-125)) or 196
+	h.x,h.y,h.z=p.x,p.y,p.z or 0
+end
+
 function E.urgent(h)
-	return h and (h.siphon_reach or h.siphon or h.kidnap or h.swipe_reach or h.trample or h.pulverize or h.flop or h.volley or h.burn or h.bounce or h.hammer or h.lob or h.acid or h.gaoler or h.flame or h.time_field)
+	return h and (h.finale_center or h.siphon_reach or h.siphon or h.kidnap or h.swipe_reach or h.trample or h.pulverize or h.flop or h.volley or h.burn or h.bounce or h.hammer or h.lob or h.acid or h.gaoler or h.flame or h.time_field)
 end
 
 -- Time Zone has a 375 radius and 45 degree yaw. Use its four faces as
@@ -312,6 +342,34 @@ end
 
 -- Recheck the position at the actual impact. A straight walk may already
 -- be underway, but reversing needs a fresh order and a full turn.
+-- Flight between impacts. Use measured horizontal speed and compensate
+-- for gravity over the sampling interval before solving z(t)=floor.
+function E.ball_landing(m,p,base,t,dt,vx,vy)
+	local z=p.z or 0
+	local prev=m.ball_z
+	m.ball_z=z
+	if not prev or dt<0.035 or dt>0.22 or z<base+22 or z>base+1900 then return end
+	local dz=z-prev
+	if math.abs(dz)<1 and not m.airborne then return end
+	local speed2=vx*vx+vy*vy
+	if speed2>1750^2 or (speed2<80^2 and dz>=0) then return end
+	local g=(z-base>485 or speed2<80^2) and 3000 or 2572
+	local vz=dz/dt-g*dt*0.5
+	if vz>1660 or vz< -3800 then return end
+	local time=(vz+math.sqrt(vz*vz+2*g*(z-base)))/g
+	if time<=0 or time>1.10 then return end
+	local eta=t+time
+	local x,y=p.x+vx*time,p.y+vy*time
+	local old=m.airborne
+	if old and math.abs(old.eta-eta)<0.12 and (old.x-x)^2+(old.y-y)^2<96^2 then
+		x,y=x*0.72+old.x*0.28,y*0.72+old.y*0.28
+	end
+	return {layer="unit",sh="circle",label="ball_landing",x=x,y=y,z=base,r=232,
+		t=3,dt="magic",dmax=2500,cc=true,bounce=true,landing="marker",guarded=true,
+		src_ent=m.ent,ability_name=m.spec.ability,exact_tti=false,t0=t,t_hit=eta,eta=eta,
+		t_exp=math.min(t+0.21,eta+0.09)}
+end
+
 function E.impact_gap(h,x,y,dx,dy,t,turn,walk,hull,lag,dot)
 	if not ((h.bounce or h.flop or h.lob or h.hammer) and h.landing and h.eta and h.eta>=t) then return end
 	local rx,ry=x-h.x,y-h.y
