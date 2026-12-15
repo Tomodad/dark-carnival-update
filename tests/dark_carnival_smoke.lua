@@ -1281,6 +1281,161 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3844()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local hero,play,H,run=world.hero,api.play,api.haz,api.match
+    local D=play.use("assets.dc_dodger")
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    local enemies=NPCs.InRadius
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    local function tick(dt)
+        world.t=world.t+dt
+        H.tick(hero)
+        return H.query(hero.pos.x,hero.pos.y,world.t)
+    end
+    local beast=npc("npc_dota_creature_primal_beast",3,-590,0)
+    NPCs.InRadius=function() return {beast} end
+    beast.mods.modifier_primal_beast_trample=true
+    H.reset()
+    assert(not tick(0.06).primary,"idle beast triggered at range")
+    beast.pos=Vector(-548,0,128)
+    local q=tick(0.08)
+    assert(q.primary and q.primary.trample and q.min_tti>0 and q.min_tti<0.5,"no Trample prediction on approach")
+    local good=H.eval_segment(0,0,535,0,world.t,390,nil,0.06,{lag=0.05})
+    local back=H.eval_segment(0,0,-445,0,world.t,390,nil,0.06,{lag=0.05})
+    assert(good.end_danger==0 and not good.imminent_mid and back.guarded and back.imminent_mid,"Trample relative motion")
+    assert(D.tick(hero,{items=false,diff=5,swing_rem=0.17}) and hero.move_to and D.commit and D.commit.escape,"Trample should preempt swing")
+    assert(hero.move_to.x>0 or math.abs(hero.move_to.y)>300,"running into boss")
+    beast.pos=Vector(-594,0,128)
+    assert(not tick(0.08).primary,"continued projecting after reversal")
+    beast.pos=Vector(-90,0,128)
+    q=tick(0.08)
+    assert(q.primary and q.primary.vx==0,"teleport gave false Trample velocity")
+    local leave=H.eval_segment(0,0,535,0,world.t,390,nil,0.07,{lag=0.06})
+    assert(leave.end_danger==0 and not leave.imminent_mid and leave.exposure>0.65,"clean exit incorrectly forbidden")
+    beast.mods={}
+    assert(not tick(0.08).primary,"aura survived modifier end")
+    local pending={}
+    H.escape.trample(pending,beast,1,beast.pos,world.t,true)
+    H.escape.trample(pending,beast,1,beast.pos,world.t+0.12,false)
+    assert(pending["aura:1"],"windup lost before modifier")
+    H.escape.trample(pending,beast,1,beast.pos,world.t+0.36,false)
+    assert(not pending["aura:1"],"cancelled windup never expired")
+
+    H.reset(); D.reset()
+    NPCs.InRadius=function() return {} end
+    play.shared.run_stage="combat_16_cogliacci_transformed"
+    tick(0.5)
+    local function marker(id,x,y,delay,burn)
+        H.on_particle_create({index=id,fullName=burn and "particles/cogliacci_bounce_burn.vpcf" or "particles/calldown_marker.vpcf"})
+        H.on_particle_update({index=id,controlPoint=0,position=Vector(x,y,128)})
+        H.on_particle_update({index=id,controlPoint=1,position=Vector(195,-195,-195)})
+        if delay then H.on_particle_update({index=id,controlPoint=2,position=Vector(delay,0,0)}) end
+    end
+    marker(8441,-130,0,1.25)
+    marker(8442,-128,18,0.53)
+    marker(8443,0,335,nil,true)
+    q=tick(0)
+    assert(q.count==2 and q.escape and q.primary.bounce,"lost overlapping markers")
+    local early=H.eval_segment(0,0,320,0,world.t,520,nil,0.02,{lag=0.04})
+    local late=H.eval_segment(0,0,320,0,world.t,260,nil,0.15,{lag=0.08})
+    assert(early.bounce_slack and early.bounce_slack>0 and late.bounce_slack<0,"turn and ping not charged against landing")
+    local through=H.eval_segment(0,0,0,680,world.t,520)
+    assert(through.guarded and through.imminent_mid,"walked through a burning patch")
+    hero.move_to=nil
+    assert(D.tick(hero,{items=false,diff=5}) and D.commit and D.commit.escape,"no Bounce escape")
+    local dest=hero.move_to
+    assert(dest and dest.x>0 and dest.y<180,"escape into overlapping fires")
+    H.on_particle_destroy({index=8441})
+    H.on_particle_destroy({index=8442})
+    assert(tick(0.39).primary,"marker dropped on destruction")
+    hero.pos=Vector(138,0,128)
+    assert(not tick(0.02).primary,"not outside test circle")
+    local msg=string.format("dest=%.1f,%.1f remain=%.2f",dest.x,dest.y,D.commit.finish_by-world.t)
+    assert(D.tick(hero,{items=false,diff=5}) and D.commit,"attack took control at dangerous edge "..msg.." "..tostring(D.last_reason))
+    tick(0.50)
+    assert(H.query(0,0,world.t).primary,"marker dropped before impact")
+    assert(not tick(0.8).primary and not D.tick(hero,{items=false,diff=5}),"dodge did not hand back combat")
+    hero.pos=Vector(0,0,128)
+    H.reset(); D.reset()
+    NPCs.InRadius=enemies
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+
+    play.shared.run_stage="combat_3"
+    play.ui.enable:Set(true)
+    play.ui.items:Set(false)
+    play.ui.formation:Set(false)
+    run.on,run.encounter,run.objectives,run.in_airlock,run.backstage_open=true,"combat_3",{},false,false
+    local frame=GlobalVars.GetFrameCount
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    local I,parse=play.interact,play.net.parse
+    local post=npc("npc_dota_dark_carnival_channel_outpost",2,100,0)
+    local cap=ability("ability_dark_carnival_channel_outpost",{behavior=B_UNIT,mana_cost=0})
+    hero.abilities[cap.name]=cap
+    assert(I.begin(hero,post,"outpost"))
+    local function notify(kind,objective)
+        play.net.parse=function() return "ui_notification",{notification_type=kind,objective_type=objective} end
+        play.selfplay.OnPostReceivedNetMessage({message_id=148})
+    end
+    notify(16,3)
+    assert(run.interaction and not run.outposts_cleared,"unrelated notification cancelled real capture")
+    notify(16,5)
+    assert(run.outposts_cleared and not run.interaction and not run.channel_wait,"stuck after team completed outposts")
+    assert(not I.begin(hero,post,"outpost"),"recaptured completed outpost")
+    notify(0)
+    play.net.parse=parse
+    assert(not run.outposts_cleared,"outpost completion leaked into next stage")
+    run.encounter,run.in_airlock,run.backstage_open="combat_4",false,false
+    assert(I.begin(hero,post,"outpost"))
+    hero.hp=417
+    world.t=world.t+0.65
+    local channel=NPC.IsChannellingAbility
+    NPC.IsChannellingAbility=function(unit) return hero==unit end
+    assert(I.wait(hero,world.t),"interrupted actual outpost channel")
+    NPC.IsChannellingAbility=channel
+    world.t=world.t+0.06
+    assert(not I.wait(hero,world.t) and I.deferred(post),"false channel held under fire")
+    hero.max_hp=985
+    local rb=ability("gyrocopter_rocket_barrage_dc",{cast_point=0,range=400})
+    local flak=ability("gyrocopter_flak_cannon",{cast_point=0})
+    hero.abilities={[0]=rb,[2]=flak,[rb.name]=rb,[flak.name]=flak}
+    local ring={}
+    for i=1,10 do
+        local x,y=100*math.cos(i*math.pi/5),100*math.sin(i*math.pi/5)
+        local name="npc_dota_frog_melee_creep"
+        ring[i]={npc=npc(name,3,x,y,{hp=50*i}),name=name,x=x,y=y,vx=0,vy=0,hp=50*i,hull=24,visible=true,weight=1,reach=150}
+    end
+    play.shared.dc_dodger_native_active=true
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    local saved,calls=Ability.CastNoTarget,{}
+    Ability.CastNoTarget=function(a) calls[#calls+1]=a; a.cd=10; return true end
+    local function combat()
+        world.t=world.t+0.12
+        play.combat_step(hero,ring,nil,nil,nil,nil,false)
+    end
+    combat()
+    assert(#calls==1 and calls[1]==rb,"boxed gyro did not use Barrage")
+    combat()
+    assert(#calls==2 and calls[2]==flak,"boxed gyro did not prime Flak")
+    hero.mods.modifier_gyrocopter_flak_cannon=true
+    combat()
+    assert(run.swing and run.swing.target==ring[1].npc,"gyro did not fire at weakest blocker")
+    local prev=#orders
+    combat()
+    assert(#orders==prev,"walk cancelled gyro shot")
+    Ability.CastNoTarget=saved
+    GlobalVars.GetFrameCount=frame
+    print("3.8.44: Trample, Bounce, outpost and Gyrocopter OK")
+end
+
 local function regressions3843()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -7007,7 +7162,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

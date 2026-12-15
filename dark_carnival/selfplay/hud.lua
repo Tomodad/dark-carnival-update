@@ -227,6 +227,10 @@ local function read_hud()
 		shared.encounter = run.encounter
 	end
 	if run.encounter ~= prev_enc then
+		if run.encounter ~= "" and run.outpost_room~=run.encounter then
+			run.outpost_room=run.encounter
+			run.outposts_cleared,run.obj_done=nil,nil
+		end
 		if run.encounter ~= "" then
 			shared.final_boss_killed = nil
 			if prev_enc ~= "" then
@@ -544,6 +548,7 @@ local function on_event(name, data)
 		run.front_boss, run.front_until = nil, nil
 		run.opened_chests, run.chest_watch, run.chest_loot_until, run.channel_wait = {}, nil, nil, nil
 		run.pickup_watch, run.pickup_skip_temp, run.pickup_meta = nil, {}, nil
+		run.outposts_cleared,run.obj_done=nil,nil
 		run.stage_start_at = now()
 		run.curtain_opened_at = run.stage_start_at
 		run.last_exit_goal, run.to_exit_lock, run.exit_route, run.exit_push, run.exit_push_ban = nil, nil, nil, nil, nil
@@ -587,7 +592,9 @@ local function on_event(name, data)
 		-- an optional objective started: log its units (some names are still guesses)
 		run.survey_optional_at = now() + 2
 	elseif name == "ui_notification" and (data.notification_type == 16 or data.notification_type == 21 or data.notification_type == 22) then
-		-- 16 ~ elite NPC/gift toast (elite_name_index/elite_surname_index); 21/22 ~ round start/open.
+		if data.notification_type==16 and tonumber(data.objective_type)==5 then
+			scope.interact.finish_outposts()
+		end
 		-- Never mapped to a panel — log the payload so the next log names it.
 		local kv = {}
 		for k, v in pairs(data) do kv[#kv + 1] = tostring(k) .. "=" .. tostring(v) end

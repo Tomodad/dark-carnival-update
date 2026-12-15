@@ -207,6 +207,8 @@ local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult)
 		return false, "ethereal"
 	end
 	-- Compute real post-mitigation damage vs current HP early (used by barrier, rush_door, and chip trade!)
+	-- A shield sufficient for one tick does not cover a full Trample or a burning patch.
+	if HAZ.escape.urgent(hz) then return true,"escape" end
 	local d_idx = math.max(1, math.min(5, tonumber(diff) or 3))
 	local mult = (hz.barrage and barrage_mult and barrage_mult > 1) and barrage_mult or 1
 	local raw = (tonumber(hz.dmax) or 650) * (0.55 + d_idx * 0.10) * mult
@@ -888,6 +890,15 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 	end
 
 	local pri = q.primary
+	if pri and pri.trample then HAZ.escape.candidates(pri,hx,hy,hull,add) end
+	if pri and (pri.burn or (pri.bounce and pri.landing)) then
+		local edge=pri.r+hull+68
+		local bearing=math.atan(hy-pri.y,hx-pri.x)
+		for i=-2,2 do
+			local a=bearing+i*math.pi/6
+			add(pri.x+edge*math.cos(a),pri.y+edge*math.sin(a),570-65*math.abs(i))
+		end
+	end
 	if pri and pri.flop then
 		local track=pri.track
 		local ux,uy=pri.ux or (track and track.ux),pri.uy or (track and track.uy)
@@ -1459,6 +1470,19 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			local rank = strictly_safe and 3 or (seg.outside_safe and 0 or (seg.end_danger > 0 and 1 or 2))
 			local reach_w = radial and 750 or (spot_sz and q.danger <= 0) and 150 or (is_tether_break and 320 or ((is_wheel or has_wheels) and 520 or (multi_whip and 950 or 1850)))
 			local sc = bonus - t_reach*reach_w - seg.exposure*2000
+			local urgent=q.escape or HAZ.escape.urgent(q.primary)
+			if urgent then
+				sc=sc-seg.exposure*2600-ft*1350
+				if seg.escape_gap then sc=sc+math.min(74,seg.escape_gap)*7 end
+				if cur_ux and dist>10 then
+					local dot=(cur_ux*dx+cur_uy*dy)/dist
+					if dot<0 then sc=sc+dot*960 end
+				end
+			end
+			if seg.bounce_slack then
+				sc=sc+math.min(0.20,seg.bounce_slack)*2900
+				if strictly_safe and seg.bounce_slack<0 then rank,strictly_safe=2.8,false end
+			end
 			if seg.blast_slack then
 				-- Prefer room for steering errors over staying in attack range.
 				sc=sc+math.min(0.28,seg.blast_slack)*3600
@@ -1571,7 +1595,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 				local dtx, dty = cx - tx, cy - ty
 				local dt = math.sqrt(dtx * dtx + dty * dty)
 				-- Never pull forward toward an Enraged Sven/Lifestealer, while snapping Pugna Life Drain, during Wheel of Wonder, OR toward wave enemies while kiting/surrounded!
-				local suppress_pull = radial or (q.primary and (q.primary.nether_pre or q.primary.open_wounds)) or kiting or (enraged_boss ~= nil) or is_wheel or has_wheels or is_tether_break
+				local suppress_pull = urgent or radial or (q.primary and (q.primary.nether_pre or q.primary.open_wounds)) or kiting or (enraged_boss ~= nil) or is_wheel or has_wheels or is_tether_break
 					or (not is_boss and is_ranged and ((close_m or 0) >= 1 or (pack_info and pack_info.has_heavy)))
 				if not suppress_pull then
 					local uptime = dt <= atk_r-20 and 700 or -math.min(700,(dt-atk_r)*1.3)
@@ -1596,7 +1620,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 						local dot_s = (dx * sd.ux + dy * sd.uy) / dist
 						if dot_s > 0.55 then
 							sc = sc - 4200
-							if rank > 1.5 then rank = 1.5 end
+							if rank > 1.5 and not (urgent and rank>=2.8) then rank = 1.5 end
 							break
 						end
 					end
@@ -2338,7 +2362,12 @@ function D.tick(hero, ctx)
 	if D.commit and q.danger <= 0 and not q.outside_safe then
 		local cdx, cdy = D.commit.x - hx, D.commit.y - hy
 		local cd = math.sqrt(cdx * cdx + cdy * cdy)
-		if D.commit.radial and D.commit.radial.t_exp and cd>16 and cd<350 and D.commit.radial.t_exp>def.gt
+		if D.commit.escape and cd>16 and def.gt<D.commit.finish_by then
+			-- Do not hand movement back to the attack order on the very edge.
+			-- Re-query live hazards in case the marker expired or the boss turned.
+			local padded=HAZ.query(hx,hy,def.gt,filter_fn,48)
+			if padded.escape then q,finishing_commit=padded,true end
+		elseif D.commit.radial and D.commit.radial.t_exp and cd>16 and cd<350 and D.commit.radial.t_exp>def.gt
 			and def.gt<D.commit.finish_by and filter_fn(D.commit.radial,0) then
 			local endseg=HAZ.eval_segment(hx,hy,D.commit.x,D.commit.y,def.gt,def.ms,filter_fn,
 				face_time(hero,D.commit.x,D.commit.y,hz_z),WHEEL_ORDER)
@@ -2390,12 +2419,12 @@ function D.tick(hero, ctx)
 			local look_d = math.min(130, def.ms * 0.24)
 			local route = HAZ.eval_segment(hx,hy,hx+fx*look_d,hy+fy*look_d,def.gt,def.ms,filter_fn,0,WHEEL_ORDER)
 			local hit = route.first_hit
-			local is_soft_zone = hit and hit.sh == "zone" and hit.t < TIER_LETHAL and not hit.cc
-			local tti_lim = (hit and (hit.nether_pre or hit.wheel or hit.bounce or hit.pie_size or hit.whoopie or hit.ranged_shot)) and 0.85 or ((hit and hit.layer == "lin" and hit.t >= TIER_LETHAL) and 0.75 or 0.45)
+			local is_soft_zone = hit and hit.sh == "zone" and hit.t < TIER_LETHAL and not hit.cc and not hit.burn
+			local tti_lim = (hit and (hit.nether_pre or hit.wheel or HAZ.escape.urgent(hit) or hit.pie_size or hit.whoopie or hit.ranged_shot)) and 0.85 or ((hit and hit.layer == "lin" and hit.t >= TIER_LETHAL) and 0.75 or 0.45)
 			-- `hit` ALREADY passed `filter_fn` (`should_dodge == true`): intercept any dodged linear projectile (incl. Diff 5 / barrage Bubble Cannon!)
 			if hit and not is_soft_zone and route.min_tti <= tti_lim
 				and (hit.t >= TIER_HEAVY or hit.cc or hit.wheel or hit.landing or hit.ranged_shot or hit.layer == "lin")
-				and not (rush_door and hit.t < TIER_LETHAL and hit.landing ~= "smash") then
+				and not (rush_door and hit.t < TIER_LETHAL and hit.landing ~= "smash" and not HAZ.escape.urgent(hit)) then
 				q.primary, q.min_tti, q.danger = hit, route.min_tti, route.max_danger
 				q.max_tier, q.has_cc, q.all_exact_tti = route.max_tier, hit.cc, false
 				predictive_intercept = true
@@ -2593,6 +2622,9 @@ function D.tick(hero, ctx)
 		local t_now = clock_tick
 		local remaining = math.sqrt((D.commit.x-hx)^2+(D.commit.y-hy)^2)
 		local stall_wait = (def.tethered or def.ms <= 220) and 0.30 or 0.22
+		if D.commit.escape and def.ms>220 and not def.tethered then
+			stall_wait=math.max(0.16,math.min(0.25,live_lat+0.07))
+		end
 		-- The first movement sample may arrive late during the clown windup.
 		-- Keep validating the route below, but don't blacklist it on a single late tick.
 		if q.primary and (q.primary.label or ""):find("clown_melee_smash",1,true)
@@ -2693,6 +2725,8 @@ function D.tick(hero, ctx)
 							def.hull,lanes,spawns,nil,nil,hx,hy,ft,WHEEL_ORDER.lag)
 						replan = score >= 1800
 					end
+					if (cseg.bounce_slack and cseg.bounce_slack<0)
+						or (D.commit.escape and cseg.escape_gap and cseg.escape_gap<32) then replan=true end
 					if (cseg.pie_slack and cseg.pie_slack<0) or (cseg.blast_hit and not D.commit.corner) then replan=true end
 					if meteor(q.primary) and (cseg.meteor_late or (not D.commit.corner and
 					(D.commit.x-q.primary.x)^2+(D.commit.y-q.primary.y)^2 < ((q.primary.r or 275)+def.hull+26)^2)) then replan=true end
@@ -2757,7 +2791,7 @@ function D.tick(hero, ctx)
 	--    keep attacking & casting until the last safe frame (`t_escape + 0.14s`) — on BOTH bosses AND waves!
 	--    Also never cancel the final <= 0.18s of an active attack swing if there is enough TTI left to finish the hit & still escape!
 	local incoming_ray = q.primary and q.primary.radial_ray and q.min_tti<3.3
-	local urgent_shot = q.primary and (q.primary.hook or q.primary.flame or q.primary.charge
+	local urgent_shot = q.escape or HAZ.escape.urgent(q.primary) or q.primary and (q.primary.hook or q.primary.flame or q.primary.charge
 		or (q.primary.ranged_shot and q.min_tti <= 0.85))
 	local allow_lazy = not meteor(q.primary) and q.all_exact_tti and not incoming_ray and not urgent_shot and not (q.primary and q.primary.wheel)
 	local swing_rem = (ctx and tonumber(ctx.swing_rem)) or 0
@@ -2844,6 +2878,7 @@ function D.tick(hero, ctx)
 				start_x = stationary and prev.start_x or hx, start_y = stationary and prev.start_y or hy,
 				x = best_pt.x, y = best_pt.y, z = best_pt.z,
 				corner = best_pt.corner, hazard = best_pt.corner and q.primary or nil,
+				escape = (q.escape or HAZ.escape.urgent(q.primary)) and true or nil,
 				radial = q.primary and (q.primary.radial_ray or q.primary.pugna_warning or q.primary.icicle_warning) and q.primary or nil,
 				wheel_until = q.primary and q.primary.wheel and best_pt.safe and def.gt+math.min(0.55,t_reach+0.12) or nil,
 				finish_by = def.gt + t_reach + 0.30,

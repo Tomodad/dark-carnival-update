@@ -195,6 +195,7 @@ end
 -- counts, and we also remember the entity (table-keyed, immune to index reuse) once seen complete
 -- so a one-frame sighting disables the outpost for good.
 local function outpost_done(npc)
+	if run.outposts_cleared then return true end
 	-- Ground truth, exactly like the elite chest: the HUD objective panel shows a green checkmark
 	-- once the outpost side-objective row is Complete. ANY objectives key mentioning "outpost" that
 	-- is Complete means every outpost is done - never approach/interact them again this run.
@@ -711,7 +712,7 @@ local function optional_step(hero)
 			end
 		end
 	end
-	if #outposts > 0 then
+	if #outposts > 0 and not run.outposts_cleared then
 		-- Every outpost already reports complete (HUD tick / modifier / teammate finished it): drop any leftover
 		-- pseudo-channel state so we leave at once instead of standing ~8s "channelling" a finished capture.
 		local all_outposts_done = true

@@ -8,6 +8,18 @@ function I.deferred(target)
 	return retry and retry.after > now()
 end
 
+-- Only the team completion event is conclusive for all posts. A single
+-- captured entity or an expired channel must not complete the entire task.
+function I.finish_outposts()
+	run.outposts_cleared=true
+	if run.interaction and run.interaction.kind=="outpost" then
+		run.interaction,run.channel_wait=nil,nil
+	end
+	if scope.__suppress_pchan then scope.__suppress_pchan(os.clock()+1.0) end
+	run.next_think,run.next_order=0,0
+	scope.log("outposts complete",run.encounter)
+end
+
 local function chest_done(target, name)
 	if name == elite and run.objectives and run.objectives.OpenEliteChest == true then return true end
 	if NPC.HasModifier(target, "modifier_dark_carnival_teleport_then_delete") then return true end
@@ -59,6 +71,13 @@ function I.wait(hero, t)
 		return false
 	end
 	if (Entity.GetAbsOrigin(n)-Entity.GetAbsOrigin(hero)):Length2D() > 390 then I.cancel(); return false end
+	if not chest and t-w.start>=0.55 and not NPC.IsChannellingAbility(hero)
+		and Entity.GetHealth(hero)<math.min(w.hp-0.12*w.maxhp,0.52*w.maxhp) then
+		run.interact_retry[n].after=t+3
+		scope.log("outpost: under fire, no channel",w.name)
+		I.cancel()
+		return false
+	end
 	if scope.__hero_channel_like(hero) then
 		w.seen, w.ended = true, nil
 	elseif w.seen then
@@ -67,6 +86,7 @@ function I.wait(hero, t)
 	if (w.ended and t - w.ended >= 0.4) or (t >= w.deadline and not NPC.IsChannellingAbility(hero)
 		and (not chest or not w.seen or t-w.start>=6)) then
 		local retry = run.interact_retry[n]
+		if not chest then retry.after=t+1.25 end
 		if retry.tries >= 3 then
 			retry.tries, retry.after = 0, t + 5
 			run.chest_stick = nil
@@ -82,7 +102,7 @@ end
 function I.begin(hero, target, kind)
 	local t = now()
 	if run.interaction then return I.wait(hero,t) end
-	if I.deferred(target) then return false end
+	if I.deferred(target) or (kind=="outpost" and scope.outpost_done(target)) then return false end
 	local chest = kind == "chest"
 	run.interact_retry = run.interact_retry or {}
 	local retry = run.interact_retry[target] or {tries=0,after=0}
@@ -108,6 +128,7 @@ function I.begin(hero, target, kind)
 	end
 	if not sent then retry.after = t + 0.5; return false end
 	local w = {target=target, hero=hero, name=NPC.GetUnitName(target), idx=Entity.GetIndex(target), kind=kind,
+		hp=Entity.GetHealth(hero),maxhp=math.max(1,Entity.GetMaxHealth(hero)),
 		start=t, deadline=t+(chest and 1.15 or 6.6), room=run.encounter, airlock=run.in_airlock == true}
 	run.interaction = w
 	if chest then run.chest_watch = w; set_task("chest")

@@ -2665,6 +2665,7 @@ function selfplay.OnGameEnd()
 	side.release_globe()
 	scope.routines.summonFocus = nil
 	run.interaction, run.interact_retry = nil, nil
+	run.outposts_cleared,run.outpost_room,run.obj_done=nil,nil,nil
 	run.final_transition,run.boss_path = nil,nil
 	run.minigame, run.external_until, run.pt_cycle, run.pt_next = false, nil, nil, 0
 	run.breakout,run.phase_retry_at,run.boss_stop_at,run.body_trapped_until,run.body_trapped_pos=nil,nil,nil,nil,nil

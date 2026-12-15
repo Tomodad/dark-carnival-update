@@ -2942,6 +2942,32 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		or (press>=3 and blocked>=8 and (ranged or hp<0.75 or press>=4)))
 	if not (exit_rush or is_rooted or is_tethered or fight.brawl or NPC.IsStunned(hero))
 		and (boxed or (run.breakout and run.breakout.dest and t<run.breakout.until_t and press>0)) then
+		if boxed and hero_key(hero):gsub("_dc$","")=="gyrocopter" and not (shared.dc_dodger_pending
+			or spot.active or shared.dc_spotlight_active or fight.busy(hero)) and t>=(shared.dodge_until or 0)
+			and spot.point_hazard(hx,hy,t)<0.8 then
+			local swinging,ready=attack_clock(hero,t,hx,hy,range,attack_interval(hero))
+			if swinging then return true end
+			local victim
+			if ready and not NPC.HasState(hero,ms_st.MODIFIER_STATE_DISARMED) then
+				for _,u in ipairs(close_u) do
+					if not u.prio_destroy and not u.attack_only and u.npc and Entity.IsAlive(u.npc)
+						and fight.dist(hx,hy,u.x,u.y)<=range-12 and clear_line(pos,Vector(u.x,u.y,pos.z))
+						and (not victim or u.hp<victim.hp) then victim=u end
+				end
+			end
+			local cast=fight.gyro_breakout(hero,close_u,TAG,scope.spell_user_enabled,victim~=nil)
+			if cast then
+				log("gyro breakout",cast,"near",press)
+				run.next_order=t+0.05
+				return true
+			end
+			if victim and (NPC.HasModifier(hero,"modifier_gyrocopter_flak_cannon") or blocked>=10
+				or stuck_bodies or hp<0.44) and start_swing(hero,victim.npc,t,attack_point(hero),close_u) then
+				run.breakout=nil
+				set_task("fight")
+				return true
+			end
+		end
 		if largo and boxed and not shared.dc_dodger_pending and not fight.busy(hero)
 			and not fight.largo_active(hero) and spot.point_hazard(hx,hy,t)<0.8
 			and fight_step(hero,units,true,true,{breakout=true,trapped=true,no_dash=true,max_cp=0.35}) then

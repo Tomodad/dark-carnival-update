@@ -68,6 +68,29 @@ function hb.gyro_calldown_dir(hx, hy, sx, sy, units, focus)
 	return sx + best_dx * 650, sy + best_dy * 650
 end
 
+-- Fire while the way out is blocked. Reserve Flak for an actual swing.
+function fight.gyro_breakout(hero,units,tag,allow,can_hit)
+	if NPC.HasState(hero,scope.SILENCED) then return end
+	local ctx=fight.engagement(hero,units,nil,tag)
+	ctx.trapped,ctx.kiting,ctx.max_cast_point=true,true,0.12
+	local hx,hy=origin(hero)
+	local rb=hb.find_ab(hero,{"gyrocopter_rocket_barrage_dc","gyrocopter_rocket_barrage"},allow)
+	if rb and not ctx.dodge_pending and hb.ready_ok(hero,rb,ctx)
+		and not hb.has_mod(hero,"modifier_gyrocopter_rocket_barrage")
+		and not hb.has_mod(hero,"modifier_gyrocopter_rocket_barrage_dc")
+		and not hb.has_mod(hero,"modifier_item_dark_carnival_relic_rocket_rig")
+		and not has(hb.ab_beh(rb),B_POINT) and not has(hb.ab_beh(rb),B_UNIT)
+		and hb.future_hits(units,hx,hy,hb.radius(rb,400),0.18)>=2 then
+		local fired=hb.cast_nt(rb,ctx)
+		if fired then return ctx.cast_name end
+	end
+	if can_hit and not hb.has_mod(hero,"modifier_gyrocopter_flak_cannon") then
+		local flak=hb.find_ab(hero,{"gyrocopter_flak_cannon"},allow)
+		if flak and hb.ready_ok(hero,flak,ctx) and hb.enemies_in(units,hx,hy,1050)>=2
+			and hb.cast_nt(flak,ctx) then return ctx.cast_name end
+	end
+end
+
 function hb.gyro(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
 	local units = ctx.units

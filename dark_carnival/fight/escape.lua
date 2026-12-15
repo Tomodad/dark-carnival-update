@@ -1,0 +1,102 @@
+return function()
+local E = {}
+local TRAMPLE="dark_carnival_primal_beast_trample"
+
+function E.urgent(h)
+	return h and (h.trample or h.burn or h.bounce)
+end
+
+-- Keep one sample per boss across the short cast and the moving modifier.
+-- Animation, scan and modifier events can all arrive in the same frame.
+function E.trample(active,npc,idx,p,t,windup)
+	local key="aura:"..idx
+	local h=active[key]
+	local live=NPC.HasModifier(npc,"modifier_primal_beast_trample")
+		or NPC.HasModifier(npc,"modifier_dark_carnival_primal_beast_trample")
+	if not live and not windup and not (h and h.starting and t<=h.starting) then
+		active[key]=nil
+		return
+	end
+	if not h or h.src_ent~=npc or t>h.t_exp or t<h.t0 then
+		h={id=key,layer="cast",sh="moving_unit",trample=true,guarded=true,
+			t=2,dt="magic",bkb=false,cc=false,dmax=510,r=330,lead=0.70,
+			source_idx=idx,src_ent=npc,label="primal_trample",ability_name=TRAMPLE,
+			vx=0,vy=0,sx=p.x,sy=p.y,sample=t,t_hit=0,exact_tti=false}
+		active[key]=h
+	end
+	if live then h.starting=nil
+	elseif windup then h.starting=h.starting or t+0.33 end
+	local dt=t-h.sample
+	if dt>=0.033 then
+		local vx,vy=(p.x-h.sx)/dt,(p.y-h.sy)/dt
+		local speed2=vx*vx+vy*vy
+		if dt>0.22 or speed2>850^2 or speed2<45^2 then
+			vx,vy=0,0
+		elseif h.vx*vx+h.vy*vy>0 then
+			vx,vy=0.75*vx+0.25*h.vx,0.75*vy+0.25*h.vy
+		end
+		h.vx,h.vy,h.sx,h.sy,h.sample=vx,vy,p.x,p.y,t
+	end
+	h.x,h.y,h.z,h.t0,h.t_exp=p.x,p.y,p.z or 0,t,h.starting or t+0.22
+	return true
+end
+
+-- Exact relative-motion test. Split at first movement, arrival and the
+-- prediction horizon. A clean exit counts only the initial time spent
+-- inside. Crossing back into the aura (even after stopping) is a hit.
+function E.sweep(h,x,y,dx,dy,t,turn,walk,hull,lag)
+	local age=math.max(0,math.min(h.lead,t-h.t0))
+	local lead,start=h.lead-age,turn+lag
+	local arrival=start+walk
+	local finish=arrival+0.25
+	local rx,ry=x-h.x-h.vx*age,y-h.y-h.vy*age
+	local r=h.r+hull
+	local initial=rx*rx+ry*ry<r*r
+	local hit,exposure,clock=nil,0,0
+	while clock<finish do
+		local next_t=finish
+		if start>clock then next_t=math.min(next_t,start) end
+		if arrival>clock then next_t=math.min(next_t,arrival) end
+		if lead>clock then next_t=math.min(next_t,lead) end
+		local dt=next_t-clock
+		local moving=clock>=start and clock<arrival and walk>0
+		local vx=(moving and dx/walk or 0)-(clock<lead and h.vx or 0)
+		local vy=(moving and dy/walk or 0)-(clock<lead and h.vy or 0)
+		local a,b,c=vx*vx+vy*vy,rx*vx+ry*vy,rx*rx+ry*ry-r*r
+		local enter,leave=0,0
+		if a<0.0001 then
+			if c<0 then leave=dt end
+		elseif b*b>a*c then
+			local root=math.sqrt(b*b-a*c)
+			enter,leave=math.max(0,(-b-root)/a),math.min(dt,(-b+root)/a)
+		end
+		if enter<leave then
+			if initial and clock+enter<=exposure+0.0001 then exposure=clock+leave
+			else hit=hit or clock+enter end
+		end
+		rx,ry,clock=rx+vx*dt,ry+vy*dt,next_t
+	end
+	local gap=math.sqrt(rx*rx+ry*ry)-r
+	if gap<0 or (hit and hit>=arrival) then return hit or 0,true,nil,gap end
+	return hit,false,initial and exposure or nil,gap
+end
+
+function E.candidates(h,hx,hy,hull,add)
+	local ux,uy=h.vx,h.vy
+	local speed=math.sqrt(ux*ux+uy*uy)
+	local r=h.r+hull+74
+	if speed>45 then
+		ux,uy=ux/speed,uy/speed
+		local offset=(hy-h.y)*ux-(hx-h.x)*uy
+		for s=-1,1,2 do
+			local side=s*r-offset
+			add(hx-uy*side,hy+ux*side,740)
+			add(hx-uy*side-ux*120,hy+ux*side-uy*120,560)
+		end
+	end
+	local x,y=h.x+h.vx*h.lead,h.y+h.vy*h.lead
+	local dist=math.sqrt((hx-x)^2+(hy-y)^2)
+	if dist>1 then add(x+(hx-x)*r/dist,y+(hy-y)*r/dist,620) end
+end
+return E
+end
