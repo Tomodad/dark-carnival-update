@@ -122,6 +122,7 @@ local function sync_diff5_from_mode()
 	ACH.mode_diff5 = is_d5
 	ui.diff5_only:Visible(ui.auto_pick:Get()==true and mode==3)
 	ui.pool_status:Visible(false)
+	if scope.pick then scope.pick.pool_status=nil end
 	local d5_sw = PAGES.find(PAGES.pick, "Achievements", "Diff 5 Hero Order")
 	if d5_sw and d5_sw.Get and d5_sw.Set and (d5_sw:Get() == true) ~= is_d5 then
 		pcall(d5_sw.Set, d5_sw, is_d5)

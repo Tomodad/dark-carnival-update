@@ -1281,6 +1281,141 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3882()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        -- Selection must not infer "no clears" just because the reply is late.
+        local l=api.inspect
+        local r,ui,a,gc,pick=l.collection,l.ui,l.ACH,l.gc,l.pick
+        local p0,all,save=Player.GetTeamData,Players.GetAll,a.save
+        local raw,clock,state,mid=GameRules.GetLobbyObjectJson,world.clock,world.state,world.match_id
+        local stats=l.STATS
+        local old_diff,old_hud=stats.difficulty,stats._diff_from_hud
+        Player.GetTeamData=function() return {selected_hero_id=0} end
+        Players.GetAll=function() return {world.player} end
+        a.save=function() end
+        ui.auto_pick:Set(true)
+        ui.pick_mode:Set(3)
+        ui.diff5_only:Set(true)
+        ui.farm:Set(false)
+        for _,n in ipairs(l.ORDER) do ui.heroes:Set(n,n=="crystal_maiden") end
+        local function restart()
+            pick.current,pick.tried,pick.done,pick.select_started,pick.since=nil,{},false,0,0
+        end
+        gc.known,gc.pending,gc.asked_at,gc.unlocked=false,nil,world.clock-9,{}
+        a.diff5_heroes,a.gc_actions={},{}
+        for _,mode in ipairs({3,7}) do
+            ui.pick_mode:Set(mode)
+            restart()
+            local at=#commands
+            r.pick()
+            assert(#commands==at and pick.current==nil and ui.pool_status:Visible(),"blind free pick before progress arrived or status hidden")
+        end
+        gc.points={exhausted=true,due=world.clock-1}
+        r.pick()
+        assert(not pick.current and pick.pool_status:find("manually",1,true),"silent timeout without manual option")
+        gc.points=nil
+        ui.pick_mode:Set(3)
+        gc.known=true
+        restart()
+        r.pick()
+        assert(pick.current=="crystal_maiden","new player with confirmed empty progress cannot select CM")
+        restart()
+        local acc=l.account_id()
+        a.account_id=acc
+        local function sync(actions,season,who)
+            a.on_gc_event_points({event_id=54,account_id=who or acc,active_season_id=season or 3,completed_actions=actions})
+        end
+        sync({{action_id=12000,times_completed=66}})
+        local function game(id,d,outcome,result_id)
+            world.match_id=id
+            world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+            world.clock=world.clock+20
+            stats.difficulty,stats._diff_from_hud=tostring(d),true
+            hero.name="npc_dota_hero_crystal_maiden"
+            l.autoplay.OnFrame()
+            GameRules.GetLobbyObjectJson=function() return '{"match_id":'..(result_id or id)..',"match_outcome":'..outcome..'}' end
+            world.state=Enum.GameState.DOTA_GAMERULES_STATE_POST_GAME
+            world.clock=world.clock+2
+            l.autoplay.OnFrame()
+            l.autoplay.OnGameEnd()
+            GameRules.GetLobbyObjectJson=raw
+        end
+        api.party.ui.log_matches:Set(false)
+        api.party.ui.network:Set(false)
+        local before=#requests
+        game(112345601,4,2)
+        game(112345602,5,3)
+        game(112345603,5,2,112345601)
+        assert(not a.has_diff5("crystal_maiden"),"loss, low difficulty or stale match counted as a clear")
+        game(112345604,5,2)
+        assert(a.has_diff5("crystal_maiden"),"offline play lost a confirmed 5+ win")
+        for i=before+1,#requests do
+            local req=requests[i]
+            assert(req.method=="GET" and not req.url:find("/api/match/",1,true),"offline win submitted telemetry")
+        end
+        sync({{action_id=12000,times_completed=66}})
+        assert(a.has_diff5("crystal_maiden"),"late previous GC snapshot undid recent local win")
+        gc.known=true
+        restart()
+        r.pick()
+        assert(not pick.current,"lagging snapshot allowed an immediate repeat")
+        sync({{action_id=14232,times_completed=1}})
+        assert(a.has_diff5("crystal_maiden") and not a.pending_diff5.crystal_maiden,"confirmed clear still pending")
+        sync({{action_id=12000,times_completed=67}})
+        assert(a.has_diff5("crystal_maiden"),"partial level update wiped an earned hero")
+        sync({{action_id=14231,times_completed=1}},4,acc+1)
+        assert(a.has_diff5("crystal_maiden") and not a.has_diff5("axe"),"wrong account accepted")
+        sync({{action_id=14231,times_completed=1}},4)
+        assert(not a.has_diff5("crystal_maiden") and a.has_diff5("axe"),"season change inherited old clears")
+        sync({{action_id=14231,times_completed=0}},4)
+        assert(not a.has_diff5("axe"),"explicit zero ignored")
+        assert(a.mark_diff5("axe") and not a.mark_diff5("axe"))
+        a.pending_diff5.axe=os.time()-1801
+        assert(not a.has_diff5("axe"),"unverified local clear never expired")
+        local _,_,cnt=a.counts()
+        assert(cnt==0 and not a.pending_diff5.axe,"stale recent win counted")
+        sync({{action_id=14232,times_completed=1}},4)
+        assert(a.has_diff5("crystal_maiden") and a.mark_diff5("lina"))
+        local steam=GC.GetSteamID
+        GC.GetSteamID=function() return tostring(76561197960265728+acc+1) end
+        sync({{action_id=14231,times_completed=1}},4,acc+1)
+        assert(a.account_id==acc+1 and not a.has_diff5("lina") and not a.has_diff5("crystal_maiden") and a.has_diff5("axe"),
+            "previous Steam account's confirmed and pending clears leaked")
+        GC.GetSteamID=steam
+        GameRules.GetLobbyObjectJson,world.clock,world.state,world.match_id=raw,clock,state,mid
+        Player.GetTeamData,Players.GetAll,a.save=p0,all,save
+        stats.difficulty,stats._diff_from_hud=old_diff,old_hud
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.82: Diff 5+ delayed progress and last match protection OK\n")
+end
+
 local function regressions3881()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -14705,7 +14840,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

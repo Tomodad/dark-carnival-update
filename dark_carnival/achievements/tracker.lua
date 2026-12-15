@@ -13,6 +13,7 @@ local M = {
 	relics = {},
 	pending_relics = {},
 	diff5_heroes = {},
+	pending_diff5 = {},
 	gc_actions = {},
 	gc_stats = {},
 	account_id = nil,
@@ -191,12 +192,41 @@ local function j_decode(str)
 	return ok2 and type(res2) == "table" and res2 or nil
 end
 
+function M.parse_lobby_outcome(raw_or_tbl)
+	local tbl = type(raw_or_tbl) == "table" and raw_or_tbl or (type(raw_or_tbl) == "string" and j_decode(raw_or_tbl) or nil)
+	local mo, mid = nil, ""
+	if tbl then
+		mo = tbl.match_outcome
+		if tbl.match_id and tostring(tbl.match_id) ~= "0" then mid = tostring(tbl.match_id) end
+	elseif type(raw_or_tbl) == "string" then
+		mo = raw_or_tbl:match('"match_outcome"%s*:%s*"([^"]+)"') or tonumber(raw_or_tbl:match('"match_outcome"%s*:%s*(%d+)'))
+		mid = raw_or_tbl:match('"match_id"%s*:%s*"?(%d+)"?') or ""
+	end
+	local out = nil
+	mo = tonumber(mo) or mo
+	if mo == 2 or (type(mo) == "string" and mo:find("RadVictory", 1, true)) then
+		out = "win"
+	elseif mo == 3 or (type(mo) == "string" and mo:find("DireVictory", 1, true)) then
+		out = "loss"
+	end
+	return out, mid
+end
+
+-- Only a verified local win can bridge the delay before Event 54
+-- catches up. A provisional clear is scoped to this account and season.
+local function recent_win(stamp)
+	local age=os.time()-(tonumber(stamp) or 0)
+	return age>=0 and age<=1800
+end
+
 function M.save()
 	local payload = j_encode({
 		account_id = M.account_id,
 		souvenirs = M.souvenirs,
 		relics = M.relics,
 		diff5_heroes = M.diff5_heroes,
+		pending_diff5 = M.pending_diff5,
+		gc_season = M.gc_season,
 		gc_actions = M.gc_actions,
 		collection_recent = M.collection_recent,
 		updated_at = os.time(),
@@ -258,6 +288,15 @@ function M.load()
 	end
 	if type(data.diff5_heroes) == "table" then M.diff5_heroes = data.diff5_heroes end
 	if type(data.gc_actions) == "table" then M.gc_actions = data.gc_actions end
+	M.gc_season=tonumber(data.gc_season)
+	if type(data.pending_diff5)=="table" then
+		for _,name in ipairs(M.DIFF5_HERO_ORDER) do
+			local stamp=data.pending_diff5[name]
+			if stamp and recent_win(stamp) then
+				M.pending_diff5[name],M.diff5_heroes[name]=stamp,true
+			elseif stamp then M.diff5_heroes[name]=nil end
+		end
+	end
 	if pruned then M.save() end
 end
 
@@ -272,6 +311,9 @@ local function tbl_count(t)
 end
 
 function M.counts()
+	for name,stamp in pairs(M.pending_diff5) do
+		if not recent_win(stamp) then M.pending_diff5[name],M.diff5_heroes[name]=nil,nil end
+	end
 	return tbl_count(M.souvenirs), tbl_count(M.relics), tbl_count(M.diff5_heroes), tbl_count(M.pending_souvenirs)
 end
 
@@ -359,13 +401,17 @@ end
 function M.has_diff5(hero_short)
 	if not hero_short then return false end
 	local h = tostring(hero_short):gsub("^npc_dota_hero_", "")
-	return M.diff5_heroes[h] == true
+	return M.diff5_heroes[h] == true and (not M.pending_diff5[h] or recent_win(M.pending_diff5[h]))
 end
 
 function M.mark_diff5(hero_short)
 	if not hero_short then return false end
 	local h = tostring(hero_short):gsub("^npc_dota_hero_", "")
-	if h == "" or M.diff5_heroes[h] then return false end
+	if h == "" or M.has_diff5(h) then return false end
+	local valid=false
+	for _,name in ipairs(M.DIFF5_HERO_ORDER) do if name==h then valid=true; break end end
+	if not valid then return false end
+	M.pending_diff5[h]=os.time()
 	M.diff5_heroes[h] = true
 	M.save()
 	Log.Write("[DC-Ach] Зачтён герой для 5+ сложности: " .. h .. string.format(" (всего %d/31)", tbl_count(M.diff5_heroes)))
@@ -401,17 +447,14 @@ local function gc_account_id()
 	return (n and n > 0) and n or nil
 end
 
--- Panorama-free GC sync: requests Event 54 actions (7387 -> 7388, all 31 Diff 5+ hero clears)
--- AND Dark Carnival player stats (9143 -> 9144, all collected souvenir IDs & antique/relic IDs).
-function M.request_gc_sync(force)
-	if not (protobuf and GC and GC.SendMessage) then return false end
-	local ok_any = false
-	local acc = gc_account_id()
+local function bind_account(acc)
 	-- If user switched Steam accounts, immediately discard the previous account's cached achievements!
 	if acc and M.account_id and M.account_id ~= acc then
 		M.account_id = acc
 		M.souvenirs, M.relics, M.diff5_heroes, M.gc_actions = {}, {}, {}, {}
 		M.collection_recent = {}
+		M.pending_diff5,M.gc_season={},nil
+		M.gc_meta,M.gc_stats={},{}
 		M.pending_souvenirs, M.pending_relics = {}, {}
 		M.gc_ready.event, M.gc_ready.stats = false, false
 		M.save()
@@ -419,6 +462,15 @@ function M.request_gc_sync(force)
 	elseif acc and not M.account_id then
 		M.account_id = acc
 	end
+end
+
+-- Panorama-free GC sync: requests Event 54 actions (7387 -> 7388, all 31 Diff 5+ hero clears)
+-- AND Dark Carnival player stats (9143 -> 9144, all collected souvenir IDs & antique/relic IDs).
+function M.request_gc_sync(force)
+	if not (protobuf and GC and GC.SendMessage) then return false end
+	local ok_any = false
+	local acc = gc_account_id()
+	bind_account(acc)
 	if (force or not M.gc_ready.event) and routines.ask_points then
 		ok_any = routines.ask_points("points", force)
 	end
@@ -460,10 +512,16 @@ function M.on_gc_event_points(response)
 	local my_acc = gc_account_id() or M.account_id
 	local resp_acc = tonumber(response.account_id)
 	if my_acc and resp_acc and resp_acc ~= my_acc then return end
-	if resp_acc and not M.account_id then M.account_id = resp_acc end
+	bind_account(my_acc or resp_acc)
 	local actions = type(response.completed_actions) == "table" and response.completed_actions or {}
 	-- Ignore empty/partial responses when we already have valid cached actions for this account
-	if #actions == 0 and next(M.gc_actions) ~= nil then return end
+	local season=tonumber(response.active_season_id)
+	if season and season<=0 then season=nil end
+	local new_season=season and M.gc_season and M.gc_season~=season
+	local dirty=season and M.gc_season~=season or false
+	if #actions == 0 and next(M.gc_actions) ~= nil and not new_season then return end
+	if new_season then M.pending_diff5={} end
+	if season then M.gc_season=season end
 	M.gc_ready.event = true
 	local meta = {}
 	for k, v in pairs(response) do
@@ -489,7 +547,25 @@ function M.on_gc_event_points(response)
 			end
 		end
 	end
-	local changed = not sets_equal(fresh_d5, M.diff5_heroes)
+	-- A points-only reply after a level purchase may omit achievements.
+	-- Keep positive GC records for this event, never tooltip guesses, and
+	-- respect an explicit zero count, account change or new season.
+	if not new_season then
+		for k,v in pairs(M.gc_actions) do
+			local id=tonumber(k)
+			local h=id and (M.GC_HERO_ACTION_ID[id] or M.DIFF5_HERO_ORDER[id-14400+1])
+			if h and (tonumber(v) or 0)>0 and fresh_act[k]==nil then
+				fresh_d5[h],fresh_act[k]=true,v
+			end
+		end
+	end
+	for hero,stamp in pairs(M.pending_diff5) do
+		if fresh_d5[hero] or not recent_win(stamp) then
+			M.pending_diff5[hero]=nil
+			dirty=true
+		else fresh_d5[hero]=true end
+	end
+	local changed = dirty or not sets_equal(fresh_d5, M.diff5_heroes)
 	if not changed then
 		for k, v in pairs(fresh_act) do if M.gc_actions[k] ~= v then changed = true break end end
 		for k in pairs(M.gc_actions) do if fresh_act[k] == nil then changed = true break end end

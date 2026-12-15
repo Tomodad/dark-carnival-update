@@ -439,8 +439,11 @@ end
 local function read_points(response)
 	if not event.belongs(response) or tonumber(response.event_id) ~= EVENT_ID then return end
 	if type(response.completed_actions) ~= "table" then return end
-	if #response.completed_actions == 0 and gc.known then return end
 	local season = tonumber(response.active_season_id)
+	if season and season<=0 then season=nil end
+	local cached=ACH.account_id and ACH.account_id==gc.account and next(ACH.gc_actions)~=nil
+	local prior=gc.season or (cached and ACH.gc_season)
+	if #response.completed_actions==0 and (gc.known or cached) and not (season and prior and season~=prior) then return end
 	if season and season ~= gc.season then gc.season, gc.tokens, gc.inventory = season, nil, nil end
 	if gc.points then gc.points.done = true end
 	local granted, spent = 0, 0
@@ -450,7 +453,7 @@ local function read_points(response)
 		if id == ACTION_LEVEL then gc.level = times
 		elseif id == ACTION_COGS_IN then granted = times
 		elseif id == ACTION_COGS_OUT then spent = times
-		elseif id and id > ACTION_LEVEL and id < ACTION_LEVEL + 100 then gc.unlocked[id] = true end
+		elseif id and id > ACTION_LEVEL and id < ACTION_LEVEL + 100 and times>0 then gc.unlocked[id] = true end
 	end
 	gc.cogs = granted - spent
 	gc.known = true
@@ -613,6 +616,15 @@ local function try_pick()
 	if gc.pending == MSG.unlock_reply and (now() - (gc.pending_since or 0)) < 4.5 then
 		return
 	end
+	if diff5_active() and not gc.known then
+		local stalled=gc.points and gc.points.exhausted and now()>=(gc.points.due or 0)
+		if stalled then
+			pool_status(PAGES.is_ru and "5+ · нет данных о победах, выберите вручную" or "5+ · no progress data, pick manually")
+		else
+			pool_status(PAGES.is_ru and "5+ · жду данные о победах и доступных героях" or "5+ · waiting for clears and available heroes")
+		end
+		return
+	end
 	if event.waiting() then return end
 	local order,checked = hero_order()
 	-- User-configurable initial pick delay + per-slot party stagger so teammates don't collide on the same hero
@@ -698,7 +710,7 @@ local function try_pick()
 		for index, name in ipairs(order) do
 			local hid = HEROES[name] and HEROES[name].id or 0
 			local by_ally = (hid > 0 and taken[hid] == true)
-			local eligible=not diff5_rot or (not ACH.has_diff5(name) and (gc.known or not HEROES[name].unlock))
+			local eligible=not diff5_rot or not ACH.has_diff5(name)
 			if eligible and not pick.tried[name] and not by_ally and (pass == 2 or is_unlocked(name)) then
 				pool_status(nil)
 				if detail and detail[index] then
@@ -716,9 +728,7 @@ local function try_pick()
 		end
 	end
 	if strict then
-		if diff5_rot and not gc.known then
-			pool_status(PAGES.is_ru and "5+ · жду список открытых героев" or "5+ · waiting for unlocked heroes")
-		elseif diff5_rot and #order==0 and ((checked or 0)>0 or diff5_fallback()) then
+		if diff5_rot and #order==0 and ((checked or 0)>0 or diff5_fallback()) then
 			pool_status(PAGES.is_ru and "5+ · все подходящие герои пройдены" or "5+ · all eligible heroes cleared")
 		elseif diff5_rot and #order>0 then
 			pool_status(PAGES.is_ru and "5+ · нет свободных героев без победы" or "5+ · no available uncleared heroes")
@@ -816,7 +826,32 @@ local function send_ready()
 	end
 end
 
+-- Record a local result even with all reporting turned off. Require the
+-- exact running match and a real victory, never a cleared intermediate act.
+local function local_result(t,ending)
+	if not post.match_id or not post.saw_in_progress then return end
+	if not ending then
+		if post.diff5_hero or not (STATS and STATS.read_difficulty) then return end
+		local d=tonumber(STATS.read_difficulty()) or 0
+		if d<5 or d>6 or not STATS._diff_from_hud then return end
+		local hero=Heroes.GetLocal()
+		if not (hero and Entity.IsEntity(hero)) then return end
+		local name=(NPC.GetUnitName(hero) or ""):gsub("^npc_dota_hero_","")
+		if HEROES[name] then post.diff5_hero=name end
+		return
+	end
+	if not post.diff5_hero or post.result_done or (post.result_next and t and t<post.result_next) then return end
+	post.result_next=t and t+1 or nil
+	local ok,raw=pcall(GameRules.GetLobbyObjectJson)
+	if not (ok and raw) then return end
+	local outcome,mid=ACH.parse_lobby_outcome(raw)
+	if not outcome or mid=="" or mid~=tostring(post.match_id) then return end
+	post.result_done=true
+	if outcome=="win" then ACH.mark_diff5(post.diff5_hero) end
+end
+
 local function reset_post()
+	post.diff5_hero,post.result_done,post.result_next=nil,nil,nil
 	post.in_progress_since = nil
 	post.saw_in_progress = false
 	post.saw_zero_end_time = false
@@ -883,6 +918,9 @@ function autoplay.OnFrame()
 			if end_t <= 0 then
 				post.saw_zero_end_time = true
 			end
+			local_result(t,false)
+		elseif state==STATE_POST_GAME or (end_t>0 and post.saw_zero_end_time) then
+			local_result(t,true)
 		end
 
 		-- Fast post-game disconnect (ONLY after real GAME_IN_PROGRESS >= 15s and true POST_GAME transition!
@@ -991,6 +1029,7 @@ function autoplay.OnFrame()
 end
 
 function autoplay.OnGameEnd()
+	local_result(nil,true)
 	reset_post()
 	gc.known, gc.points, gc.inventory, gc.tokens = false, nil, nil, nil
 	gc.pending, gc.season, gc.saved = nil, nil, false

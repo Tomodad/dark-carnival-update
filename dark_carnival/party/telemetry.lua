@@ -1,5 +1,5 @@
 return function(scope)
-local shared, utf8_lo, j_decode, ui = scope.shared, scope.utf8_lo, scope.j_decode, scope.ui
+local shared, utf8_lo, ui = scope.shared, scope.utf8_lo, scope.ui
 local get_tg_key, get_base_url, get_steam_info, ACH = scope.get_tg_key, scope.get_base_url, scope.get_steam_info, scope.ACH
 local post_json, trim, DC_VERSION = scope.post_json, scope.trim, scope.DC_VERSION
 
@@ -485,25 +485,7 @@ local HERO_DISPLAY_ALIASES = {
 	dawnbreaker = "dawnbreaker",
 }
 
-local function parse_lobby_outcome(raw_or_tbl)
-	local tbl = type(raw_or_tbl) == "table" and raw_or_tbl or (type(raw_or_tbl) == "string" and j_decode(raw_or_tbl) or nil)
-	local mo, mid = nil, ""
-	if tbl then
-		mo = tbl.match_outcome
-		if tbl.match_id and tostring(tbl.match_id) ~= "0" then mid = tostring(tbl.match_id) end
-	elseif type(raw_or_tbl) == "string" then
-		mo = raw_or_tbl:match('"match_outcome"%s*:%s*"([^"]+)"') or tonumber(raw_or_tbl:match('"match_outcome"%s*:%s*(%d+)'))
-		mid = raw_or_tbl:match('"match_id"%s*:%s*"?(%d+)"?') or ""
-	end
-	local out = nil
-	mo = tonumber(mo) or mo
-	if mo == 2 or (type(mo) == "string" and mo:find("RadVictory", 1, true)) then
-		out = "win"
-	elseif mo == 3 or (type(mo) == "string" and mo:find("DireVictory", 1, true)) then
-		out = "loss"
-	end
-	return out, mid
-end
+local parse_lobby_outcome = ACH.parse_lobby_outcome
 
 -- Reads authoritative match outcome directly from Dota 2 engine / GC / in-game DOTAGameEnd HUD:
 --   1) CSODOTALobby.match_outcome (RadVictory=win, DireVictory=loss)
