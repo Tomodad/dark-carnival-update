@@ -1409,13 +1409,13 @@ local function stage_step(hero)
 				safe_only = true,
 				include_physical = true,
 				coins_only = not need_res,
-				exit_pos = not free_wave and (hold or hold_exit) or nil,
+				exit_pos = not free_wave and (hold or hold_exit) or nil, exit_left=hold_left, speed=NPC.GetMoveSpeed(hero),
 			}
 			local drop, dinfo = nearest_pickup(hero, need_res and 850 or 460, p_opts)
 			if drop and plates.approach_pickup(hero, drop, dinfo, 3.0) then
 				return true
 			end
-			if need_res and ext.can_break_crate(hero,is_boss_stage) then
+			if need_res and ext.can_break_crate(hero,is_boss_stage,hold_left) then
 				local crate = nearest_npc(hero, function(name) return name == "npc_dota_crate" or name == "npc_dota_vase" end, 620)
 				if crate then
 					set_task("pickup")
@@ -1627,7 +1627,7 @@ local function stage_step(hero)
 						safe_only = true,
 						include_physical = true,
 						coins_only = not need_r2,
-						exit_pos = not free_wave and hold or nil,
+						exit_pos = not free_wave and hold or nil, exit_left=hold_left, speed=NPC.GetMoveSpeed(hero),
 					})
 					if far_drop and fdinfo and (fdinfo.pos - hold):Length2D() <= (hunt_reach or 2200) then
 						if plates.approach_pickup(hero, far_drop, fdinfo, 3.2) then return true end
@@ -2013,8 +2013,8 @@ function ext.ship_followup(hero)
 	return true
 end
 
-function ext.can_break_crate(hero,boss_stage)
-	return not boss_stage and not fight.ship_pending(hero,TAG)
+function ext.can_break_crate(hero,boss_stage,left)
+	return not boss_stage and (not left or left>12) and not fight.ship_pending(hero,TAG)
 end
 
 function ext.control_locked(hero)
@@ -2162,6 +2162,25 @@ function ext.resume_after_dodge(t)
 	shared.goal,shared.dodge_until=nil,t
 end
 
+-- Only the active egg disables movement. Possessing the passive or
+-- breaking the egg early must not impose a six-second timer on the hero.
+function ext.supernova_wait(hero,t)
+	if Entity.IsAlive(hero) and NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_supernova_egg") then
+		if run.supernova~=hero then
+			if run._dodger and run._dodger.running then run._dodger.reset() end
+			run.supernova,run.swing,run.last_move,run.progress=hero,nil,nil,nil
+			ext.resume_after_dodge(t)
+			set_task("hold","Supernova")
+		end
+		return true
+	end
+	if run.supernova then
+		run.supernova,run.next_think,run.next_order=nil,0,0
+		run.mv,run.wd,run.last_move,run.progress=nil,nil,nil,nil
+	end
+	return false
+end
+
 local function release_manual()
 	if not run._manual_dctx then return end
 	if run._dodger and run._dodger.running then run._dodger.reset() end
@@ -2286,6 +2305,7 @@ local function selfplay_on_update_body()
 			log("loadout",gear)
 		end
 	end
+	if ext.supernova_wait(hero,t) then return end
 	if run._is_cm then fight.cm_observe(hero,t) end
 	-- Sample during dodges too. The brief lock only affects ordinary follow-up orders.
 	local book_lock=ext.book_pending(hero,t)

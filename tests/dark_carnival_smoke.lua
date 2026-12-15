@@ -1281,6 +1281,166 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3872()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        H.reset()
+        local D=play.use("assets.dc_dodger")
+        D.reset()
+        local mname,mdie=Modifier.GetName,Modifier.GetDieTime
+        local old=hero.mod_list
+        hero.name="npc_dota_hero_bex"
+        hero.mod_list={{name="modifier_bex_howling_mass",expires=world.t+0.58}}
+        Modifier.GetName=function(m) return m.name end
+        Modifier.GetDieTime=function(m) return m.expires end
+        local def={bar_all=610,mass_time=D.mass_time(hero,world.t)}
+        assert(def.mass_time and D.impact_shield(def,0.12)==610)
+        assert(D.impact_shield(def,0.45)==0)
+        hero.mod_list=old
+        Modifier.GetName,Modifier.GetDieTime=mname,mdie
+        hero.name="npc_dota_hero_gyrocopter"
+        assert(not D.mass_time(hero,world.t))
+        local ring={x=200,y=0,r=245,vx=295,vy=0}
+        assert(D.light_lag(ring,30,0,255,false))
+        assert(not D.light_lag(ring,30,0,485,false))
+        assert(not D.light_lag(ring,325,0,255,false))
+        local used=false
+        local opts={items=true,shukuchi=function() used=true;return true end}
+        assert(D.try_shukuchi(hero,Vector(275,0,128),0,0,{ms=255,gt=world.t},{safe_zone=ring},opts) and used)
+        H.on_particle_create({index=9874,fullName="particles/cogliacci_spotlight_lightshaft.vpcf"})
+        H.on_particle_update({index=9874,controlPoint=0,position=Vector(0,0,128)})
+        world.t=world.t+0.1;H.tick(hero)
+        local light=assert(H.safe_zones()[1])
+        light.vx,light.vy,light.r=300,0,245
+        assert(H.landing_in_light(145,0,0.36) and not H.landing_in_light(-115,0,0.36),"shard landed behind the moving safe ring")
+        H.reset();D.reset()
+        local frog=npc("npc_dota_dark_carnival_stun_frog",3,-345,0)
+        frog.abilities[0]=ability("dark_carnival_frogmen_tendrils_of_the_deep",{phase=true})
+        NPCs.InRadius=function() return {frog} end
+        world.t=world.t+0.2;H.tick(hero)
+        local q=H.query(0,0,world.t)
+        assert(q.primary and q.primary.frog_fan and H.escape.urgent(q.primary))
+        local a=H.eval_segment(0,0,0,190,world.t,325,nil,0.04,{lag=0.1})
+        local b=H.eval_segment(0,0,0,345,world.t,325,nil,0.04,{lag=0.1})
+        assert(a.fan_gap and a.fan_gap<0 and b.fan_gap and b.fan_gap>50)
+        H.on_linear_create({handle=1641,source=frog,origin=frog.pos,velocity=Vector(400,0,0)})
+        world.t=world.t+0.04;H.tick(hero)
+        assert(H.query(0,0,world.t).primary.frog_fan)
+        H.reset();D.reset()
+        NPCs.InRadius=function() return {} end
+    end
+    do
+        local me,door=Vector(9284,-2547,128),Vector(9216,-1431,128)
+        local drop=Vector(8800,-3130,128)
+        assert(not play.plates.exit_drop(me,drop,"hp",0.6,door,8,355))
+        assert(not play.plates.exit_drop(me,drop,"coin",0.3,door,8,355))
+        assert(play.plates.exit_drop(me,drop,"mana",0.6,door,25,355))
+        assert(play.plates.exit_drop(me,Vector(9240,-2240,128),"hp",0.20,door,3,355))
+        assert(play.plates.exit_drop(me,drop,"life",0.6,nil,nil,355))
+        assert(not play.ext.can_break_crate(hero,false,9))
+        hero.mods.modifier_item_dark_carnival_relic_supernova=true
+        assert(not play.ext.supernova_wait(hero,world.t))
+        hero.mods.modifier_item_dark_carnival_relic_supernova_egg=true
+        run.last_move={x=300}
+        assert(play.ext.supernova_wait(hero,world.t) and not run.last_move and run.task=="hold")
+        assert(play.ext.supernova_wait(hero,world.t+1))
+        hero.mods.modifier_item_dark_carnival_relic_supernova_egg=nil
+        assert(not play.ext.supernova_wait(hero,world.t+1.5) and run.next_think==0)
+        hero.mods.modifier_item_dark_carnival_relic_supernova=nil
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            f.bex_step(hero,ctx)
+            return which
+        end
+        local q=ability("bex_cosmic_horrors",{behavior=B_POINT,range=900})
+        local w=ability("bex_eldritch_grasp",{behavior=B_UNIT,level=0,range=700})
+        local e=ability("bex_shriek",{behavior=B_POINT,range=1100})
+        local r=ability("bex_howling_mass",{behavior=B_NO_TARGET,level=0})
+        equip("bex",q,w,e,r)
+        local old,blocked=Ability.CanBeUpgraded,run.train_blocked
+        run.train_blocked={}
+        Ability.CanBeUpgraded=function() return true end
+        relic("supernova")
+        assert(not play.bex_control(hero,2,world.t) and play.bex_control(hero,3,world.t)==w,"Bex opens early control")
+        assert(not play.bex_control(hero,6,world.t),"first R comes before an untrained Grasp")
+        relic(nil)
+        assert(not play.bex_control(hero,3,world.t) and play.bex_control(hero,4,world.t)==w)
+        Ability.CanBeUpgraded,run.train_blocked=old,blocked
+        equip("bex",e)
+        hero.hp=215
+        local pack={mob(375,0),mob(450,20)}
+        hero.items.item_bloodstone=ability("item_bloodstone")
+        assert(not step(pack,{hp=0.215,kiting=true}),"just owning Bloodstone does not permit a low HP beam")
+        hero.mods.modifier_item_bloodstone_active=true
+        assert(not step(pack,{hp=0.215,dodge_pending=true}))
+        assert(not step(pack,{hp=0.215,danger_fn=function() return 2 end}))
+        assert(step(pack,{hp=0.215,kiting=true,danger_fn=function() return 0 end})==e,"missed active Bloodpact")
+        hero.items.item_bloodstone=nil
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.72: Tendrils, Supernova and spotlight positioning OK\n")
+end
+
 local function regressions3871()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -12421,7 +12581,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

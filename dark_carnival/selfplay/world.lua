@@ -866,6 +866,21 @@ function plates.mana_frac(hero)
 	return m / mm
 end
 
+-- Compare the detour to the remaining wave budget. A low mana bar
+-- doesn't justify turning around when the party is already at the gate.
+function plates.exit_drop(pos,pt,kind,hp,exit,left,speed)
+	if not exit or not left or left>14 then return true end
+	local direct=(exit-pos):Length2D()
+	local d=(pt-pos):Length2D()
+	local remaining=(pt-exit):Length2D()
+	local need=kind=="hp" and hp<0.44 or kind=="life"
+	if d<=105 then return true end
+	if remaining>direct+(need and 95 or 32) then return false end
+	local extra=d+remaining-direct
+	local room=math.max(0,(left-2.1)*math.max(160,speed or 300)-1.22*direct)
+	return extra<=math.min(need and 270 or 135,room+28)
+end
+
 local function nearest_pickup(hero, radius, opts)
 	local t = now()
 	local scan_interval = (opts and opts.fast) and 0.35 or 0.75
@@ -988,6 +1003,7 @@ local function nearest_pickup(hero, radius, opts)
 							or (coins_only and kind ~= "coin" and kind ~= "life" and kind ~= "tome" and kind ~= "affix" and kind ~= "rune" and (kind ~= "other" or (not rec.phys and not boss_sweep)))
 							or (coins_only and not boss_sweep and kind == "other" and hp >= 0.90 and mp >= 0.85 and not rec.phys and d > 220)
 						-- Never detour backwards away from the exit for heal/mana/unknown orbs when healthy
+						if not skip_kind and opts and opts.exit_left and not plates.exit_drop(pos,o,kind,hp,opts.exit_pos,opts.exit_left,opts.speed) then skip_kind=true end
 						if not skip_kind and opts and opts.exit_pos and (kind == "hp" or kind == "mana" or kind == "other") and hp >= 0.72 then
 							local d_me_ex = (pos - opts.exit_pos):Length2D()
 							local d_it_ex = (o - opts.exit_pos):Length2D()

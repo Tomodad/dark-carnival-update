@@ -120,8 +120,20 @@ function E.finale(active,hero,npc,idx,p,t,spell,hit)
 	h.x,h.y,h.z=p.x,p.y,p.z or 0
 end
 
+-- Clearance from each finite branch of a frog's 17-degree fan.
+-- A landing ahead of a slow shot can look safe while the shot is still in flight.
+function E.fan_gap(h,x,y,t,hull)
+	local age=math.max(0,t-(h.t0 or t))*(h.spd or 400)
+	if age>(h.dist or 600) then return end
+	local dx,dy=x-h.x,y-h.y
+	local projection=dx*h.ux+dy*h.uy
+	if projection<age-12 and age>0 then return end
+	local reach=math.min(h.dist or 600,math.max(age,projection))
+	return math.sqrt((dx-reach*h.ux)^2+(dy-reach*h.uy)^2)-(h.w or 110)-(hull or 24)-18
+end
+
 function E.urgent(h)
-	return h and (h.landing=="frog" or h.frost_aura or h.finale_center or h.siphon_reach or h.siphon or h.kidnap or h.swipe_reach or h.trample or h.pulverize or h.flop_ready or h.flop or h.volley or h.burn or h.bounce or h.hammer or h.lob or h.acid or h.gaoler or h.flame or h.time_field)
+	return h and (h.frog_fan or h.landing=="frog" or h.frost_aura or h.finale_center or h.siphon_reach or h.siphon or h.kidnap or h.swipe_reach or h.trample or h.pulverize or h.flop_ready or h.flop or h.volley or h.burn or h.bounce or h.hammer or h.lob or h.acid or h.gaoler or h.flame or h.time_field)
 end
 
 -- Time Zone has a 375 radius and 45 degree yaw. Use its four faces as

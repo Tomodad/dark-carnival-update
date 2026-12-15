@@ -102,8 +102,15 @@ end
 
 -- Curse Whistle lets Shriek save a teammate even when the last enemy
 -- leaves the cone. Share the same geometry for starting and stopping.
+local function blood_pact(hero)
+	local item=NPC.GetItem(hero,"item_bloodstone",false)
+	return item and fight.item_buff_active(hero,item) or false
+end
+
 local function shriek_cast(hero,ctx,ab,mass,t)
-	if ctx.dodge_pending or (ctx.hp or 1)<=0.26 or (ctx.kiting and (ctx.hp or 1)<0.40) then return false end
+	if ctx.dodge_pending then return false end
+	local leech=ctx.leech==true
+	if not leech and ((ctx.hp or 1)<=0.26 or (ctx.kiting and (ctx.hp or 1)<0.40)) then return false end
 	local behavior=Ability.GetBehavior(ab,false) or 0
 	local radial=mass or (has(behavior,B_NO_TARGET) and not has(behavior,B_POINT))
 		or value(ab,"permanent_radial_shriek",0)>0
@@ -134,7 +141,7 @@ local function shriek_cast(hero,ctx,ab,mass,t)
 			local v=add(px-x,py-y,(u.hull or 24)*0.45,w,boss and "boss" or elite and "elite" or "mob",solid)
 			-- Stacks reward repeated pulses. Check that the same target will still
 			-- be in the beam later, without assuming the slow has already applied.
-			if v and frost and hp>=320 then
+			if v and (frost or leech) and hp>=320 then
 				local fx,fy=forecast(u,math.min(1.65,cp+dist(x,y,u.x,u.y)/speed+0.78))
 				v.fx,v.fy=fx-x,fy-y
 			end
@@ -175,13 +182,13 @@ local function shriek_cast(hero,ctx,ab,mass,t)
 				end
 			end
 		end
-		local enough=boss>0 or critical>0 or saves>=2 or (saves>0 and solid>=1)
+		local enough=(leech and solid>=2 and sustained>=1) or boss>0 or critical>0 or saves>=2 or (saves>0 and solid>=1)
 			or (solid>=2 and (hits>=4 or radial and hits>=3 or elite>=1))
 			or solid>=3 or (radial and elite>0 and score>=4.5)
 			or (sustained>=2 and not ctx.kiting and (ctx.hp or 1)>=0.6 and (ctx.mana or 1)>=0.35)
 		if enough and (not best or score>best) then
 			best,dx,dy=score,ax,ay
-			detail=string.format(" %s hits=%d heal=%d",radial and "mass" or "beam",hits,saves)
+			detail=string.format(" %s hits=%d heal=%d",radial and "mass" or "beam",hits,saves)..(leech and " bloodpact" or "")
 				..(frost and " frost="..sustained or "")
 		end
 	end
@@ -267,7 +274,7 @@ function fight.bex_check_shriek_stop(hero, units, tag, push, danger_fn)
 	local hp=Entity.GetHealth(hero)/math.max(1,Entity.GetMaxHealth(hero))
 	local now=GameRules.GetGameTime()
 	local reason
-	if hp<=0.26 or (danger_fn and (danger_fn(x,y) or 0)>0) then
+	if (hp<=0.26 and not blood_pact(hero)) or (danger_fn and (danger_fn(x,y) or 0)>0) then
 		reason="danger"
 	else
 		local age=now-(bex_mem.shriek_t or 0)
@@ -464,6 +471,14 @@ function fight.bex_step(hero,ctx,allow_fn)
 	local shriek=can_use(hero,c,"bex_shriek",allow_fn)
 	local done,delay
 	local urgent=false
+	if shriek and n>0 and not (c.exit_rush or c.breakout)
+	and (c.hp or 1)<=0.60 and blood_pact(hero)
+	and not (c.danger_fn and (c.danger_fn(x,y) or 0)>0) then
+		c.leech=true
+		done,delay=shriek_cast(hero,c,shriek,mass,t)
+		if done then return forward(done,delay) end
+		shriek=nil
+	end
 	if shriek and whistle and (c.hp or 1)>0.26 then
 		for _,a in ipairs(fight.heroes()) do
 			if ally(hero,a) and Entity.GetHealth(a)<Entity.GetMaxHealth(a)*0.45 then

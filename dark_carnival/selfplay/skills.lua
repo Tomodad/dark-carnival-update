@@ -175,6 +175,22 @@ local function souvenir_open(hero,key,t)
 end
 
 -- Follows live dc-build-brain winning skill_order first; falls back to HERO_PLAN.abilities when offline or exhausted.
+function scope.bex_control(hero,lvl,t)
+	if lvl<3 then return end
+	local function spell(name)
+		return NPC.GetAbility(hero,name.."_dc") or NPC.GetAbility(hero,name)
+	end
+	local ult=spell("bex_howling_mass")
+	if lvl>=6 and ult and not Ability.IsHidden(ult) and Ability.CanBeUpgraded(ult)
+		and t>=(run.train_blocked[Entity.GetIndex(ult)] or 0) then return end
+	local grip=spell("bex_eldritch_grasp")
+	if not grip or Ability.GetLevel(grip)>0 or Ability.IsHidden(grip) or not Ability.CanBeUpgraded(grip)
+		or t<(run.train_blocked[Entity.GetIndex(grip)] or 0) then return end
+	local q,e=spell("bex_cosmic_horrors"),spell("bex_shriek")
+	if not (q and e and Ability.GetLevel(q)>0 and Ability.GetLevel(e)>0) then return end
+	if lvl>=4 or fight.has_relic(hero,"deploy_turrets") or fight.has_relic(hero,"supernova") then return grip end
+end
+
 local function next_skill(hero)
 	local t = now()
 	local h_lvl = NPC.GetCurrentLevel(hero)
@@ -182,6 +198,10 @@ local function next_skill(hero)
 	local hkey = hero_key(hero)
 	local skill,relic=souvenir_open(hero,hkey:gsub("_dc$",""),t)
 	if skill then return skill,"souvenir "..relic end
+	if hkey=="bex" or hkey=="bex_dc" then
+		local grip=scope.bex_control(hero,h_lvl,t)
+		if grip then return grip,"early grasp" end
+	end
 	if (hkey=="techies" or hkey=="techies_dc") and h_lvl>=4 then
 		-- Unlock a defensive cast before the first automaton. Keep the
 		-- ultimate at levels 6/12/18 if a level-up was missed earlier.

@@ -1073,7 +1073,7 @@ do
 		local function lane(key,ux,uy)
 			local h=active[key]
 			if not h or not h.tendril then
-				h={id=key,layer="cast",sh="capsule",tendril=true,windup=true,guarded=true,cc=true,
+				h={id=key,layer="cast",sh="capsule",tendril=true,frog_fan=kind==ability,windup=true,guarded=true,cc=true,
 					t=TIER_HEAVY,dt="magic",dmax=kind==hex and 300 or 240,label=kind==hex and "hex_windup" or "tendrils_windup",ability_name=kind,
 					caster_idx=idx,source_idx=idx,exact_tti=false,dist=kv.d,spd=kv.spd,w=kv.w or kv.r}
 				active[key]=h
@@ -1228,6 +1228,7 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	active[id] = {
 		id=id, layer="lin", sh="capsule", handle=data.handle, wheel=rule and rule.wheel,
 		whoopie=whoopie, ranged_shot=rule==RANGED_RULE, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray,
+		frog_fan=rule and rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep",
 		chain_frost=rule and rule.pat=="chain_frost",volley=rule and rule.volley, gush=rule and rule.ability==GUSH, guarded=rule and (rule.nyx or rule.ability==GUSH or rule.ability=="dark_carnival_sven_automaton_cleave_wave" or rule==RANGED_RULE or rule.volley or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
 		launch=launch, ox=start.x, oy=start.y, range=range, classified=rule~=nil, pending_wave=pending_wave,
 		t=(rule and rule.t) or TIER_HEAVY, dt=(rule and rule.dt) or "magic",
@@ -4365,6 +4366,12 @@ local function in_light(x,y,dt)
 end
 
 -- filter_fn receives time from NOW, including turning and travel, for expiring buffs.
+-- Check the landing and the small pause before a new move takes effect.
+function H.landing_in_light(x,y,dt)
+	return #safe_zones==0 or (in_light(x,y,math.min(0.65,dt))
+		and in_light(x,y,math.min(0.75,dt+0.18)))
+end
+
 function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 	turn = turn or 0
 	local dx, dy = x1-x0, y1-y0
@@ -4438,6 +4445,13 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 				end
 			elseif h.sh == "moving_unit" or (h.sh == "capsule" and (h.layer ~= "cast" or h.windup) and not h.static_beam) then
 				impact = moving_contact(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
+				if h.frog_fan then
+					local delay=math.min(0.20,lag+0.035)
+					local late=moving_contact(h,x0,y0,dx,dy,t0,turn+delay,walk,hull,lag)
+					if late and (not impact or late<impact) then impact=late end
+					local gap=H.escape.fan_gap(h,x1,y1,t0,hull)
+					if gap then seg.fan_gap=math.min(seg.fan_gap or math.huge,gap) end
+				end
 				at_end = impact and impact >= arrive
 			else
 				local delay = math.max(0,(h.t_hit or 0)-t0)

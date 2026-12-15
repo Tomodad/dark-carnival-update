@@ -110,6 +110,35 @@ end
 
 -- Per-frame cached physical/magical/immunity snapshot of local hero
 ---@return table
+-- Howling Mass absorbs earlier hits but expires mid-windup on Tide.
+-- A barrier snapshot alone does not promise absorption at impact.
+function D.mass_time(hero,t)
+	local key=NPC.GetUnitName(hero)
+	if key~="npc_dota_hero_bex" and key~="npc_dota_hero_bex_dc" then return end
+	local p=D.mass_clock
+	if p and p.hero==hero and t>=p.at and t-p.at<0.15 then
+		if p.ends then return math.max(0,p.ends-t) end
+		return
+	end
+	p={hero=hero,at=t}
+	D.mass_clock=p
+	for _,m in ipairs(NPC.GetModifiers(hero) or {}) do
+		local ok,name=pcall(Modifier.GetName,m)
+		if ok and name and name:find("bex_howling_mass",1,true) then
+			local valid,finish=pcall(Modifier.GetDieTime,m)
+			if valid and type(finish)=="number" and finish>0 and finish<=t+40 then
+				p.ends=math.max(p.ends or 0,finish)
+			end
+		end
+	end
+	if p.ends then return math.max(0,p.ends-t) end
+end
+
+function D.impact_shield(def,tti)
+	if def.mass_time and def.mass_time<=math.max(0,tti)+0.24 then return 0 end
+	return def.bar_all or 0
+end
+
 local function hero_defenses(hero)
 	local f = GlobalVars and GlobalVars.GetFrameCount and GlobalVars.GetFrameCount()
 	if f and def_cache.f == f and def_cache.hero == hero and def_cache.d then
@@ -166,6 +195,7 @@ local function hero_defenses(hero)
 		bkb_rem = bkb_rem, eth_rem = eth_rem,
 		grave_rem = grave_rem, sustain_up = sustain_up,
 		bar_phys = bar_phys, bar_magic = bar_magic, bar_all = bar_all,
+		mass_time = bar_all>0 and D.mass_time(hero,gt) or nil,
 		ms = ms, hull = hull, tethered = tethered, phased=phased, other_ms=other_ms,
 	}
 	def_cache.f, def_cache.hero, def_cache.d = f, hero, d
@@ -258,6 +288,7 @@ local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult, ctx)
 	end
 	-- Compute real post-mitigation damage vs current HP early (used by barrier, rush_door, and chip trade!)
 	-- A shield sufficient for one tick does not cover a full Trample or a burning patch.
+	if hz.gush then return true,"gush" end
 	if HAZ.escape.urgent(hz) then return true,"escape" end
 	local d_idx = math.max(1, math.min(5, tonumber(diff) or 3))
 	local mult = (hz.barrage and barrage_mult and barrage_mult > 1) and barrage_mult or 1
@@ -267,7 +298,7 @@ local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult, ctx)
 	local raw = math.max(tonumber(hz.dmax) or 650,scaled and 630 or 0) * (0.55 + d_idx * 0.10) * mult
 	if hz.hp_pct then raw = math.ceil(def.max_hp * hz.hp_pct / 100) end
 	local post = raw
-	local shield = def.bar_all or 0
+	local shield = D.impact_shield(def,t_in)
 	if hz.dt == "magic" then
 		post = raw * (1 - def.magic_res)
 		shield = shield + (def.bar_magic or 0)
@@ -1725,6 +1756,11 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 					if seg.cleave_gap<0 then rank=math.min(rank,1.92) end
 					if cur_ux and dist>10 then sc=sc+680*(dx*cur_ux+dy*cur_uy)/dist end
 				end
+				if seg.fan_gap and q.primary and q.primary.frog_fan then
+					sc=sc+math.min(65,seg.fan_gap)*11-ft*1200
+					if seg.fan_gap<22 then rank=math.min(rank,2.88) end
+					if wheels.dot then sc=sc+470*wheels.dot end
+				end
 				local urgent=q.escape or HAZ.escape.urgent(q.primary) or swinging
 			if urgent then
 				sc=sc-seg.exposure*2600-ft*1350
@@ -2182,6 +2218,7 @@ function D.force_escape(hero,pos,def,q,lat,walk,walk_time,field)
 	if not traversable or not clear then return false end
 	local function avoid(hz) return hz.sh~="tracking" end
 	local arrival=def.gt+start+flight
+	if not HAZ.landing_in_light(x,y,start+flight) then return false end
 	local land=HAZ.query(x,y,arrival,avoid,24)
 	if land.danger>0 or land.outside_safe then return false end
 	local later=HAZ.query(x,y,arrival+0.24,avoid,24)
@@ -2271,6 +2308,7 @@ local function cm_evade(hero,pos,def,q,ctx,lat,walk,walk_time)
 			local hit=HAZ.query(pos.x+ux*length*f,pos.y+uy*length*f,def.gt+tti,avoid,pad)
 			if hit.danger>0 or hit.outside_safe then return end
 		end
+		if not HAZ.landing_in_light(x,y,start+flight) then return end
 		local after=HAZ.query(x,y,arrival+0.20,avoid,pad)
 		if after.danger>0 or after.outside_safe then return end
 		local score=dead_end_penalty(x,y,pos.z)
@@ -2439,17 +2477,32 @@ function D.note_escape(h,def)
 	end
 end
 
+-- Compare the current offset to the moving ring at the end of the next
+-- turn. A recenter has no projectile ETA, even while darkness is dealing damage.
+function D.light_lag(sz,x,y,speed,outside)
+	if not (sz and sz.x and sz.y) then return false end
+	local dx,dy=sz.x-x,sz.y-y
+	local d=math.sqrt(dx*dx+dy*dy)
+	local margin=math.max(80,(sz.r or 305)-65)
+	if d<40 then return false end
+	local away=(dx*(sz.vx or 0)+dy*(sz.vy or 0))/d
+	local excess=d-margin
+	if outside then return excess>math.max(90,0.42*(speed-away)) end
+	return away>0 and speed-away<65 and excess+0.38*away>0
+end
+
 function D.try_shukuchi(hero,pt,hx,hy,def,q,ctx)
-	if not (ctx and ctx.items and ctx.shukuchi and pt and def and q and q.primary and hx and hy)
-		or q.precaution_only or def.tethered or (def.ms or 550)>=530 or (q.danger or 0)<=0
-		or NPC.IsStunned(hero) or (q.max_tier<TIER_HEAVY and not q.has_cc) then return false end
+	if not (ctx and ctx.items and ctx.shukuchi and pt and def and q and hx and hy)
+		or q.precaution_only or def.tethered or (def.ms or 550)>=530 or NPC.IsStunned(hero) then return false end
+	local light=D.light_lag(q.safe_zone,hx,hy,def.ms,q.outside_safe)
+	if not light and (not q.primary or (q.danger or 0)<=0 or (q.max_tier<TIER_HEAVY and not q.has_cc)) then return false end
 	local state=Enum.ModifierState
 	if state.MODIFIER_STATE_ROOTED and NPC.HasState(hero,state.MODIFIER_STATE_ROOTED) then return false end
 	if NPC.IsChannellingAbility(hero) and not (ctx.cm_mode and ctx.cm_mode(hero)) then return false end
 	local distance=math.sqrt((pt.x-hx)^2+(pt.y-hy)^2)
-	local left=q.min_tti or 0
-	local blocked=stall_streak.n>0 and os.clock()-stall_streak.last_t<0.44
-	if q.primary.landing=="frog" and not blocked and distance>=120 and left<=1.8 then
+	local left=light and 0.28 or q.min_tti or 0
+	local blocked=light or (q.primary and q.primary.wheel and (pt.safe==false or (def.ms<=310 and distance>140))) or stall_streak.n>0 and os.clock()-stall_streak.last_t<0.44
+	if not blocked and q.primary.landing=="frog" and distance>=120 and left<=1.8 then
 		local _,_,close=collect_enemies(hero,Entity.GetAbsOrigin(hero),false,def.gt,true)
 		blocked=(close or 0)>=2
 	end
@@ -2457,7 +2510,7 @@ function D.try_shukuchi(hero,pt,hx,hy,def,q,ctx)
 	if not blocked and left>0 and distance/math.max(1,def.ms)+face_time(hero,pt.x,pt.y,pt.z or 0)+WHEEL_ORDER.lag+0.12<left then return false end
 	if not ctx.shukuchi(hero,DODGER_TAG,false) then return false end
 	if Log and Log.Write then
-		Log.Write(string.format("[DC-Dodger] SHUKUCHI t=%.2f d=%.0f v=%.0f why=%s",def.gt,distance,def.ms,q.primary.label or "?"))
+		Log.Write(string.format("[DC-Dodger] SHUKUCHI t=%.2f d=%.0f v=%.0f why=%s",def.gt,distance,def.ms,light and "spotlight" or q.primary.label or "?"))
 	end
 	return true
 end
@@ -3292,7 +3345,8 @@ function D.tick(hero, ctx)
 							def.hull,lanes,spawns,nil,nil,hx,hy,ft,WHEEL_ORDER.lag)
 						replan = score >= 1800
 					end
-					if (cseg.bounce_gap and cseg.bounce_gap<0) or (cseg.bounce_slack and cseg.bounce_slack<0)
+					if (q.primary and q.primary.frog_fan and cseg.fan_gap and cseg.fan_gap<22)
+					or (cseg.bounce_gap and cseg.bounce_gap<0) or (cseg.bounce_slack and cseg.bounce_slack<0)
 						or ((q.escape or D.commit.escape) and cseg.escape_gap and cseg.escape_gap<math.min(52,def.ms*0.10)) then replan=true end
 					if (cseg.pie_slack and cseg.pie_slack<0) or (cseg.blast_hit and not D.commit.corner) then replan=true end
 					if meteor(q.primary) and (cseg.meteor_late or (not D.commit.corner and
@@ -3524,7 +3578,7 @@ function D.reset()
 	D.trample_clear=nil
 	D.force_next,D.field_walk=nil,nil
 	D.after_control=nil
-	D.cm_until,D.cm_probe,D.edge=nil,nil,nil
+	D.cm_until,D.cm_probe,D.edge,D.mass_clock=nil,nil,nil,nil
 	D.cookie_guard,D.cookie_until,D.cookie_poll,D.light_until=nil,nil,nil,nil
 	D.issued_step = false
 	D.running = false
