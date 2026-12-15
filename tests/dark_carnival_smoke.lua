@@ -1280,6 +1280,116 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3840()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,1200
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local hero,play,run,H=world.hero,api.play,api.match,api.haz
+    do
+        local ext=play.ext
+        run.in_airlock,run.objectives,run.shop_finishes=true,{GoShopping=true},{}
+        ext.shop_exit({entindex=52,opened=world.t-1},false)
+        assert(ext.shop_action(hero,60)=="wait","3.8.40: ran to plate during retry")
+        world.t=world.t+1.5
+        assert(ext.shop_action(hero,59)=="visit")
+        ext.shop_exit({entindex=52,opened=world.t-11.6},false)
+        world.t=world.t+4.1
+        assert(not ext.shop_action(hero,55) and run.shop_finishes[52],"3.8.40: returned to finished shop")
+        run.shop_finishes={}
+        ext.shop_exit({entindex=52,opened=world.t-1},false)
+        run.objectives.StandOnPressurePlate=true
+        assert(not ext.shop_action(hero,42) and run.shop_premature==0)
+        run.in_airlock,run.objectives,run.shop_closed=false,{},nil
+    end
+    hero.name,hero.items,hero.pos="npc_dota_hero_snapfire",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=700,true,390,{}
+    local D=play.use("assets.dc_dodger")
+    local function tick(dt)
+        world.t=world.t+dt
+        H.tick(hero)
+        return H.query(0,0,world.t)
+    end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    local flame=npc("npc_dota_ranged_clown_flamethrower",3,-499,0)
+    local cast=ability("dark_carnival_flamethrower",{phase=true})
+    flame.abilities[0]=cast
+    local all,channel=NPCs.InRadius,NPC.IsChannellingAbility
+    local list={flame}
+    NPCs.InRadius=function() return list end
+    NPC.IsChannellingAbility=function(n) return n.channel==true end
+    H.reset()
+    local q=tick(0.06)
+    assert(q.primary and q.primary.flame and q.min_tti>=0.95,"flamethrower: missed windup")
+    assert(not H.query(0,335,world.t).primary,"flamethrower: too wide")
+    assert(D.tick(hero,{items=false,diff=5}) and hero.move_to and math.abs(hero.move_to.y)>210,
+        "flamethrower: no side escape before first shot "..tostring(D.last_reason))
+    q=tick(0.2)
+    assert(q.min_tti<0.85 and q.min_tti>0.7,"flamethrower: reset windup")
+    cast.phase,flame.channel=false,true
+    assert(tick(0.08).min_tti==0,"flamethrower: gaps between shots")
+    flame.channel=false
+    assert(not tick(0.08).primary,"flamethrower: stale cancelled lane")
+    local beast=npc("npc_dota_creature_primal_beast",3,-1400,0)
+    local wind="modifier_dark_carnival_primal_beast_boss_onslaught_windup"
+    local charge="modifier_dark_carnival_primal_beast_boss_onslaught_movement"
+    list={beast}
+    H.reset()
+    D.reset()
+    hero.move_to=nil
+    beast.mods[wind]=true
+    q=tick(0.1)
+    assert(q.primary and q.primary.charge and q.min_tti>2.4,"missing charge windup")
+    beast.mods[wind],beast.mods[charge]=nil,true
+    q=tick(0.1)
+    assert(q.primary and q.primary.running and q.min_tti<0.75,"charge did not take over")
+    assert(D.tick(hero,{items=false,diff=5}) and hero.move_to and math.abs(hero.move_to.y)>220,
+        "Primal: no side escape while moving "..tostring(D.last_reason))
+    beast.pos=Vector(-1400,170,128)
+    q=tick(0.1)
+    assert(not q.primary and H.query(-1400,950,world.t).primary,"charge direction did not follow displacement")
+    beast.mods[charge]=nil
+    tick(0.1)
+    assert(not H.query(-1400,950,world.t).primary,"stale charge")
+    beast.mods[charge],beast.pos=true,Vector(-1034,0,128)
+    assert(tick(0.1).primary.running,"missing mid-charge without warning")
+    beast.pos=Vector(450,0,128)
+    assert(not tick(0.1).primary,"dodged behind Primal")
+    NPCs.InRadius,NPC.IsChannellingAbility=all,channel
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    H.reset()
+    D.reset()
+    hero.move_to=nil
+    local mark="modifier_item_dark_carnival_relic_mark"
+    local function candidate(x,name)
+        return {npc=npc(name,3,x,0),name=name,x=x,y=0,vx=0,vy=0,hp=500,hull=24,visible=true,weight=1}
+    end
+    local chicken=candidate(200,"npc_dota_creature_bonus_chicken")
+    local tagged=candidate(650,"npc_dota_dark_carnival_frog_melee_creep")
+    hero.mods[mark],tagged.npc.mods[mark.."_debuff"]=true,true
+    run.snap_target,run.focus=chicken.npc,chicken.npc
+    world.t=world.t+2
+    play.combat_step(hero,{chicken,tagged},nil,nil,nil,nil,false)
+    assert(hero.attack==tagged.npc,"Shodo Tanto: ignored active mark")
+    hero.mods[mark]=nil
+    assert(not play.spot.hit_shodo(hero,hero.pos,{tagged},nil,700,true,0.2,world.t,true),"foreign mark")
+    local chest=npc("npc_dota_dark_carnival_elite_chest",2,115,0)
+    local I=play.interact
+    run.objectives={OpenEliteChest=false}
+    local move=Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_TARGET
+    local before=orders[move] or 0
+    assert(I.chest(hero,chest) and orders[move]==before+1,"chest: target order")
+    world.t=world.t+1.25
+    assert(not I.wait(hero,world.t) and I.chest(hero,chest) and orders[43],"chest: alternate command")
+    run.objectives.OpenEliteChest=true
+    assert(not I.wait(hero,world.t) and run.opened_chests[chest.idx],"chest: server confirmation")
+    io.stdout:write("3.8.40: flamethrower, Primal Beast, Shodo Tanto and chest retries OK\n")
+end
+
 local function regressions3839()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{ }
@@ -1328,6 +1438,12 @@ local function regressions3839()
     b.immune=true
     assert(not fight.hero_brain_step(hero,fight.context(hero,{a,b},nil,"manual",false)),"immune counted")
     b.immune=false
+    local stale=fight.context(hero,{a,b},nil,"manual",false)
+    b.npc.alive=false
+    assert(not fight.hero_brain_step(hero,stale),"3.8.40: dead creep counted for Q")
+    b.npc.alive,b.npc.pos=true,Vector(2050,0,128)
+    assert(not fight.hero_brain_step(hero,stale),"3.8.40: aimed Q at old position")
+    b.npc.pos=Vector(690,-156,128)
     assert(fight.hero_brain_step(hero,fight.context(hero,{a,b},nil,"manual",false)),"cone overlap")
     local gold=creep(440,80,"npc_dota_creature_bonus_chicken")
     hero.abilities,hero.mods={}, {modifier_snapfire_lil_shredder_buff=true}
@@ -1948,10 +2064,19 @@ local function regressions3835()
     assert(U.queued and not U.reload_at and not U.activated,"late response was not deferred")
     local reloads,reload=0,Engine.ReloadScriptSystem
     Engine.ReloadScriptSystem=function() reloads=reloads+1 end
+    assert(U.action()=="install","queued download disabled button")
+    U.act(U.action())
+    assert(calls==3 and U.pending and not U.queued,"manual download still queued")
+    U.act(U.action())
+    assert(calls==3,"download duplicated")
+    cb({code=200,response="invalid"})
+    assert(not U.activated and U.state=="error","manual install skipped validation")
+    U.install(false)
+    assert(U.queued,"automatic mode bypassed combat guard")
     run.in_airlock=true
     clock=clock+1
     U.tick()
-    assert(calls==3 and U.pending and not U.queued,"did not retry during break")
+    assert(calls==4 and U.pending and not U.queued,"did not retry during break")
     if os.getenv("DC_BUNDLE") then
         local bundle=read_text(os.getenv("DC_BUNDLE")):gsub('local DC_VERSION = "[%d%.]+"','local DC_VERSION = "9.9.9"')
         local disk,open={},io.open
@@ -1977,7 +2102,12 @@ local function regressions3835()
     assert(reloads==1 and not U.reload_at)
     clock=clock+1
     U.tick()
-    assert(calls==3,"repeated backstage check")
+    assert(calls==4,"repeated backstage check")
+    run.in_airlock,U.reload_at=false,clock
+    assert(U.action()=="restart","missing explicit reload")
+    U.act(U.action())
+    U.tick()
+    assert(reloads==2 and not U.reload_at and not U.restart_now,"manual Lua reload ignored")
     Engine.ReloadScriptSystem,HTTP.Request,os.time=reload,real_request,real_time
     play.phase_left,fight.enemies,world.hud=real_phase,prev_enemies,nil
     io.stdout:write("3.8.35: stale airlock, loot retreat, four books and backstage windows OK\n")
@@ -4614,6 +4744,37 @@ local function regressions3811()
     hero.items[4],hero.items[8]=nil,hero.items[4]
     tick()
     assert(#moves==8 and moves[8].dst==4,"preserve original slot despite empty slot 1")
+    hero.items={[0]=ability("item_phase_boots"),[1]=ability("item_mjollnir"),[2]=ability("item_desolator"),
+        [3]=ability("item_greater_crit"),[4]=ability("item_satanic"),[5]=ability("item_ultimate_scepter")}
+    B.pending_swap=nil
+    box.mods={}
+    local seen={}
+    for i=6,8 do
+        tick()
+        local move=assert(B.pending_swap,"3.8.40: no protection")
+        assert(move.dst==i)
+        for j=0,5 do
+            if hero.items[j] and hero.items[j].idx==move.idx then
+                seen[i]=j
+                hero.items[i],hero.items[j]=hero.items[j],nil
+            end
+        end
+    end
+    tick()
+    assert(hero.items[0] and hero.items[4] and not B.pending_swap)
+    box.mods.modifier_dark_carnival_cogliacci_respawn_box=true
+    for i=1,3 do
+        tick(0.65)
+        local move=assert(B.pending_swap,"3.8.40: no restore")
+        for j=6,8 do
+            if hero.items[j] and hero.items[j].idx==move.idx then
+                assert(move.dst==seen[j] and not hero.items[move.dst])
+                hero.items[move.dst],hero.items[j]=hero.items[j],nil
+            end
+        end
+    end
+    tick()
+    assert(not B.pending_swap and not hero.items[6] and not hero.items[7] and not hero.items[8])
     Panorama.GetPanelByName,Engine.RunScript=panel,engine
     hero.name,hero.items,hero.attack_range="npc_dota_hero_kunkka_dc",{},150
     local w=ability("kunkka_tidebringer",{behavior=B_UNIT,specials={AbilityCharges=2}})
@@ -5501,6 +5662,7 @@ local function regressions382()
      H.on_particle_update({index=952,controlPoint=1,position=Vector(850,0,128)})
      H.tick(hero)
      assert(#H.safe_zones()>0 and H.query(0,0,world.t).primary,"melee: missing spotlight hook")
+     assert(H.query(0,0,world.t).primary.hook,"3.8.40: unclassified hook")
      dodge("hook")
      H.on_particle_destroy({index=952})
      world.t=world.t+0.12
@@ -5709,6 +5871,12 @@ local function regressions382()
     s.buyer.final=nil
     spend(23.3,609)
     assert(count==2,"3.8.27: repeated timed out affix on reopen")
+    loose[10003]=loose[10001]
+    b.loose_queue={10001,10003}
+    s.net.send=function() count=count+1 end
+    assert(spend(24,609) and count==3)
+    assert(not spend(25.3,609) and count==3,"3.8.40: kept inserting after three failures")
+    loose[10003],b.loose_queue,s.net.send=nil,{10001},send_loose
     count,s.buyer.final=0,nil
     assert(spend(100,609) and count==1,"shop: loose first")
     assert(spend(100.5,609) and count==1 and not s.buyer.done,"shop: pending move not protected")
@@ -6307,7 +6475,7 @@ local function run_update(ru)
         else
             world.in_game = true
             get("Dark Carnival/Updates/Check"):Set(true)
-            assert(not written, "Установка во время матча")
+            assert(written==body and reloads==0, "Ручная загрузка в матче без перезапуска")
             world.in_game = false
             tick(1)
             assert(reloads == 0 and written == body)
@@ -6425,7 +6593,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

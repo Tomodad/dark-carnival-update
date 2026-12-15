@@ -78,6 +78,7 @@ function F.step(t, money, key)
 			B.slotted_affixes = B.slotted_affixes or {}
 			B.slotted_affixes[pending.id] = true
 			f.placed[pending.id] = true
+			retry.stalls=0
 			retry.failed[pending.id]=nil
 			retry.slots[pending.slot]=nil
 			f.pending = nil
@@ -85,6 +86,7 @@ function F.step(t, money, key)
 		elseif t-pending.at < 1.15 then return wake(t)
 		else
 			f.misses[pending.id] = (f.misses[pending.id] or 0)+1
+			retry.stalls=(retry.stalls or 0)+1
 			retry.failed[pending.id]=pending.slot
 			retry.slots[pending.slot]=(retry.slots[pending.slot] or 0)+1
 			f.pending = nil
@@ -92,7 +94,7 @@ function F.step(t, money, key)
 		end
 	end
 	if #view.cells == 0 and t-f.start < 1.2 then return wake(t) end
-	if free == 0 then return false end
+	if free == 0 or (retry.stalls or 0)>=3 then return false end
 	B.sockets_full_sig = nil
 	local v = B.stats_view()
 	local prof = scope.hero_profile(v)

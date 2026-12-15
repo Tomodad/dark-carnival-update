@@ -19,7 +19,7 @@ local function order_interact(target)
 	local cb = false
 	run.last_move = nil
 	-- Order 43 is specific to the event. Older hosts can reject it, so let callers use their fallback.
-	local ok, accepted = pcall(Player.PrepareUnitOrders, player, 43, target, Vector(0, 0, 0), nil,
+	local ok, accepted = pcall(Player.PrepareUnitOrders, player, 43, target, Entity.GetAbsOrigin(target), nil,
 		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_HERO_ONLY, hero, false, false, cb, true, TAG)
 	if not ok or accepted == false then return false end
 

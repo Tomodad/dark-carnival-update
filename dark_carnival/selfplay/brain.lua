@@ -31,6 +31,20 @@ function ext.loot_unsafe(hero,near)
 	return true
 end
 
+function ext.shop_action(hero, left)
+	if next(run.shop_finishes or {}) then return end
+	local o = run.objectives
+	local retry = run.in_airlock and run.shop_premature == 1
+	if retry and (o.StandOnPressurePlate == true or NPC.HasModifier(hero, PLATE) or (left and left <= 15)) then
+		run.shop_premature = 0
+		return
+	end
+	if retry or wants("GoShopping") then
+		if now() - (run.shop_closed or -99) > 4 then return "visit" end
+		if retry then return "wait" end
+	end
+end
+
 local function airlock_step(hero)
 	-- Blue backstage barrier open detection: while teammates are still entering the vestibule,
 	-- `phase_left()` is nil and the dynamic blue energy barrier blocks access to the shopkeeper/NPCs/plates.
@@ -249,10 +263,9 @@ local function airlock_step(hero)
 		end
 		if npc and approach_event_npc(npc) then return true end
 	end
-	local shop_premature_retry = run.in_airlock and run.objectives.GoShopping == true
-		and next(run.shop_finishes or {}) == nil
-		and (run.shop_premature or 0) > 0 and (run.shop_premature or 0) <= 2
-	if (wants("GoShopping") or shop_premature_retry) and now() - (run.shop_closed or -99) > 4 then
+	local action = ext.shop_action(hero, al_left)
+	if action == "wait" then set_task("shop"); return true end
+	if action == "visit" then
 		run.shop_finishes = run.shop_finishes or {}
 		run.shop_timeout_at = run.shop_timeout_at or {}
 		run.talk_retries = run.talk_retries or {}
@@ -359,7 +372,7 @@ local function airlock_step(hero)
 			return is_event_npc(name) and not run.talked[idx] and (run.visits[idx] or 0) == 0
 		end, 4200)
 		if extra and approach_event_npc(extra) then return true end
-		if run.objectives.GoShopping == nil and now() - (run.shop_closed or -99) > 4 then
+		if not next(run.shop_finishes or {}) and run.objectives.GoShopping == nil and now() - (run.shop_closed or -99) > 4 then
 			run.shop_finishes = run.shop_finishes or {}
 			local shop_npc = pick_room_npc(function(name, n)
 				local idx = Entity.GetIndex(n)
@@ -2665,7 +2678,7 @@ function selfplay.OnGameEnd()
 	__reset_pchan()
 	run.on, run.armed = false, false
 	run.arrow, run.hints, run.dialog, run.talked, run.visits, run.talk_retries, run.talk_watch, run.airlock = nil, {}, nil, {}, {}, {}, nil, nil
-	run.shop_finishes, run.shop_closed, run.talk_direct_until, run.walk_direct = {}, nil, nil, nil
+	run.shop_finishes, run.shop_closed, run.talk_direct_until, run.walk_direct, run.shop_premature = {}, nil, nil, nil, 0
 	run.airlock_at, run.last_dialog_end, run.backstage_since, run.plate_direct_until = nil, nil, nil, nil
 	run.backstage_open, run.timed_stage, run.ten_left, run.stage_start_at, run.stage_start_pos = false, nil, nil, nil, nil
 	run.airlock_entry, run.entry_airlocks, run.old_npcs, run.old_airlocks, run.bad_airlocks = nil, {}, {}, {}, {}

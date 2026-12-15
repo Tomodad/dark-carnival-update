@@ -165,14 +165,16 @@ end
 function U.install(manual)
 	local want = U.latest
 	local name = release_name(want)
-	if not name or is_dev_build() or U.pending or U.reload_at or U.queued then return end
+	if not name or is_dev_build() or U.pending or U.reload_at then return end
+	if U.queued and not manual then return end
+	U.queued=nil
 	local activate = releases:Get() and scope.persistent
 	local function defer()
 		U.state, U.queued = "available", {version=want, manual=manual, activate=activate}
 		U.render()
 	end
 	local room=Engine.IsInGame() and backstage(false)
-	if Engine.IsInGame() and not room then defer() return end
+	if not manual and Engine.IsInGame() and not room then defer() return end
 	U.state, U.err = "loading", nil
 	U.render()
 	fetch(TAG .. want .. FILE, function(body)
@@ -182,7 +184,7 @@ function U.install(manual)
 			return
 		end
 		if not body then failed("err_net") return end
-		if Engine.IsInGame() and (not room or backstage(false)~=room) then defer() return end
+		if not manual and Engine.IsInGame() and (not room or backstage(false)~=room) then defer() return end
 		local files = release.unpack(body, want, UPDATE_REPO)
 		if not files then failed("err_file") return end
 		local saved
@@ -208,7 +210,11 @@ end
 
 function U.action()
 	local st = U.state
-	if U.pending or U.queued or U.reload_at or st == "checking" or st == "loading" then return nil end
+	if U.pending or st == "checking" or st == "loading" then return nil end
+	if U.reload_at then
+		if Engine.IsInGame() and releases:Get() and not U.restart_now then return "restart" end
+		return nil
+	end
 	if st == "done" then return "check" end
 	if U.latest and vnum(U.latest) > vnum(VERSION) and not is_dev_build() then return "install" end
 	return "check"
@@ -216,14 +222,18 @@ end
 
 function U.act(kind)
 	if kind == "check" then U.check(true)
-	elseif kind == "install" then U.install(true) end
+	elseif kind == "install" then U.install(true)
+	elseif kind == "restart" and U.action()=="restart" then
+		U.restart_now=true
+		U.render()
+	end
 
 end
 
 function U.tick()
 	local now = os.time()
 	if U.pending and now >= U.deadline then U.pending(nil) end
-	if Engine.IsInGame() then
+	if Engine.IsInGame() and not U.restart_now then
 		-- Both OnUpdate and OnUpdateEx call tick. Poll only once per second.
 		if U.pending or U.room_poll==now then return end
 		U.room_poll=now
@@ -242,7 +252,7 @@ function U.tick()
 	end
 	if U.reload_at then
 		if now < U.reload_at then return end
-		U.reload_at = nil
+		U.reload_at,U.restart_now = nil,nil
 		if releases:Get() then pcall(Engine.ReloadScriptSystem) end
 		U.render()
 		return
@@ -285,15 +295,18 @@ function U.render()
 	end
 	if U.queued then
 		if U.ui.backstage:Get() and U.auto_on() and releases:Get() then
-			text = ru and "Жду перерыва за кулисами или выхода в меню" or "Waiting for a backstage break or main menu"
+			text = ru and "Автоустановка за кулисами" or "Auto-install backstage"
 		else
-			text = ru and "Установка отложена до выхода из матча" or "Installation deferred until the match ends"
+			text = ru and "Автоустановка после матча" or "Auto-install after match"
 		end
-		btn = nil
+		btn = ru and "Скачать сейчас" or "Download now"
 	end
+	if U.pending then btn=ru and "Загрузка…" or "Loading…" end
 	if U.state == "done" and U.activated then text = (ru and "Установлена версия " or "Installed version ") .. U.latest end
 	if U.reload_at then
-		text = ru and "Версия int3re установлена. Ожидаю безопасного перезапуска." or "int3re release installed. Waiting for a safe reload."
+		text = (ru and "Скачано " or "Downloaded ") .. (U.latest or "?")
+		btn = U.action()=="restart" and (ru and "Перезапустить все Lua" or "Reload all Lua now")
+			or (ru and "Перезапуск…" or "Reloading…")
 	end
 	if U.ui.status and text ~= U.ui.shown_text then
 		U.ui.shown_text = text

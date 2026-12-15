@@ -64,7 +64,8 @@ function I.wait(hero, t)
 	elseif w.seen then
 		w.ended = w.ended or t
 	end
-	if (w.ended and t - w.ended >= 0.4) or (t >= w.deadline and not NPC.IsChannellingAbility(hero)) then
+	if (w.ended and t - w.ended >= 0.4) or (t >= w.deadline and not NPC.IsChannellingAbility(hero)
+		and (not chest or not w.seen or t-w.start>=6)) then
 		local retry = run.interact_retry[n]
 		if retry.tries >= 3 then
 			retry.tries, retry.after = 0, t + 5
@@ -95,18 +96,19 @@ function I.begin(hero, target, kind)
 	end
 	local sent = false
 	run.last_move, run.swing = nil, nil
-	if spell and retry.tries ~= 2 and Ability.IsCastable(spell,NPC.GetMana(hero)) then
+	if spell and (chest and retry.tries==1 or not chest and retry.tries~=2) and Ability.IsCastable(spell,NPC.GetMana(hero)) then
 		sent = Ability.CastTarget(spell,target,false,false,true,scope.TAG) ~= false
 	end
-	if not sent then
-		if not chest or retry.tries ~= 3 then sent = scope.order_interact(target) end
-		if not sent and chest then
-			sent = scope.order(scope.ORDER.DOTA_UNIT_ORDER_MOVE_TO_TARGET,target,nil,nil,true)
-		end
+	if not sent and chest and retry.tries~=2 then
+		sent=scope.order(scope.ORDER.DOTA_UNIT_ORDER_MOVE_TO_TARGET,target,Entity.GetAbsOrigin(target),nil,true)
+	end
+	if not sent then sent=scope.order_interact(target) end
+	if not sent and chest and retry.tries==2 then
+		sent=scope.order(scope.ORDER.DOTA_UNIT_ORDER_MOVE_TO_TARGET,target,Entity.GetAbsOrigin(target),nil,true)
 	end
 	if not sent then retry.after = t + 0.5; return false end
 	local w = {target=target, hero=hero, name=NPC.GetUnitName(target), idx=Entity.GetIndex(target), kind=kind,
-		start=t, deadline=t+(chest and 2.6 or 6.6), room=run.encounter, airlock=run.in_airlock == true}
+		start=t, deadline=t+(chest and 1.15 or 6.6), room=run.encounter, airlock=run.in_airlock == true}
 	run.interaction = w
 	if chest then run.chest_watch = w; set_task("chest")
 	else run.channel_wait = w; set_task("optional","channel") end

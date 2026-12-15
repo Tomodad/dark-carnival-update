@@ -8,7 +8,14 @@ local dist, fighting_range, special = scope.dist, scope.fighting_range, scope.sp
 -- =============================================================================
 -- Aim between targets as well as at them. Each predicted hit contributes
 -- an angular interval. An overlap is maximal at one of its boundaries.
-local function scatter_direction(hero,blast,ctx,hx,hy)
+local function available(u)
+	local n=u.npc
+	return n and u.visible~=false and not (u.decoy or u.immune or u.attack_only or u.prio_destroy)
+		and Entity.IsEntity(n) and Entity.IsAlive(n) and not Entity.IsDormant(n)
+		and Entity.GetHealth(n)>0 and not NPC.HasState(n,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
+end
+
+local function scatter_direction(hero,blast,ctx,hx,hy,units)
     local range=hb.ab_range(hero,blast,800)
     local function value(name,default)
         local n=special(blast,{name})
@@ -18,9 +25,8 @@ local function scatter_direction(hero,blast,ctx,hx,hy)
     local speed,near=value("blast_speed",3000),value("point_blank_range",450)
     local delay=Ability.GetCastPoint(blast,false) or 0.2
     local targets={}
-    for _,u in ipairs(ctx.units) do
-        if u.visible~=false and not (u.decoy or u.immune or u.attack_only or u.prio_destroy)
-            and (u.hp or 1)>0 then
+    for _,u in ipairs(units) do
+        if (u.hp or 1)>0 then
             local x,y=u.x-hx,u.y-hy
             local t=delay+math.sqrt(x*x+y*y)/speed
             x,y=x+(u.vx or 0)*t,y+(u.vy or 0)*t
@@ -31,7 +37,7 @@ local function scatter_direction(hero,blast,ctx,hx,hy)
                 local angle=math.atan(y,x)
                 local half=math.atan(width/d)
                 targets[#targets+1]={a=angle,half=half,elite=elite,
-                    weight=1+(elite and 2 or 0)+(d<=near and 0.6 or 0)+(u==ctx.focus and 0.2 or 0)}
+                    weight=1+(elite and 2 or 0)+(d<=near and 0.6 or 0)+(ctx.focus and u.npc==ctx.focus.npc and 0.2 or 0)}
             end
         end
     end
@@ -67,9 +73,7 @@ function fight.kisses_aim(hero,units,ult,active)
 	local pack,boss={},nil
 	for _,u in ipairs(units) do
 		local n=u.npc
-		if n and u.visible~=false and not (u.decoy or u.immune or u.attack_only or u.prio_destroy)
-			and Entity.IsEntity(n) and Entity.IsAlive(n) and not Entity.IsDormant(n)
-			and not NPC.HasState(n,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE) then
+		if available(u) then
 			local hp=math.min(u.hp or math.huge,Entity.GetHealth(n))
 			local x,y=origin(n)
 			local d=dist(hx,hy,x,y)
@@ -93,12 +97,27 @@ end
 
 function hb.snapfire(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
-	local units = ctx.units
+	-- A dodge can outlive the snapshot used to select the pack.
+	local units = {}
+	for _,u in ipairs(ctx.units) do
+		if available(u) then
+			local x,y=origin(u.npc)
+			local live=u
+			if x~=u.x or y~=u.y then
+				live={}
+				for k,v in pairs(u) do live[k]=v end
+				live.x,live.y,live.hp=x,y,Entity.GetHealth(u.npc)
+				if (x-u.x)^2+(y-u.y)^2>250^2 then live.vx,live.vy=0,0 end
+			end
+			units[#units+1]=live
+		end
+	end
+	if #units==0 then return false end
 
 	-- 1) Lil' Shredder (shreds boss armor + huge Spread Shooter AoE!)
 	local shred = hb.find_ab(hero, {"snapfire_lil_shredder"}, allow_fn)
 	if shred and hb.ready_ok(hero, shred, ctx) then
-		if not ctx.kiting and not ctx.snap_volley and (ctx.snap_shot or hb.enemies_in(units, hx, hy, fighting_range(ctx)-100) >= 1) then
+		if not ctx.kiting and not ctx.snap_volley and hb.enemies_in(units, hx, hy, fighting_range(ctx)-(ctx.snap_shot and 0 or 100)) >= 1 then
 			return hb.cast_nt(shred, ctx)
 		end
 	end
@@ -108,7 +127,7 @@ function hb.snapfire(hero, ctx, allow_fn)
 		or NPC.HasModifier(hero,"modifier_snapfire_lil_shredder_buff_dc") then return false end
 	local blast = hb.find_ab(hero, {"snapfire_scatterblast","snapfire_scatterblast_dc"}, allow_fn)
 	if blast and hb.ready_ok(hero, blast, ctx) then
-		local x,y=scatter_direction(hero,blast,ctx,hx,hy)
+		local x,y=scatter_direction(hero,blast,ctx,hx,hy,units)
 		if x then
 			return hb.cast_pos(blast, x, y, ctx)
 		end

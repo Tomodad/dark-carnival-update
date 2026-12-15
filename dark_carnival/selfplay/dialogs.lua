@@ -24,26 +24,18 @@ local function handle_dialog(hero)
 		local ui_root = hud_panel("CustomUIRoot")
 		local ok_so, shop_vis = false, true
 		if ui_root then ok_so, shop_vis = pcall(ui_root.HasClass, ui_root, "ShopIsOpen") end
-		if ok_so and not shop_vis and t - d.opened > 2.2 then
-			shared.shop_entindex = nil
-			run.dialog = nil
-			run.shop_closed = t
-			return false
-		end
-		-- buying is the Build Helper's job: close once it says it is done (accept "-1" fallback from recover_dialog).
-		-- Allow up to 54s while Build Helper is actively buying/rerolling/socketing (late-game 10k+ pre-boss shopping!).
 		local sd = Config.ReadString("dc_shared", "shop_done", "")
 		local done = sd ~= "" and (sd == tostring(d.entindex) or sd == "-1")
+		if ok_so and not shop_vis and t - d.opened > 2.2 then
+			scope.ext.shop_exit(d, done)
+			return false
+		end
 		local shop_busy = shared.shop_active_at and (os.clock() - shared.shop_active_at < 9.0)
 		local shop_limit = shop_busy and 54 or 26
 		if (done and t - d.opened > 1.2) or t - d.opened > shop_limit then
 			net.pick_option(0, d.entindex)
-			run.shop_finishes = run.shop_finishes or {}
-			run.shop_finishes[d.entindex] = (run.shop_finishes[d.entindex] or 0) + 1
+			scope.ext.shop_exit(d, true)
 			Config.WriteString("dc_shared", "shop_done", "")
-			shared.shop_entindex = nil
-			run.dialog = nil
-			run.shop_closed = t
 			-- Close lingering shop overlay via gentle step ONLY when our shop panel is actually still open
 			-- and we are NOT already standing on a ready pressure plate (never step off a plate on a teammate's shop event!)
 			if ok_so and shop_vis and not NPC.HasModifier(hero, PLATE) and not (run.objectives and run.objectives.StandOnPressurePlate == true) then

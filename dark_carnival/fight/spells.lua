@@ -311,6 +311,7 @@ function fight.cast_spell(ability, ctx)
 	if ctx.tag == "dc_selfplay" and (fight.managed_spell(ab_nm_chk) or fight.hold_damage(ability,ctx)) then return false end
 	-- Dedicated brains already checked these. Generic line/ground scoring
 	-- can otherwise cast past the cone, even during dodge_cast.
+	if ctx.tag=="dc_selfplay" and (ab_nm_chk:match("^snapfire_firesnap_cookie") or ab_nm_chk:match("^snapfire_lil_shredder")) then return false end
 	if ab_nm_chk == "snapfire_scatterblast" or ab_nm_chk == "snapfire_scatterblast_dc"
 		or ab_nm_chk == "snapfire_mortimer_kisses" or ab_nm_chk == "snapfire_mortimer_kisses_dc"
 		or ab_nm_chk == "mars_gods_rebuke" or ab_nm_chk == "mars_gods_rebuke_dc"

@@ -729,7 +729,7 @@ local CAST_SKIP = {
 	dark_carnival_cogliacci_unicycle_move          = true, -- telegraphed accurately by primal_beast_onslaught_range_finder!
 	dark_carnival_cogliacci_impalement_arts        = true, -- telegraphed by linear daggers
 	dark_carnival_bubble_cannon                    = true, -- emits real Layer A linear projectiles
-	dark_carnival_flamethrower                     = true, -- emits 24 real Layer A mini_rosh_fire projectiles
+	-- Flamethrower needs both windup detection and the individual mini_rosh_fire projectiles.
 	jester_arrow_barrage                           = true, -- emits real Layer A clinkz_searing_arrow_linear_proj
 	dark_carnival_frog_shaman_fish_hex             = true, -- emits real Layer A hex_shockwave
 	dark_carnival_frogmen_tendrils_of_the_deep     = true, -- emits real Layer A frogmen_arm_of_the_deep
@@ -1551,6 +1551,7 @@ function H.on_particle_create(data)
 		cp_dur = rule.cp_dur,
 		cp_end = rule.cp_end,
 		cp_spec = rule.cp_spec,
+		hook = rule.pat == "cogliacci_spotlight_hook",
 		cp_cone_spec = rule.cp_cone_spec,
 		merge_calldown = rule.merge_calldown == true,
 		static_beam = rule.static_beam == true,
@@ -2002,6 +2003,7 @@ function H.on_modifier_create(npc, mod, updating)
 	if not updating then
 		local ok,name=pcall(Modifier.GetName,mod)
 		if ok and type(name)=="string" and name:find("infest",1,true) then H.infest.dirty() end
+		if ok and type(name)=="string" and name:find("primal_beast_boss_onslaught_",1,true) then next_scan_t=0 end
 	end
 	if npc==hero_ref then
 		local ok,name=pcall(Modifier.GetName,mod)
@@ -2230,6 +2232,7 @@ function H.on_entity_destroy(ent)
 	end
 	active["cast:" .. tostring(idx)] = nil
 	active["song:"..tostring(idx)]=nil
+	active["flame:"..idx],active["onslaught:"..idx]=nil,nil
 end
 
 -- ===== Layer D (Boss & Elite Cast Windups + 0ms OnUnitAnimation) + Layer E Velocity Update =====
@@ -2277,7 +2280,79 @@ function H.track_slide(h,t)
 	end
 end
 
+-- The warning particle can end before the charge. The movement modifier
+-- and sampled position are authoritative once the beast has started moving.
+function H.onslaught(npc,idx,p,t)
+	local name="dark_carnival_primal_beast_boss_onslaught"
+	local prefix="modifier_"..name
+	local moving=NPC.HasModifier(npc,prefix.."_movement")
+	local id="onslaught:"..idx
+	local h=active[id]
+	if not moving and not NPC.HasModifier(npc,prefix.."_windup") then
+		active[id]=nil
+		return
+	end
+	local fx,fy,known=ent_forward(npc)
+	local spec=KV_ABILITIES[name]
+	if not h or h.running~=moving or h.src_ent~=npc or t>=h.t_exp then
+		local duration=moving and spec.dur or spec.dly
+		local mod=NPC.GetModifier and NPC.GetModifier(npc,prefix..(moving and "_movement" or "_windup"))
+		local stop=mod and Modifier.GetDieTime and Modifier.GetDieTime(mod)
+		if type(stop)~="number" or stop<=t or stop>t+duration+0.5 then stop=t+duration end
+		if not known and not h then return end
+		h={id=id,layer="charge",sh="capsule",charge=true,running=moving,static_beam=not moving,
+			t=TIER_LETHAL,dt="phys",cc=true,bkb=true,dmax=3120,src_ent=npc,source_idx=idx,
+			w=spec.r+22,spd=spec.spd,ux=known and fx or h.ux,uy=known and fy or h.uy,
+			label=moving and "primal_charge" or "primal_windup",ability_name=name,
+			stop=stop,exact_tti=false,t_hit=moving and 0 or stop}
+		active[id]=h
+		if moving then
+			for key,v in pairs(active) do
+				if v.layer=="pt" and v.src_ent==npc and v.static_beam and v.label=="primal_beast_onslaught" then active[key]=nil end
+			end
+		end
+	end
+	if moving and h.x then
+		local dx,dy=p.x-h.x,p.y-h.y
+		local d=math.sqrt(dx*dx+dy*dy)
+		local dt=t-h.t0
+		if dt>0 and d>16 and d<dt*3200+64 then
+			h.ux,h.uy=dx/d,dy/d
+			local speed=d/dt
+			if speed>850 and speed<2700 then h.spd=h.spd*0.65+speed*0.35 end
+		end
+	elseif known then
+		h.ux,h.uy=fx,fy
+	end
+	h.x,h.y,h.z,h.t0=p.x,p.y,p.z,t
+	h.dist=h.spd*(moving and math.max(0.06,h.stop-t) or spec.dur)
+	h.t_exp=t+0.30
+end
+
+-- Keep the lane unsafe between individual projectiles. The windup fixes the
+-- first launch time, while facing and origin are refreshed throughout the cast.
+function H.flame_lane(npc,idx,p,t,channel)
+	local fx,fy,known=ent_forward(npc)
+	if not known then return false end
+	local id="flame:"..idx
+	local h=active[id]
+	local name="dark_carnival_flamethrower"
+	local kv=KV_ABILITIES[name]
+	if not h or h.src_ent~=npc or t>=h.t_exp then
+		h={id=id,layer="cast",sh="capsule",static_beam=true,flame=true,
+			t=TIER_LETHAL,dt="magic",dmax=kv.dmax*12,source_idx=idx,src_ent=npc,
+			w=195,dist=kv.r,spd=800,exact_tti=false,ability_name=name,label="flamethrower",
+			t0=t,t_hit=t+kv.cp}
+		active[id]=h
+	end
+	if channel then h.t_hit=0 end
+	h.x,h.y,h.z,h.ux,h.uy=p.x,p.y,p.z,fx,fy
+	h.t_exp=t+0.40
+	return true
+end
+
 local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
+	if anm=="dark_carnival_flamethrower" then return H.flame_lane(npc,idx,np,t,in_ch) end
 	if not (kv and kv.sh ~= "buff" and kv.sh ~= "passive" and kv.sh ~= "summon") then return false end
 	local ck = tostring(idx) .. ":" .. anm
 	local t0 = cast_seen[ck]
@@ -2528,6 +2603,7 @@ function H.on_npc_dying(npc)
 	active["unit:" .. tostring(idx)] = nil
 	active["aura:" .. tostring(idx)] = nil
 	active["song:"..tostring(idx)]=nil
+	active["flame:"..idx],active["onslaught:"..idx]=nil,nil
 	active["infest:" .. tostring(idx)] = nil
 	active["drain:" .. tostring(idx)] = nil
 	local exact_id = "cast:" .. tostring(idx)
@@ -2592,7 +2668,7 @@ local function scan_casts_and_units(hero, t)
 	local ok_hp, hpos = pcall(Entity.GetAbsOrigin, hero)
 	if not (ok_hp and hpos) then return end
 	local boss=tostring(shared.boss_active_name or "")
-	local scan_range = (boss:find("lich_automaton",1,true) or boss:find("morphling",1,true) or boss:find("tidehunter",1,true)) and 3300 or 1850
+	local scan_range = (boss:find("primal_beast",1,true) or boss:find("lich_automaton",1,true) or boss:find("morphling",1,true) or boss:find("tidehunter",1,true)) and 3300 or 1850
 	local ok_n, npcs = pcall(NPCs.InRadius, hpos, scan_range, hero_team or 2, Enum.TeamType.TEAM_ENEMY)
 	if not (ok_n and type(npcs)=="table") then npcs={} end
 	if #npcs > 0 then scanned_live = true end
@@ -2700,7 +2776,13 @@ local function scan_casts_and_units(hero, t)
 							label = "lich_frost_shield", ability_name="dark_carnival_lich_automaton_lich_frost_shield", source_idx=idx,
 						}
 					end
+				elseif un_s=="npc_dota_ranged_clown_flamethrower" then
+					if not cast_hit then
+						if NPC.IsChannellingAbility(npc) then H.flame_lane(npc,idx,np,t,true)
+						else active["flame:"..idx]=nil end
+					end
 				elseif un_s == "npc_dota_creature_primal_beast" then
+					H.onslaught(npc,idx,np,t)
 					-- Primal Beast Trample active aura: 510 dmg in 300u for 5.5s
 					if NPC.HasModifier(npc, "modifier_primal_beast_trample") or NPC.HasModifier(npc, "modifier_dark_carnival_primal_beast_trample") then
 						local id = "aura:" .. tostring(idx)
@@ -3439,6 +3521,11 @@ local function moving_contact(h, x, y, dx, dy, t, turn, walk, hull, lag)
 	if h.bounce and not linear then
 		life,settle = math.max(life,turn+walk+1.15),1.15
 	end
+	if h.hook then
+		-- A short return to the light centre must stay clear until the hook has passed.
+		settle=math.max(settle,math.min(2.4,life))
+		lag=math.max(lag or 0,0.12)
+	end
 	if h.radial_ray and lag then settle = 2.8 end
 	if h.depth then settle=2.0 end
 	-- The blast cannot hit before launch. Clip off the part of the hero's
@@ -3455,7 +3542,7 @@ local function moving_contact(h, x, y, dx, dy, t, turn, walk, hull, lag)
 		return nil
 	end
 	local hit = moving_contact_at(h, x, y, dx, dy, vx, vy, age, radius, life, turn, walk, settle)
-	if (h.radial_ray or h.depth or h.ew) and lag and lag > 0 then
+	if (h.radial_ray or h.depth or h.ew or h.hook) and lag and lag > 0 then
 		local late = moving_contact_at(h,x,y,dx,dy,vx,vy,age,radius,life,turn+lag,walk,settle)
 		if late and (not hit or late<hit) then hit = late end
 	end

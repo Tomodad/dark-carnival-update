@@ -363,6 +363,25 @@ local function wants(kind)
 	return run.objectives[kind] == false
 end
 
+-- Both Panorama and the response event can report closure first.
+function ext.shop_exit(d, done)
+	local t = now()
+	local finished = run.shop_finishes or {}
+	run.shop_finishes = finished
+	local idx = d.entindex or -1
+	local age = t - (d.opened or t)
+	run.shop_closed = t
+	if not done and age < 3.5 and next(finished) == nil and (run.shop_premature or 0) == 0 then
+		run.shop_premature = 1
+		run.shop_closed = t - 2.6
+		log("shop: early close, one retry", idx)
+	else
+		run.shop_premature = 0
+		finished[idx] = 1
+	end
+	shared.shop_entindex, run.dialog = nil, nil
+end
+
 local function on_event(name, data)
 	local hero = Heroes.GetLocal()
 	local lp = Players and Players.GetLocal and Players.GetLocal() or nil
@@ -446,15 +465,8 @@ local function on_event(name, data)
 				local ok_so, shop_vis = false, false
 				if ui_root then ok_so, shop_vis = pcall(ui_root.HasClass, ui_root, "ShopIsOpen") end
 				if ok_so and shop_vis then return end
-				local d_idx = run.dialog.entindex
-				local d_age = now() - (run.dialog.opened or now())
-				local done_cnt = (run.shop_finishes and d_idx and run.shop_finishes[d_idx]) or 0
-				if done_cnt == 0 and d_age < 3.5 then
-					run.shop_premature = (run.shop_premature or 0) + 1
-					run.shop_closed = now() - 2.6
-					log("shop: closed prematurely without shop_done", string.format("age=%.1fs try=%d", d_age, run.shop_premature))
-				end
-				shared.shop_entindex = nil
+				local sd = Config.ReadString("dc_shared", "shop_done", "")
+				ext.shop_exit(run.dialog, sd == "-1" or sd == tostring(run.dialog.entindex))
 			end
 			run.dialog = nil
 			run.last_dialog_end = now()
@@ -546,7 +558,7 @@ local function on_event(name, data)
 		run.nav_cache, run.nav_cache_n, run.path_ok_cache, run.walk_detour, run.ent_cache = nil, 0, nil, nil, nil
 		run.safe, run.hold, run.goal_stuck, run.wall_reset_at = nil, nil, nil, nil
 		-- a stage started: forget the airlock
-		run.talked, run.visits, run.talk_retries, run.talk_watch, run.shop_finishes = {}, {}, {}, nil, {}
+		run.talked, run.visits, run.talk_retries, run.talk_watch, run.shop_finishes, run.shop_premature = {}, {}, {}, nil, {}, 0
 		run.al_clock,run.al_suspect,run.al_wave,run.al_read_at=nil,nil,nil,nil
 	run.plate_try, run.plate_spot, run.airlock, run.plate_arrived, run.airlock_at, run.last_dialog_end, run.plate_lock_until = 0, nil, nil, nil, nil, nil, nil
 		run.airlock_entry, run.entry_airlocks, run.bad_airlocks = nil, {}, {}

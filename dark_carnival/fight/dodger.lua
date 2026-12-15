@@ -939,6 +939,22 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 		end
 		if pri and pri.sh == "capsule" and pri.ux then
 			local px, py = -pri.uy, pri.ux
+			if pri.hook then
+				-- Intersect the two edges of the danger strip with the moving light.
+				-- Radially clamping a sidestep can push it back onto the hook.
+				local middle=(lx-pri.x)*px+(ly-pri.y)*py
+				local along=(hx-lx)*pri.ux+(hy-ly)*pri.uy
+				for _,side in ipairs({1,-1}) do
+					for _,pad in ipairs({28,48}) do
+						local offset=side*((pri.w or 175)+hull+pad)-middle
+						if math.abs(offset)<=sr then
+							local span=math.sqrt(sr*sr-offset*offset)
+							local step=math.max(-span,math.min(span,along))
+							add(lx+offset*px+step*pri.ux,ly+offset*py+step*pri.uy,1350)
+						end
+					end
+				end
+			end
 			for _, r in ipairs({d_out, d_out + 85}) do
 				for _, s in ipairs({1, -1}) do
 					local cx, cy = hx + px * r * s, hy + py * r * s
@@ -966,6 +982,12 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 		local abs_p = math.abs(perp_s)
 		local d_near = math.max(56, (half_w - abs_p) + 38)
 		local d_far  = math.max(64, (half_w + abs_p) + 38)
+		if pri.flame or pri.charge or pri.hook then
+			-- Cross the near edge before trying to run along a moving stream.
+			local side=d_near+45
+			add(hx+px*near_s*side,hy+py*near_s*side,780)
+			add(hx-px*near_s*(d_far+45),hy-py*near_s*(d_far+45),590)
+		end
 
 		-- Near-side perpendicular & diagonals (fastest escape!)
 		for _, extra in ipairs({0, 95, 195}) do
@@ -1481,7 +1503,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			if spot_sz and spot_sz.x and spot_sz.y then
 				local slx, sly = spotlight_lead(spot_sz)
 				local dc = math.sqrt((cx - slx)^2 + (cy - sly)^2)
-				sc = sc - dc * 4.5
+				sc = sc - dc * ((q.primary and q.primary.hook) and 0.9 or 4.5)
 			end
 			if seg.wheel_hits then
 				-- When boxed in, prefer entering only the extra buffer to a
@@ -2704,7 +2726,8 @@ function D.tick(hero, ctx)
 	--    keep attacking & casting until the last safe frame (`t_escape + 0.14s`) — on BOTH bosses AND waves!
 	--    Also never cancel the final <= 0.18s of an active attack swing if there is enough TTI left to finish the hit & still escape!
 	local incoming_ray = q.primary and q.primary.radial_ray and q.min_tti<3.3
-	local urgent_shot = q.primary and q.primary.ranged_shot and q.min_tti <= 0.85
+	local urgent_shot = q.primary and (q.primary.hook or q.primary.flame or q.primary.charge
+		or (q.primary.ranged_shot and q.min_tti <= 0.85))
 	local allow_lazy = not meteor(q.primary) and q.all_exact_tti and not incoming_ray and not urgent_shot and not (q.primary and q.primary.wheel)
 	local swing_rem = (ctx and tonumber(ctx.swing_rem)) or 0
 	local finish_swing = not meteor(q.primary) and not urgent_shot and not incoming_ray and (swing_rem > 0 and swing_rem <= 0.18) and not (q.primary and q.primary.wheel)

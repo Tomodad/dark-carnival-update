@@ -218,11 +218,26 @@ end
 -- items can have different socket contents, so a name alone is not an ID.
 local function box_near(hero)
 	local units=NPCs.InRadius(Entity.GetAbsOrigin(hero),850,Entity.GetTeamNum(hero),Enum.TeamType.TEAM_ENEMY)
+	local near=false
 	for _,u in ipairs(units or {}) do
 		if Entity.IsAlive(u) and not Entity.IsDormant(u) and NPC.GetUnitName(u)=="npc_dota_cogliacci_summon_box"
-			and not NPC.HasModifier(u,"modifier_dark_carnival_cogliacci_respawn_box") then return true end
+			and not NPC.HasModifier(u,"modifier_dark_carnival_cogliacci_respawn_box") then
+			near=true
+			local p=Entity.GetAbsOrigin(u)
+			local d=(p-Entity.GetAbsOrigin(hero)):Length2D()
+			if d<=560 then
+				local closest=true
+				for _,ally in ipairs(Heroes.InRadius(p,d,Entity.GetTeamNum(hero),Enum.TeamType.TEAM_FRIEND,true,true) or {}) do
+					if ally~=hero and Entity.IsAlive(ally) and (Entity.GetAbsOrigin(ally)-p):Length2D()+40<d then
+						closest=false
+						break
+					end
+				end
+				if closest then return true,true end
+			end
+		end
 	end
-	return false
+	return near,false
 end
 
 local function retry_swap(ps,t)
@@ -250,6 +265,32 @@ local function send_swap(hero,best_bp,worst_main,t)
 	if ok and result~=false then B.pending_swap=ps else retry_swap(ps,t) end
 end
 
+-- Protect only free backpack slots. Never displace equipped items on return.
+local function shelter(hero,t)
+	local dst
+	for i=6,8 do
+		if not NPC.GetItemByIndex(hero,i) then dst=i;break end
+	end
+	if not dst then return end
+	local best,value=nil,0
+	for i=0,5 do
+		local item=NPC.GetItemByIndex(hero,i)
+		if item then
+			local name=Ability.GetName(item)
+			local retry=B.swap_retry[Entity.GetIndex(item)]
+			local data=ITEM_DATA[name]
+			if B.is_cap_item(name,item) and not (data and data.boots) and not name:find("boots",1,true)
+				and not name:find("satanic",1,true) and not name:find("armlet",1,true)
+				and (not retry or t>=retry.after) then
+				local ok,cost=pcall(Item.GetCost,item)
+				local price=B.item_cost(name,(ok and tonumber(cost)) or 0)
+				if price>value then best,value={slot=i,item=item,name=name},price end
+			end
+		end
+	end
+	if best then send_swap(hero,best,{slot=dst,name="<empty>"},t) end
+end
+
 function B.try_swap_backpack()
 	if not selfplay_on() or shop_open() then return end
 	local hero=Heroes.GetLocal()
@@ -267,7 +308,7 @@ function B.try_swap_backpack()
 		if item then
 			local idx=Entity.GetIndex(item)
 			B.swap_origin[slot]={idx=idx,name=Ability.GetName(item),seen=t}
-			B.swap_retry[idx]=nil
+			if not B.swap_retry[idx] or t>=B.swap_retry[idx].after then B.swap_retry[idx]=nil end
 		else
 			free[#free+1]=slot
 		end
@@ -276,7 +317,11 @@ function B.try_swap_backpack()
 	if ps then
 		local cur=NPC.GetItemByIndex(hero,ps.dst)
 		if cur and Entity.GetIndex(cur)==ps.idx then
-			Log.Write(string.format("[Build] Переложил %s из рюкзака в слот %d вместо %s",ps.bp_name,ps.dst,ps.old_name))
+			if ps.dst>=6 then
+				Log.Write(string.format("[Build] Убрал %s в рюкзак, слот %d",ps.bp_name,ps.dst))
+			else
+				Log.Write(string.format("[Build] Переложил %s из рюкзака в слот %d вместо %s",ps.bp_name,ps.dst,ps.old_name))
+			end
 			B.swap_retry[ps.idx]=nil
 		elseif t-ps.sent<0.85 and (not cur or Ability.GetName(cur)==ps.old_name) then
 			return
@@ -309,9 +354,14 @@ function B.try_swap_backpack()
 			end
 		end
 	end
-	if not restore and (reserved or #bp_cands==0) then B._swap_skip_sig=nil return end
 	if NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero) then return end
-	if box_near(hero) then B.box_until=t+0.5 end
+	local near,threat=box_near(hero)
+	if near then
+		B.box_until=t+0.5
+		if threat and #free<3 then shelter(hero,t) end
+		return
+	end
+	if not restore and (reserved or #bp_cands==0) then B._swap_skip_sig=nil return end
 	if t<(B.box_until or 0) then return end
 	if restore then
 		send_swap(hero,restore.entry,{slot=restore.dst,name="<empty>"},t)

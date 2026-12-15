@@ -2646,6 +2646,54 @@ function spot.largo_position(hero,units,pos,goal,anchor,t,hp,defending)
 	return true
 end
 
+-- Shodo Tanto triggers on a basic attack. Check the actual owner and
+-- enemy debuff rather than guessing which creep had the most HP at spawn.
+function spot.shodo_target(hero,pos,units,range)
+	local mark="modifier_item_dark_carnival_relic_mark"
+	local best,cost
+	for _,u in ipairs(units) do
+		local n=u.npc
+		if n and u.visible~=false and not (u.decoy or u.attack_only) and (u.hp or 0)>0
+			and Entity.IsEntity(n) and Entity.IsAlive(n) and not Entity.IsDormant(n)
+			and NPC.HasModifier(n,mark.."_debuff")
+			and not NPC.HasState(n,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
+			and not (Enum.ModifierState.MODIFIER_STATE_ATTACK_IMMUNE and NPC.HasState(n,Enum.ModifierState.MODIFIER_STATE_ATTACK_IMMUNE)) then
+			local d=fight.dist(pos.x,pos.y,u.x,u.y)
+			local gap=d-range-(u.hull or 24)
+			local score=gap>0 and gap+1000 or d*0.1
+			if gap<=240 and (not cost or score<cost) and clear_line(pos,Vector(u.x,u.y,pos.z)) then
+				best,cost=u,score
+			end
+		end
+	end
+	return best,cost and cost<1000
+end
+
+function spot.hit_shodo(hero,pos,units,target,range,ready,point,t,can_step)
+	if not NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_mark") or (target and target.prio_destroy) or fight.brawl or run.minigame or run.survive_boss or run.guard_zone
+		or shared.dc_dodger_pending or shared.dc_spotlight_active or spot.active or t<(shared.dodge_until or 0)
+		or fight.ship_pending(hero,TAG) or NPC.IsStunned(hero) or spot.point_hazard(pos.x,pos.y,t)>=0.5 then return false end
+	for _,u in ipairs(units) do if u.prio_destroy then return false end end
+	local u,contact=spot.shodo_target(hero,pos,units,range)
+	if not u then return false end
+	if contact then
+		if not ready or not start_swing(hero,u.npc,t,point,nil,false,true) then return false end
+		run.focus=u.npc
+		set_task("fight","shodo")
+		return true
+	end
+	if not can_step or not ready or hp_frac(hero)<0.65 or (run.snap_physical and snap_volley(hero,t)) then return false end
+	local d=fight.dist(pos.x,pos.y,u.x,u.y)
+	local f=(d-range+12)/d
+	local p=Vector(pos.x+(u.x-pos.x)*f,pos.y+(u.y-pos.y)*f,pos.z)
+	if not GridNav.IsTraversable(p) or spot.point_hazard(p.x,p.y,t)>=0.25
+		or spot.point_hazard((pos.x+p.x)/2,(pos.y+p.y)/2,t)>=0.25 then return false end
+	run.focus=u.npc
+	set_task("approach","shodo")
+	move_to(p,false)
+	return true
+end
+
 function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, door_left)
 	local t = now()
 	local pos = Entity.GetAbsOrigin(hero)
@@ -2894,6 +2942,8 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	local snap = run.snap_physical and target and hp>=0.58 and not (exit_rush or kiting_now or shield
 		or shared.dc_dodger_pending or shared.dc_spotlight_active or spot.active or run.survive_boss)
 		and t>=(shared.dodge_until or 0) and spot.point_hazard(hx,hy,t)<0.7
+	if not (exit_rush or door_left or shield or kiting_now) and hp>=0.42
+		and spot.hit_shodo(hero,pos,units,target,range,ready,point,t,not (goal or is_rooted or is_tethered or trapped) and close_melee==0) then return true end
 	local volley = run.snap_physical and snap_volley(hero,t)
 	-- Keep the attack order during reloads, even when formation suggests a sidestep.
 	if volley and target and hp>=0.48 and not (exit_rush or shield or run.survive_boss or run.minigame
