@@ -44,9 +44,10 @@ local function handle_dialog(hero)
 		local sd = Config.ReadString("dc_shared", "shop_done", "")
 		local done = sd ~= "" and (sd == tostring(d.entindex) or sd == "-1")
 		if ok_so and not shop_vis and t - d.opened > 2.2 then
-			scope.ext.shop_exit(d, done)
+			scope.ext.shop_exit(d, done or d.review)
 			return false
 		end
+		if shared.shop_reviewing() then return true end
 		if not done then
 			local item,info=shared.chest_before_shop()
 			if item then

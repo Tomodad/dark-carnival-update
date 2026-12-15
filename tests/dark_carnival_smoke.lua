@@ -1281,6 +1281,174 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3886()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        H.reset()
+        local boss,room=play.shared.boss_active_name,play.shared.run_stage
+        local morph=npc("npc_dota_morphling_automaton",3,1600,-300)
+        play.shared.boss_active_name,play.shared.run_stage=nil,"combat_9_morphling_automaton"
+        H.tick(hero)
+        local function strike(id,x,y,r)
+            H.on_particle_create({index=id,fullName="particles/calldown_marker.vpcf",entity=morph})
+            H.on_particle_update({index=id,controlPoint=0,position=Vector(x,y,128)})
+            H.on_particle_update({index=id,controlPoint=2,position=Vector(0.7,0,0)})
+            H.on_particle_update({index=id,controlPoint=1,position=Vector(r,0,0)})
+        end
+        strike(110,129,6340,350)
+        strike(111,-890,6138,450)
+        H.on_particle_update_ent({index=110,controlPoint=0,entity=morph})
+        H.on_particle_update_ent({index=111,controlPoint=0,entity=hero})
+        H.tick(hero)
+        local a=H.query(129,6340,world.t).primary
+        local b=H.query(-890,6138,world.t).primary
+        assert(a and b and a.guarded and b.guarded and a.label=="morph_agi_strike" and b.label=="morph_str_strike",
+            "Morph lost an independent ground marker on transformation")
+        assert(not H.query(1600,-300,world.t).primary and a.eta>=world.t+1.399,"morph followed the caster or expired early")
+        H.on_particle_destroy({index=110})
+        world.t=world.t+0.83
+        H.tick(hero)
+        assert(H.eval_segment(-306,6162,532,6379,world.t,490).guarded,"second Adaptive Strike crossed after first dodge")
+        world.t=world.t+1.2
+        H.tick(hero)
+        assert(not H.query(129,6340,world.t).primary,"expired strike still forcing a dodge")
+        H.reset()
+        play.shared.run_stage="combat_8_frog_mystics"
+        strike(112,200,40,350)
+        H.tick(hero)
+        local c=H.query(200,40,world.t).primary
+        assert(c and c.label~="morph_agi_strike","unrelated circle marked adaptive")
+        H.reset()
+        play.shared.boss_active_name,play.shared.run_stage=boss,room
+    end
+    do
+        local mods=hero.mods
+        hero.mods={modifier_dark_carnival_relic_oyo_malt_draught=true}
+        local pos=hero.pos
+        local gem,vip,exit=Vector(2100,0,128),Vector(6400,0,128),Vector(-1000,0,128)
+        local function trip(t,left,speed,goal)
+            local velocity,reserve=play.crystal_budget(hero,t,left,speed)
+            local ok,why=play.crystal_route(pos,gem,vip,goal or exit,left,velocity,1,{},5,reserve)
+            return ok,why,velocity,reserve
+        end
+        local ok,why,v,r=trip(898.8,46,360)
+        assert(not ok and why=="clock" and r==0)
+        play.pause_crystal(898.8,why,v)
+        ok,why,v,r=trip(901.1,43,500)
+        assert(not ok and why=="clock" and v<=360 and r>=3,"sprint resumed a lost delivery")
+        assert(trip(901.2,43,500,Vector(6000,0,128)),"a closer exit should recover the trip")
+        assert(play.crystal_route(pos,nil,Vector(165,0,128),nil,3.2,360,0.9,{},3,r),"pickup reserve penalized carrier")
+        ok,why,v,r=trip(915,99,360)
+        assert(ok and v==360 and r==0,"new timer retained failed trip")
+        ok,why,v,r=trip(916,98,500)
+        assert(ok and v==430 and r==0,"Oyo cycle not averaged")
+        assert(select(3,trip(916.2,98,210))==210,"unsafe average under a slow")
+        run.crystal_wait,run.crystal_budget,hero.mods=nil,nil,mods
+    end
+    do
+        -- Round 10, Axe. Two separate receipts, one pre-existing pin.
+        s.ui.auto_pin:Set(true)
+        s.ui.manual_pin:Set(true)
+        local hammer={item="item_dc_havoc_hammer",slot=2,aug_fit="curse",mult=0.93,cost=4998,pinned=false,
+            parts={{item="item_reaver",index=0,price=3366},
+                {item="item_chasm_stone",index=1,price=943,owned=true},
+                {item="item_mithril_hammer",index=2,price=1632}}}
+        local agh={item="item_ultimate_scepter",slot=1,is_core=true,cost=4488,pinned=true,mult=1.1,
+            parts={{item="item_staff_of_wizardry",price=1020,index=0},{item="item_point_booster",price=1224,index=1}}}
+        local counts={item_chasm_stone=1}
+        local offers={agh,hammer}
+        s.shop.offers,s.shop.counts,s.shop.state=offers,counts,{free=1,items={},counts=counts}
+        local function paid(o)
+            return {item=o.item,slot=o.slot,before_count=0,partial=true,was_pinned=o.pinned,manual_pin=B.keep_pin(o)}
+        end
+        local send,final=s.net.send,B.is_final_shop
+        local calls=0
+        s.net.send=function(name,args)
+            assert(name=="dark_carnival_lock_item" and args[1][2]==2,"wrong pin or purchase before securing Hammer")
+            calls=calls+1
+            return true
+        end
+        B.is_final_shop=function() return false end
+        local t=os.clock()
+        B.sync_pin(agh,t)
+        B.sync_pin(hammer,t)
+        B.part_paid(paid(hammer),t)
+        assert(B.reserve_paid_part(t,1196,false) and hammer.pinned and B.keep_pin(agh) and calls==1)
+        local expires=B.lock_pending[2].until_t
+        hammer.pinned,hammer.pin_read_at=false,t
+        B.sync_pin(hammer,expires+0.03)
+        assert(B.reserve_paid_part(expires+0.03,1196,false) and calls==1,"stale HUD toggled a second time")
+        hammer.pinned,hammer.pin_read_at=true,expires+0.04
+        B.sync_pin(hammer,expires+0.04)
+        assert(not B.reserve_paid_part(expires+0.04,1196,false) and not s.buyer.part_pin and not B.keep_pin(hammer))
+        B.part_paid(paid(agh),expires+0.1)
+        agh.parts[1].owned=true
+        counts.item_staff_of_wizardry=1
+        s.buyer.pin_next,s.buyer.pin_tries=0,{}
+        assert(not B.manage_pins(176) and hammer.pinned and agh.pinned and calls==1,"curse on another row discarded a paid upgrade")
+        local manual={item="item_mjollnir",pinned=true,slot=3,parts={}}
+        offers[3]=manual
+        local next_card={item="item_blade_mail",slot=0,parts={},pinned=false}
+        assert(not B.can_reserve_part(next_card,offers,false) and B.can_reserve_part(hammer,offers,false))
+        assert(B.can_reserve_part(next_card,offers,true),"last shop needs no future pin")
+        hammer.pinned=false
+        B.part_paid(paid(hammer),expires+0.3)
+        hammer.item="item_heart"
+        assert(not B.reserve_paid_part(expires+1.5,176,false) and not hammer.pinned and calls==1,"stale card slot used")
+        hammer.item="item_dc_havoc_hammer"
+        B.part_paid(paid(hammer),expires+1.8)
+        assert(not B.reserve_paid_part(expires+1.9,176,true) and not s.buyer.part_pin and calls==1,"final shop held")
+        s.ui.auto_pin:Set(false)
+        B.part_paid(paid(hammer),expires+2)
+        assert(not B.reserve_paid_part(expires+2.1,176,false) and not s.buyer.part_pin and calls==1,"auto pin off")
+        s.net.send,B.is_final_shop=send,final
+    end
+    do
+        local sh,ext=play.shared,play.ext
+        local prev,mods,old,air,fin=sh.shop_work,hero.mods,run.dialog,run.in_airlock,run.shop_finishes
+        assert(play.PLATE and play.SHOPKEEPER)
+        run.in_airlock,run.shop_finishes,hero.mods=true,{},{[play.PLATE]=true}
+        sh.shop_work={stage=run.encounter,ent=40}
+        assert(not ext.review_shop(hero,40),"first visit classified as manual")
+        sh.shop_work.completed=true
+        assert(ext.review_shop(hero,40) and not ext.review_shop(hero,42),"wrong store protected")
+        run.dialog={review=ext.review_shop(hero,40),room=run.encounter,npc=play.SHOPKEEPER,opened=world.t-4,entindex=40}
+        assert(sh.shop_reviewing() and play.handle_dialog(hero) and run.dialog,"closed manually reopened shop")
+        hero.mods={}
+        assert(not ext.review_shop(hero,40))
+        run.in_airlock=false
+        assert(not sh.shop_reviewing())
+        sh.shop_work,hero.mods,run.dialog,run.in_airlock,run.shop_finishes=prev,mods,old,air,fin
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.86: Shop pins, crystal budget and Morphling OK\n")
+end
+
 local function regressions3885()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -15386,7 +15554,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

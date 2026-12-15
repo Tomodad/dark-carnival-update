@@ -397,6 +397,20 @@ function ext.shop_working(ent)
 	if age>=0 and age<3 and os.clock()-a.started<74 then return a end
 end
 
+-- If the player opens a finished store again while ready, leave the
+-- panel to them. The initial automatic visit must still buy and close.
+function scope.ext.review_shop(hero,idx)
+	if not hero or not run.in_airlock or not NPC.HasModifier(hero,PLATE) then return false end
+	local prev=shared.shop_work
+	return (run.shop_finishes and run.shop_finishes[idx] or 0)>0
+		or (prev and prev.completed==true and prev.ent==idx and prev.stage==run.encounter) or false
+end
+
+function shared.shop_reviewing()
+	local d=run.dialog
+	return d and d.npc==SHOPKEEPER and d.review==true and run.in_airlock and d.room==run.encounter
+end
+
 function ext.shop_exit(d, done)
 	local t = now()
 	local finished = run.shop_finishes or {}
@@ -491,6 +505,9 @@ local function on_event(name, data)
 		end
 		run.talk_watch = nil
 		run.dialog = {npc = npc_name, entindex = idx, opened = now(), visit = (run.visits[idx] or 0) + 1}
+		if npc_name==SHOPKEEPER and ext.review_shop(hero,idx) then
+			run.dialog.review,run.dialog.room=true,run.encounter
+		end
 		run.visits[idx] = run.dialog.visit
 	elseif name == "interact_event_npc_response" and mine then
 		local is_dismiss = (data.dismiss or 0) == 1 or (data.event_npc_response or 0) == 0

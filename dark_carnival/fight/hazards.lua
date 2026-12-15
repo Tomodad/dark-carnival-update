@@ -1590,6 +1590,34 @@ end
 
 -- An attack can be marked on the ground well before the projectile
 -- exposes CP5. Only upgrade the exact 275-unit telegraph in Lich's room.
+function H.morph_room()
+	-- Transforming the boss changes the visible entity, but a second
+	-- Adaptive Strike is still due at its original ground position.
+	return tostring(shared.run_stage or ""):find("morphling_automaton",1,true)
+		or tostring(shared.boss_active_name or ""):find("morphling",1,true)
+end
+
+function H.morph_mark(hz,t)
+	local recent,r=recent_adaptive,hz.r
+	if recent and t>=recent.t and t-recent.t<2.8 and math.abs(r-recent.r)<=12 then
+		hz.ability_name,hz.source_idx=recent.name,recent.idx
+	elseif math.abs(r-350)<=5 or math.abs(r-450)<=5 then
+		hz.ability_name=MORPH..(r<400 and "agi_adaptive_strike" or "str_adaptive_strike")
+	elseif math.abs(r-360)<=3 then
+		hz.ability_name=MORPH.."dark_seer_ion_shell"
+	end
+	if not is_morph_spell(hz.ability_name) then return end
+	local shell=hz.ability_name==MORPH.."dark_seer_ion_shell"
+	hz.cc,hz.t,hz.guarded=true,TIER_LETHAL,true
+	hz.eta=math.max(hz.eta or 0,hz.t0+(shell and 1 or 1.4))
+	hz.t_hit=hz.eta
+	if not shell then
+		local agi=hz.ability_name==MORPH.."agi_adaptive_strike"
+		hz.label=agi and "morph_agi_strike" or "morph_str_strike"
+		hz.r=math.max(hz.r,agi and 350 or 450)
+	end
+end
+
 function H.lich_room()
 	return tostring(shared.boss_active_name or ""):find("lich_automaton",1,true)
 		or tostring(shared.run_stage or ""):find("lich_automaton",1,true)
@@ -1656,23 +1684,7 @@ local function update_landing(hz, cp, p)
 			hz.ability_name,hz.label,hz.dmax=ability,"open_wounds",kv.dmax
 		end
 	end
-	if hz.landing=="marker" and cp==1 and tostring(shared.boss_active_name or ""):find("morphling",1,true) then
-		-- Correlate with a recent observed cast. Radius alone is ambiguous.
-		local recent=recent_adaptive
-		local r=hz.r
-		if recent and t>=recent.t and t-recent.t<2.8 and math.abs(r-recent.r)<=12 then
-			hz.ability_name,hz.source_idx=recent.name,recent.idx
-		elseif math.abs(r-350)<=5 or math.abs(r-450)<=5 then
-			hz.ability_name=MORPH..(r<400 and "agi_adaptive_strike" or "str_adaptive_strike")
-		elseif math.abs(r-360)<=3 then
-			hz.ability_name=MORPH.."dark_seer_ion_shell"
-		end
-		if hz.ability_name then
-			hz.cc,hz.t,hz.guarded=true,TIER_LETHAL,true
-			hz.eta=hz.eta or hz.t0+(hz.ability_name==MORPH.."dark_seer_ion_shell" and 1 or 1.4)
-			hz.t_hit=hz.eta
-		end
-	end
+	if hz.landing=="marker" and cp==1 and (hz.morph_mark or H.morph_room()) then H.morph_mark(hz,t) end
 	hz.pie_size = is_pie_marker(hz, t)
 	if hz.eta then
 		-- Respect explicit duration/flight ETA (never force a 1.0s boss jump marker to linger 5.8s!)
@@ -1742,7 +1754,8 @@ function H.on_particle_create(data)
 	local shell=rule.pat=="morphling_automaton_ion_shell"
 	local calling=rule.pat=="muerta_calling"
 	local center=calling and low:find("calling_aoe",1,true)
-	local marker=rule.pat=="calldown_marker" and (tostring(shared.boss_active_name or ""):find("morphling",1,true)
+	local morph_mark=rule.pat=="calldown_marker" and H.morph_room()
+	local marker=rule.pat=="calldown_marker" and (morph_mark
 		or tostring(shared.boss_active_name or ""):find("sven_automaton",1,true) or H.lich_room())
 	if rule.nether_pre or rule.pat=="morphling_automaton_ion_shell" then
 		local stem = (low:match("([^/]+)$") or low):gsub("%.vpcf_c$", ""):gsub("%.vpcf$", "")
@@ -1814,7 +1827,7 @@ function H.on_particle_create(data)
 	active[id] = {
 		id = id, pt_idx = tostring(data.index), layer = "pt", sh = rule.sh,
 		ability_name = rule.ability,
-		burn = rule.pat=="cogliacci_bounce_burn", acid=rule.acid,
+		morph_mark=morph_mark, burn = rule.pat=="cogliacci_bounce_burn", acid=rule.acid,
 		guarded = rule.whip or rule.guarded or rule.pat=="cogliacci_bounce_burn" or rule.cp_cone_spec~=nil, whip = rule.whip, series_end = series_end,
 		wheel_warning=rule.wheel_warning, icicle_warning=rule.icicle_warning, nether_pre = rule.nether_pre, pugna_warning = rule.pugna_warning, landing = rule.landing, wheel = (rule.sh == "wheel_proj") or (rule.wheel == true),
 		t = is_cog_marker and TIER_LETHAL or rule.t, dt = rule.dt or "magic",
@@ -2188,7 +2201,7 @@ function H.on_particle_update_ent(data)
 	if not hz then return end
 	if data.entity and Entity.IsEntity(data.entity) then
 		if hz.wheel then return end
-		if hz.bounce or hz.ability_name == "dark_carnival_cogliacci_bounce_attack"
+		if hz.morph_mark or hz.bounce or hz.ability_name == "dark_carnival_cogliacci_bounce_attack"
 			or (hz.landing == "marker" and (in_cogliacci() or safe_uname(data.entity)=="npc_dota_cogliacci_bounce_ball")) then
 			-- CP0 wins. Only a ground thinker may supply a missing position.
 			if not hz.x and (tonumber(data.controlPoint) or 0)==0 and safe_uname(data.entity)=="npc_dota_thinker" then

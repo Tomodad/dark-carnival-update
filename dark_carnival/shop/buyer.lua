@@ -1340,6 +1340,74 @@ function B.has_upgrade_part(o,counts)
 	return false
 end
 
+-- A partial purchase is a commitment to the parent, not a new bid for
+-- a free slot after we have already paid. Manual pins always own their slots.
+local MAX_PINS=3
+function B.can_reserve_part(o,offers,final_s)
+	if o.pinned or final_s or not ui.auto_pin:Get() then return true end
+	local n=0
+	for _,card in ipairs(offers or shop.offers or {}) do
+		if card.slot~=nil and card.pinned and (card.parts or card.kind==nil) then n=n+1 end
+	end
+	return n<MAX_PINS
+end
+
+function B.part_paid(act,t)
+	if not act or not act.partial or not act.item or act.slot==nil then return end
+	if B.count_owned(act.item)>(act.before_count or 0) then return end
+	buyer.crafted_items=buyer.crafted_items or {}
+	buyer.crafted_items[act.item]=true
+	B.crafted_items=buyer.crafted_items
+	if ui.auto_pin:Get() and not act.was_pinned and not act.manual_pin then
+		buyer.part_pin={item=act.item,slot=act.slot,at=t,tries=0}
+	end
+end
+
+-- Read the settled card before sending a toggle. A pending toggle is
+-- optimistic in sync_pin, so only a new HUD read can confirm the result.
+function B.reserve_paid_part(t,money,final_s)
+	local req=buyer.part_pin
+	if not req then return false end
+	local function finish(reason)
+		buyer.part_pin=nil
+		if reason then
+			buyer.reroll_blocked=true
+			Log.Write("[Build] Не закрепил "..req.item.." после покупки части ("..reason.."). Реролл пропущен")
+		end
+		return false
+	end
+	if final_s or not ui.auto_pin:Get() or t<req.at or B.count_owned(req.item)>0
+		or B.NEVER_BUY[req.item] or B.purchase_block(req.item,true) then return finish() end
+	local o=B.find_offer(req.slot,req.item)
+	if not o or o.slot~=req.slot then
+		if t-req.at<1.1 then buyer.next=t+0.12;return true end
+		return finish("карточка сменилась")
+	end
+	if o.defer then return finish("ограничение "..tostring(o.defer)) end
+	local pending=B.lock_pending and B.lock_pending[o.slot]
+	if pending and pending.item==o.item then
+		if t-req.at>4 then return finish("нет ответа лавки") end
+		buyer.next=math.max(t+0.12,math.min(pending.until_t,t+0.55))
+		return true
+	end
+	if o.pinned then
+		if req.tries>0 then Log.Write("[Build] Лавка подтвердила закреп "..req.item) end
+		return finish()
+	end
+	if req.tries>=2 or t-req.at>4 then return finish("нет подтверждения") end
+	if not B.can_reserve_part(o,shop.offers,false) then return finish("лимит закрепов") end
+	if t<(buyer.pin_next or 0) then buyer.next=buyer.pin_next;return true end
+	req.tries=req.tries+1
+	buyer.pin_tries=buyer.pin_tries or {}
+	buyer.pin_tries[string.format("slot:%d:%s:1",o.slot,o.item)]=1
+	if B.send_lock_item(o.slot,o.item,true) then
+		o.pinned=true
+		Log.Write(string.format("[Build] Запрос закрепа %s после покупки части (слот %d, остаток %dg)",o.item,o.slot+1,money))
+	end
+	buyer.pin_next,buyer.next=t+0.45,t+0.45
+	return true
+end
+
 function B.manage_pins(money,reserve)
 	if not (ui.auto_pin and ui.auto_pin:Get()) then return false end
 	local t = os.clock()
@@ -1361,11 +1429,12 @@ function B.manage_pins(money,reserve)
 			local eff_owned = math.max(owned_all, B.effective_owned_parts(o, counts))
 			local already_have = B.count_owned(o.item) > 0
 			local is_banned = B.NEVER_BUY[o.item] == true or B.purchase_block(o.item)~=nil
-			local is_curse_noncore = (o.aug_fit == "curse") and not o.is_core
+			local paid=buyer.crafted_items[o.item] and B.has_upgrade_part(o,counts)
+			local is_curse_noncore = (o.aug_fit == "curse") and not o.is_core and not paid
 			local c_parent, _, c_depth, c_boot_p = B.core_part_of(o.item, v, counts)
 			local c_pair = B.owned_pair_upgrade(o.item, counts, v)
 			local is_guided_boot = o.is_boots_upgrade and (o.is_core or c_boot_p or (o.mult or 0) >= 1.0)
-			local started_craft = B.has_upgrade_part(o,counts) or buyer.crafted_items[o.item] == true
+			local started_craft = B.has_upgrade_part(o,counts)
 			local is_ach_relic = B.target_relic(o.item) and (o.aug_fit ~= "curse") and (not already_have)
 			local ach_rp_pin, ach_rp_sib_pin = nil, 0
 			if not is_ach_relic and o.aug_fit ~= "curse" then
@@ -1409,7 +1478,7 @@ function B.manage_pins(money,reserve)
 						or (o.pinned and (o.mult or 0) >= 0.84)
 					))
 				if is_wanted then
-					local pri = (started_craft and 5000 or 0)
+					local pri = (started_craft and 5000 or 0) + (paid and 12000 or 0)
 						+ (is_ach_relic and 4200 or 0)
 						+ (is_ach_part and (ach_rp_sib_pin > 0 and 2700 or 1900) or 0)
 						+ (o.is_core and 2900 or 0)
@@ -1439,7 +1508,7 @@ function B.manage_pins(money,reserve)
 	-- (started craft, top core item with mult >= 1.0, upgrade pair, or achievement relic)
 	-- so we do not unpin a suitable core item just because 2 other good cards are already pinned!
 	local base_pins = 2
-	local max_pins = 3
+	local max_pins = MAX_PINS
 	local kept_pins, kept_relic_pins = manual_slots, 0
 	for _, c in ipairs(cands) do
 		local is_premium = c.force
@@ -1643,7 +1712,7 @@ function B.pick_partial_craft(money)
 	local best_offer, best_part, best_score
 	for _, o in ipairs(shop.offers or {}) do
 		local k = (o.item or "?") .. ":" .. tostring(o.slot or 0)
-		if not o.defer and o.parts and #o.parts>=2 and o.slot~=nil and not buyer.skip[k] and not B.purchase_block(o.item) and B.allow_partial_aura(o,money) and B.count_owned(o.item)==0 then
+		if not o.defer and o.parts and #o.parts>=2 and o.slot~=nil and B.can_reserve_part(o,shop.offers,final_s) and not buyer.skip[k] and not B.purchase_block(o.item) and B.allow_partial_aura(o,money) and B.count_owned(o.item)==0 then
 			local owned_n, owned_real, _, non_rec_miss = B.card_part_counts(o)
 			local is_curse_noncore = (o.aug_fit == "curse") and not o.is_core
 			local is_save_card = (st_item ~= nil and o.item == st_item) or (active_started ~= nil and o.item == active_started.item)
@@ -3363,7 +3432,7 @@ function B.shop_heartbeat(t)
 	if not sh or not scope.dialog or not buyer.visit or buyer.done then return end
 	local a=sh.shop_work
 	if not a or a.visit~=buyer.visit or a.done or t<a.at then
-		a={visit=buyer.visit,started=t,ent=scope.dialog.entindex or sh.shop_entindex}
+		a={visit=buyer.visit,started=t,ent=scope.dialog.entindex or sh.shop_entindex,stage=sh.run_stage}
 		sh.shop_work=a
 	end
 	a.at,sh.shop_active_at=t,t
@@ -3387,7 +3456,7 @@ local function finish_shopping(reason)
 	buyer.active = nil
 	B.shop_done_at = os.clock()
 	local sh = use("assets.dc_shared")
-	if sh and sh.shop_work then sh.shop_work.done=true end
+	if sh and sh.shop_work then sh.shop_work.done,sh.shop_work.completed=true,true end
 	local eid = (scope.dialog and scope.dialog.entindex) or (sh and sh.shop_entindex) or -1
 	Config.WriteString("dc_shared", "shop_done", tostring(eid))
 	local extra = reason and (" (" .. reason .. ")") or ""
@@ -3638,8 +3707,9 @@ local function auto_buy()
 				buyer.active.last_spent_at = t
 				buyer.active.sig_after = B.inv_signature()
 				if buyer.active.partial then
-					-- Single step of a partial craft succeeded: clear active so we re-evaluate, buy another affordable
-					-- component if possible, and pin the card if we're out of gold!
+					if receipt=="inventory" or not exp_c or math.abs(spent-exp_c)<=2 then
+						B.part_paid(buyer.active,t)
+					end
 					buyer.active = nil
 				end
 			end
@@ -3805,6 +3875,7 @@ local function auto_buy()
 
 	local cur_sig = B.inv_signature()
 	local final_s = B.is_final_shop()
+	if B.reserve_paid_part(t,money,final_s) then return end
 	if final_s and buyer.final and (buyer.final.pending or buyer.final.bought) then
 		if scope.final_shop.step(t,money,pick_key) then return end
 		buyer.final.bought = nil
@@ -3862,7 +3933,7 @@ local function auto_buy()
 	if not pick then
 		for _, p in ipairs(shop.picked or {}) do
 			local k = pick_key(p)
-			if p.kind~="life" and not p.defer and not B.purchase_block(p.item) and not buyer.skip[k] and not (final_s and p.kind == "scroll") then
+			if p.kind~="life" and (p.kind~="part" or B.can_reserve_part(p,shop.offers,final_s)) and not p.defer and not B.purchase_block(p.item) and not buyer.skip[k] and not (final_s and p.kind == "scroll") then
 				if p.kind == "craft" and (p.cost or 0) <= money then
 					if buyer.craft_disabled then
 						buyer.skip[k] = true
@@ -3994,7 +4065,7 @@ local function auto_buy()
 					before_count = B.count_owned(p_offer.item),
 					last_part_idx = nil,
 					wait_ui_until = 0,
-					partial = true,
+					partial = true, was_pinned = p_offer.pinned,
 				}
 				buyer.last_part_name = p_part.item or ("part#" .. tostring(p_part.index))
 				Log.Write(string.format("[Build] Пошаговый крафт %s: берём %s (%d/%d)",
@@ -4006,9 +4077,6 @@ local function auto_buy()
 				if ok_s and sent then
 					if sh_act then sh_act.shop_active_at = t end
 					buyer.active.last_part_idx = type(sent) == "table" and sent.index or nil
-					buyer.crafted_items = buyer.crafted_items or {}
-					buyer.crafted_items[p_offer.item] = true
-					B.crafted_items = buyer.crafted_items
 					buyer.last_mode = mode
 					buyer.gold = money
 					buyer.expect_cost = p_part.price or 0
@@ -4083,7 +4151,7 @@ local function auto_buy()
 			before_count = B.count_owned(pick.item),
 			last_part_idx = nil,
 			wait_ui_until = 0,
-			partial = is_part_step,
+			partial = is_part_step, was_pinned = pick.pinned,
 			manual_pin = B.keep_pin(pick),
 		}
 		local first_part = B.next_unowned_part(pick, nil, is_part_step and money or nil)
@@ -4100,11 +4168,6 @@ local function auto_buy()
 						math.floor(money), tostring(pick.tag or pick.kind or "")), 1.0)
 			end
 			buyer.active.last_part_idx = type(sent) == "table" and sent.index or nil
-			if is_part_step then
-				buyer.crafted_items = buyer.crafted_items or {}
-				buyer.crafted_items[pick.item] = true
-				B.crafted_items = buyer.crafted_items
-			end
 			buyer.last_mode = mode
 			buyer.gold = money
 			buyer.expect_cost = first_part and first_part.price or pick.cost or pick.price or 0

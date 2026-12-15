@@ -351,14 +351,14 @@ end
 -- Budget all three legs before collecting a crystal. If already carrying,
 -- reserve time for delivery AND getting back to the gate. Allow for
 -- detours without overwriting the navigation cache for the actual route.
-function scope.crystal_route(pos,crystal,vip,exit,left,speed,hp,units,limit)
+function scope.crystal_route(pos,crystal,vip,exit,left,speed,hp,units,limit,reserve)
 	local target=crystal or vip
 	if not target then return false,"no destination" end
 	local distance=(target-pos):Length2D()
 	local route=distance
 	if crystal and vip then route=route+(vip-crystal):Length2D() end
 	if exit then route=route+(exit-(vip or target)):Length2D() end
-	local slack=(crystal and 5 or 2.5)+(hp<0.5 and 3 or 0)
+	local slack=(crystal and (5+(reserve or 0)) or 2.5)+(hp<0.5 and 3 or 0)
 	if left and left<1.32*route/math.max(200,speed or 300)+slack then return false,"clock" end
 	if not crystal and distance<195 and hp>=0.26 then return true end
 	local dx=(target.x-pos.x)/math.max(1,distance)
@@ -381,15 +381,41 @@ function scope.crystal_route(pos,crystal,vip,exit,left,speed,hp,units,limit)
 	return true
 end
 
-local function crystal_wait(t)
-	local p=run.crystal_wait
-	return p and p.room==run.encounter and t>=p.at and t<p.until_t
+-- Oyo alternates every second. A delivery lasts far longer than the current
+-- sprint. Use a full cycle and retain it across the safety pause. Don't let
+-- the very same sprint restart a trip we just abandoned for lack of time.
+function scope.crystal_budget(hero,t,left,speed)
+	local p=run.crystal_budget
+	if not p or p.hero~=hero or p.room~=run.encounter or t<p.t
+		or left and p.left and left>p.left+4 then
+		p={hero=hero,room=run.encounter,oyo=fight.has_relic(hero,"oyo_malt_draught")}
+		run.crystal_budget=p
+	end
+	local s=math.max(200,speed or 300)
+	if p.oyo and p.last and p.last~=s then
+		local ratio=math.max(p.last,s)/math.min(p.last,s)
+		if ratio>=1.23 and ratio<=1.49 and t-p.t<=4 then
+			p.average,p.until_t=(s+p.last)*0.5,t+4
+		end
+	end
+	p.t,p.left,p.last=t,left,s
+	-- Never assume a sprint while actually slowed by enemies.
+	if p.average and t<=p.until_t and s>=p.average*0.78 then s=p.average end
+	if p.cap then s=math.min(s,p.cap) end
+	return s,p.cap and 3.5 or 0
 end
 
-local function pause_crystal(t,why)
-	if not crystal_wait(t) then
-		run.crystal_wait={at=t,until_t=t+2.25,room=run.encounter}
-		log("crystal: pause",why)
+local function crystal_wait(t,carrying)
+	local p=run.crystal_wait
+	return p and p.room==run.encounter and t>=p.at and t<p.until_t and not (carrying and p.pickup)
+end
+
+function scope.pause_crystal(t,why,speed)
+	local p=speed and run.crystal_budget
+	if not crystal_wait(t,not speed) then
+		run.crystal_wait={at=t,until_t=t+2.25,room=run.encounter,pickup=speed~=nil}
+		if not (p and p.cap and why=="clock") then log("crystal: pause",why) end
+		if p and why=="clock" then p.cap=p.cap or speed end
 	end
 	return false
 end
@@ -401,7 +427,7 @@ local function optional_safe(hero)
 	-- (never run to a closed exit still holding the crystal when we have time to turn it in!)
 	if carrying_crystal(hero) then
 		local t=now()
-		if hp<0.24 or crystal_wait(t) then return false end
+		if hp<0.24 or crystal_wait(t,true) then return false end
 		local vip = crystal_vip(hero)
 		if not vip then return false end
 		local speed = math.max(200, NPC.GetMoveSpeed(hero) or 300)
@@ -415,7 +441,7 @@ local function optional_safe(hero)
 		local dest=Entity.GetAbsOrigin(vip)
 		local ready,why=scope.crystal_route(pos,nil,dest,exit_spot(hero),left,speed,hp,
 			fight.enemies(hero,pos,1020),engage_limit(hero,hp))
-		if not ready then return pause_crystal(t,why) end
+		if not ready then return scope.pause_crystal(t,why) end
 		return true
 	end
 	-- Actively leading the Escort VIP to crystals: finish the quest instead of dragging the VIP
@@ -903,19 +929,21 @@ local function optional_step(hero)
 			local dest=vip and Entity.GetAbsOrigin(vip)
 			local left,hp=phase_left(),hp_frac(hero)
 			local enemies=fight.enemies(hero,pos,1020)
-			local limit,speed=engage_limit(hero,hp),NPC.GetMoveSpeed(hero)
+			local limit=engage_limit(hero,hp)
+			local speed,reserve=scope.crystal_budget(hero,t_cr,left,NPC.GetMoveSpeed(hero))
 			local reason
 			local crystal = closest(hero, free_crystals, function(npc)
 				-- If a teammate is already standing right on this crystal and we're far, let them pick it up if another exists
 				if #free_crystals > 1 and held(npc, 145, hero) and (Entity.GetAbsOrigin(npc) - pos):Length2D() > 240 then
 					return true
 				end
-				local ok,why=scope.crystal_route(pos,Entity.GetAbsOrigin(npc),dest,exit,left,speed,hp,enemies,limit)
-				if not ok then reason=why end
+				local ok,why=scope.crystal_route(pos,Entity.GetAbsOrigin(npc),dest,exit,left,speed,hp,enemies,limit,reserve)
+				if not ok and reason~="clock" then reason=why end
 				return not ok
 			end)
-			if not crystal and reason then return pause_crystal(t_cr,reason) end
+			if not crystal and reason then return scope.pause_crystal(t_cr,reason,speed) end
 			if crystal then
+				run.crystal_budget.cap=nil
 				local crp = Entity.GetAbsOrigin(crystal)
 				local crd = (crp - pos):Length2D()
 				if crd > 210 then

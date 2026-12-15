@@ -456,6 +456,10 @@ function build.OnUpdate()
 	if not (scope.dialog and is_shop) then publish_npc_pick() end
 	-- the socket prompt may replace the shop view, so this runs whether or not the shop reads open
 	B.tick_close_grid()
+	if is_shop and pve_shared.shop_reviewing and pve_shared.shop_reviewing() then
+		refresh_shop(false)
+		return
+	end
 	local buying = is_shop and selfplay_on()
 	-- auto_buy owns these jobs while shopping. Never advance two steps
 	-- against the same Panorama frame.
@@ -474,7 +478,7 @@ function build.OnUpdate()
 			buyer.rerolls, buyer.free_rerolls, buyer.reroll_wait, buyer.reroll_blocked = 0, 0, nil, false
 			buyer.reroll_spent, buyer.visit_money, buyer.rechecked = 0, nil, nil
 			B.shop_rerolls_done = 0
-			buyer.pin_tries, buyer.pin_next, buyer.last_mode = {}, 0, nil
+			buyer.pin_tries, buyer.pin_next, buyer.last_mode, buyer.part_pin = {}, 0, nil, nil
 			buyer.last_life_filled = 0
 			B._life_visit_id, B._life_visit_floor = scope.dialog.opened, 0
 			B._life_probe_key, B._life_probe_val, B._life_probe_ready_at, B._life_log_sig = nil, nil, 0, nil
@@ -554,7 +558,7 @@ function build.OnGameEnd()
 	B.slotted_affixes, B.bad_affixes, B.shop_new_affixes, B.pending_loose_move, B.last_filled_total, B.socket_changed_at, B.no_grid_sock_try = {}, {}, {}, nil, nil, nil, nil
 	B.locked_slots = {}
 	B.lock_pending = {}
-	buyer.crafted_items = {}
+	buyer.crafted_items,buyer.part_pin = {},nil
 	B.crafted_items = {}
 	B.extract_locks=nil
 	B._gm, B._plan_pref_hk, B._plan_prefs, B._ally_aura_c, B._run_vec_c, B._last_grid_snap = nil, nil, nil, nil, nil, nil

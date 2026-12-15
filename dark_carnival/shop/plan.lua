@@ -506,7 +506,8 @@ local function plan_shop(options, money, state, prof, job)
 	-- with 0 stats instead of buying affix scrolls / tools / rerolls!
 	local allow_synth_parts = part_slots_free > 0 and ((not final_s) or active_slots_free > 0)
 	for _, o in ipairs(options) do
-		if allow_synth_parts and not o.defer and o.kind == nil and B.allow_partial_aura(o,money) and o.parts and o.slot ~= nil and (o.cost or 0) > money then
+		if allow_synth_parts and not o.defer and o.kind == nil and B.allow_partial_aura(o,money) and o.parts and o.slot ~= nil
+			and (o.cost or 0) > money and B.can_reserve_part(o,options,final_s) then
 			local _, owned_real_sy = B.card_part_counts(o)
 			-- At 6/6 items, NEVER start nibbling a brand-new unowned sibling item (e.g. 200g Fluffy Hat for 2200g Force Staff
 			-- when only 699g left) — reserve that gold for direct boot/item upgrades, Shard, and empty sockets!
