@@ -1280,6 +1280,114 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3838()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,1100
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local s,hero=api.storefront,assert(world.hero)
+    local B,ui,shared=s.B,s.ui,s.use("assets.dc_shared")
+    ui.max_lives:Set(true)
+    ui.target_lives:Set(2)
+    ui.target_lives_boss:Set(3)
+    shared.round_num,shared.run_stage=1,"combat_1_wave"
+    shared.round_num=13
+    assert(not B.is_pre_boss_shop(),"old final shop carried into first round")
+    shared.round_num=1
+    local function offer(n)
+        return {filled=n,total=3,raw_total=3,src="lua",kind="life",price=800,cost=800}
+    end
+    assert(not B.want_life_priority(offer(2)) and B.want_life_priority(offer(1)))
+    local function display(hud,shop,ent)
+        local children={panel("Price",nil,nil,{kind="Label",text="800"})}
+        local hearts={}
+        for i=1,3 do
+            if hud then hearts[i]=panel("H"..i,i<=hud and {"LifeHeart"} or {"LifeHeart","Missing"}) end
+            if shop then children[#children+1]=panel("S"..i,i<=shop and {"ShopLifeHeart","Filled"} or {"ShopLifeHeart","Empty"}) end
+        end
+        local portrait=panel("Player",{"LocalPlayer"},{panel("Lives",nil,hearts)})
+        local mate=panel("Ally",nil,{panel("Other",{"LifeHeart"})})
+        world.hud=panel("DotaHud",nil,{panel("PlayerPortraits",nil,{mate,portrait}),panel("LifeItem",nil,children)})
+        hero.fields={m_nLivesRemaining=ent}
+        B.clear_panel_cache()
+    end
+    -- Freeze the previous plan and observe actual purchase events.
+    s.dialog={opened=os.clock()-5,entindex=10}
+    B._life_visit_id,B._life_visit_floor=s.dialog.opened,0
+    s.gold=function() return s.shop.money end
+    s.shop_open=function() return true end
+    s.read_shop=function() return true end
+    require("dark_carnival.shop.buyer")(s)
+    B.try_swap_weak_slot=function() return false end
+    B.pick_partial_craft=function() return nil end
+    B.manage_pins,B.can_reroll=function() return false end,function() return false end
+    B.shop_signature=function() return "life" end
+    local sent=0
+    local send=s.net.send
+    s.net.send=function(name)
+        assert(name=="dark_carnival_purchase_life",name)
+        sent=sent+1
+    end
+    local function buy(current,old)
+        s.shop.money,s.shop.offers,s.shop.picked,s.shop.specials=3000,{},old and {old} or {},{life=current}
+        s.buyer.next,s.buyer.done,s.buyer.plan_logged=0,false,true
+        s.auto_buy()
+    end
+    display(2,2,2)
+    buy(offer(2),offer(1))
+    assert(sent==0,"stale plan bypassed two-heart cap")
+    buy(nil,offer(1))
+    assert(sent==0,"bought from missing life offer")
+    display(2,1,1)
+    buy(offer(1))
+    assert(sent==0,"portrait showed two hearts")
+    display(1,2,1)
+    buy(offer(1))
+    assert(sent==0,"shop showed two hearts")
+    display(nil,nil,nil)
+    buy(offer(1))
+    assert(sent==0,"unknown count treated as zero")
+    display(nil,0,nil)
+    local blank=assert(s.find("LifeItem"))
+    for _,heart in ipairs(blank.children) do heart.classes.Empty=nil end
+    buy(offer(1))
+    assert(sent==0,"uninitialized hearts treated as missing")
+    display(2,2,2)
+    ui.target_lives:Set(1)
+    buy(offer(1),offer(1))
+    assert(sent==0,"old slider setting used")
+    ui.target_lives:Set(2)
+    display(1,nil,nil)
+    buy(offer(1))
+    assert(sent==1 and s.buyer.gold,"needed heart was not bought")
+    s.shop.money,s.buyer.next=2200,0
+    s.auto_buy()
+    assert(B._life_visit_floor==2,"no confirmed minimum")
+    B._life_probe_ready_at=0
+    assert(not B.want_life_priority(offer(1)),"ignored confirmed life after settle")
+    buy(offer(1),offer(1))
+    assert(sent==1,"repeated purchase while display lagged")
+    s.dialog.opened=s.dialog.opened+1
+    B._life_visit_id,B._life_visit_floor,B._life_probe_ready_at=s.dialog.opened,0,0
+    display(2,2,2)
+    shared.round_num,shared.run_stage=3,"combat_3_wave"
+    assert(B.want_life_priority(offer(2)) and not B.want_life_priority(offer(3)))
+    buy(offer(2))
+    assert(sent==2,"separate boss target ignored")
+    shared.round_num,shared.run_stage=13,"combat_13_wave"
+    assert(B.want_life_priority(offer(2)))
+    shared.round_num,shared.run_stage=1,"combat_1_wave"
+    ui.target_lives:Set(0)
+    assert(not B.want_life_priority(offer(0)))
+    ui.max_lives:Set(false)
+    ui.boss_lives:Set(true)
+    assert(not B.want_life_priority(offer(1)))
+    s.net.send=send
+    io.stdout:write("3.8.38: regular and boss limits, stale plan, HUD, delayed confirmation OK\n")
+end
+
 local function regressions3837()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -6181,7 +6289,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

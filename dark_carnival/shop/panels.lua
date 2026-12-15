@@ -1136,36 +1136,36 @@ local function read_limited(specials)
 	end
 end
 
-local function read_lives(specials)
-	-- Read real local player hearts directly from the top-bar portrait (#PlayerPortraits -> .PlayerPortrait.LocalPlayer -> .PlayerLives -> .LifeHeart).
-	-- Valve CSS uses `.LifeHeart.Missing` for empty hearts; synchronous Lua HasClass() has zero frame delay.
-	local function read_hud_lives()
-		local root_p = find("PlayerPortraits")
-		if not root_p then return nil, nil end
-		local my_p = nil
-		for i = 0, root_p:GetChildCount() - 1 do
-			local ch = root_p:GetChild(i)
-			if ch and ch:IsValid() and ch:HasClass("LocalPlayer") then
-				my_p = ch
-				break
-			end
+-- Read real local player hearts directly from the top-bar portrait (#PlayerPortraits -> .PlayerPortrait.LocalPlayer -> .PlayerLives -> .LifeHeart).
+-- Valve CSS uses `.LifeHeart.Missing` for empty hearts; synchronous Lua HasClass() has zero frame delay.
+local function read_hud_lives()
+	local root_p = find("PlayerPortraits")
+	if not root_p then return nil, nil end
+	local my_p = nil
+	for i = 0, root_p:GetChildCount() - 1 do
+		local ch = root_p:GetChild(i)
+		if ch and ch:IsValid() and ch:HasClass("LocalPlayer") then
+			my_p = ch
+			break
 		end
-		if not my_p then return nil, nil end
-		local hf, ht = 0, 0
-		each_child(my_p, function(p)
-			if p:HasClass("LifeHeart") then
-				ht = ht + 1
-				local empty_h = p:HasClass("Missing") or p:HasClass("Empty") or p:HasClass("Lost") or p:HasClass("Broken")
-				if not empty_h then hf = hf + 1 end
-				return false
-			end
-		end)
-		if ht == 0 then return nil, nil end
-		if my_p:HasClass("OutOfLives") then hf = 0 end
-		return hf, ht
 	end
-	B.read_hud_lives = read_hud_lives
+	if not my_p then return nil, nil end
+	local hf, ht = 0, 0
+	each_child(my_p, function(p)
+		if p:HasClass("LifeHeart") then
+			ht = ht + 1
+			local empty_h = p:HasClass("Missing") or p:HasClass("Empty") or p:HasClass("Lost") or p:HasClass("Broken")
+			if not empty_h then hf = hf + 1 end
+			return false
+		end
+	end)
+	if ht == 0 then return nil, nil end
+	if my_p:HasClass("OutOfLives") then hf = 0 end
+	return hf, ht
+end
+B.read_hud_lives = read_hud_lives
 
+function B.read_lives(specials,verify)
 	local life = find("LifeItem")
 	if life and life:IsVisible() and not life:HasClass("AtMaxLives") and not life:HasClass("MaxLives") and not life:HasClass("Purchased") then
 		-- 1) Read real entity lives field FIRST (instant C++ read, 0 Panorama/JS cost!).
@@ -1187,9 +1187,9 @@ local function read_lives(specials)
 		local opened_lp = scope.dialog and scope.dialog.opened or 0
 		local settling = (opened_lp > 0 and (now_lp - opened_lp) < 0.60) or (now_lp < (B._life_probe_ready_at or 0))
 		local js_filled, js_total, js_fading = nil, nil, false
-		if ent_lives == nil and Engine and Engine.RunScript and Panorama and Panorama.CreatePanel then
+		if (verify or ent_lives == nil) and Engine and Engine.RunScript and Panorama and Panorama.CreatePanel then
 			local probe_key = tostring(opened_lp) .. ":" .. tostring(B._life_probe_gen or 0)
-			if not settling and B._life_probe_key == probe_key and B._life_probe_val then
+			if not verify and not settling and B._life_probe_key == probe_key and B._life_probe_val then
 				js_filled, js_total = B._life_probe_val[1], B._life_probe_val[2]
 			else
 				local lbr = life:FindChildTraverse("__dc_life_probe")
@@ -1208,7 +1208,7 @@ try {
     if (rootOp < 0.5 || rootW <= 0) {
       out.text = 'fade/0';
     } else {
-      var tot = 0, fil = 0;
+      var tot = 0, fil = 0, unknown = false;
       var findInner = function(p, d) {
         if (!p || d > 3) return null;
         var n = p.GetChildCount ? p.GetChildCount() : 0;
@@ -1242,7 +1242,8 @@ try {
             if (ch.visible !== false && !chCollapsed && !chEmpty && op > 0.25) isFull = true;
             if (emptyCls) isFull = false;
           } else {
-            isFull = fullCls && !emptyCls;
+            if (!fullCls && !emptyCls) unknown = true;
+              isFull = fullCls && !emptyCls;
           }
           if (isFull) fil++;
           return;
@@ -1251,7 +1252,7 @@ try {
         for (var k = 0; k < cn; k++) walk(p.GetChild(k), d + 1);
       };
       walk(root, 0);
-      out.text = fil + '/' + tot;
+      out.text = unknown ? '0/0' : fil + '/' + tot;
     }
   }
 } catch (e) {}
@@ -1275,8 +1276,8 @@ try {
 			end
 		end
 		-- 3) Lightweight Lua check of ShopLifeHeart visibility (catches CSS visibility:collapse even if JS .visible stayed true)
-		local lua_filled, lua_total, lua_has_inner = 0, 0, false
-		if ent_lives == nil then
+		local lua_filled, lua_total, unknown = 0, 0, false
+		if (verify or ent_lives == nil) and not (js_total and js_total>0) then
 			each_child(life, function(p)
 				if p:HasClass("ShopLifeHeart") then
 					lua_total = lua_total + 1
@@ -1291,7 +1292,6 @@ try {
 						if c:HasClass("ShopLifeHeartFilled") then full = c return false end
 					end, 0, 3)
 					if full then
-						lua_has_inner = true
 						if not empty_p and full:IsVisible()
 							and not full:HasClass("Empty") and not full:HasClass("Hidden")
 							and not full:HasClass("Lost") and not full:HasClass("Unfilled") then
@@ -1299,26 +1299,25 @@ try {
 						end
 					elseif full_p and not empty_p then
 						lua_filled = lua_filled + 1
+					elseif not empty_p then
+						unknown = true
 					end
 					return false
 				end
 			end, 0, 6)
 		end
-		if ent_lives ~= nil then
-			filled, total, life_src = ent_lives, 4, "ent"
-		elseif js_filled ~= nil and js_total ~= nil and js_total > 0 then
-			total = js_total
-			if lua_has_inner and lua_total == js_total and lua_filled < js_filled then
-				filled, life_src = lua_filled, "js+lua"
-			else
-				filled, life_src = js_filled, "js"
-			end
-		elseif lua_total > 0 then
-			filled, total, life_src = lua_filled, lua_total, "lua"
-			if total == 0 then
-				local hf, ht = read_hud_lives()
-				if hf and ht then filled, total, life_src = hf, ht, "hud" end
-			end
+		-- Never lower the known count on a partial shop repaint. JS can also
+		-- inspect CSS opacity, so only use the Lua shop tree when JS is absent.
+		local function sample(n,cap,source)
+			if not n or not cap or cap<1 or cap>4 or n<0 or n>cap then return end
+			if total==0 or n>filled then filled,total,life_src=n,cap,source end
+		end
+		if ent_lives then sample(ent_lives,4,"ent") end
+		sample(js_filled,js_total,"js")
+		if not unknown then sample(lua_filled,lua_total,"lua") end
+		if verify or not ent_lives then
+			local ok,hf,ht=pcall(read_hud_lives)
+			if ok then sample(hf,ht,"hud") end
 		end
 		-- Enforce monotonic floor for hearts already bought during this shop visit (protects against Panorama transition lag!)
 		if B._life_visit_id == opened_lp and (B._life_visit_floor or 0) > filled then
@@ -1338,17 +1337,10 @@ try {
 		end
 		price = price or fallback_price
 		local at_max = saw_max_lbl or life:HasClass("FullLives")
-		if total > 0 and filled >= total then
-			local dis_only = life:HasClass("Disabled") and not life:HasClass("CannotAfford")
-			if at_max or dis_only then
-				at_max = true
-			elseif total >= 4 then
-				-- 4/4 hearts filled and button isn't marked max yet -> clamp to 3 only if button truly enabled
-				filled = 3
-			end
-		end
+		if filled>=4 or (total>0 and filled>=total and life:HasClass("Disabled")
+			and not life:HasClass("CannotAfford")) then at_max=true end
 		-- Skip emitting a transient 0/4 offer while LifeItem is still fading in or laying out
-		if price and not at_max and not js_fading then
+		if price and total>0 and not at_max and not js_fading and not settling then
 			specials.life = {
 				price = price, filled = filled, total = math.max(total, 4),
 				raw_total = total, src = life_src,
@@ -1402,7 +1394,7 @@ local function read_specials(job)
 		if os.clock()-start>=0.0015 then return false end
 	end
 	if job.section=="lives" then
-		read_lives(job.specials)
+		B.read_lives(job.specials)
 		read_reroll(job.specials)
 		job.section="craft"
 		if os.clock()-start>=0.0015 then return false end

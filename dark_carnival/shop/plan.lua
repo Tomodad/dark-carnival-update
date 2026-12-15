@@ -334,11 +334,12 @@ end
 --  * Final Boss Cogliacci (rounds 14+): final shop right after round 13 (sn >= 13 / rnd >= 13 / is_final_shop)
 -- Note: rounds 4 & 9 are POST-boss shops, and rounds 10-12 are regular bonus/survive waves (not boss stages).
 function B.is_pre_boss_shop()
-	if B.is_final_shop and B.is_final_shop() then return true end
 	local rnd = B.current_round and B.current_round() or 0
 	local sh = use("assets.dc_shared")
 	local stg = (sh and type(sh.run_stage) == "string" and sh.run_stage or ""):lower()
 	local sn = tonumber(stg:match("^combat_(%d+)"))
+	if sn==1 or rnd==1 then return false end
+	if B.is_final_shop and B.is_final_shop() then return true end
 	if sn then
 		return sn == 3 or sn == 8 or sn >= 13
 	end
@@ -370,12 +371,12 @@ function B.want_life_priority(life)
 	else
 		return false, string.format("lives_off_r%d", rnd)
 	end
-	-- Guard against unreadable heart DOM (raw_total == 0) when user explicitly caps target below 4:
-	-- never spam-buy up to 4/4 on regular rounds if heart panels couldn't be parsed at all.
-	if life.raw_total == 0 and life.src == "lua" and tgt < 4 then
-		return false, string.format("%s_r%d_unreadable(tgt=%d)", why, rnd, tgt)
+	if life.raw_total==0 or type(life.filled)~="number" or life.filled<0 then
+		return false,string.format("%s_r%d_unreadable(tgt=%d)",why,rnd,tgt)
 	end
-	-- NOTE: the offer only exists while a heart is still buyable (max is 4), so never cap by the parsed `total`.
+	if scope.dialog and B._life_visit_id==scope.dialog.opened then
+		filled=math.max(filled,B._life_visit_floor or 0)
+	end
 	local want = filled < tgt
 	local reason = string.format("%s_r%d(%d/%d)", why, rnd, filled, tgt)
 	local now = os.clock()

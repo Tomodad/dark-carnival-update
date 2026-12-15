@@ -3205,7 +3205,19 @@ local function auto_buy()
 	local want_max_life = want_life_prio and not buyer.skip[life_key]
 	local pick
 	-- Buy missing life immediately when affordable and policy wants it (slider target or pre-boss mode!)
-	if want_max_life and money >= life.price then
+	-- Only the current offer can authorize a life purchase, including retries.
+	-- The plan may predate a purchase, a teammate reward or a slider change.
+	if want_max_life and money>=life.price then
+		local check={}
+		B.read_lives(check,true)
+		local fresh=check.life
+		if fresh then
+			fresh.filled=math.max(fresh.filled,life.filled)
+			life=fresh
+		end
+		want_max_life,life_why=B.want_life_priority(fresh)
+	end
+	if want_max_life and money>=life.price then
 		pick = life
 		if sh_act and sh_act.think_log then
 			sh_act.think_log("BUILD", "life:" .. tostring(life_why),
@@ -3215,7 +3227,7 @@ local function auto_buy()
 	if not pick then
 		for _, p in ipairs(shop.picked or {}) do
 			local k = pick_key(p)
-			if not p.defer and not B.purchase_block(p.item) and not buyer.skip[k] and not (final_s and p.kind == "scroll") then
+			if p.kind~="life" and not p.defer and not B.purchase_block(p.item) and not buyer.skip[k] and not (final_s and p.kind == "scroll") then
 				if p.kind == "craft" and (p.cost or 0) <= money then
 					if buyer.craft_disabled then
 						buyer.skip[k] = true
