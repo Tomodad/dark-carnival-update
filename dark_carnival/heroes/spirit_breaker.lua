@@ -117,6 +117,47 @@ local function has_ward(hero,t)
 	return not it or (Ability.GetCooldown(it) or 0)<=0
 end
 
+-- Sun Beam follows facing. Score the first ticks from the cast position;
+-- avoid credit for units behind us or for a beam still on cooldown.
+local function charge_beam(hero,hx,hy)
+	if not fight.has_relic(hero,"sun_beam") or fight.has_relic(hero,"sun_beam_cooldown")
+		or fight.has_relic(hero,"sun_beam_active") then return end
+	local item=NPC.GetItem(hero,"item_dark_carnival_relic_sun_beam",true)
+	if item and (Ability.GetCooldown(item) or 0)>0 then return end
+	local length=item and scope.special(item,{"beam_length"}) or 0
+	if not length or length<=0 then length=1000 end
+	local allies,team={},Entity.GetTeamNum(hero)
+	for _,u in ipairs(fight.heroes()) do
+		if u~=hero and Entity.IsAlive(u) and not Entity.IsDormant(u) and Entity.GetTeamNum(u)==team
+			and not NPC.IsIllusion(u) and not NPC.HasState(u,Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then
+			local x,y=origin(u)
+			local frac=Entity.GetHealth(u)/math.max(1,Entity.GetMaxHealth(u))
+			if frac<0.92 and dist(hx,hy,x,y)<=length then
+				allies[#allies+1]={dx=x-hx,dy=y-hy,bonus=math.min(1.05,(1-frac)*1.6)}
+			end
+		end
+	end
+	return {allies=allies,length=length}
+end
+
+local function charge_bonus(ctx,beam,trail,hx,hy,x,y,speed)
+	local len=dist(hx,hy,x,y)
+	if len<1 then return 0 end
+	local nx,ny=(x-hx)/len,(y-hy)/len
+	local bonus=0
+	if trail then
+		local count=hb.line_hits(ctx,x,y,138,0.12,speed)
+		bonus=math.min(4,math.max(0,count-1))*0.20
+	end
+	if not beam then return bonus end
+	local count=hb.line_hits(ctx,hx+nx*beam.length,hy+ny*beam.length,130,0.26,100000)
+	local heal=0
+	for _,a in ipairs(beam.allies) do
+		if a.dx*nx+a.dy*ny>0 and math.abs(a.dx*ny-a.dy*nx)<=130 then heal=heal+a.bonus end
+	end
+	return bonus+math.min(count,5)*0.18+math.min(heal,1.45)
+end
+
 local function ward_center(hero,ctx,ns,hx,hy,rng,lead,radius)
 	local damage=scope.special(ns,{"damage"}) or 0
 	if damage<=0 then damage=50+100*Ability.GetLevel(ns) end
@@ -246,6 +287,8 @@ function hb.spirit_breaker(hero, ctx, allow_fn)
 		local width=math.max(135,hb.radius(chg,275)-45)
 		local cap=ctx.hp<0.62 and 3 or (bulldozing(hero) and 7 or 5)
 		local landing_units=ctx.landing_units or units
+		local beam=charge_beam(hero,hx,hy)
+		local trail=fight.has_relic(hero,"spectral_prowlers")
 		for i = 1, #units do
 			local u = units[i]
 			local d = dist(hx, hy, u.x, u.y)
@@ -258,6 +301,7 @@ function hb.spirit_breaker(hero, ctx, allow_fn)
 					and dist(x,y,ctx.exit_goal.x,ctx.exit_goal.y)>dist(hx,hy,ctx.exit_goal.x,ctx.exit_goal.y)+225
 				local score=(u.weight or 1)+math.min(6,n)*(dice and 1.0 or 0.78)-d/1800
 				if regalia then score=score+math.floor(d/600)*0.65 end
+				if beam or trail then score=score+charge_bonus(ctx,beam,trail,hx,hy,x,y,speed) end
 				if repeated and not u.big and not u.hero and n<3 then score=-math.huge end
 				if not beyond and (u.big or u.hero or n>=2) and (not whistle or ctx.hp>=0.60 or u.big) and score>best_score and dist(hx,hy,x,y)<=1600
 					and can_return(ctx,hx,hy,x,y,lead) and landing(landing_units,x,y,lead,u,cap)<=cap

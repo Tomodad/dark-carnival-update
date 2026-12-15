@@ -1150,12 +1150,14 @@ local function remember_pin(slot,observed)
 end
 
 function B.sync_pin(o,t)
+	-- A blank card during Panorama refresh says nothing about the old pin.
+	if not o.item then o.manual_pin=false; return end
 	local i=o.slot
 	B.locked_slots=B.locked_slots or {}
 	B.lock_pending=B.lock_pending or {}
 	local pending=B.lock_pending[i]
 	if pending then
-		if pending.item==o.item and t<pending.until_t and o.pinned~=pending.want then
+		if pending.item==o.item and (o.pin_read_at or t)<pending.until_t and o.pinned~=pending.want then
 			o.pinned=pending.want
 		else
 			B.lock_pending[i]=nil
@@ -1178,6 +1180,9 @@ function B.send_lock_item(slot_idx, item_name, want_lock)
 	B.lock_pending = B.lock_pending or {}
 	local ok,sent = pcall(net.send, "dark_carnival_lock_item", {{"item_index", idx}})
 	if not ok or sent==false then return false end
+	-- A batch can take several seconds when the game is in the background.
+	-- Never commit the pre-click card state after issuing a new lock.
+	shop.batch,shop.next=nil,0
 	local wl = want_lock == true
 	B.lock_pending[idx] = {item = item_name, want = wl, until_t = os.clock() + 1.4}
 	if wl then
@@ -1745,8 +1750,7 @@ function B.try_swap_weak_slot(money, final_s, t)
 		for _, lto in ipairs(shop.specials.offers) do
 			if lto.item == "item_dark_carnival_socket_tool_extract" and lto.price and money >= lto.price + (best_card.cost or 0) * 0.5 then
 				if ui.auto_pin and ui.auto_pin:Get() and not best_card.pinned and best_card.slot ~= nil then
-					pcall(B.send_lock_item, best_card.slot, best_card.item, true)
-					best_card.pinned = true
+					if B.send_lock_item(best_card.slot, best_card.item, true) then best_card.pinned = true end
 				end
 				if lto.panel and lto.panel:IsValid() then
 					if not pcall(Engine.RunScript, B.BUY_ROW_JS, lto.panel) then return false end
@@ -1772,8 +1776,7 @@ function B.try_swap_weak_slot(money, final_s, t)
 
 	-- Pin the replacement card first so nothing can lose it across the brief sell beat
 	if ui.auto_pin and ui.auto_pin:Get() and not best_card.pinned and best_card.slot ~= nil then
-		pcall(B.send_lock_item, best_card.slot, best_card.item, true)
-		best_card.pinned = true
+		if B.send_lock_item(best_card.slot, best_card.item, true) then best_card.pinned = true end
 	end
 	local sell_ord = Enum.UnitOrder and Enum.UnitOrder.DOTA_UNIT_ORDER_SELL_ITEM or 17
 	local issuer = Enum.PlayerOrderIssuer and Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY or 3

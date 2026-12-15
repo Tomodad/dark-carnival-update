@@ -831,6 +831,7 @@ local function scan_cards(job)
 		local card=job.container:GetChild(i)
 		if card and card:IsVisible() then
 			job.cards[i]=read_offer(card,job.plan)
+			if job.cards[i] then job.cards[i].pin_read_at=start end
 		end
 		job.index=i+1
 		if job.index-first>=2 or os.clock()-start>=0.0015 then break end

@@ -3996,7 +3996,7 @@ function H.radial_step_gap(x,y,dx,dy,t,turn,walk,hull,lag)
 	return best
 end
 
-local function wheel_contact(h,x,y,dx,dy,t,turn,walk,hull,lag,look)
+local function wheel_contact(h,x,y,dx,dy,t,turn,walk,hull,lag,look,transit)
 	local age = math.max(0,t-h.t0)
 	local life = h.dist/h.spd-age
 	if life <= 0 then return end
@@ -4007,7 +4007,8 @@ local function wheel_contact(h,x,y,dx,dy,t,turn,walk,hull,lag,look)
 	local side = ry*h.ux-rx*h.uy
 	local last = side+dy*h.ux-dx*h.uy
 	if (side > reach and last > reach) or (side < -reach and last < -reach) then return end
-	local finish = math.max(look or H.WHEEL_LOOK,turn+lag+walk+0.55)
+	-- A waypoint is crossed, not occupied for the remaining wave.
+	local finish = transit and turn+lag+walk+0.11 or math.max(look or H.WHEEL_LOOK,turn+lag+walk+0.55)
 	local front = rx*h.ux+ry*h.uy
 	local back = front+dx*h.ux+dy*h.uy
 	if math.max(front,back) < -reach or math.min(front,back) > h.spd*math.min(life,finish)+reach then return end
@@ -4151,7 +4152,12 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 					end
 				end
 			elseif h.wheel and h.sh == "capsule" then
-				impact,gap = wheel_contact(h,x0,y0,dx,dy,t0,turn,walk,hull,lag,wheels and wheels.look)
+				impact,gap = wheel_contact(h,x0,y0,dx,dy,t0,turn,walk,hull,lag,wheels and wheels.look,wheels and wheels.transit)
+				if wheels and wheels.other_ms and walk>0 then
+					local earlier,margin=wheel_contact(h,x0,y0,dx,dy,t0,turn,dist/wheels.other_ms,hull,lag,wheels.look,wheels.transit)
+					if earlier and (not impact or earlier<impact) then impact=earlier end
+					if margin and (not gap or margin<gap) then gap=margin end
+				end
 				at_end = impact and impact >= arrive
 			elseif h.sh == "zone" or h.sh == "circle" or h.sh == "wheel_proj"
 				or (h.sh == "moving_unit" and (h.lead == 0 or ((h.vx or 0)^2+(h.vy or 0)^2 < 1))) then

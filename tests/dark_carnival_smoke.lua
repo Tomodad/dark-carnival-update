@@ -1281,6 +1281,186 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3858()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    local D=play.use("assets.dc_dodger")
+    do
+        hero.mods={modifier_item_dark_carnival_relic_spectral_prowlers=true,modifier_item_dark_carnival_relic_oyo_malt_draught=true}
+        D.reset();H.reset()
+        local dt=world.t
+        local v,phase,alt=D.motion(hero,dt,360)
+        assert(v==360 and phase and not alt,"spectral movement")
+        assert(D.motion(hero,dt+0.98,500)>=480,"penalized first steps")
+        v,phase,alt=D.motion(hero,dt+1.8,500)
+        assert(v>355 and v<410 and phase and alt==500,"forgot impending slowdown")
+        assert(D.motion(hero,dt+2.01,360)==360)
+        v,phase,alt=D.motion(hero,dt+2.24,900)
+        assert(v==900 and not alt,"charge is not the Oyo haste")
+        hero.mods={}
+        v,phase,alt=D.motion(hero,dt+3.0,378)
+        assert(v==378 and not phase and not alt,"removed souvenirs")
+        world.t=dt+4
+        D.reset();H.reset();H.tick(hero)
+        local lane=H.active_list()
+        lane[1]={sh="capsule",layer="lin",t=3,dt="pure",wheel=true,w=70,spd=800,dist=3000,
+            x=-377,y=-286,vx=800,vy=0,ux=1,uy=0,t0=world.t,t_exp=world.t+3.75,bkb=true,label="cog_wheel_projectile_l"}
+        assert(not H.eval_segment(0,0,0,-410,world.t,285).wheel_hits)
+        assert(H.eval_segment(0,0,0,-410,world.t,285,nil,0,{other_ms=396}).wheel_hits,"speed change crossed a wheel")
+        D.reset();H.reset()
+    end
+    do
+        H.reset();D.reset()
+        world.t=world.t+3
+        hero.move_to,hero.pos,hero.speed=nil,Vector(0,0,128),460
+        H.tick(hero)
+        local list=H.active_list()
+        local function lane(x,y,speed)
+            return {sh="capsule",layer="lin",t=3,dt="pure",wheel=true,w=70,spd=math.abs(speed),dist=3000,
+                x=x,y=y,vx=speed,vy=0,ux=speed/math.abs(speed),uy=0,t0=world.t,t_exp=world.t+3.75,bkb=true,label="cog_wheel_projectile_l"}
+        end
+        local first=lane(-650,0,800)
+        local later=lane(1300,315,-800)
+        list[1],list[2]=first,later
+        local def={gt=world.t,hull=24,ms=460}
+        local function allow() return true end
+        local eta=D.wheel_arrival(first,0,0,world.t,24)
+        assert(eta>0.6 and eta<0.7 and not D.wheel_arrival(first,0,170,world.t,24))
+        assert(not D.wheel_arrival(first,0,0,world.t+1.4,24),"fleeing a passed row")
+        local p=D.wheel_turn(hero,hero.pos,def,allow,list,{},nil,0.10,0,1)
+        assert(p and p.waypoint and p.continuation,"no verified wheel turn")
+        assert(p.y>135,"reversed from viable heading "..p.y)
+        p.sent,p.started,p.remaining,p.initial_dist=true,world.t,166,166
+        local head=Vector(p.x*0.9,p.y*0.9,128)
+        def.gt=world.t+p.t_reach*0.93
+        local second=D.follow_wheel(hero,head,def,allow,p)
+        assert(second and second.second and second.y==p.continuation.y,"failed to follow safe second leg")
+        list[3]={sh="zone",layer="think",dt="pure",guarded=true,x=second.x,y=second.y,r=135,t=3,t_hit=0,t_exp=world.t+5}
+        assert(not D.follow_wheel(hero,head,def,allow,p),"path became dangerous but followed a stale goal")
+        list[3]=nil
+        def.gt=world.t+1
+        assert(not D.follow_wheel(hero,head,def,allow,p),"stale turn survived")
+        list[1],list[2]=lane(-1070,0,800),nil
+        assert(H.eval_segment(0,0,165,0,world.t,460,allow,0,{lag=0.1}).wheel_hits)
+        assert(not H.eval_segment(0,0,165,0,world.t,460,allow,0,{lag=0.1,transit=true}).wheel_hits,
+            "projectile arriving after crossing a waypoint")
+        hero.move_to,hero.speed=nil,390
+        H.reset();D.reset()
+    end
+    do
+        local u=unit("npc_dota_frog_melee_creep",362,910)
+        local old,rr=play.plates.clear_line_wide,NPC.IsRunning
+        play.plates.clear_line_wide=function(_,pt) return pt.x< -20 end
+        NPC.IsRunning=function() return false end
+        hero.hp,hero.max_hp,hero.mods,hero.abilities=207,1378,{},{}
+        hero.ranged=false
+        run.hit_at,run.pressure,run.peel,run.peel_retry,run.last_move=nil,nil,nil,nil,nil
+        local t=world.t
+        run.mv,run.stuck_dirs={t=t,x=0,y=0,a=-math.pi/2,escape=true},{}
+        local dest=Vector(0,-520,128)
+        run.last_move={pos=dest,sent_t=t,attack=false,until_t=t+1}
+        run.flee_lock={x=0,y=-520,t=t+0.44,hp=0,tag="retreat"}
+        for k=1,3 do assert(play.combat_move_active(hero,run.last_move,dest,t+0.065*k),"resetting retreat while turning") end
+        assert(not play.combat_move_active(hero,run.last_move,Vector(130,-450,128),t+0.06))
+        assert(not play.recheck_escape(hero,hero.pos,t+0.21))
+        assert(not play.recheck_escape(hero,Vector(0,-85,128),t+0.3))
+        assert(play.recheck_escape(hero,hero.pos,t+0.31) and not run.mv and not run.flee_lock
+            and #run.stuck_dirs==1 and run.stuck_dirs[1].until_t<t+1.5,"fleeing into blocked wall")
+        u.vx=240
+        assert(not play.peel(hero,hero.pos,{u},{u},t+0.35,0.15,nil),"fleeing a departing creep")
+        u.vx=-283
+        assert(play.peel(hero,hero.pos,{u},{u},t+0.45,0.15,nil) and run.peel.dest.x< -40
+            and run.peel.dest.y> -285,"did not react to pursuit")
+        play.plates.clear_line_wide,NPC.IsRunning=old,rr
+        run.breakout,run.peel,run.peel_retry,run.last_move,run.next_order=nil,nil,nil,nil,0
+        run.stuck_dirs=nil
+        hero.ranged=true
+    end
+    do
+        local o={item="item_sange",slot=1,pinned=false,pin_read_at=1.35}
+        B.locked_slots={[1]="item_sange"}
+        B.lock_pending={[1]={item=o.item,want=true,until_t=2.4}}
+        B.sync_pin({slot=1,pinned=false},1.6)
+        assert(B.lock_pending[1] and B.locked_slots[1]==o.item,"empty card ate pending pin")
+        B.sync_pin(o,4.2)
+        assert(o.pinned and not o.manual_pin,"delayed batch lost pin")
+        o.pin_read_at=4.5
+        B.sync_pin(o,4.56)
+        assert(not B.lock_pending[1] and not o.manual_pin,"unconfirmed pin")
+        o.pinned,o.pin_read_at=false,4.7
+        B.sync_pin(o,4.73)
+        o.pinned,o.pin_read_at=true,4.76
+        B.sync_pin(o,4.79)
+        assert(o.manual_pin,"manual re-pin ignored")
+        B.locked_slots[1]=o.item
+        B.lock_pending[1]={item=o.item,want=true,until_t=6.4}
+        o.pinned,o.pin_read_at=false,6.45
+        B.sync_pin(o,6.5)
+        assert(not o.pinned and not B.locked_slots[1],"rejected lock stuck")
+    end
+    do
+        hero.hp,hero.max_hp,hero.mods,hero.items,hero.pos=2222,2222,{}, {},Vector(0,0,128)
+        hero.name,hero.ranged="npc_dota_hero_spirit_breaker",false
+        local f,hb=play.fight,api.axe
+        local q=ability("spirit_breaker_charge_of_darkness_dc",{behavior=B_UNIT,cast_point=0.1,mana_cost=80,range=0})
+        hero.abilities={[0]=q,[q.name]=q}
+        local first,last=unit("a",720,800),unit("b",890,1000)
+        last.x,last.y,last.npc.pos=0,890,Vector(0,890,128)
+        first.big,last.big=true,true
+        local ally=npc("npc_dota_hero_lina",hero.team,0,465,{hp=270,max_hp=1150})
+        local get,cast,safe=f.heroes,Ability.CastTarget,f.safe_dash
+        f.heroes=function() return {hero,ally} end
+        local chosen
+        Ability.CastTarget=function(ab,target) assert(ab==q);chosen=target;return true end
+        local function go()
+            world.t,chosen=world.t+1,nil
+            local ctx=f.context(hero,{first,last},nil,"dc_selfplay",false)
+            hb.spirit_breaker(hero,ctx)
+            return chosen
+        end
+        assert(go()==first.npc,"base charge")
+        hero.mods.modifier_item_dark_carnival_relic_sun_beam=true
+        assert(go()==last.npc,"beam misses wounded ally")
+        hero.mods.modifier_item_dark_carnival_relic_sun_beam_cooldown=true
+        assert(go()==first.npc,"beam on CD")
+        hero.mods.modifier_item_dark_carnival_relic_sun_beam_cooldown=nil
+        f.safe_dash=function(_,x,y) return y<500 end
+        assert(go()==first.npc,"beam overrides bad landing")
+        f.safe_dash=safe
+        ally.pos=Vector(0,-400,128)
+        assert(go()==first.npc,"ally behind beam")
+        first.big,last.big=false,false
+        assert(not go(),"beam solo creep")
+        f.heroes,Ability.CastTarget=get,cast
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.58: Cogliacci wheel routing and combat awareness OK\n")
+end
+
 local function regressions3857()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -9983,7 +10163,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

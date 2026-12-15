@@ -1837,9 +1837,33 @@ local function stuck_cost(hx, hy, x, y, now_t)
 	if not dirs then return 0 end
 	local a, t, c = math.atan(y - hy, x - hx), now_t or now(), 0
 	for _, d in ipairs(dirs) do
-		if t < d.until_t and math.abs(math.atan(math.sin(a - d.a), math.cos(a - d.a))) < math.rad(45) then c = c + 4 end
+		if t < d.until_t and math.abs(math.atan(math.sin(a - d.a), math.cos(a - d.a))) < math.rad(45) then c=c+(d.penalty or 4) end
 	end
 	return c
+end
+
+-- Don't reset a turn with repeated orders. Keep the failed direction
+-- local and short-lived: a creep can move and a stun is not a wall.
+function scope.recheck_escape(hero,pos,t)
+	local mv=run.mv
+	if not (mv and mv.escape and t>=mv.t+0.27 and t<mv.t+0.85)
+		or NPC.IsStunned(hero) or fight.busy(hero) then return end
+	local dx,dy=pos.x-mv.x,pos.y-mv.y
+	if dx*dx+dy*dy>=23^2 then return end
+	local dirs={}
+	for _,d in ipairs(run.stuck_dirs or {}) do
+		if t<d.until_t and #dirs<6 then dirs[#dirs+1]=d end
+	end
+	dirs[#dirs+1]={a=mv.a,until_t=t+1.05,penalty=18}
+	run.stuck_dirs=dirs
+	run.flee_lock,run.mv,run.last_move,run.spot=nil,nil,nil,nil
+	return true
+end
+
+function scope.combat_move_active(hero,last,dest,t)
+	if not (last and last.pos and last.attack==false and t<(last.until_t or 0)
+		and (last.pos-dest):Length2D()<60) then return false end
+	return NPC.IsRunning(hero) or (last.sent_t and t>=last.sent_t and t-last.sent_t<0.24)
 end
 
 -- Best spot to step to, scored on enemy reach, open lanes and distance to `goal`. Also returns
@@ -2208,6 +2232,7 @@ function scope.breakout_step(hero,pos,near,t,goal)
 	local ms=Enum.ModifierState
 	local phased=(ms.MODIFIER_STATE_NO_UNIT_COLLISION and NPC.HasState(hero,ms.MODIFIER_STATE_NO_UNIT_COLLISION))
 		or NPC.HasModifier(hero,"modifier_item_phase_boots_active") or NPC.HasModifier(hero,"modifier_item_spider_legs_active")
+		or (fight.has_relic and fight.has_relic(hero,"spectral_prowlers"))
 	local hull=NPC.GetHullRadius(hero) or 24
 	local old=run.breakout
 	if old and (t>=old.until_t or (old.t and t<old.t) or old.room~=run.encounter) then
@@ -2345,13 +2370,17 @@ function scope.peel(hero,pos,units,near,t,hp,goal,retreat)
 		or shared.dc_dodger_pending or t<(shared.dodge_until or 0) or NPC.IsStunned(hero)
 		or NPC.HasModifier(hero,"modifier_item_satanic_unholy") or NPC.HasModifier(hero,"modifier_item_satanic_active")
 		or fight.busy(hero) then run.peel=nil;return false end
-	local close,total=0,0
+	local close,total,pursued=0,0,false
 	for _,u in ipairs(units) do
 		if u.visible~=false and not (u.decoy or u.prio_destroy or u.caster_boss) then
 			local d2=(pos.x-u.x)^2+(pos.y-u.y)^2
 			if d2<490^2 then
 				total=total+1
 				if d2<290^2 then close=close+1 end
+				if hp<=0.19 then
+					local px,py=u.x-pos.x+(u.vx or 0)*0.46,u.y-pos.y+(u.vy or 0)*0.46
+					if px*px+py*py<280^2 then pursued=true end
+				end
 			end
 		end
 	end
@@ -2359,13 +2388,14 @@ function scope.peel(hero,pos,units,near,t,hp,goal,retreat)
 	local crowd=scope.crowded_route(pos,units,goal,hp)
 	-- A toggle can bounce the HP readout from 1 to 19% every tick with
 	-- no new hurt event. Don't wait for the next hit to start moving.
-	local critical=hp<=0.22 and close>0 and (total>=2 or hp<=0.09)
+	local critical=pursued or (hp<=0.22 and close>0 and (total>=2 or hp<=0.09))
 	if not old and not (critical or crowd or (burst and close>=3 and total>=5) or (hp<=0.22 and hurt and close>0 and (goal or total>=2))
 		or (hp<=0.36 and close>=2 and total>=4) or (hp<=0.48 and hurt and total>=7 and close>=3)) then return false end
 	local hull=NPC.GetHullRadius(hero) or 24
 	local ms=Enum.ModifierState
 	local phased=(ms.MODIFIER_STATE_NO_UNIT_COLLISION and NPC.HasState(hero,ms.MODIFIER_STATE_NO_UNIT_COLLISION))
 		or NPC.HasModifier(hero,"modifier_item_phase_boots_active") or NPC.HasModifier(hero,"modifier_item_spider_legs_active")
+		or (fight.has_relic and fight.has_relic(hero,"spectral_prowlers"))
 	local function valid(p)
 		return breakout_lane(pos,p,near,hull,phased) and breakout_safe(hero,pos,p,hull,t)
 	end
@@ -2377,7 +2407,7 @@ function scope.peel(hero,pos,units,near,t,hp,goal,retreat)
 		return true
 	end
 	run.peel=nil
-	if not crowd and (close==0 or (hp>0.36 and total<5)) then return false end
+	if not (crowd or pursued) and (close==0 or (hp>0.36 and total<5)) then return false end
 	if run.peel_retry and t<run.peel_retry and t>=run.peel_retry-0.18 and not (critical and old) then return false end
 	run.peel_retry=t+0.14
 	local angle=goal and math.atan(goal.y-pos.y,goal.x-pos.x) or 0
@@ -2393,6 +2423,7 @@ function scope.peel(hero,pos,units,near,t,hp,goal,retreat)
 		if gap then
 			local progress=goal and gdist-(p-goal):Length2D() or 0
 			local score=gap*0.68+progress*(run.survive_boss and 1.85 or retreat and 1.38 or 0.62)
+				-60*stuck_cost(pos.x,pos.y,p.x,p.y,t)
 			if crowd then
 				-- Aim along a flank. Do not select the same blocked path just
 				-- because the next waypoint is closer to the exit.
@@ -3108,6 +3139,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	-- a move that has had time to get somewhere and didn't: remember that way as temporarily shut
 	-- (skip while yielding to dodger, tethered by anchor, or rooted so pauses NEVER paint fake walls!)
 	if t < (shared.dodge_until or 0) + 0.8 or is_tethered or is_rooted then run.mv = nil end
+	if run.mv and run.mv.escape then scope.recheck_escape(hero,pos,t) end
 	local mv = run.mv
 	if mv and t - mv.t > 0.50 then
 		if fight.dist(hx, hy, mv.x, mv.y) < 42 and not NPC.IsStunned(hero) then
@@ -3637,11 +3669,12 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		if not (mv and math.abs(math.atan(math.sin(a - mv.a), math.cos(a - mv.a))) < math.rad(40)) then
 			run.mv = {x = hx, y = hy, t = t, a = a}
 		end
+		run.mv.escape=(label=="retreat" or label=="evade" or label=="breakout") and hp<=0.34 and (x-hx)^2+(y-hy)^2>95^2
 		run.spot = {x = x, y = y, until_t = t + 0.6}
 		local dest = Vector(x, y, pos.z)
 		if label=="approach" and scope.approaching(hero,dest,t) then return true end
 		local last = run.last_move
-		if not (last and last.pos and last.attack==false and t<(last.until_t or 0) and (last.pos - dest):Length2D() < 60 and NPC.IsRunning(hero)) then
+		if not scope.combat_move_active(hero,last,dest,t) then
 			local sent,actual,redirected = order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, dest)
 			run.last_move = sent and {pos = actual or dest, attack = false, approach=label=="approach" and not redirected, sent_t=t, until_t = t + 1, attack_target = focus and focus.npc} or nil
 			if redirected then run.spot,run.mv=nil,nil end

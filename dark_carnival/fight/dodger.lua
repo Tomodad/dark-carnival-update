@@ -71,6 +71,43 @@ local function gt_now()
 	return os.clock()
 end
 
+-- Cache ownership separately from the one-second movement samples. A
+-- charge, stun, doorway transition or a lost souvenir must not set the pace.
+function D.motion(hero,t,actual)
+	local m=D.motion_sample
+	if not m or hero~=m.hero or t<m.t or t-m.t>2.2 then
+		m={hero=hero,t=t,check=t}
+		D.motion_sample=m
+	end
+	if t>=m.check then
+		local fight=use("assets.dc_fight")
+		m.phased=fight and fight.has_relic and fight.has_relic(hero,"spectral_prowlers")
+		m.oyo=fight and fight.has_relic and fight.has_relic(hero,"oyo_malt_draught")
+		m.check=t+0.58
+	end
+	local prev,age=m.last,t-m.t
+	m.t=t
+	if not m.oyo or actual<170 or actual>690 or age>1.3 then
+		m.last,m.changed,m.alt=nil,nil,nil
+		return actual,m.phased
+	end
+	m.last=actual
+	if prev and prev~=actual then
+		local ratio=math.max(prev,actual)/math.min(prev,actual)
+		if ratio>=1.23 and ratio<=1.49 and (not m.changed or t-m.changed>=0.76) then
+			m.changed,m.alt=t,prev
+		elseif ratio>1.09 then
+			m.changed,m.alt=nil,nil
+		end
+	end
+	if not m.changed or t-m.changed>1.15 then return actual,m.phased end
+	-- Plan for a slower second leg; also check wheel crossings at the
+	-- observed speed. Never assume that haste will rescue a short dodge.
+	local fraction=math.min(1,math.max(0,t-m.changed+0.10))
+	local ms=actual+(math.min(actual,m.alt)-actual)*fraction
+	return ms,m.phased,actual==ms and m.alt or actual
+end
+
 -- Per-frame cached physical/magical/immunity snapshot of local hero
 ---@return table
 local function hero_defenses(hero)
@@ -99,7 +136,7 @@ local function hero_defenses(hero)
 	for i = 1, #SUSTAIN_MODS do
 		if NPC.HasModifier(hero, SUSTAIN_MODS[i]) then sustain_up = true; break end
 	end
-	local ms = math.max(1, (NPC.GetMoveSpeed and NPC.GetMoveSpeed(hero)) or 350)
+	local ms,phased,other_ms=D.motion(hero,gt,math.max(1,(NPC.GetMoveSpeed and NPC.GetMoveSpeed(hero)) or 350))
 	local hull = 24
 	if NPC.GetProjectileCollisionSize then
 		local ok_h, hv = pcall(NPC.GetProjectileCollisionSize, hero)
@@ -129,7 +166,7 @@ local function hero_defenses(hero)
 		bkb_rem = bkb_rem, eth_rem = eth_rem,
 		grave_rem = grave_rem, sustain_up = sustain_up,
 		bar_phys = bar_phys, bar_magic = bar_magic, bar_all = bar_all,
-		ms = ms, hull = hull, tethered = tethered,
+		ms = ms, hull = hull, tethered = tethered, phased=phased, other_ms=other_ms,
 	}
 	def_cache.f, def_cache.hero, def_cache.d = f, hero, d
 	return d
@@ -492,7 +529,8 @@ local function collect_enemies(hero, hpos, want_anchor, gt, reuse)
 		end
 	end
 	local ms_e = Enum.ModifierState
-	local phased = ms_e and ms_e.MODIFIER_STATE_NO_UNIT_COLLISION and NPC.HasState(hero, ms_e.MODIFIER_STATE_NO_UNIT_COLLISION)
+	local phased = (ms_e and ms_e.MODIFIER_STATE_NO_UNIT_COLLISION and NPC.HasState(hero, ms_e.MODIFIER_STATE_NO_UNIT_COLLISION))
+		or (D.motion_sample and D.motion_sample.hero==hero and D.motion_sample.phased)
 	local out, blk = {}, nil
 	if not phased then blk = {} end
 	local n, bn, close_m = 0, 0, 0
@@ -1412,13 +1450,129 @@ local function wheel_future_risk(cx,cy,t_arrive,t_now,hull,flying,spawning,ax,ay
 	return risk,primary
 end
 
+-- A later row can hit every permanent stopping point. Search a short
+-- transit leg and a second verified turn, then revalidate on fresh data.
+-- Keep at most four first legs, and only search when straight exits fail.
+function D.wheel_turn(hero,p,def,filter,lanes,spawns,blocks,lag,ux,uy)
+	local ms,t,hull=def.ms,def.gt,def.hull
+	local one={lag=lag,other_ms=def.other_ms,transit=true}
+	local two={lag=lag,other_ms=def.other_ms}
+	local function clear(x,y,X,Y)
+		local ok,line=check_walkable(x,y,X,Y,p.z)
+		return ok and line and not segment_bodyblocked(x,y,X,Y,hull,blocks)
+	end
+	local function open(s)
+		return not (s.outside_safe or s.imminent_mid or s.wheel_hits or s.other_hit or s.guarded)
+			and s.end_danger==0 and s.exposure==0 and (s.wheel_gap or 40)>=5
+	end
+	local options={}
+	local len=math.max(76,math.min(183,ms*0.36))
+	for i=1,RAY_N,2 do
+		local dx,dy=RAY_COS[i],RAY_SIN[i]
+		local x,y=p.x+dx*len,p.y+dy*len
+		local facing=ux and ux*dx+uy*dy or 0
+		if clear(p.x,p.y,x,y) then
+			local ft=face_time(hero,x,y,p.z)
+			local s=HAZ.eval_segment(p.x,p.y,x,y,t,ms,filter,ft,one)
+			if open(s) then
+				local safe=true
+				for _,w in ipairs(lanes) do
+					if w.predicted and HAZ.forecast_crossing(w,p.x,p.y,x-p.x,y-p.y,t,ft,len/ms,hull,lag) then safe=false;break end
+				end
+				if safe then
+					options[#options+1]={i=i,x=x,y=y,dt=ft+len/ms,score=(s.wheel_gap or 40)*4+facing*82-ft*215}
+				end
+			end
+		end
+	end
+	table.sort(options,function(a,b) if a.score==b.score then return a.i<b.i end return a.score>b.score end)
+	local best,score
+	local len2=math.max(110,math.min(ms*0.56,290))
+	for i=1,math.min(4,#options) do
+		local o=options[i]
+		for _,k in ipairs({0,3,-3,6,-6,9,-9}) do
+			local j=(o.i+k-1)%RAY_N+1
+			local x,y=o.x+RAY_COS[j]*len2,o.y+RAY_SIN[j]*len2
+			if clear(o.x,o.y,x,y) then
+				local ft=0.04+math.abs(k)*0.016
+				local at=t+o.dt
+				local s=HAZ.eval_segment(o.x,o.y,x,y,at,ms,filter,ft,two)
+				if open(s) then
+					local late=HAZ.eval_segment(o.x,o.y,x,y,at+lag,ms,filter,ft,two)
+					if open(late) then
+						local future=wheel_future_risk(x,y,at+ft+len2/ms,at,hull,lanes,spawns,nil,nil,o.x,o.y,ft,lag)
+						local sc=o.score+math.min(s.wheel_gap or 40,late.wheel_gap or 40)*4-math.abs(k)*6-future*0.21
+						if future<1800 and (not best or sc>score) then
+							score=sc
+							best={x=o.x,y=o.y,z=p.z,safe=true,t_reach=o.dt,waypoint=true,
+								continuation={x=x,y=y,z=p.z,ft=ft,expires=at+lag+0.23}}
+						end
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+function D.follow_wheel(hero,p,def,filter,c)
+	local t,hull,ms=def.gt,def.hull,def.ms
+	local goal=c and c.continuation
+	if not goal or t>goal.expires or not c.sent then return end
+	local left=math.sqrt((p.x-c.x)^2+(p.y-c.y)^2)
+	if left>c.remaining+18 or left>45 and t-c.started>0.26 and left>c.initial_dist-16 then return end
+	local lanes,spawns=collect_wheels(t)
+	if #lanes==0 then return end
+	local _,blocks=collect_enemies(hero,p,false,t,true)
+	local lag=WHEEL_ORDER.lag
+	local function leg(x,y,x1,y1,start,ft,transit)
+		local ok,line=check_walkable(x,y,x1,y1,p.z)
+		if not ok or not line or segment_bodyblocked(x,y,x1,y1,hull,blocks) then return end
+		local seg=HAZ.eval_segment(x,y,x1,y1,start,ms,filter,ft,{lag=lag,other_ms=def.other_ms,transit=transit})
+		if seg.wheel_hits or seg.imminent_mid or seg.end_danger>0 or seg.exposure>0
+			or seg.outside_safe or seg.other_hit or seg.guarded or (seg.wheel_gap or 40)<4 then return end
+		local walk=math.sqrt((x1-x)^2+(y1-y)^2)/ms
+		if transit then
+			for _,w in ipairs(lanes) do
+				if w.predicted and HAZ.forecast_crossing(w,x,y,x1-x,y1-y,start,ft,walk,hull,lag) then return end
+			end
+		elseif wheel_future_risk(x1,y1,start+ft+walk,start,hull,lanes,spawns,nil,nil,x,y,ft,lag)>=1800 then return end
+		return walk+ft
+	end
+	if left<=math.max(30,ms*0.075) then
+		local dt=leg(p.x,p.y,goal.x,goal.y,t,face_time(hero,goal.x,goal.y,p.z))
+		if dt then return {x=goal.x,y=goal.y,z=p.z,t_reach=dt,safe=true,second=true} end
+	else
+		local dt=leg(p.x,p.y,c.x,c.y,t,face_time(hero,c.x,c.y,p.z),true)
+		if dt and leg(c.x,c.y,goal.x,goal.y,t+dt,goal.ft)
+			and leg(c.x,c.y,goal.x,goal.y,t+dt+lag,goal.ft) then
+			return {x=c.x,y=c.y,z=p.z,t_reach=dt,safe=true,continuation=goal,waypoint=true}
+		end
+	end
+end
+
+-- Don't give a shallow near miss an artificial 550 ms deadline. Padded
+-- sides still count, but an empty safe lane is worth holding.
+function D.wheel_arrival(w,x,y,t,hull)
+	if not (w and w.ux and w.uy and w.spd and w.spd>0) then return end
+	local rx,ry=x-w.x,y-w.y
+	local side=rx*w.uy-ry*w.ux
+	local r=(w.w or 70)+hull+HAZ.WHEEL_PAD+15
+	if side*side>r*r then return end
+	local along=rx*w.ux+ry*w.uy
+	local chord=math.sqrt(r*r-side*side)
+	local tail=w.t0-t+(along+chord)/w.spd
+	if tail<0 or along-chord>w.dist then return end
+	return math.max(0,w.t0-t+(along-chord)/w.spd)
+end
+
 -- Evaluate all candidates with TTI-prioritized bullet-hell spacetime safety, tree detour fallback, bodyblock & DPS preservation
 local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	local hx, hy, hz_z = hpos.x, hpos.y, hpos.z or 0
 	local t = def.gt
 	local ms = def.ms
 	local w_lag = math.max(WHEEL_DELAY, math.min(0.18, auto_latency() + 0.05))
-	local wheels = {lag=w_lag,look=volley_window(q)}
+	local wheels = {lag=w_lag,look=volley_window(q),other_ms=def.other_ms}
 	local flying_w, spawn_w, w_ax, w_ay = collect_wheels(t)
 	local has_wheels = (#flying_w > 0) or (#spawn_w > 0)
 	local enemies, blockers, close_m, tether_anchor, pack_info, enraged_boss = collect_enemies(hero, hpos, def.tethered, t,true)
@@ -1633,7 +1787,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 				-- In a dense volley there may be no safe stationary endpoint.
 				-- Protect the next step before optimizing a later direction change.
 				local f = math.min(1,0.40/math.max(0.01,t_reach))
-				local step = HAZ.eval_segment(hx,hy,hx+dx*f,hy+dy*f,t,ms,filter_fn,ft,{lag=w_lag,look=0.65})
+				local step = HAZ.eval_segment(hx,hy,hx+dx*f,hy+dy*f,t,ms,filter_fn,ft,{lag=w_lag,transit=true,other_ms=def.other_ms})
 				if step.wheel_gap then
 					sc = sc - math.max(0,12-step.wheel_gap)*320
 					if step.wheel_gap < -12 then rank = math.min(rank,1.9) end
@@ -1750,6 +1904,12 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	-- around a corner, then verify the entire second leg. Never give the
 	-- engine a distant destination through an obstacle.
 	local pri = q.primary
+	if is_wheel and best_rank<2.8 and #flying_w>1 and not (spot_sz or tether_anchor or q.spread)
+		and (not D.turn_checked or t<D.turn_checked or t-D.turn_checked>=0.105) then
+		D.turn_checked=t
+		local turn=D.wheel_turn(hero,hpos,def,filter_fn,flying_w,spawn_w,blockers,w_lag,cur_ux,cur_uy)
+		if turn then return turn,turn.t_reach end
+	end
 	if best_rank < 3 and pri and (pri.sh == "circle" or pri.sh == "zone")
 		and not (best and (pri.bounce or pri.burn or pri.whip or pri.gaoler or pri.time_field) and best_rank>=2.8)
 		and (not meteor(pri) or not best or (best.x-pri.x)^2+(best.y-pri.y)^2 < ((pri.r or 275)+def.hull+26)^2)
@@ -2232,8 +2392,21 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, for
 	if Log and Log.Write and (t - last_move_log_t >= 0.30) then
 		last_move_log_t = t
 		local d = (hx and hy) and math.sqrt((pt.x - hx) ^ 2 + (pt.y - hy) ^ 2) or 0
-		Log.Write(string.format("[DC-Dodger] STEP (%.0f,%.0f)->(%.0f,%.0f) d=%.0f run=%s why=%s t=%.2f eta=%.0fms",
-			hx or 0, hy or 0, pt.x, pt.y, d, running and "1" or "0", tostring(why or ""), gt_now(), forecast and forecast.min_tti*1000 or -1))
+		local extra=""
+		local h=forecast and forecast.primary
+		if h and h.wheel and def and hx and hy then
+			local a=face_time(hero,pt.x,pt.y,pt.z or 0)
+			local segment=HAZ.eval_segment(hx,hy,pt.x,pt.y,def.gt,def.ms,filter_fn,a,
+				{transit=pt.waypoint,lag=WHEEL_ORDER.lag,other_ms=def.other_ms})
+			local elapsed=h.vx and math.max(0,def.gt-h.t0) or 0
+			extra=string.format(" path=%s%s gap=%s hits=%d v=%.0f turn=%.0fms src=(%.0f,%.0f) vel=(%.0f,%.0f)",
+				pt.waypoint and "turn" or pt.second and "next" or "direct",pt.safe and "" or "?",
+				segment.wheel_gap and string.format("%.0f",segment.wheel_gap) or "clear",
+				segment.wheel_hits or 0,def.ms,a*1000,(h.x or 0)+(h.vx or 0)*elapsed,
+				(h.y or 0)+(h.vy or 0)*elapsed,h.vx or 0,h.vy or 0)
+		end
+		Log.Write(string.format("[DC-Dodger] STEP (%.0f,%.0f)->(%.0f,%.0f) d=%.0f run=%s why=%s t=%.2f eta=%.0fms%s",
+			hx or 0, hy or 0, pt.x, pt.y, d, running and "1" or "0", tostring(why or ""), gt_now(), forecast and forecast.min_tti*1000 or -1,extra))
 	end
 	return true
 end
@@ -2512,6 +2685,7 @@ function D.tick(hero, ctx)
 	local live_lat = auto_latency()
 	local margin_s = math.max(0.13, math.min(0.26, live_lat + 0.08))
 	WHEEL_ORDER.lag = math.max(WHEEL_DELAY, math.min(0.18, live_lat + 0.05))
+	WHEEL_ORDER.other_ms=def.other_ms
 
 	local tank_reason = nil
 	local b_mult = count_nearby_barrage(hx, hy)
@@ -2620,7 +2794,23 @@ function D.tick(hero, ctx)
 	-- Crossing the edge of a lane clears the point query before the step is complete.
 	-- Keep a short safe run, or replan if the next wheel now cuts across it.
 	local c=D.commit
-	if c and c.wheel_until and c.sent and def.gt<c.wheel_until and can_walk and not rush_door
+	local resume
+	if c and c.continuation and can_walk and not (rush_door or track or spot_sz or q.outside_safe or q.spread)
+		and (q.danger<=0 or (q.primary and q.primary.wheel)) then
+		resume=D.follow_wheel(hero,hpos,def,filter_fn,c)
+		if not resume then c.continuation=nil
+		elseif q.danger<=0 then
+			-- The first piece may already have cleared the initial row.
+			-- Only finish if the next one is still present.
+			if not q.primary then
+				local lanes=collect_wheels(def.gt)
+				q.primary=lanes[1]
+			end
+			q.min_tti,q.danger,q.max_tier,q.all_exact_tti=resume.t_reach,3,TIER_LETHAL,false
+			finishing_commit=true
+		end
+	end
+	if not resume and c and c.wheel_until and c.sent and def.gt<c.wheel_until and can_walk and not rush_door
 		and not spot_sz and not track and q.danger<=0 and not q.outside_safe and NPC.IsRunning(hero) then
 		local left=(c.x-hx)^2+(c.y-hy)^2
 		if left>38^2 and left<(c.remaining+20)^2 then
@@ -2697,7 +2887,7 @@ function D.tick(hero, ctx)
 
 	-- 4b) Proactive Wheel of Wonder Survival & Pocket Positioning:
 	-- During Cogliacci's Wheel phase, trade a bit of DPS for proactive movement into spacious open pockets!
-	-- Evacuate rim spawns (<310u), anticipate crossing lanes (future_risk >= 460), and stay off the outer rim!
+	-- Evacuate nearby spawns and anticipate likely crossings without forcing a turn just for being off-center.
 	if q.danger <= 0 and not q.outside_safe and can_walk then
 		local flying_w, spawn_w, w_ax, w_ay = collect_wheels(def.gt)
 		if #flying_w > 0 or #spawn_w > 0 then
@@ -2712,8 +2902,8 @@ function D.tick(hero, ctx)
 				q.primary, q.danger, q.max_tier, q.min_tti, q.all_exact_tti = near_sw, 3.0, TIER_LETHAL, 0.25, false
 			else
 				local cur_wrisk, incoming = wheel_future_risk(hx, hy, def.gt, def.gt, def.hull, flying_w, spawn_w, w_ax, w_ay)
-				local rim_out = (w_ax and w_ay and ((hx - w_ax)^2 + (hy - w_ay)^2 > 620 * 620))
-				if cur_wrisk >= 460 or (rim_out and #spawn_w > 0) then
+				local arrival=D.wheel_arrival(incoming,hx,hy,def.gt,def.hull)
+			if cur_wrisk>=460 and arrival and arrival<2.25 then
 					local ref_w = flying_w[1] or spawn_w[1]
 					q.primary = incoming or {
 						sh = "wheel_proj", wheel = true,
@@ -2721,7 +2911,7 @@ function D.tick(hero, ctx)
 						t = TIER_LETHAL, dt = "pure", bkb = true, dmax = 2000,
 						label = "wheel_pocket",
 					}
-					q.danger, q.max_tier, q.min_tti, q.all_exact_tti = 2.5, TIER_LETHAL, 0.55, false
+					q.danger, q.max_tier, q.min_tti, q.all_exact_tti = 2.5, TIER_LETHAL, arrival or 0.55, false
 					q.wheel_count = #flying_w
 				end
 			end
@@ -2951,7 +3141,7 @@ function D.tick(hero, ctx)
 				local _, c_blockers = collect_enemies(hero, hpos,false,def.gt,true)
 				if ok_d and clear and not segment_bodyblocked(hx,hy,D.commit.x,D.commit.y,def.hull,c_blockers) then
 					local ft = face_time(hero,D.commit.x,D.commit.y,hz_z)
-					local cseg = HAZ.eval_segment(hx, hy, D.commit.x, D.commit.y, def.gt, def.ms, filter_fn,ft,{lag=WHEEL_ORDER.lag,look=volley_window(q)})
+					local cseg = HAZ.eval_segment(hx, hy, D.commit.x, D.commit.y, def.gt, def.ms, filter_fn,ft,{lag=WHEEL_ORDER.lag,look=volley_window(q),other_ms=def.other_ms})
 					local replan = false
 					if q.primary and q.primary.wheel then
 						local lanes,spawns = collect_wheels(def.gt)
@@ -2993,7 +3183,9 @@ function D.tick(hero, ctx)
 	end
 
 	local best_pt, t_reach = nil, 99
-	if fast_commit then
+	if resume and (D.commit==c or resume.second) and q.primary and q.primary.wheel then
+		best_pt,t_reach=resume,resume.t_reach
+	elseif fast_commit then
 		best_pt, t_reach = fast_commit, fast_commit.t_reach
 	elseif can_walk then
 		best_pt, t_reach = find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
@@ -3124,7 +3316,9 @@ function D.tick(hero, ctx)
 			local cdx, cdy = best_pt.x - D.commit.x, best_pt.y - D.commit.y
 			same_commit = (cdx * cdx + cdy * cdy <= 16 * 16)
 		end
-		if not same_commit then
+		if same_commit then
+			D.commit.continuation=best_pt.continuation
+		else
 			local t_now = os.clock()
 			-- A changing destination isn't progress. Preserve the original turn allowance
 			-- across replans until the hero actually moves.
@@ -3135,6 +3329,7 @@ function D.tick(hero, ctx)
 				start_x = stationary and prev.start_x or hx, start_y = stationary and prev.start_y or hy,
 				x = best_pt.x, y = best_pt.y, z = best_pt.z,
 				corner = best_pt.corner, hazard = best_pt.corner and q.primary or nil,
+				continuation=best_pt.continuation,started=def.gt,initial_dist=math.sqrt((best_pt.x-hx)^2+(best_pt.y-hy)^2),
 				escape = (q.escape or HAZ.escape.urgent(q.primary) or (q.primary and (q.primary.charge or q.primary.ranged_shot or q.primary.flame))) and true or nil,
 				radial = q.primary and (q.primary.radial_ray or q.primary.pugna_warning or q.primary.icicle_warning) and q.primary or nil,
 				wheel_until = q.primary and q.primary.wheel and best_pt.safe and def.gt+math.min(1.05,t_reach+0.12) or nil,
@@ -3182,6 +3377,7 @@ function D.draw_preview()
 end
 
 function D.reset()
+	D.motion_sample,WHEEL_ORDER.other_ms,D.turn_checked=nil,nil,nil
 	D.trample_clear=nil
 	D.force_next,D.field_walk=nil,nil
 	D.after_control=nil
