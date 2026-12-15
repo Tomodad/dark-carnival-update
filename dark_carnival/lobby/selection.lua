@@ -150,17 +150,14 @@ local function hero_order()
 			end
 		end
 	end
-	if diff5_active() and #out > 1 then
-		local need, done = {}, {}
-		for _, name in ipairs(out) do
-			if ACH.has_diff5(name) then done[#done + 1] = name else need[#need + 1] = name end
-		end
-		if #need > 0 then
-			for _, name in ipairs(done) do need[#need + 1] = name end
-			return need
-		end
+	if not diff5_active() then return out end
+	-- Both 5+ modes exclude every completed hero, including the last
+	-- checked hero. Keep the original count for the empty-pool message.
+	local need = {}
+	for _,name in ipairs(out) do
+		if not ACH.has_diff5(name) then need[#need+1]=name end
 	end
-	return out
+	return need,#out
 end
 
 local function level_cost(level)
@@ -184,7 +181,7 @@ local function chosen_hero()
 		if is_unlocked(name) then return name end
 	end
 	-- GC data may be stale or partial; the user's ticked list wins over our reconstruction
-	if (diff5_active() and ui.diff5_only:Get()) or ui.pick_mode:Get()>=4 then return nil end
+	if diff5_active() or ui.pick_mode:Get()>=4 then return nil end
 	if o[1] then return o[1] end
 	return "gyrocopter"
 end
@@ -324,40 +321,73 @@ local function plan_for(hero_name, points)
 	return ids, used
 end
 
-local function has_unlocked_diff5_target()
-	if not (ACH and ACH.diff5_mode and ACH.diff5_mode()) then return true end
-	for _, name in ipairs(hero_order()) do
-		if not ACH.has_diff5(name) and is_unlocked(name) then
-			return true
-		end
-	end
-	return false
+local function selected_hero_id()
+	local player = Players.GetLocal()
+	if not player then return 0 end
+	local ok, td = pcall(Player.GetTeamData, player)
+	return tonumber(ok and td and td.selected_hero_id) or 0
 end
 
-local function next_unlock()
-	local ord = ranked(hero_order())
-	-- When Diff 5+ rotation is active, prioritize unlocking locked heroes that haven't beaten Diff 5+ yet!
-	if diff5_active() then
-		for _, name in ipairs(ord) do
-			local hero = HEROES[name]
-			if hero and hero.unlock and gc.unlocked[hero.unlock] ~= true and not ACH.has_diff5(name) then
-				return name
-			end
-		end
-		-- The roster extension is opt-in. The achievement option alone
-		-- cannot buy an already completed hero, even when the pool is empty.
-		if ui.diff5_only:Get() or ui.pick_mode:Get()==7 then return nil end
-		for _, name in ipairs(ORDER) do
-			local hero = HEROES[name]
-			if hero and hero.unlock and gc.unlocked[hero.unlock] ~= true and not ACH.has_diff5(name) then
-				return name
+local HERO_BY_ID = {}
+for hname, hinfo in pairs(HEROES) do
+	if hinfo.id and hinfo.id > 0 then HERO_BY_ID[hinfo.id] = hname end
+end
+
+local function teammate_picked_info()
+	local taken, names = {}, {}
+	local lp = Players and Players.GetLocal and Players.GetLocal() or nil
+	local ok_all, plist = pcall(Players.GetAll)
+	if ok_all and type(plist) == "table" then
+		for _, p in ipairs(plist) do
+			if p ~= lp then
+				local ok_td, td = pcall(Player.GetTeamData, p)
+				local hid = ok_td and td and tonumber(td.selected_hero_id) or 0
+				if hid and hid > 0 then
+					taken[hid] = true
+					local nm = HERO_BY_ID[hid]
+					if nm then names[#names + 1] = nm end
+				end
 			end
 		end
 	end
-	for _, name in ipairs(ord) do
-		local hero = HEROES[name]
-		if hero and hero.unlock and gc.unlocked[hero.unlock] ~= true then return name end
+	return taken, names
+end
+
+local function diff5_fallback()
+	return ui.pick_mode:Get()==7 or not ui.diff5_only:Get()
+end
+
+local function next_unlock(taken)
+	local d5=diff5_active()
+	local function permitted(name)
+		local h=HEROES[name]
+		return h and h.unlock and not gc.unlocked[h.unlock] and (not d5 or
+			(not ACH.has_diff5(name) and not (taken and taken[h.id]) and not pick.tried[name]))
 	end
+	for _,name in ipairs(ranked(hero_order())) do
+		if permitted(name) then return name end
+	end
+	-- List + Auto extends the free pick pool only. It never authorizes
+	-- spending cogs on unchecked heroes.
+	if d5 and not ui.diff5_only:Get() and ui.pick_mode:Get()~=7 then
+		for _,name in ipairs(ORDER) do
+			if permitted(name) then return name end
+		end
+	end
+end
+
+local function diff5_purchase()
+	if not (gc.known and diff5_active() and (ui.unlock:Get() or ACH.mode_diff5_autobuy))
+		or pick.unlock_sent or pick.done or pick.current or selected_hero_id()>0 then return end
+	local taken=teammate_picked_info()
+	if not ui.unlock:Get() then
+		local names=diff5_fallback() and ORDER or hero_order()
+		for _,name in ipairs(names) do
+			if not ACH.has_diff5(name) and not pick.tried[name] and not taken[HEROES[name].id]
+				and is_unlocked(name) then return end
+		end
+	end
+	return next_unlock(taken)
 end
 
 local function upgrade_step()
@@ -372,18 +402,21 @@ local function upgrade_step()
 		return
 	end
 	if event.waiting() then return end
-	local want_diff5_buy = diff5_active() and ACH.mode_diff5_autobuy and not has_unlocked_diff5_target()
-	if (ui.unlock:Get() or want_diff5_buy) and gc.cogs >= UNLOCK_COST then
-		local name = next_unlock()
-		if name and HEROES[name] and (HEROES[name].id or 0) > 0 then
-			if want_diff5_buy then
-				Log.Write("[DCAutoplay] Нет оставшихся открытых героев для 5+ — покупаем " .. name .. " за 100 шестерёнок!")
-			end
-			send_gc("CMsgClientToGCDarkCarnivalPurchaseHeroUnlock", {hero_id = HEROES[name].id}, MSG.unlock, MSG.unlock_reply)
-			return
+	local d5=diff5_active()
+	local name
+	if d5 then name=diff5_purchase()
+	elseif ui.unlock:Get() then name=next_unlock() end
+	if name and gc.cogs >= UNLOCK_COST and now()>=(pick.unlock_retry or 0) then
+		local sent=send_gc("CMsgClientToGCDarkCarnivalPurchaseHeroUnlock", {hero_id = HEROES[name].id}, MSG.unlock, MSG.unlock_reply)
+		if sent then
+			if d5 then pick.unlock_sent=name end
+			Log.Write(string.format("[DCAutoplay] Запрошено открытие %s за %d шестерёнок",name,UNLOCK_COST))
+		else
+			pick.unlock_retry=now()+2
 		end
+		return
 	end
-	if ui.buy_points:Get() then
+	if not (d5 and name) and ui.buy_points:Get() then
 		local n = affordable_levels(gc.level, gc.cogs)
 		if n > 0 then
 			send_gc("CMsgClientToGCDarkCarnivalPurchaseBlessingLevel", {current_level = gc.level, num_levels = n},
@@ -464,18 +497,6 @@ function autoplay.OnGCMessage(msg)
 	return true
 end
 
-local function selected_hero_id()
-	local player = Players.GetLocal()
-	if not player then return 0 end
-	local ok, td = pcall(Player.GetTeamData, player)
-	return (ok and td and td.selected_hero_id) or 0
-end
-
-local HERO_BY_ID = {}
-for hname, hinfo in pairs(HEROES) do
-	if hinfo.id and hinfo.id > 0 then HERO_BY_ID[hinfo.id] = hname end
-end
-
 local function my_slot_index()
 	local lp = Players and Players.GetLocal and Players.GetLocal() or nil
 	if not lp then return 1, 1 end
@@ -500,26 +521,6 @@ local function my_slot_index()
 		if pids[i] == my_pid then return i, #pids end
 	end
 	return 1, math.max(1, #pids)
-end
-
-local function teammate_picked_info()
-	local taken, names = {}, {}
-	local lp = Players and Players.GetLocal and Players.GetLocal() or nil
-	local ok_all, plist = pcall(Players.GetAll)
-	if ok_all and type(plist) == "table" then
-		for _, p in ipairs(plist) do
-			if p ~= lp then
-				local ok_td, td = pcall(Player.GetTeamData, p)
-				local hid = ok_td and td and tonumber(td.selected_hero_id) or 0
-				if hid and hid > 0 then
-					taken[hid] = true
-					local nm = HERO_BY_ID[hid]
-					if nm then names[#names + 1] = nm end
-				end
-			end
-		end
-	end
-	return taken, names
 end
 
 -- Role-aware draft ordering when the user's pool is open (>=4 heroes) and Diff 5+ rotation is off:
@@ -613,7 +614,7 @@ local function try_pick()
 		return
 	end
 	if event.waiting() then return end
-	local order = hero_order()
+	local order,checked = hero_order()
 	-- User-configurable initial pick delay + per-slot party stagger so teammates don't collide on the same hero
 	local slot, team_sz = my_slot_index()
 	if not pick.current and pick.select_started and pick.select_started > 0 then
@@ -628,6 +629,7 @@ local function try_pick()
 	if pick.current and now() - pick.since < retry_s then return end
 	if pick.current then
 		pick.tried[pick.current] = true
+		Log.Write(string.format("[DCAutoplay] Пик %s не подтвердился за %.1f с",pick.current,now()-pick.since))
 		-- re-check once before advancing to a different hero
 		local re_hid = selected_hero_id()
 		if re_hid > 0 then
@@ -648,22 +650,14 @@ local function try_pick()
 	-- and rank un-cleared heroes by Diff 5 role/WR strength so the bot picks viable heroes first!
 	local taken, picked_names = teammate_picked_info()
 	if diff5_rot and mode_idx~=7 then
-		local in_ord, need_d5, done_d5 = {}, {}, {}
-		for _, n in ipairs(order) do
-			in_ord[n] = true
-			if ACH.has_diff5(n) then done_d5[#done_d5 + 1] = n else need_d5[#need_d5 + 1] = n end
-		end
-		for _, n in ipairs(ORDER) do
-			if not ui.diff5_only:Get() and not in_ord[n] and not ACH.has_diff5(n) and is_unlocked(n) then
-				need_d5[#need_d5 + 1] = n
+		if not ui.diff5_only:Get() then
+			local listed={}
+			for _,n in ipairs(order) do listed[n]=true end
+			for _,n in ipairs(ORDER) do
+				if not listed[n] and not ACH.has_diff5(n) and is_unlocked(n) then order[#order+1]=n end
 			end
 		end
-		if #need_d5 >= 2 then
-			need_d5 = role_ranked_order(need_d5, picked_names)
-		end
-		order = {}
-		for _, n in ipairs(need_d5) do order[#order + 1] = n end
-		for _, n in ipairs(done_d5) do order[#order + 1] = n end
+		if #order>=2 then order=role_ranked_order(order,picked_names) end
 	end
 	local mode_tag = "list"
 	if diff5_rot then
@@ -682,22 +676,16 @@ local function try_pick()
 		-- The list is a separate tier. Re-ranking the merged list would put
 		-- an unchecked support ahead of an available favorite in a public team.
 		mode_tag="diff5/list+auto"
-		local listed,open,done={},{},{}
+		local listed,open={},{}
 		for _,n in ipairs(order) do listed[n]=true end
 		for _,n in ipairs(ORDER) do
 			local h=HEROES[n]
-			if h and not listed[n] and not taken[h.id] and is_unlocked(n) then
-				local pool=ACH.has_diff5(n) and done or open
-				pool[#pool+1]=n
+			if h and not listed[n] and not ACH.has_diff5(n) and not taken[h.id] and is_unlocked(n) then
+				open[#open+1]=n
 			end
 		end
-		local merged={}
-		for _,n in ipairs(order) do merged[#merged+1]=n end
-		for _,pool in ipairs({open,done}) do
-			if #pool>1 then pool=role_ranked_order(pool,picked_names) end
-			for _,n in ipairs(pool) do merged[#merged+1]=n end
-		end
-		order=merged
+		if #open>1 then open=role_ranked_order(open,picked_names) end
+		for _,n in ipairs(open) do order[#order+1]=n end
 	elseif mode_idx>=4 then mode_tag=({"souvenirs","relics","collection"})[mode_idx-3] or "list" end
 	local sig = mode_tag .. "|" .. table.concat(order, ",")
 	if pick.last_order ~= sig then
@@ -705,12 +693,13 @@ local function try_pick()
 		Log.Write(string.format("[DCAutoplay] Порядок пика (slot=%d/%d, mode=%s): %s",
 			slot, team_sz, mode_tag, #order > 0 and table.concat(order, ",") or "(пусто)"))
 	end
-	local strict=(diff5_rot and ui.diff5_only:Get()) or mode_idx>=4
-	for pass = 1, (strict and gc.known) and 1 or 2 do
+	local strict=diff5_rot or mode_idx>=4
+	for pass = 1, (diff5_rot or (strict and gc.known)) and 1 or 2 do
 		for index, name in ipairs(order) do
 			local hid = HEROES[name] and HEROES[name].id or 0
 			local by_ally = (hid > 0 and taken[hid] == true)
-			if not pick.tried[name] and not by_ally and (pass == 2 or is_unlocked(name)) then
+			local eligible=not diff5_rot or (not ACH.has_diff5(name) and (gc.known or not HEROES[name].unlock))
+			if eligible and not pick.tried[name] and not by_ally and (pass == 2 or is_unlocked(name)) then
 				pool_status(nil)
 				if detail and detail[index] then
 					local row=detail[index]
@@ -727,7 +716,13 @@ local function try_pick()
 		end
 	end
 	if strict then
-		if #order==0 and mode_idx~=7 then
+		if diff5_rot and not gc.known then
+			pool_status(PAGES.is_ru and "5+ · жду список открытых героев" or "5+ · waiting for unlocked heroes")
+		elseif diff5_rot and #order==0 and ((checked or 0)>0 or diff5_fallback()) then
+			pool_status(PAGES.is_ru and "5+ · все подходящие герои пройдены" or "5+ · all eligible heroes cleared")
+		elseif diff5_rot and #order>0 then
+			pool_status(PAGES.is_ru and "5+ · нет свободных героев без победы" or "5+ · no available uncleared heroes")
+		elseif #order==0 and mode_idx~=7 then
 			pool_status(PAGES.is_ru and "Отметьте героев в списке" or "Check heroes in Hero Priority")
 		else
 			pool_status(PAGES.is_ru and "Нет доступных героев · выберите вручную" or "No available picks · select manually")
@@ -736,7 +731,7 @@ local function try_pick()
 end
 
 scope.collection={rank=collection_order,remember=remember_selection,pick=try_pick,next_unlock=next_unlock,
-	order=hero_order,chosen=chosen_hero,fit=fit_for}
+	order=hero_order,chosen=chosen_hero,fit=fit_for,purchase=diff5_purchase}
 
 local READY_BTN_JS = [[
 (function(){
@@ -946,7 +941,7 @@ function autoplay.OnFrame()
 	local selecting = state == STATE_HERO_SELECTION or state == STATE_STRATEGY
 	if selecting and not was_selecting then
 		pool_status(nil)
-		pick.last_order,pick.check_at=nil,nil
+		pick.last_order,pick.check_at,pick.unlock_sent,pick.unlock_retry=nil,nil,nil,nil
 		gc.known, gc.saved, gc.pending = false, false, nil
 		gc.inventory, gc.tokens = nil, nil
 		ask_event_points()

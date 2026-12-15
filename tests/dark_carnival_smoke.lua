@@ -1281,6 +1281,133 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3879()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local l=api.inspect
+        local r,ui,ach,gc,pick=l.collection,l.ui,l.ACH,l.gc,l.pick
+        local old,all,save=Player.GetTeamData,Players.GetAll,ach.save
+        local team,chosen=0,0
+        local other=npc("npc_dota_hero_bex",2,550,0)
+        Players.GetAll=function() return {world.player,other} end
+        Player.GetTeamData=function(p) return {selected_hero_id=p==other and team or chosen} end
+        ach.save=function() end
+        ui.auto_pick:Set(true)
+        ui.pick_mode:Set(3)
+        ui.diff5_only:Set(true)
+        ui.unlock:Set(false)
+        ui.farm:Set(false)
+        ach.mode_diff5_autobuy=true
+        for _,n in ipairs(l.ORDER) do ui.heroes:Set(n,true) end
+        gc.known,gc.cogs,gc.unlocked=true,109,{[12005]=true,[12006]=true,[12007]=true,[12013]=true,[12016]=true}
+        ach.diff5_heroes={}
+        for n in ("bex crystal_maiden dark_seer gyrocopter hoodwink kunkka largo legion_commander lina shredder snapfire spirit_breaker techies venomancer"):gmatch("%S+") do
+            ach.diff5_heroes[n]=true
+        end
+        local function reset()
+            pick.current,pick.tried,pick.done,pick.select_started,pick.unlock_sent=nil,{},false,0,nil
+        end
+        local function attempt()
+            local at=#commands
+            r.pick()
+            if #commands>at then return commands[#commands]:match("npc_dota_hero_(.+)$") end
+        end
+        reset()
+        assert(l.HEROES.mars.unlock==12021 and l.HEROES.dawnbreaker.unlock==12022)
+        local need,count=r.order()
+        assert(count==31 and #need==17)
+        assert(not attempt() and not r.chosen() and ui.pool_status:Visible(),"locked Dawn or completed CM was picked")
+        local wanted=r.purchase()
+        assert(wanted and l.HEROES[wanted].unlock and not ach.has_diff5(wanted))
+        pick.unlock_sent=wanted
+        assert(not r.purchase(),"duplicate unlock on delayed inventory")
+        pick.unlock_sent=nil
+        ach.mode_diff5_autobuy=false
+        assert(not r.purchase(),"disabled unlock")
+        ach.mode_diff5_autobuy=true
+        gc.unlocked[12022]=true
+        assert(not r.purchase() and attempt()=="dawnbreaker","freshly unlocked hero not picked")
+        pick.since=world.clock-15
+        assert(not attempt() and pick.tried.dawnbreaker and r.purchase(),"failed Dawn led to CM fallback")
+        reset()
+        team=135
+        assert(not attempt() and r.purchase(),"taken Dawn blocked purchase")
+        chosen=5
+        assert(not attempt() and not r.purchase() and pick.done,"overrode a manual pick")
+        reset()
+        team,chosen=0,0
+        for _,n in ipairs(l.ORDER) do ui.heroes:Set(n,n=="crystal_maiden") end
+        assert(not attempt() and not r.purchase() and not r.next_unlock(),"strict 5+ singleton")
+        ui.pick_mode:Set(7)
+        assert(attempt()=="dawnbreaker" and not r.next_unlock(),"checked CM beat free eligible Dawn")
+        reset()
+        ach.diff5_heroes.dawnbreaker=true
+        assert(not attempt() and not r.purchase(),"unlocked list fallback included cleared heroes")
+        gc.known=false
+        assert(not attempt(),"picked a locked hero while waiting for GC")
+        reset()
+        ui.pick_mode:Set(0)
+        ach.mode_diff5=false
+        assert(attempt()=="crystal_maiden","normal list should still allow replay")
+        -- Exercise the selection loop with a simulated GC, not only ranking.
+        reset()
+        local old_clock,old_state,old_send=world.clock,world.state,GC.SendMessage
+        world.clock,world.state=old_clock+40,Enum.GameState.DOTA_GAMERULES_STATE_HERO_SELECTION
+        local requests79={}
+        GC.SendMessage=function(_,id) requests79[id]=(requests79[id] or 0)+1;return true end
+        l.routines.play_switch:Set(true)
+        ui.pick_mode:Set(3)
+        ui.diff5_only:Set(true)
+        ui.pick_delay:Set(0)
+        ui.buy_points:Set(true)
+        ui.apply:Set(false)
+        ui.heroes:Set("axe",true)
+        ach.mode_diff5_autobuy=true
+        l.autoplay.OnFrame()
+        l.account_id()
+        gc.known,gc.cogs,gc.level,gc.pending,gc.unlocked=true,109,66,nil,{}
+        gc.points,gc.inventory=nil,nil
+        local function tick() world.clock=world.clock+0.25;l.autoplay.OnFrame() end
+        tick()
+        assert(requests79[l.MSG.unlock]==1 and pick.unlock_sent=="axe" and not pick.current and not requests79[l.MSG.buy_level],
+            "109 cogs: did not reserve the unlock or chose CM before reply")
+        tick()
+        assert(requests79[l.MSG.unlock]==1 and not pick.current,"duplicate request or premature selection")
+        gc.pending,gc.known,gc.cogs,gc.unlocked=nil,true,9,{[12012]=true}
+        tick()
+        assert(pick.current=="axe" and requests79[l.MSG.unlock]==1,"newly unlocked Axe was not picked")
+        world.clock,world.state,GC.SendMessage=old_clock,old_state,old_send
+        Player.GetTeamData,Players.GetAll,ach.save=old,all,save
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.79: Diff 5+ cleared picks, locked heroes and retries OK\n")
+end
+
 local function regressions3878()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -2184,7 +2311,7 @@ local function regressions3875()
         gc.known,gc.unlocked=true,{}
         ach.diff5_heroes={lina=true}
         check("lina")
-        assert(try()=="lina" and not r.next_unlock(),"unchecked heroes slipped through Diff 5+")
+        assert(not try() and not r.next_unlock() and not r.chosen(),"cleared singleton slipped through Diff 5+")
         check("sniper")
         assert(not try() and r.next_unlock()=="sniper" and ui.pool_status:Visible(),"known locked hero guessed")
         check("bex")
@@ -2202,12 +2329,14 @@ local function regressions3875()
         ui.pick_mode:Set(7)
         assert(ach.diff5_mode() and not ui.diff5_only:Visible(),"optional list mode switched back to strict")
         check("lina")
-        assert(try()=="lina" and not r.next_unlock(),"available favorite lost to an unchecked hero")
+        local outside=try()
+        assert(outside and outside~="lina" and not r.next_unlock(),"completed favorite was selected")
         check("lina","bex")
         assert(try()=="bex","unplayed favorite should lead")
         taken=150
         check("lina","bex")
-        assert(try()=="lina","taken favorite")
+        local other_pick=try()
+        assert(other_pick and other_pick~="lina" and other_pick~="bex","unavailable favorites should use uncleared fallback")
         check("sniper","bex")
         local auto=try()
         assert(auto and auto~="bex" and auto~="sniper" and auto~="lina","public match missing unlocked fallback")
@@ -14202,7 +14331,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

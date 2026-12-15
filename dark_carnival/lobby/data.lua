@@ -89,7 +89,7 @@ local HEROES = {
 	void_spirit = {id = 126, unlock = 12011},
 	muerta = {id = 138, unlock = 12002, attacker = true},
 	ursa = {id = 70, unlock = 12014, attacker = true},
-	mars = {id = 129, unlock = 12022, attacker = true},
+	mars = {id = 129, unlock = 12021, attacker = true},
 	windrunner = {id = 21, unlock = 12020, attacker = true},
 	keeper_of_the_light = {id = 90, unlock = 12019},
 	spirit_breaker = {id = 71, unlock = 12016, attacker = true},
@@ -101,10 +101,10 @@ local HEROES = {
 	arc_warden = {id = 113, unlock = 12017, attacker = true},
 	invoker = {id = 74, unlock = 12008},
 	largo = {id = 155, unlock = 12013},
-	-- Selection IDs from npc_dota_hero_*.txt. An unknown unlock code
-	-- is handled by the normal bounded pick retry.
+	-- Hero ids come from npc_dota_hero_*.txt. Unlock order follows
+	-- m_vecHeroUnlocks in scripts/events/dark_carnival/blessings.vdata.
 	bex = {id = 150},
-	dawnbreaker = {id = 135, attacker = true},
+	dawnbreaker = {id = 135, unlock = 12022, attacker = true},
 }
 
 -- Hero-specific souvenirs only. The other drops do not depend on the pick.
