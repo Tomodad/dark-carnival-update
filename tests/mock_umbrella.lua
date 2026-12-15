@@ -226,5 +226,5 @@ World = namespace([[
 
 -- Сеть в тесте отключена. Ответы статистики и Telegram здесь не декодируются.
 package.preload["assets.JSON"] = function()
-    return {encode = function() return "{}" end, decode = function() return {} end}
+    return dofile("tests/vendor/JSON.lua")
 end

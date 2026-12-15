@@ -2,7 +2,9 @@
 
 **Актуальная версия — [3.8.38](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v3.8.38)** · [Версия автообновления](latest.txt)
 
-**[Скачать Dark Carnival для Umbrella (ZIP)](https://github.com/int3re/dark-carnival-update/archive/refs/heads/main.zip)**
+[![Проверка сборки](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml) [![Проверка оригинала](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml)
+
+**[Скачать установочный ZIP из Releases](https://github.com/int3re/dark-carnival-update/releases/latest)** · [Архив исходников](https://github.com/int3re/dark-carnival-update/archive/refs/heads/main.zip)
 
 Скрипт для «Балагана безумия» в Dota 2. Умеет выбирать героя, закупать предметы и проходить этапы в автоматическом режиме. Для ручной игры есть отдельные помощники.
 
@@ -10,7 +12,7 @@
 
 ## Установка
 
-1. Распакуйте ZIP и откройте папку `dark-carnival-update-main`.
+1. В Releases скачайте `Dark-Carnival-<версия>.zip`, распакуйте и откройте папку `scripts`. Если скачали архив исходников ветки main, откройте `dark-carnival-update-main`.
 2. Найдите папку `scripts` активной установки Umbrella. Путь к ней виден в журнале загрузки Lua.
 3. Скопируйте прямо в `scripts` **два элемента** — файл [dark_carnival.lua](dark_carnival.lua) и папку [dark_carnival/](dark_carnival/) целиком. При ручном обновлении замените оба элемента. Старый `dark_carnivalv2.1.lua` перенесите за пределы `scripts`, чтобы скрипт запускался один раз.
 4. В главном меню игры выполните **Reload ScriptSystem**. Откройте **Miscellaneous → Other → Dark Carnival** и проверьте версию. Для запуска бота включите **Бот → Автоигра**.
@@ -326,6 +328,16 @@ python tools/dark_carnival_modules.py build
 
 Нужны Python 3.9+ и Lua 5.4. Тесты работают на имитации API, без сетевых запросов и входа в игру. Сборка создаёт файл для доставки обновления в `dist/`. Рабочий код редактируется в `dark_carnival/`.
 
+## Проверки и публикация
+
+GitHub Actions собирает проект при изменении `main`, при запросах на слияние в неё и для тегов `dark-carnival-v*`. Проверяются модули и собранный файл на Lua 5.4. Для автономных тестов в `tests/vendor/JSON.lua` включена библиотека [JSON.lua Джеффри Фридла](http://regex.info/blog/lua/json) с [лицензией CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). В установочный ZIP входят только загрузчик и модули.
+
+Для тега после успешных тестов создаётся GitHub Release с установочным ZIP, контрольной суммой и описанием из этого README. Автообновление продолжает читать `latest.txt` и файл из тега. [Подробности для разработчика](docs/Dark%20Carnival.md#сборка-и-релизы).
+
+[Upstream](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml) каждые шесть часов и после обновления main проверяет изменения в оригинале. Если там появились новые коммиты, проверка подсветит расхождение и покажет ссылки. Слияние выполняется вручную после проверки кода.
+
 ## Происхождение
 
 В основе проекта лежат версия 2.1 и [dark-carnival-update 3.5.0](https://github.com/vovchikscripts/dark-carnival-update/tree/081f875b30ce0208d22ec4f3acd2188a9fd857a0). Идеи тактики и данные наград взяты из [Wintreist/dark-carnaval](https://github.com/Wintreist/dark-carnaval/tree/47f7f0f00fd9fce2605e326c39b8441de7430fcb). История забегов, выбор целей призванных юнитов и временное хранение настроек основаны на идеях Carnival Pilot 1.3.7. [Руководство по API Umbrella](https://uczone.gitbook.io/api-v2.0) описывает установку и игровые события.
+
+История оригинала синхронизирована до [3.5.2](https://github.com/vovchikscripts/dark-carnival-update/commit/ab5401b9aa0031ddffcdee399ed1a215fe447766). Логика автопати и ручного уклонения адаптирована в версиях 3.8.15 и 3.8.32.

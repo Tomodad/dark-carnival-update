@@ -13,6 +13,8 @@ def collect():
     modules = {}
     for path in sorted(SOURCE.rglob("*.lua")):
         name = path.relative_to(SOURCE).with_suffix("").as_posix()
+        if name == "dark_carnival":  # delivery tag, verified against the rebuild below
+            continue
         if not re.fullmatch(r"[a-z][a-z0-9_]*(?:/[a-z][a-z0-9_]*)*", name) or "__" in name or "_/" in name or len(name) > 90:
             raise ValueError(f"Invalid module path {name}")
         code = path.read_text(encoding="utf-8").rstrip() + "\n"
@@ -63,6 +65,9 @@ def main():
     args = parser.parse_args()
     version, modules = collect()
     data = bundle(version, modules)
+    delivery = SOURCE / "dark_carnival.lua"
+    if delivery.exists() and delivery.read_bytes() != data:
+        parser.error("Tag delivery file does not match the modules")
     if args.command == "build":
         dest = args.output.resolve()
         if dest == SOURCE.resolve() or SOURCE.resolve() in dest.parents or dest in {

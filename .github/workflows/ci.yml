@@ -1,0 +1,107 @@
+name: Build and release
+on:
+  push:
+    branches: [main]
+    tags: ['dark-carnival-v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the existing tag matching latest.txt after verification
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
+      commit: ${{ steps.package.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Lua 5.4
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends lua5.4
+      - name: Verify the module graph and build the updater
+        run: |
+          python3 tools/dark_carnival_modules.py check
+          python3 tools/dark_carnival_modules.py build
+      - name: Test modules and the delivery bundle in both languages
+        env:
+          DC_BUNDLE: dist/dark_carnival.lua
+        run: |
+          lua5.4 tests/dark_carnival_smoke.lua
+          DC_SCRIPT="$DC_BUNDLE" DC_MODULE_ROOT=./ lua5.4 tests/dark_carnival_smoke.lua
+      - name: Package the installation and verify release tags
+        id: package
+        shell: bash
+        env:
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          tag=""
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+            test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$tag^{commit}")"
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$PUBLISH" == true ]]; then
+            test "$GITHUB_REF" = refs/heads/main
+            tag="dark-carnival-v$(cat latest.txt)"
+          fi
+          if [[ -n "$tag" ]]; then
+            python3 tools/release_package.py --tag "$tag"
+            commit=$(git rev-parse "refs/tags/$tag^{commit}")
+            git merge-base --is-ancestor "$commit^1" origin/main
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          else
+            python3 tools/release_package.py
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dark-carnival
+          path: |
+            dist/Dark-Carnival-*.zip
+            dist/Dark-Carnival-*.zip.sha256
+            dist/release.md
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: test
+    if: github.repository == 'int3re/dark-carnival-update' && needs.test.outputs.tag != '' && github.event_name != 'pull_request'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: release-${{ needs.test.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dark-carnival
+      - name: Publish the verified tag once
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.test.outputs.tag }}
+          COMMIT: ${{ needs.test.outputs.commit }}
+        run: |
+          version=${TAG#dark-carnival-v}
+          file="Dark-Carnival-$version.zip"
+          sha256sum --check "$file.sha256"
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$COMMIT"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists. Keeping its assets."
+            exit 0
+          fi
+          gh release create "$TAG" --verify-tag --title "Dark Carnival $version" \
+            --notes-file release.md "$file" "$file.sha256"
