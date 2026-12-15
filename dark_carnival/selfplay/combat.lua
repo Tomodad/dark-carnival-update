@@ -2357,7 +2357,10 @@ function scope.peel(hero,pos,units,near,t,hp,goal,retreat)
 	end
 	local hurt=run.hit_at and t>=run.hit_at and t-run.hit_at<=1.35
 	local crowd=scope.crowded_route(pos,units,goal,hp)
-	if not old and not (crowd or (burst and close>=3 and total>=5) or (hp<=0.22 and hurt and close>0 and (goal or total>=2))
+	-- A toggle can bounce the HP readout from 1 to 19% every tick with
+	-- no new hurt event. Don't wait for the next hit to start moving.
+	local critical=hp<=0.22 and close>0 and (total>=2 or hp<=0.09)
+	if not old and not (critical or crowd or (burst and close>=3 and total>=5) or (hp<=0.22 and hurt and close>0 and (goal or total>=2))
 		or (hp<=0.36 and close>=2 and total>=4) or (hp<=0.48 and hurt and total>=7 and close>=3)) then return false end
 	local hull=NPC.GetHullRadius(hero) or 24
 	local ms=Enum.ModifierState
@@ -2374,7 +2377,8 @@ function scope.peel(hero,pos,units,near,t,hp,goal,retreat)
 		return true
 	end
 	run.peel=nil
-	if (not crowd and (close==0 or (hp>0.36 and total<5))) or (run.peel_retry and t<run.peel_retry and t>=run.peel_retry-0.18) then return false end
+	if not crowd and (close==0 or (hp>0.36 and total<5)) then return false end
+	if run.peel_retry and t<run.peel_retry and t>=run.peel_retry-0.18 and not (critical and old) then return false end
 	run.peel_retry=t+0.14
 	local angle=goal and math.atan(goal.y-pos.y,goal.x-pos.x) or 0
 	local gdist=goal and (goal-pos):Length2D() or 0
@@ -4359,7 +4363,10 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 				end
 			end
 			if not retreat_from_exit then
-				if evade and not trapped then run.flee_lock = {x = x, y = y, tag = "evade", t = t + 0.9, hp = hp} end
+				if evade and not trapped then run.flee_lock = {x = x, y = y, tag = "evade", t = t + 0.9, hp = hp}
+				elseif hp<=0.22 and not (trapped or exit_rush) then
+					run.flee_lock={x=x,y=y,tag="retreat",t=t+0.44,hp=0,stop_d=105}
+				end
 				return move(x, y, evade and "evade" or hp < 0.4 and "retreat" or "kite")
 			end
 		end

@@ -662,7 +662,7 @@ local MOVING_UNITS = {
 -- `npc_dota_thinker` modifier rules (Layer C backup & authoritative timer for thinkers)
 local THINKER_MOD_RULES = {
 	-- Only register ground effects at the thinker, never at the casting boss.
-	{pat = "faceless_void_time_zone", sh = "zone", t = TIER_HEAVY, dt = "magic", r = 375, dly = 5, ability = "dark_carnival_faceless_void_time_zone_bolt"},
+	{pat = "faceless_void_time_zone", time_field=true, sh = "zone", t = TIER_LETHAL, dt = "none", bkb = true, r = 375, dly = 5, ability = "dark_carnival_faceless_void_time_zone_bolt"},
 	{pat = "str_adaptive_strike", sh = "circle", t = TIER_LETHAL, dt = "magic", cc = true, r = 450, dly = 1.4, ability = "dark_carnival_morphling_automaton_str_adaptive_strike"},
 	{pat = "windrunner_focus_fire", sh = "circle", t = TIER_HEAVY, dt = "phys", bkb = true, r = 100, dly = 0.4, dmax = 420, enemy_only = true, ally_hero = "windrunner", ability = "dark_carnival_morphling_automaton_windrunner_focus_fire"},
 	{pat = "marci_dispose", sh = "circle", t = TIER_HEAVY, dt = "magic", cc = true, r = 400, dly = 0.8, dmax = 840, enemy_only = true, ally_hero = "marci", ability = "dark_carnival_morphling_automaton_marci_dispose"},
@@ -1191,7 +1191,7 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	active[id] = {
 		id=id, layer="lin", sh="capsule", handle=data.handle, wheel=rule and rule.wheel,
 		whoopie=whoopie, ranged_shot=rule==RANGED_RULE, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray,
-		volley=rule and rule.volley, guarded=rule and (rule==RANGED_RULE or rule.volley or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
+		volley=rule and rule.volley, gush=rule and rule.ability==GUSH, guarded=rule and (rule.ability==GUSH or rule==RANGED_RULE or rule.volley or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
 		launch=launch, ox=start.x, oy=start.y, range=range, classified=rule~=nil, pending_wave=pending_wave,
 		t=(rule and rule.t) or TIER_HEAVY, dt=(rule and rule.dt) or "magic",
 		bkb=rule and rule.bkb==true or false, cc=rule and rule.cc==true or false,
@@ -2291,8 +2291,8 @@ function H.on_modifier_create(npc, mod, updating)
 		exact_tti = has_die and (exp - t) >= 0.85,
 		src_ent = npc,
 		t0 = t, t_hit = (has_die or is_morph_spell(rule.ability)) and t_hit or 0, t_exp = exp,
-		guarded = rule.acid or is_morph_spell(rule.ability), acid=rule.acid,
-		label = short_label(mn), ability_name = rule.ability,
+		guarded = rule.acid or rule.time_field or is_morph_spell(rule.ability), acid=rule.acid,time_field=rule.time_field,
+		label = rule.time_field and "time_zone" or short_label(mn), ability_name = rule.ability,
 		source_idx = caster and Entity.GetIndex(caster) or nil,
 	}
 	if rule.acid then H.escape.pool(active,active[id]) end
@@ -2411,6 +2411,27 @@ local function cast_spec(anm, ab)
 end
 
 local BACKSTROKE="dark_carnival_tidehunter_automaton_backstroke"
+-- The Gush projectile can appear at the same time as the dash. Crossing
+-- the 200-wide path by a few units still leaves us in the 250-wide Gush.
+function H.tide_slide(npc,idx,p,t,charging)
+	local id="slide:"..tostring(idx)
+	local old=active[id]
+	if old and (old.src_ent~=npc or old.t_exp<=t) then active[id]=nil;old=nil end
+	if not charging then
+		if old or not NPC.HasModifier(npc,"modifier_"..BACKSTROKE) then return end
+	elseif old and old.moved then return true end
+	local fx,fy,known=ent_forward(npc)
+	if not known then return false end
+	local kv=KV_ABILITIES[BACKSTROKE]
+	local launch=old and old.launch or t+(charging and kv.cp or 0)
+	active[id]={id=id,layer="slide",sh="capsule",slide=true,src_ent=npc,
+		x=p.x,y=p.y,z=p.z,ox=p.x,oy=p.y,ux=fx,uy=fy,dist=kv.d,range=kv.d,
+		w=math.max(kv.w,KV_ABILITIES[GUSH].w)+36,spd=kv.spd,t=kv.t,dt=kv.dt,
+		dmax=kv.dmax,launch=launch,t0=launch,t_hit=launch,guarded=true,
+		t_exp=launch+kv.d/kv.spd+0.12,exact_tti=true,
+		label="backstroke",ability_name=BACKSTROKE,source_idx=idx}
+	return true
+end
 
 -- The boss moves with the wave. Keep the last telegraphed direction until
 -- displacement confirms the line, then use distance travelled, never facing.
@@ -2638,20 +2659,7 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 	elseif sh == "capsule" then
 		-- Aim can rotate during the windup. Keep a fixed launch time while
 		-- refreshing the origin/axis. A later cast must get its own clock.
-		if anm==BACKSTROKE then
-			local fx,fy,known=ent_forward(npc)
-			if not known then return false end
-			local key="slide:"..tostring(idx)
-			local old=active[key]
-			if old and old.moved then return true end
-			local launch=old and old.launch or t+cp
-			active[key]={id=key,layer="slide",sh="capsule",slide=true,src_ent=npc,
-				x=np.x,y=np.y,z=np.z,ox=np.x,oy=np.y,ux=fx,uy=fy,dist=kv.d,range=kv.d,
-				w=kv.w,spd=kv.spd,t=kv.t,dt=kv.dt,dmax=kv.dmax,launch=launch,t0=launch,
-				t_hit=launch,t_exp=launch+kv.d/kv.spd+0.12,exact_tti=true,
-				label="backstroke",ability_name=anm,source_idx=idx}
-			return true
-		end
+		if anm==BACKSTROKE then return H.tide_slide(npc,idx,np,t,true) end
 		if anm=="dark_carnival_frogmen_tendrils_of_the_deep" or anm=="dark_carnival_frog_shaman_fish_hex" then
 			local fx,fy,known=ent_forward(npc)
 			return H.tendrils_aim(idx,np,fx,fy,known,kv,t,anm)
@@ -2677,7 +2685,7 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 		-- Lich can start his first cast outside vision of the normal 1800-unit scan.
 		local dist = (kv.d and kv.d >= 120) and math.min(kv.d, (chain or is_morph_spell(anm)) and 3000 or ice and 2500 or 1800) or (r >= 120 and r or 750)
 		local fx, fy, known = ent_forward(npc)
-		if (ice or is_morph_spell(anm)) and not known then return false end
+		if (ice or anm==GUSH or is_morph_spell(anm)) and not known then return false end
 		active[id] = {
 			id = id, layer = "cast", sh = "capsule",
 			t = kv.t, dt = kv.dt or "magic",
@@ -2686,7 +2694,7 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 			x = np.x, y = np.y, z = np.z or 0,
 			ux = fx, uy = fy,
 			dist = dist, w = bomb and math.max(275,r) or chain and math.max(75,r)+32 or (kv.w and kv.w > 0) and kv.w or 140, ew = kv.ew,
-			ice_aim=ice,guarded=ice,
+			ice_aim=ice,guarded=ice or anm==GUSH,gush=anm==GUSH,
 			spd = kv.spd or 1200,
 			src_ent = npc,
 			exact_tti = exact_cast,
@@ -2937,6 +2945,36 @@ function H.swipe_reach(hero,npc,idx,np,hpos,t)
 	h.x,h.y,h.z,h.t0,h.t_exp=np.x,np.y,np.z or 0,t,t+0.20
 end
 
+-- The visible rolling effect can start on top of a melee hero. The
+-- cooldown starts much earlier, during the 1.5 s windup at the caster.
+function H.tusk_windup(npc,idx,p,t)
+	local name="dark_carnival_undead_tusk_bone_ball"
+	local id="tusk_windup:"..idx
+	local ab=NPC.GetAbility(npc,name)
+	if not ab then active[id]=nil;return end
+	local cd=Ability.GetCooldown(ab) or 0
+	local phase=Ability.IsInAbilityPhase(ab)
+	if not phase and cd<=0 then active[id]=nil;return end
+	local kv=KV_ABILITIES[name]
+	local length=Ability.GetCooldownLength and Ability.GetCooldownLength(ab) or 0
+	if not length or length<=0 then length=21 end
+	local age=phase and -kv.cp or length-cd
+	local old=active[id]
+	if age< -0.3 or age>=kv.dly+0.12 then active[id]=nil;return end
+	local release=t+kv.dly-age
+	if old and old.src_ent==npc and t>=old.t0 and math.abs(old.t_hit-release)<0.4 then
+		release=math.min(old.t_hit,release)
+		if t>=release+0.12 then active[id]=nil;return end
+	end
+	local h=old or {}
+	h.id,h.layer,h.sh,h.bone_windup=id,"tusk","circle",true
+	h.src_ent,h.source_idx,h.ability_name,h.label=npc,idx,name,"bone_windup"
+	h.t,h.dt,h.cc,h.dmax,h.guarded=kv.t,kv.dt,true,kv.dmax,true
+	h.x,h.y,h.z,h.r=p.x,p.y,p.z or 0,330+38
+	h.t0,h.t_hit,h.t_exp,h.exact_tti=t,release,math.min(release+0.12,t+0.23),false
+	active[id]=h
+end
+
 local function scan_casts_and_units(hero, t)
 	if not (hero and Entity.IsEntity(hero)) then return end
 	local ok_hp, hpos = pcall(Entity.GetAbsOrigin, hero)
@@ -2959,6 +2997,10 @@ local function scan_casts_and_units(hero, t)
 			if ok_p and np then
 				local cast_hit = false
 				local un_s = safe_uname(npc)
+				if un_s=="npc_dota_tidehunter_automaton" then H.tide_slide(npc,idx,np,t,false)
+				elseif un_s=="npc_dota_dark_carnival_undead_tusk" or un_s=="npc_dota_undead_tusk" then
+					H.tusk_windup(npc,idx,np,t)
+				end
 				if un_s=="npc_dota_morphling_automaton" then
 					H.hw_lane(npc,idx,np,t)
 					if NPC.HasModifier(npc,"modifier_dark_carnival_morphling_automaton_freezing_field") then
@@ -3534,6 +3576,22 @@ end
 
 -- Polling rebases the origin at the live projectile position. The traveled
 -- part of the range still contributes to the width of an expanding shot.
+-- The narrow tell is only a trigger. Route to the edge of the fully
+-- developed fan, even if the move ends during the wind-up.
+function H.fire_width(h,along)
+	return h.w+0.4142*math.max(0,math.min(h.dist,along))
+end
+
+function H.fire_gap(h,x,y,hull)
+	local dx,dy=x-h.x,y-h.y
+	local reach=h.dist+h.w+hull+18
+	local r2=dx*dx+dy*dy
+	if r2>(reach+125)^2 then return 125 end
+	local a=dx*h.ux+dy*h.uy
+	local side=math.abs(dy*h.ux-dx*h.uy)-H.fire_width(h,a)-hull-18
+	return math.max(side*0.924,-a-h.w-hull-18,math.sqrt(r2)-reach)
+end
+
 function H.line_radius(h,along)
 	if not h.ew then return h.w or 120 end
 	local length=math.max(1,h.range or h.dist)
@@ -3549,6 +3607,11 @@ local function eval_one(hz, px, py, t_eval, hull)
 		or (hz.sh=="zone" and not hz.gaoler and hz.t_exp and t_eval>=hz.t_exp) then return false,99,0 end
 	local sh = hz.sh
 
+	if hz.time_field then
+		local g=H.escape.time_gap(hz,px,py,hull)
+		if g<=0 then return true,0,-g end
+		return false,99,0
+	end
 	if sh == "circle" or sh == "zone" or sh == "wheel_proj" then
 		local rad = (hz.gaoler and H.escape.shock_radius(hz,t_eval) or hz.r or 200) + hull + (hz.wheel and H.WHEEL_PAD or 0)
 		local dx, dy = px - hx, py - hy
@@ -3573,7 +3636,8 @@ local function eval_one(hz, px, py, t_eval, hull)
 		-- Keep the FULL rear hemisphere + server/client lag tail so slow wide orbs (Pugna Decrepify w=200, spd=320)
 		-- are NEVER declared "passed" while their back half is still overlapping the hero on the server!
 		if hz.flame and rx*rx+ry*ry>(total_d+hz.w+hull+18)^2 then return false,99,0 end
-		local half_w = H.line_radius(hz,traveled+proj) + hull + (hz.wheel and H.WHEEL_PAD or 18)
+		local half_w = (hz.flame and t_eval>=(hz.t_hit or 0) and H.fire_width(hz,proj)
+			or H.line_radius(hz,traveled+proj)) + hull + (hz.wheel and H.WHEEL_PAD or 18)
 		local back_lag = (is_static or hz.wheel or hz.layer == "cast") and 0 or math.min(75, spd * 0.16)
 		local trail_cut = half_w + back_lag
 		if proj < -trail_cut or proj > rem + half_w then return false, 99, 0 end
@@ -3717,7 +3781,7 @@ function H.query(px, py, t_eval, filter_fn, extra_pad)
 				if hz.precaution then precautions=precautions+1 end
 				if H.escape.urgent(hz) then escape=hz end
 				if hz.wheel and hz.sh == "capsule" then wheel_count = wheel_count+1 end
-				if (hz.ability_name==GUSH and tti<1.35) or not (hz.exact_tti == true and tti > 0) then
+				if ((hz.ability_name==GUSH or hz.slide) and tti<1.35) or not (hz.exact_tti == true and tti > 0) then
 					all_exact_tti = false
 				end
 				local w = hz.t == TIER_LETHAL and 3.0 or (hz.t == TIER_HEAVY and 1.8 or 0.9)
@@ -4063,6 +4127,8 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 			local impact, at_end, exposure, gap, clearance
 			if h.swipe_reach or h.trample or (h.spire and h.vx and h.vy) then
 				impact,at_end,exposure,clearance=H.escape.sweep(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
+			elseif h.time_field then
+				impact,at_end,exposure,clearance=H.escape.time_path(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
 			elseif h.gaoler then
 				impact,at_end,exposure=H.escape.shock_contact(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
 			elseif H.escape.cleave(h) and h.t_hit and h.t_hit+(h.sweep_pad and 0.10 or 0)>=t0 then
@@ -4149,7 +4215,19 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 					end
 				end
 			end
-			if (h.acid or h.burn or h.gaoler or (h.bounce and h.landing)) and (not h.t_exp or t0<h.t_exp) then
+			if h.flame then
+				local dist_to_edge=H.fire_gap(h,x1,y1,hull)
+				if dist_to_edge<125 then
+					local future=math.max(arrive,(h.t_hit or 0)-t0)
+					if not filter_fn or filter_fn(h,future) then
+						clearance=dist_to_edge
+						if clearance<0 then
+							at_end=true
+							impact=impact or future
+						end
+					end
+				end
+			elseif (h.acid or h.burn or h.gaoler or (h.bounce and h.landing)) and (not h.t_exp or t0<h.t_exp) then
 				local dist2=(x1-h.x)^2+(y1-h.y)^2
 				local r=h.gaoler and H.escape.shock_radius(h,t0+arrive) or h.r
 				if dist2<(r+hull+150)^2 then clearance=math.sqrt(dist2)-r-hull end

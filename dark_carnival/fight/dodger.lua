@@ -894,6 +894,7 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 	end
 
 	local pri = q.primary
+	if pri and pri.time_field then HAZ.escape.time_edges(pri,hx,hy,hull,add) end
 	if pri and (pri.swipe_reach or pri.trample or (pri.spire and pri.vx and pri.vy)) then HAZ.escape.candidates(pri,hx,hy,hull,add) end
 	if pri and (pri.burn or pri.whip or pri.gaoler or (pri.bounce and pri.landing)) then
 		HAZ.escape.field_edges(HAZ.active_list(),hx,hy,hull,t,RAY_COS,RAY_SIN,add)
@@ -994,7 +995,8 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 		local ux, uy = pri.ux, pri.uy
 		local px, py = -uy, ux
 		local along = (hx-pri.x)*ux+(hy-pri.y)*uy
-		local half_w = HAZ.line_radius(pri,along) + hull + (pri.wheel and HAZ.WHEEL_PAD or 20)
+		local half_w = (pri.flame and HAZ.fire_width(pri,along) or HAZ.line_radius(pri,along))
+			+ hull + (pri.wheel and HAZ.WHEEL_PAD or 20)
 		local perp_s = (hx - pri.x) * px + (hy - pri.y) * py
 		local near_s = (perp_s >= 0) and 1 or -1
 		local abs_p = math.abs(perp_s)
@@ -1004,12 +1006,22 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 			-- Cross the near edge before trying to run along a moving stream.
 			if pri.flame then
 				-- At the far end, going past the edge can be quicker than crossing the fan.
+				-- Move normal to the slanted edge or radially out of the round tip.
+				-- The nearer exit can be much shorter than a perpendicular step.
+				local cut=math.min(math.max(0,along),(d_near+40)*0.35355)
+				local side_gap=math.max(65,HAZ.fire_width(pri,along-cut)+hull+94-abs_p)
+				add(hx+px*near_s*side_gap-ux*cut,hy+py*near_s*side_gap-uy*cut,880)
+				local r=math.sqrt(along*along+perp_s*perp_s)
+				local tip=pri.dist+pri.w+hull+88
+				if r>80 and tip>r and tip-r<d_near+175 then
+					add(pri.x+(hx-pri.x)*tip/r,pri.y+(hy-pri.y)*tip/r,885)
+				end
 				local end_gap=pri.dist+pri.w+hull+64-along
 				if end_gap>0 and end_gap<d_near+140 then
 					add(hx+ux*end_gap,hy+uy*end_gap,815)
 				end
 				local back=math.min(math.max(0,along)+65,245)
-				local side=math.max(72,HAZ.line_radius(pri,along-back)+hull+78-abs_p)
+				local side=math.max(72,HAZ.fire_width(pri,along-back)+hull+78-abs_p)
 				add(hx+px*near_s*side-ux*back,hy+py*near_s*side-uy*back,790)
 				add(hx-px*near_s*(side+2*abs_p)-ux*back,hy-py*near_s*(side+2*abs_p)-uy*back,630)
 			end
@@ -1739,12 +1751,12 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	-- engine a distant destination through an obstacle.
 	local pri = q.primary
 	if best_rank < 3 and pri and (pri.sh == "circle" or pri.sh == "zone")
-		and not (best and (pri.bounce or pri.burn or pri.whip or pri.gaoler) and best_rank>=2.8)
+		and not (best and (pri.bounce or pri.burn or pri.whip or pri.gaoler or pri.time_field) and best_rank>=2.8)
 		and (not meteor(pri) or not best or (best.x-pri.x)^2+(best.y-pri.y)^2 < ((pri.r or 275)+def.hull+26)^2)
 		and not has_wheels and not spot_sz and not def.tethered and not q.spread
 		and pri.x and pri.y and q.count == 1 and (hx-pri.x)^2+(hy-pri.y)^2 < ((pri.r or 200)+def.hull)^2 then
 		local shortest = math.huge
-		local radius = (pri.r or 200) + def.hull + 38
+		local radius = ((pri.r or 200) + def.hull + 38)*(pri.time_field and 1.414214 or 1)
 		for i=1,RAY_N,2 do
 			local ax,ay = hx+RAY_COS[i]*96, hy+RAY_SIN[i]*96
 			local ok, clear = check_walkable(hx,hy,ax,ay,hz_z)
@@ -1764,7 +1776,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 					local deadline=pri.bounce and pri.eta and pri.eta-t or q.min_tti
 					local timed=pri.nether_pre or meteor(pri) or pri.bounce or (pri.whip and deadline>0)
 					local early=travel+w_lag+((meteor(pri) or pri.bounce) and 0.09 or 0.03)<deadline
-					local detour_ok=not (pri.burn or pri.gaoler) or not best or travel<best_t_reach-0.09
+					local detour_ok=not (pri.burn or pri.gaoler or pri.time_field) or not best or travel<best_t_reach-0.09
 					if (not timed or early) and detour_ok and length > 0 and travel < shortest and dx*RAY_COS[i]+dy*RAY_SIN[i] > -12 then
 						local dst,line = check_walkable(ax,ay,bx,by,hz_z)
 						if dst and line and not segment_bodyblocked(ax,ay,bx,by,def.hull,blockers) then
@@ -3036,7 +3048,7 @@ function D.tick(hero, ctx)
 	--    keep attacking & casting until the last safe frame (`t_escape + 0.14s`) — on BOTH bosses AND waves!
 	--    Also never cancel the final <= 0.18s of an active attack swing if there is enough TTI left to finish the hit & still escape!
 	local incoming_ray = q.primary and q.primary.radial_ray and q.min_tti<3.3
-	local urgent_shot = q.escape or HAZ.escape.urgent(q.primary) or q.primary and (q.primary.hook or q.primary.flame or q.primary.charge
+	local urgent_shot = q.escape or HAZ.escape.urgent(q.primary) or q.primary and (q.primary.hook or q.primary.bone_windup or q.primary.rolling or q.primary.slide or q.primary.gush or q.primary.flame or q.primary.charge
 		or (q.primary.ranged_shot and q.min_tti <= 0.85))
 	local allow_lazy = not meteor(q.primary) and q.all_exact_tti and not incoming_ray and not urgent_shot and not (q.primary and q.primary.wheel)
 	local swing_rem = (ctx and tonumber(ctx.swing_rem)) or 0

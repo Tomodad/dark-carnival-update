@@ -311,6 +311,62 @@ function B.swap_substitute(hero,name,item)
 	return name and B.swap_rule(name)==4 and B.is_cap_item(name,item) and not B.keep_for_fight(hero,name)
 end
 
+-- Both the menu preview and the command use the same order. Equal
+-- prices retain the actual slot order, even after a manual rearrangement.
+function B.box_plan(hero,layout,t)
+	local list={}
+	for i=0,5 do
+		local item=NPC.GetItemByIndex(hero,i)
+		if item then
+			local name=Ability.GetName(item)
+			local retry=layout and B.swap_retry[Entity.GetIndex(item)]
+			local data=ITEM_DATA[name]
+			local rule=B.swap_rule(name)
+			local allowed=rule==2 or (rule==0 and not ui.swap_only:Get() and not (data and data.boots)
+				and not name:find("boots",1,true) and not name:find("satanic",1,true)
+				and not name:find("armlet",1,true) and not B.keep_for_fight(hero,name))
+			if allowed and (not layout or (layout[i] and layout[i].idx==Entity.GetIndex(item)))
+				and B.is_cap_item(name,item) and (not retry or t>=retry.after) then
+				local ok,cost=pcall(Item.GetCost,item)
+				local price=B.item_cost(name,(ok and tonumber(cost)) or 0) or 0
+				if rule==2 then price=price+100000 end
+				list[#list+1]={slot=i,item=item,name=name,score=price}
+			end
+		end
+	end
+	table.sort(list,function(a,b)
+		if a.score==b.score then return a.slot<b.slot end
+		return a.score>b.score
+	end)
+	return list
+end
+
+-- Accepted orders and server inventory snapshots are distinct. A delayed
+-- update, rearrangement or manual swap can put an item in a different slot.
+local function watch_pack(hero,layout)
+	local count=0
+	for slot=6,8 do
+		local item=NPC.GetItemByIndex(hero,slot)
+		if item then
+			local id=Entity.GetIndex(item)
+			local main=layout.main[id]
+			if main and layout.owned[id]==Ability.GetName(item) then
+				count=count+1
+				if not layout.seen[id] then
+					layout.seen[id]=true
+					layout.seen_count=layout.seen_count+1
+					if not layout.sent[id] or layout.sent[id]~=slot then
+						Log.Write(string.format("[Build] Ящик · найден %s из %d в Р%d, ожидали %s",
+							layout.owned[id],main,slot-5,layout.sent[id] and "Р"..(layout.sent[id]-5) or "без команды"))
+					end
+				end
+			end
+		end
+	end
+	layout.current=count
+	layout.peak=math.max(count,layout.peak)
+end
+
 local function shelter(hero,t)
 	local layout=B.box_layout
 	local dst
@@ -332,26 +388,7 @@ local function shelter(hero,t)
 		end
 		return
 	end
-	local best,value=nil,-1
-	for i=0,5 do
-		local item=NPC.GetItemByIndex(hero,i)
-		if item then
-			local name=Ability.GetName(item)
-			local retry=B.swap_retry[Entity.GetIndex(item)]
-			local data=ITEM_DATA[name]
-			local rule=B.swap_rule(name)
-			local allowed=rule==2 or (rule==0 and not ui.swap_only:Get() and not (data and data.boots)
-				and not name:find("boots",1,true) and not name:find("satanic",1,true)
-				and not name:find("armlet",1,true) and not B.keep_for_fight(hero,name))
-			if allowed and layout[i] and layout[i].idx==Entity.GetIndex(item)
-				and B.is_cap_item(name,item) and (not retry or t>=retry.after) then
-				local ok,cost=pcall(Item.GetCost,item)
-				local price=B.item_cost(name,(ok and tonumber(cost)) or 0) or 0
-				if rule==2 then price=price+100000 end
-				if price>value then best,value={slot=i,item=item,name=name},price end
-			end
-		end
-	end
+	local best=B.box_plan(hero,layout,t)[1]
 	if best then
 		if dst.item then
 			local idx=Entity.GetIndex(dst.item)
@@ -359,6 +396,10 @@ local function shelter(hero,t)
 			layout[dst.slot]={idx=idx,name=dst.name}
 		end
 		send_swap(hero,best,dst,t)
+		if B.pending_swap then
+			layout.sent[B.pending_swap.idx]=dst.slot
+			layout.orders=layout.orders+1
+		end
 		if dst.item and not B.pending_swap then
 			layout.owned[Entity.GetIndex(dst.item)],layout[dst.slot]=nil,nil
 		end
@@ -412,10 +453,12 @@ local function recover_layout(hero,t)
 		return true
 	end
 	if not misplaced and not missing then
-		if layout.hidden>0 then
+		if layout.hidden>0 or layout.seen_count>0 or layout.orders>0 then
 			local hp=Entity.GetMaxHealth(hero)
 			Log.Write(string.format("[Build] %.2f раскладка восстановлена, переносов в рюкзак %d, возврат %.2f с, максимум HP %d/%d",
 				t,layout.hidden,t-(layout.clear or t),hp,layout.hp))
+			Log.Write(string.format("[Build] Ящик · команд %d, подтверждено %d, в рюкзаке замечено %d, одновременно %d, контроль %.2f с, всего %.2f с",
+				layout.orders,layout.hidden,layout.seen_count,layout.peak,layout.locked,t-layout.started))
 			if hp<layout.hp then B.box_recovery={at=t,hp=layout.hp} end
 		end
 		B.box_layout=nil
@@ -459,6 +502,7 @@ function B.try_swap_backpack()
 			free[#free+1]=slot
 		end
 	end
+	if B.box_layout then watch_pack(hero,B.box_layout) end
 	local ps=B.pending_swap
 	if ps then
 		local cur=NPC.GetItemByIndex(hero,ps.dst)
@@ -512,9 +556,24 @@ function B.try_swap_backpack()
 			end
 		end
 	end
-	if NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero) then return end
+	local blocked=NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero)
+	if blocked and not B.box_layout then return end
 	local near,threat=false,false
 	if protect or B.box_layout then near,threat=box_near(hero,t) end
+	if B.box_layout then
+		local layout=B.box_layout
+		if blocked then
+			layout.locked_since=layout.locked_since or t
+			if threat then
+				layout.expires,layout.clear,B.box_until=t+15,nil,t+0.27
+			else layout.clear=layout.clear or t end
+			return
+		end
+		if layout.locked_since then
+			layout.locked=layout.locked+t-layout.locked_since
+			layout.locked_since=nil
+		end
+	end
 	-- A mode change cancels future shelter orders. Never expose the items
 	-- already in our care until the theft window closes.
 	if threat and not protect and B.box_layout then
@@ -524,15 +583,18 @@ function B.try_swap_backpack()
 	end
 	if threat then
 		if not B.box_layout then
-			local layout={owned={},guard_last=not reserved or #free<5,hp=Entity.GetMaxHealth(hero),hidden=0}
+			local layout={owned={},guard_last=not reserved or #free<5,hp=Entity.GetMaxHealth(hero),hidden=0,
+				main={},sent={},seen={},orders=0,seen_count=0,peak=0,current=0,locked=0,started=t}
 			B.box_recovery=nil
 			for i=0,5 do
 				local original=B.swap_origin[i]
 				if original and t-original.seen<=0.4 then
 					layout[i],layout.owned[original.idx]=original,original.name
+					layout.main[original.idx]=i+1
 				end
 			end
 			B.box_layout=layout
+			watch_pack(hero,layout)
 		end
 		B.box_layout.expires,B.box_layout.clear=t+15,nil
 		B.box_until=t+0.27

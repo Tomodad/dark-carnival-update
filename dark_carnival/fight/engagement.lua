@@ -98,7 +98,7 @@ local managed = {
 	lina_light_strike_array=true, lina_dragon_slave=true, gyrocopter_call_down=true,
 	mars_arena_of_blood=true, legion_commander_gladiators_unite=true, legion_commander_overwhelming_odds=true,
 	kunkka_torrent_storm=true, kunkka_tidal_wave=true, snapfire_scatterblast=true,
-	arc_warden_tempest_double=true, muerta_the_calling=true, dazzle_nothl_projection=true,
+	arc_warden_tempest_double=true, muerta_the_calling=true, muerta_dead_shot=true, muerta_spectral_blast=true, dazzle_nothl_projection=true,
 	oracle_false_promise=true, dazzle_shallow_grave=true, void_spirit_dissimilate=true,
 	kez_switch_weapons=true, hoodwink_acorn_shot=true,
 	largo_frogstomp=true, largo_croak_of_genius=true, largo_dc_catchy_lick=true, largo_catchy_lick=true,

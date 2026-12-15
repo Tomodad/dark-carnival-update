@@ -152,6 +152,9 @@ do
 	ui.swap_rules=PAGES.group(PAGES.shop,"Swap rules")
 	ui.swap_rules:ForceLocalization(ru and "Что свапать" or "What to swap")
 	ui.swap_hint=ui.swap_rules:Find("Swap Rules Hint") or ui.swap_rules:Label("Swap Rules Hint")
+	ui.swap_plan=ui.swap_rules:Find("Swap Preview") or ui.swap_rules:Label("Swap Preview")
+	ui.swap_plan:ToolTip(ru and "Показаны номера слотов в порядке переноса от ящика. Доступны свободные места и разрешённые подмены. При равной цене первым идёт меньший номер."
+		or "Main slots in hiding order, limited by empty backpack slots and allowed substitutes. Equal prices use the lower slot first.")
 	local ab_menu = PAGES.group(PAGES.shop, "Auto-Buy")
 	ab_menu:ForceLocalization(language_code == "ru" and "Автозакупка" or "Auto-buy")
 	-- Hide legacy widgets moved into Overlay Settings gear on hot-reload
@@ -311,7 +314,7 @@ do
 	local custom,native,disabled=0,1,2
 	local rows,choices={},ru and {"Авто","Не трогать","Прятать первым","В основу","Подмена"} or {"Auto","Never move","Hide first","Equip","Substitute"}
 	local last_native,initialized,busy,waiting
-	local next_read,next_rows,previous_status,previous_hint=0,0
+	local next_read,next_rows,previous_status,previous_hint,previous_plan=0,0
 	local titles={item_ultimate_scepter="Aghanim's Scepter",item_ultimate_scepter_2="Aghanim's Blessing",
 		item_greater_crit="Daedalus",item_lesser_crit="Crystalys",item_travel_boots="Boots of Travel",
 		item_travel_boots_2="Boots of Travel 2",item_assault="Assault Cuirass",item_sheepstick="Scythe of Vyse",
@@ -373,6 +376,26 @@ do
 			elseif ui.box_swap:Get() and capacity==0 then hint=ru and "Рюкзак полон · выберите «Подмена»" or "Full backpack · select Substitute"
 			elseif ui.auto_swap:Get() and ui.equip_only:Get() and equipped==0 then hint=ru and "Выберите вещи «В основу»" or "Mark items as Equip"
 			else hint=ru and "1–6 · слоты, Р · рюкзак" or "1–6 · slots, B · backpack" end
+		end
+		local plan
+		if hero and show and ui.box_swap:Get() and B.box_plan then
+			if B.box_layout then
+				plan=(ru and "В рюкзаке · " or "Sheltered · ")..B.box_layout.current
+			elseif capacity>0 then
+				local list=B.box_plan(hero)
+				local slots={}
+				for i=1,math.min(capacity,#list) do slots[i]=tostring(list[i].slot+1) end
+				if #slots>0 then
+					plan=(ru and "Спрячет слоты · " or "Will hide · ")..table.concat(slots,", ")
+				else
+					plan=ru and "Нет вещей для ящика" or "No items to hide"
+				end
+			end
+		end
+		if previous_plan~=(plan or false) then
+			if plan then ui.swap_plan:ForceLocalization(plan) end
+			ui.swap_plan:Visible(plan~=nil)
+			previous_plan=plan or false
 		end
 		if previous_hint~=(hint or false) then
 			if hint then ui.swap_hint:ForceLocalization(hint) end

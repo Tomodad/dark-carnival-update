@@ -1281,6 +1281,337 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3857()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        H.reset()
+        local tide=npc("npc_dota_tidehunter_automaton",3,-375,0,{hp=6900,max_hp=21000})
+        local slide=ability("dark_carnival_tidehunter_automaton_backstroke",{phase=true})
+        local gush=ability("dark_carnival_tidehunter_automaton_gush",{phase=false})
+        local rotation=Entity.GetRotation
+        Entity.GetRotation=function() return {GetForward=function() return Vector(1,0,0) end} end
+        NPCs.InRadius=function() return {tide} end
+        tide.abilities={[0]=slide,[1]=gush}
+        H.tick(hero)
+        local q=H.query(-210,270,world.t)
+        assert(q.primary and q.primary.slide and q.primary.guarded and not q.all_exact_tti,"Gush during Backstroke")
+        assert(not H.query(-210,391,world.t).primary,"slide guard too wide")
+        H.on_unit_animation_end({unit=tide})
+        slide.phase=false
+        world.t=world.t+0.12
+        H.tick(hero)
+        assert(not H.query(-210,0,world.t).primary)
+        tide.mods["modifier_"..slide.name]=true
+        world.t=world.t+0.1
+        H.tick(hero)
+        assert(H.query(-120,0,world.t).primary,"missed slide after late hero sighting")
+        tide.pos=Vector(-375,90,128)
+        world.t=world.t+0.12
+        H.tick(hero)
+        assert(H.query(-375,590,world.t).primary and not H.query(180,0,world.t).primary,"observed path not used")
+        tide.mods={}
+        world.t=world.t+0.43
+        H.tick(hero)
+        assert(not H.query(-375,590,world.t).primary,"stale Backstroke")
+        gush.phase=true
+        world.t=world.t+0.12
+        H.tick(hero)
+        local g=H.query(0,90,world.t).primary
+        assert(g and g.gush and g.guarded,"Gush doesn't protect the escape lane")
+        NPCs.InRadius=function() return {} end
+        Entity.GetRotation=rotation
+        H.reset()
+    end
+    do
+        H.reset()
+        local tusk=npc("npc_dota_dark_carnival_undead_tusk",3,230,0)
+        local ab=ability("dark_carnival_undead_tusk_bone_ball",{cd_len=21,phase=true,cast_point=0.1})
+        tusk.abilities={[0]=ab,[ab.name]=ab}
+        NPCs.InRadius=function() return {tusk} end
+        local function tick(dt)
+            world.t=world.t+dt
+            H.tick(hero)
+            return H.query(hero.pos.x,hero.pos.y,world.t)
+        end
+        local q=tick(0.13)
+        assert(q.primary and q.primary.bone_windup and q.min_tti>=1.48 and q.primary.guarded,"Bone Ball phase invisible")
+        ab.phase=false
+        assert(not tick(0.2).primary,"cancelled Bone Ball windup")
+        ab.cd=world.t+20.75
+        q=tick(0.16)
+        assert(q.primary and q.primary.bone_windup and q.min_tti>=1 and q.min_tti<1.16,"missed short cast")
+        assert(not H.query(725,0,world.t).primary)
+        assert(not tick(1.48).primary,"expired windup blocks movement")
+        H.reset()
+        NPCs.InRadius=function() return {} end
+    end
+    do
+        local D=play.use("assets.dc_dodger")
+        H.reset();D.reset()
+        local fire=npc("npc_dota_ranged_clown_flamethrower",3,-499,0)
+        local ab=ability("dark_carnival_flamethrower",{phase=true})
+        local rotation,ch=Entity.GetRotation,NPC.IsChannellingAbility
+        Entity.GetRotation=function() return {GetForward=function() return Vector(1,0,0) end} end
+        NPC.IsChannellingAbility=function(n) return n.channel==true end
+        fire.abilities[0]=ab
+        NPCs.InRadius=function() return {fire} end
+        local function tick(dt)
+            world.t=world.t+dt
+            H.tick(hero)
+            return H.query(hero.pos.x,hero.pos.y,world.t)
+        end
+        local q=tick(0.13)
+        assert(q.primary and q.primary.flame and q.min_tti>=0.95)
+        assert(not H.query(0,350,world.t).primary)
+        assert(H.eval_segment(0,0,0,350,world.t,500).end_danger>0,"narrow pre-fire tell treated as safe destination")
+        assert(H.eval_segment(0,0,-200,465,world.t,500).end_danger==0,"safe slanted exit")
+        assert(H.eval_segment(0,0,600,0,world.t,500).end_danger==0,"past end of fire")
+        assert(H.eval_segment(0,0,0,350,world.t,270).end_danger>0,"late arrival in fire")
+        assert(D.tick(hero,{items=false,diff=5}) and hero.move_to,"no step from flame")
+        local p=hero.move_to
+        assert(H.fire_gap(q.primary,p.x,p.y,24)>28,"left in widening fan")
+        ab.phase,fire.channel=false,true
+        hero.pos=Vector(p.x*0.52,p.y*0.52,128)
+        q=tick(0.56)
+        assert(q.primary and q.primary.flame)
+        assert(D.tick(hero,{items=false,diff=5}) and p.y*hero.move_to.y>0,"reversed while moving to clear flank")
+        hero.pos=Vector(0,0,128)
+        NPCs.InRadius=function() return {} end
+        Entity.GetRotation,NPC.IsChannellingAbility=rotation,ch
+        H.reset();D.reset()
+    end
+    do
+        H.reset()
+        local D=play.use("assets.dc_dodger")
+        D.reset()
+        hero.pos=Vector(0,0,128)
+        local void=npc("npc_dota_dark_carnival_faceless_void",3,-570,0)
+        local node=npc("npc_dota_thinker",3,0,0)
+        local mod={name="modifier_dark_carnival_faceless_void_time_zone_thinker"}
+        local g,c,d=Modifier.GetName,Modifier.GetCaster,Modifier.GetDieTime
+        Modifier.GetName=function(m) return m.name end
+        Modifier.GetCaster=function() return void end
+        Modifier.GetDieTime=function() return world.t+5 end
+        world.t=world.t+0.12
+        H.tick(hero)
+        H.on_modifier_create(node,mod)
+        world.t=world.t+0.06
+        H.tick(hero)
+        local q=H.query(0,0,world.t)
+        assert(q.primary and q.primary.time_field and q.escape and q.min_tti==0,"missed Time Zone thinker")
+        assert(H.query(475,0,world.t).primary and not H.query(320,320,world.t).primary,"Time Zone corners")
+        local cross=H.eval_segment(-720,0,720,0,world.t,510)
+        assert(cross.imminent_mid and cross.guarded,"Time Zone crossing")
+        local leaving=H.eval_segment(0,0,355,355,world.t,220)
+        assert(leaving.end_danger==0 and leaving.exposure>1.5 and leaving.escape_gap>50,"failed to exit Time Zone")
+        assert(D.tick(hero,{items=false,diff=5}) and H.escape.time_gap(q.primary,hero.move_to.x,hero.move_to.y,24)>0,"no exit from Time Zone")
+        local p=hero.move_to
+        hero.pos=Vector(0.35*p.x,0.35*p.y,128)
+        world.t=world.t+0.38
+        H.tick(hero)
+        assert(D.tick(hero,{items=false,diff=5}) and p.x*hero.move_to.x+p.y*hero.move_to.y>0,"reversed inside Time Zone")
+        H.on_modifier_destroy(node,mod)
+        world.t=world.t+0.12
+        H.tick(hero)
+        assert(not H.query(0,0,world.t).primary,"Time Zone survived destruction")
+        Modifier.GetName,Modifier.GetCaster,Modifier.GetDieTime=g,c,d
+        hero.pos=Vector(0,0,128)
+        D.reset();H.reset()
+    end
+    do
+        local u=unit("npc_dota_dark_carnival_cosmic_horror",138,49)
+        local old,rr=play.plates.clear_line_wide,NPC.IsRunning
+        play.plates.clear_line_wide=function(_,pt) return pt.x< -20 end
+        NPC.IsRunning=function() return true end
+        hero.hp,hero.max_hp,hero.mods,hero.abilities=15,2400,{},{}
+        hero.ranged=false
+        run.hit_at,run.pressure,run.peel,run.peel_retry,run.last_move=nil,nil,nil,nil,nil
+        assert(play.peel(hero,hero.pos,{u},{u},world.t,15/2400,Vector(0,600,128)),"about to die but waiting for hurt event")
+        local prev,count=run.peel,#orders
+        assert(prev.dest.x<0)
+        hero.hp=580
+        assert(play.peel(hero,hero.pos,{u},{u},world.t+0.07,0.19,Vector(0,600,128))
+            and run.peel==prev and #orders==count,"hp toggle cancelled escape")
+        play.plates.clear_line_wide,NPC.IsRunning=old,rr
+        run.breakout,run.peel,run.peel_retry,run.last_move,run.next_order=nil,nil,nil,nil,0
+        hero.ranged=true
+    end
+    do
+        local native=Menu.Create("Miscellaneous","Other","Dark Carnival","Main","Final Boss"):Switch("The Box Inventory Shuffle",false)
+        local panel0,engine,stun=Panorama.GetPanelByName,Engine.RunScript,NPC.IsStunned
+        Panorama.GetPanelByName=function() return {IsValid=function() return true end} end
+        Engine.RunScript=function() return true end
+        local box=npc("npc_dota_cogliacci_summon_box",3,350,0)
+        local list={box}
+        NPCs.InRadius=function() return list end
+        local a,b,c,d=ability("item_assault"),ability("item_dc_trident"),ability("item_octarine_core"),ability("item_shivas_guard")
+        hero.items={[0]=a,[1]=b,[2]=c,[3]=d}
+        local ui=s.ui
+        B.update_swap_ui(hero,world.t)
+        B.swap_rows[b.name].w:Set(2)
+        B.swap_rows[c.name].w:Set(1)
+        B.swap_rows[d.name].w:Set(3)
+        B.update_swap_ui(hero,world.t+0.5)
+        assert(ui.swap_plan:Visible() and ui.swap_plan.text=="Will hide · 2, 1","preview mismatch "..tostring(ui.swap_plan.text))
+        ui.swap_only:Set(true)
+        B.update_swap_ui(hero,world.t+0.6)
+        assert(ui.swap_plan.text=="Will hide · 2")
+        world.t=world.t+0.7
+        B.try_swap_backpack()
+        local layout=B.box_layout
+        assert(B.pending_swap and B.pending_swap.idx==Entity.GetIndex(b))
+        -- The server reports another destination than the requested slot 6.
+        hero.items[7],hero.items[1]=b,nil
+        world.t=world.t+0.17
+        B.try_swap_backpack()
+        assert(layout.current==1 and layout.seen_count==1 and layout.hidden==0 and layout.orders==1)
+        world.t=world.t+0.42
+        B.update_swap_ui(hero,world.t)
+        assert(ui.swap_plan.text=="Sheltered · 1")
+        B.try_swap_backpack()
+        list={}
+        NPC.IsStunned=function() return true end
+        world.t=world.t+0.14
+        B.try_swap_backpack()
+        assert(layout.clear and not B.pending_swap)
+        world.t=world.t+0.65
+        NPC.IsStunned=stun
+        B.try_swap_backpack()
+        assert(layout.locked>0.62 and B.pending_swap and B.pending_swap.dst==1,"lost recovery under stun")
+        hero.items[7],hero.items[1]=nil,b
+        world.t=world.t+0.1
+        B.try_swap_backpack()
+        assert(not B.box_layout and not B.pending_swap and hero.items[1]==b)
+        ui.swap_mode:Set(1)
+        B.update_swap_ui(hero,world.t+0.5)
+        assert(native:Get() and not ui.swap_plan:Visible(),"native handoff preview")
+        ui.swap_mode:Set(0)
+        ui.swap_only:Set(false)
+        hero.items={}
+        Panorama.GetPanelByName,Engine.RunScript=panel0,engine
+        NPCs.InRadius=function() return {} end
+    end
+    do
+        local fight,hb=play.fight,api.axe
+        hero.name="npc_dota_hero_muerta"
+        hero.hp,hero.max_hp,hero.mana,hero.attack_range=2100,2200,1400,575
+        local ds=ability("muerta_dead_shot",{behavior=B_UNIT+1073741824,range=1000,cast_point=0.15,
+            specials={speed=2000,ricochet_radius_start=115,ricochet_distance_multiplier=1.5}})
+        local wc=ability("muerta_the_calling",{behavior=B_POINT+B_AOE,range=600,cd=world.t+200})
+        local r=ability("muerta_pierce_the_veil",{behavior=B_NO_TARGET,cd=world.t+200})
+        hero.abilities={[0]=ds,[1]=wc,[2]=r,[ds.name]=ds,[wc.name]=wc,[r.name]=r}
+        hero.mods={modifier_item_dark_carnival_relic_restless_round=true}
+        local a,b,c=unit("a",330,705),unit("b",750,800),unit("c",1260,920)
+        c.elite,c.weight=true,3
+        local units={a,b,c}
+        local function go(us)
+            world.t=world.t+1.1
+            local ctx=fight.context(hero,us,nil,"dc_selfplay",false)
+            local success=hb.muerta(hero,ctx)
+            return success,ctx
+        end
+        local seen,old={},Player.PrepareUnitOrders
+        local refuse=false
+        Player.PrepareUnitOrders=function(_,kind,target,p)
+            seen[#seen+1]={kind=kind,target=target,p=p}
+            return not refuse
+        end
+        local ok,ctx=go(units)
+        assert(ok and #seen==2 and seen[1].p.x>c.x and seen[2].target==a.npc
+            and seen[2].kind==Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET,"Dead Shot requires vector then actual target")
+        assert(ctx.aim_log:find("ricochet=2 restless",1,true),"Dead Shot missing second leg")
+        refuse=true
+        assert(not go(units) and #seen==3,"rejected vector must not cast or confirm Dead Shot")
+        Player.PrepareUnitOrders=old
+        hero.mods={modifier_item_dark_carnival_relic_deadeye_flintlocks=true}
+        a.hits_to_kill=1
+        assert(not go({a}),"Dead Shot on trivial creep")
+        ds.cd=world.t+100
+        wc.cd=0
+        hero.mods={modifier_item_dark_carnival_relic_revenant_charm=true}
+        b.big,b.hits_to_kill,b.weight=true,10,3.8
+        ok,ctx=go({b})
+        assert(ok and ctx.cast_name==wc.name,"mobile spirits not sent to durable enemy")
+        hero.mods={modifier_item_dark_carnival_relic_veilwalkers_shroud=true}
+        wc.cd,r.cd,b.x,b.hits_to_kill=world.t+50,0,510,4
+        ok,ctx=go({a,b})
+        assert(ok and ctx.cast_name==r.name,"no Shroud for nearby captain")
+        r.cd=0
+        assert(not go({a}),"wasted Shroud on one weak creep")
+        hero.mods,hero.abilities={},{}
+    end
+    do
+        local f,hb=play.fight,api.axe
+        hero.name="npc_dota_hero_lina"
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range,hero.damage=1200,1200,1150,1150,670,123
+        local q=ability("lina_dragon_slave_dc",{behavior=B_POINT+B_UNIT,cast_point=0.35,range=1075})
+        local w=ability("lina_light_strike_array",{behavior=B_POINT+B_AOE,range=700,cast_point=0.45,cd=world.t+100})
+        local r=ability("lina_laguna_blade",{behavior=B_UNIT,range=750,cd=world.t+100})
+        hero.abilities={[0]=q,[1]=w,[5]=r,[q.name]=q,[w.name]=w,[r.name]=r}
+        hero.mods={modifier_item_dark_carnival_relic_dancing_dragon=true}
+        local a,b,c=unit("a",500,600),unit("b",750,800),unit("c",1080,920)
+        local function go(us)
+            world.t=world.t+1.1
+            local ctx=f.context(hero,us,us[1],"dc_selfplay",false)
+            local success=hb.lina(hero,ctx)
+            return success,ctx
+        end
+        local ok,ctx=go({a,b,c})
+        assert(ok and ctx.cast_name==q.name and ctx.aim_log:find("pillars=3"),"missed consecutive Dragon pillars")
+        q.cd=0
+        local alt=Ability.GetAutoCastState
+        Ability.GetAutoCastState=function() return true end
+        assert(not go({a,b}),"unexpected alt-cast dive")
+        Ability.GetAutoCastState=alt
+        hero.mods={modifier_item_dark_carnival_relic_smoldering_soul=true}
+        a.hp=165
+        assert(not go({a}),"should use burning attacks on weak single target")
+        hero.mods={modifier_item_dark_carnival_relic_brightest_core=true}
+        q.cd,w.cd,a.hp=world.t+100,0,810
+        ok,ctx=go({a})
+        assert(ok and ctx.cast_name==w.name and ctx.aim_log:find("0.95"),"brightest core should include real cast point and delay")
+        w.cd=0
+        a.vx=940
+        assert(not go({a}),"stun on a fleeing target outside range")
+        a.vx=0
+        w.cd,r.cd=world.t+100,0
+        hero.mods={modifier_item_dark_carnival_relic_splintered_bolt=true}
+        a.hp=85
+        assert(not go({a}),"Laguna wasted on trivial unit")
+        a.big,a.hp=true,1200
+        ok,ctx=go({a})
+        assert(ok and ctx.cast_name==r.name,"splintered bolt should also hit a lone boss")
+        hero.mods,hero.abilities={},{}
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.57: Souvenir combat and item decisions OK\n")
+end
+
 local function regressions3856()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -9652,7 +9983,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

@@ -86,7 +86,63 @@ function E.kidnap(active,hero,npc,idx,p,hpos,t,nearby)
 end
 
 function E.urgent(h)
-	return h and (h.siphon_reach or h.siphon or h.kidnap or h.swipe_reach or h.trample or h.pulverize or h.flop or h.volley or h.burn or h.bounce or h.acid or h.gaoler or h.flame)
+	return h and (h.siphon_reach or h.siphon or h.kidnap or h.swipe_reach or h.trample or h.pulverize or h.flop or h.volley or h.burn or h.bounce or h.acid or h.gaoler or h.flame or h.time_field)
+end
+
+-- Time Zone has a 375 radius and 45 degree yaw. Use its four faces as
+-- conservative exits. A circle alone declares the corners safe too early.
+local diagonal=math.sqrt(0.5)
+function E.time_gap(h,x,y,hull)
+	return (math.abs(x-h.x)+math.abs(y-h.y))*diagonal-h.r-hull
+end
+
+function E.time_edges(h,x,y,hull,add)
+	local radius=h.r+hull+68
+	for i=-1,1,2 do
+		for j=-1,1,2 do
+			local nx,ny=i*diagonal,j*diagonal
+			local travel=radius-((x-h.x)*nx+(y-h.y)*ny)
+			if travel>0 then
+				local tx,ty=x+nx*travel,y+ny*travel
+				add(tx,ty,880)
+				if travel>80 then
+					add(tx-ny*118,ty+nx*118,650)
+					add(tx+ny*118,ty-nx*118,650)
+				end
+			end
+		end
+	end
+end
+
+local function clip_axis(a,d,r,lo,hi)
+	if math.abs(d)<0.00001 then
+		if math.abs(a)>r then return end
+		return lo,hi
+	end
+	local x,y=(-r-a)/d,(r-a)/d
+	if x>y then x,y=y,x end
+	lo,hi=math.max(lo,x),math.min(hi,y)
+	if hi>=lo then return lo,hi end
+end
+
+function E.time_path(h,x,y,dx,dy,t,turn,walk,hull,lag)
+	local life=h.t_exp-t
+	if life<=0 then return end
+	local a,b=x-h.x,y-h.y
+	local r=h.r+hull
+	local lo,hi=clip_axis((a+b)*diagonal,(dx+dy)*diagonal,r,0,1)
+	if not lo then return end
+	lo,hi=clip_axis((a-b)*diagonal,(dx-dy)*diagonal,r,lo,hi)
+	if not lo then return end
+	local delay=turn+lag
+	local gap=E.time_gap(h,x+dx,y+dy,hull)
+	if lo<=0 then
+		local exposed=math.min(life,delay+walk*hi)
+		if hi>=1 and life>delay+walk then return 0,true,exposed,gap end
+		return nil,false,exposed,(life>delay+walk and gap or nil)
+	end
+	local hit=delay+walk*lo
+	if hit<life then return hit,hi>=1 and life>delay+walk,nil,(life>delay+walk and gap or nil) end
 end
 
 -- The jelly dies well before its burst particle exists. A confirmed pool

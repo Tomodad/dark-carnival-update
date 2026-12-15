@@ -227,10 +227,11 @@ function hb.cast_vec_tgt(ab, tgt, ex, ey, ctx)
 	local ep = Vector(ex, ey, hz)
 	local push = ctx.push == true
 	local v_ord = (Enum and Enum.UnitOrder and Enum.UnitOrder.DOTA_UNIT_ORDER_VECTOR_TARGET_POSITION) or 30
-	Player.PrepareUnitOrders(player, v_ord, nil, ep, ab,
-		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, ctx.hero, false, false, push, true, ctx.tag)
-	Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET, tgt, Vector(0, 0, 0), ab,
-		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, ctx.hero, false, false, push, true, ctx.tag)
+	if not Entity.IsEntity(tgt) or not Entity.IsAlive(tgt) then return false end
+	if Player.PrepareUnitOrders(player, v_ord, nil, ep, ab,
+		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, ctx.hero, false, false, push, true, ctx.tag)==false then return false end
+	if Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET, tgt, Vector(0, 0, 0), ab,
+		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, ctx.hero, false, false, push, true, ctx.tag)==false then return false end
 	mark(ab)
 	ctx.cast_name = Ability.GetName(ab)
 	return true, cp, false
