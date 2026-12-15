@@ -83,7 +83,7 @@ end
 local hold_damage = {
 	lina_dragon_slave=true, lina_light_strike_array=true, kunkka_torrent=true, kez_echo_slash=true,
 	ursa_earthshock=true, void_spirit_resonant_pulse=true, troll_warlord_whirling_axes_melee=true,
-	troll_warlord_whirling_axes_ranged=true, gyrocopter_homing_missile=true, mirana_starfall=true,
+	troll_warlord_whirling_axes_ranged=true, gyrocopter_homing_missile=true, gyrocopter_rocket_barrage=true, mirana_starfall=true,
 	snapfire_scatterblast=true, hoodwink_acorn_shot=true, techies_sticky_bomb=true,
 	sniper_headshot=true, arc_warden_spark_wraith=true, windrunner_shackleshot=true,
 }
@@ -108,7 +108,7 @@ local managed = {
 	oracle_purifying_flames=true, oracle_fortunes_end=true, crystal_maiden_frostbite=true,
 	crystal_maiden_crystal_nova=true, crystal_maiden_crystal_clone=true,
 	venomancer_snakekiss=true, venomancer_venomous_gale=true, venomancer_plague_ward=true,
-	gyrocopter_rocket_barrage=true, spirit_breaker_nether_strike=true,
+	gyrocopter_rocket_barrage=true, gyrocopter_homing_missile=true, spirit_breaker_nether_strike=true,
 	void_spirit_resonant_pulse=true, windrunner_shackleshot=true,
 	lina_laguna_blade=true, mirana_arrow=true, windrunner_powershot=true, keeper_of_the_light_illuminate=true,
 	techies_land_mines=true, dark_seer_wall_of_replica=true, snapfire_lil_shredder=true,

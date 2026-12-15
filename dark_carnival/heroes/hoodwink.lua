@@ -5,11 +5,7 @@ local function value(ab,key,default)
 	return n>0 and n or default
 end
 
-function fight.hw_relic(hero,key)
-	local stem="dark_carnival_relic_"..key
-	return NPC.HasModifier(hero,"modifier_item_"..stem) or NPC.HasModifier(hero,"modifier_"..stem)
-		or NPC.GetItem(hero,"item_"..stem,true)~=nil
-end
+fight.hw_relic = fight.has_relic
 
 local function skill(hero,name,allow)
 	local id="hoodwink_"..name

@@ -485,7 +485,7 @@ local PARTICLE_RULES = {
 	-- Note: pugna_dc_decrepify fires 7/10 linear projectiles with real gaps caught by Layer A (do NOT mask gaps with a solid donut!)
 	-- Lich Icicle Bomb: cp0=Lich, cp1=(1200 speed), cp5=EXACT LANDING POS! Explodes (r=275) AND fires 8 radial 1200-u/s icicles (w=100):
 	-- under ~540u the 8-icicle star has tiny gaps & <0.45s travel time -> hold r=540 + 0.25s linger so hero retreats into wide 225u lanes!
-	{pat = "icicle_bomb_projectile", icicle_warning=true, sh = "circle",    t = TIER_LETHAL, dt = "magic", r = 540, dly = 0.0, ttl = 2.1, linger = 0.25, dmax = 1350, cp_pos = 5, merge_calldown = true, ability = "dark_carnival_lich_automaton_icicle_bomb"},
+	{pat = "icicle_bomb_projectile", icicle_warning=true, sh = "circle",    t = TIER_LETHAL, dt = "magic", r = 655, guarded=true, dly = 0.0, ttl = 2.3, linger = 0.25, dmax = 1350, cp_pos = 5, merge_calldown = true, ability = "dark_carnival_lich_automaton_icicle_bomb"},
 	{pat = "hoodwink_sharpshooter_range_finder",           sh = "capsule",   t = TIER_LETHAL, dt = "magic", w = 135, d = 3000, dly = 1.20, ttl = 4.0, dmax = 2520, cp_end = 1, static_beam = true, enemy_only = true, ally_hero = "hoodwink"},
 	-- Note: lich_boss_channel.vpcf is generic boss channel glow (also used by Tidehunter Ravage channel) — NOT a standalone circle!
 	{pat = "life_stealer_automaton/melee_swipe",           sh = "cone",      t = TIER_HEAVY,  dt = "phys",  bkb = true, cc = true, r = 500, ang = 0.70, dly = 0.35, ttl = 0.8, dmax = 460, ability = "dark_carnival_life_stealer_automaton_swipe"},
@@ -1107,10 +1107,15 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	local launch = t-traveled/spd
 	if previous then launch = math.min(previous.launch, launch) end
 	-- A bomb may report ordinary lich_icicle projectile names. Only associate rays from its landing point.
-	if rule and rule.pat=="lich_icicle" then
+	if rule and (rule.pat=="lich_icicle" or rule.pat=="icicle_bomb") then
 		for _,h in pairs(active) do
 			if h.icicle_warning and h.x and h.y and t<=h.t_exp and (h.x-start.x)^2+(h.y-start.y)^2<=100^2 then
+				-- Release the preparatory buffer when the actual eight rays
+				-- materialise. Their gaps now govern the sidestep.
+				h.icicle_burst,h.r,h.t_exp=true,275,math.min(h.t_exp,t+0.25)
 				rule=match_rule(LINEAR_RULES,"icicle_bomb")
+				range=linear_range(data.distance) or linear_range(data.max_dist) or rule.d
+				dist=math.max(0,range-traveled)
 				break
 			end
 		end
@@ -1122,6 +1127,7 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	active[id] = {
 		id=id, layer="lin", sh="capsule", handle=data.handle, wheel=rule and rule.wheel,
 		whoopie=whoopie, ranged_shot=rule==RANGED_RULE, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray,
+		guarded=rule and (rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
 		launch=launch, ox=start.x, oy=start.y, range=range, classified=rule~=nil, pending_wave=pending_wave,
 		t=(rule and rule.t) or TIER_HEAVY, dt=(rule and rule.dt) or "magic",
 		bkb=rule and rule.bkb==true or false, cc=rule and rule.cc==true or false,
@@ -1308,12 +1314,14 @@ end
 function H.wheel_forecast(h,t)
 	local b = h.batch
 	if not b or b.invalid or b.seen < 3 or h.ordinal <= b.last or h.sh ~= "wheel_proj" then return end
-	-- Smooth frame-batched releases with the observed ~42 ms spacing.
 	local span = b.last-b.first
-	local period = (b.time-b.start+6*0.042)/(span+6)
+	-- Cadence accelerates on the transformed boss. Use observed releases
+	-- instead of imposing one interval on all difficulties and waves.
+	if span<2 or b.time<=b.start then return end
+	local period=(b.time-b.start)/span
 	if period < 0.015 or period > 0.12 then return end
 	local launch = b.start+(h.ordinal-b.first)*period
-	if launch < t-0.20 then return end
+	if launch < t-0.12 or launch > t+1.6 then return end
 	return {sh="capsule",wheel=true,predicted=true,x=h.x,y=h.y,w=h.w,ax=h.ax,ay=h.ay,
 		vx=b.vx,vy=b.vy,ux=b.vx/b.speed,uy=b.vy/b.speed,spd=b.speed,
 		dist=4.5*b.speed,t0=math.max(t,launch),t=h.t,dt=h.dt,bkb=h.bkb,label=h.label}
@@ -1770,6 +1778,7 @@ local function on_pt_cp(data)
 						if (hz.dmax or 0) > (ohz.dmax or 0) then ohz.dmax = hz.dmax end
 						if hz.icicle_warning then
 							ohz.icicle_warning,ohz.ability_name,ohz.source_idx=true,hz.ability_name,hz.source_idx
+							ohz.guarded,ohz.t_exp=true,math.max(ohz.t_exp,hz.t_exp)
 						end
 						ohz.label = hz.label
 						active[hz.id] = nil
@@ -1789,6 +1798,7 @@ local function on_pt_cp(data)
 						if (ohz.dmax or 0) > (hz.dmax or 0) then hz.dmax = ohz.dmax end
 						if ohz.icicle_warning then
 							hz.icicle_warning,hz.ability_name,hz.source_idx=true,ohz.ability_name,ohz.source_idx
+							hz.guarded,hz.t_exp=true,math.max(hz.t_exp,ohz.t_exp)
 						end
 						hz.label = ohz.label
 						active[oid] = nil
@@ -1881,7 +1891,7 @@ local function on_pt_cp(data)
 			elseif hz.label and hz.label:find("pugna_dc_decrepify_war", 1, true) then
 				nr = math.max(nr, 680)
 			elseif hz.label and hz.label:find("icicle_bomb", 1, true) then
-				nr = math.max(nr, 540)
+				nr = math.max(nr, hz.icicle_burst and 275 or 655)
 			end
 			hz.r = nr
 			if hz.landing then update_landing(hz, cp, p) end
@@ -2511,9 +2521,13 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 		end
 		-- The wind-up is directional and local. The real projectile takes
 		-- over at release with the full KV range.
-		local dist = (kv.d and kv.d >= 120) and math.min(kv.d, is_morph_spell(anm) and 3000 or 1800) or (r >= 120 and r or 750)
+		local bomb=anm=="dark_carnival_lich_automaton_icicle_bomb"
+		local chain=anm=="dark_carnival_lich_automaton_chain_frost_linear"
+		local ice=chain or bomb or anm=="dark_carnival_lich_automaton_icicle"
+		-- Lich can start his first cast outside vision of the normal 1800-unit scan.
+		local dist = (kv.d and kv.d >= 120) and math.min(kv.d, (chain or is_morph_spell(anm)) and 3000 or ice and 2500 or 1800) or (r >= 120 and r or 750)
 		local fx, fy, known = ent_forward(npc)
-		if is_morph_spell(anm) and not known then return false end
+		if (ice or is_morph_spell(anm)) and not known then return false end
 		active[id] = {
 			id = id, layer = "cast", sh = "capsule",
 			t = kv.t, dt = kv.dt or "magic",
@@ -2521,7 +2535,8 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 			dmax = kv.dmax or 1000,
 			x = np.x, y = np.y, z = np.z or 0,
 			ux = fx, uy = fy,
-			dist = dist, w = (kv.w and kv.w > 0) and kv.w or 140, ew = kv.ew,
+			dist = dist, w = bomb and math.max(275,r) or chain and math.max(75,r)+32 or (kv.w and kv.w > 0) and kv.w or 140, ew = kv.ew,
+			ice_aim=ice,guarded=ice,
 			spd = kv.spd or 1200,
 			src_ent = npc,
 			exact_tti = exact_cast,
@@ -2618,7 +2633,8 @@ function H.on_unit_animation(data)
 	local ok_p, np = pcall(Entity.GetAbsOrigin, npc)
 	if not (ok_p and np) then return end
 	local dx, dy = np.x - hero_x, np.y - hero_y
-	local scan_range = safe_uname(npc)=="npc_dota_morphling_automaton" and 3200 or 1900
+	local unit_name=safe_uname(npc)
+	local scan_range = (unit_name=="npc_dota_morphling_automaton" or unit_name=="npc_dota_lich_automaton") and 3200 or 1900
 	if dx * dx + dy * dy > scan_range^2 then return end
 	local idx = Entity.GetIndex(npc)
 	local t = gt_now()
@@ -2741,7 +2757,7 @@ local function scan_casts_and_units(hero, t)
 	if not (hero and Entity.IsEntity(hero)) then return end
 	local ok_hp, hpos = pcall(Entity.GetAbsOrigin, hero)
 	if not (ok_hp and hpos) then return end
-	local boss=tostring(shared.boss_active_name or "")
+	local boss=tostring(shared.boss_active_name or "").." "..tostring(shared.run_stage or "")
 	local scan_range = (boss:find("primal_beast",1,true) or boss:find("lich_automaton",1,true) or boss:find("morphling",1,true) or boss:find("tidehunter",1,true)) and 3300 or 1850
 	local ok_n, npcs = pcall(NPCs.InRadius, hpos, scan_range, hero_team or 2, Enum.TeamType.TEAM_ENEMY)
 	if not (ok_n and type(npcs)=="table") then npcs={} end
@@ -3037,7 +3053,7 @@ local function update_moving_units(t)
 						src_ent = ent,
 						t0 = t, t_hit = 0, t_exp = t + 0.5,
 						label = sp.unicycle and "cog_unicycle" or sp.spire and "lich_frost_shield" or short_label(m.name), bounce = sp.ground_only,
-						spire=sp.spire, guarded=sp.spire or sp.ground_only,
+						spire=sp.spire, source_idx=idx, guarded=sp.spire or sp.ground_only,
 						ability_name = sp.ability,
 					}
 				end
@@ -3808,7 +3824,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 		local h = active_list[i]
 		if h.x and h.y and h.sh ~= "tracking" then
 			local impact, at_end, exposure, gap, clearance
-			if h.trample then
+			if h.trample or (h.spire and h.vx and h.vy) then
 				impact,at_end,exposure,clearance=H.escape.sweep(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
 			elseif h.wheel and h.sh == "capsule" then
 				impact,gap = wheel_contact(h,x0,y0,dx,dy,t0,turn,walk,hull,lag,wheels and wheels.look)

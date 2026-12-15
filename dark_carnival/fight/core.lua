@@ -4,6 +4,12 @@ local find_widget = scope.find_widget
 -- shared Act 2 fight logic: who to hit, where to aim, which item to press
 local fight = {}
 
+function fight.has_relic(hero,key)
+	local stem="dark_carnival_relic_"..key
+	return NPC.HasModifier(hero,"modifier_item_"..stem) or NPC.HasModifier(hero,"modifier_"..stem)
+		or NPC.GetItem(hero,"item_"..stem,true)~=nil
+end
+
 local _dbg_w
 local function log(...)
 	if not (Log and Log.Write) then return end
@@ -410,6 +416,20 @@ end
 ---@param center Vector
 ---@param radius number
 ---@return table[]
+-- Frost Shield pulses while the spire moves. A ranged attack is useful only
+-- from a firing position already outside the present and predicted pulse.
+local function safe_spire(hero,spire,now_t)
+	local reach=(NPC.GetAttackRange(hero) or 0)+(NPC.GetAttackRangeBonus(hero) or 0)
+	if reach<500 then return false end
+	local p=Entity.GetAbsOrigin(hero)
+	local x,y,vx,vy=motion(spire,nil,now_t)
+	local dx,dy=x-p.x,y-p.y
+	local d2=dx*dx+dy*dy
+	if d2>(reach+math.min(32,NPC.GetHullRadius(spire) or 24))^2 then return false end
+	local t=math.max(0,math.min(0.65,-(dx*vx+dy*vy)/math.max(1,vx*vx+vy*vy)))
+	return (dx+vx*t)^2+(dy+vy*t)^2>=(430+(NPC.GetHullRadius(hero) or 24)+88)^2
+end
+
 function fight.enemies(hero, center, radius)
 	local f = cur_frame()
 	local cx, cy = center.x, center.y
@@ -434,7 +454,7 @@ function fight.enemies(hero, center, radius)
 					local name = NPC.GetUnitName(npc)
 					if name and not IGNORE_UNITS[name]
 						and not (name=="npc_dota_lich_ice_spire" and NPC.HasModifier(npc,"modifier_lich_frost_shield")
-							and (NPC.GetAttackRange(hero) or 0)+(NPC.GetAttackRangeBonus(hero) or 0)<500) then
+							and not safe_spire(hero,npc,now_t)) then
 						local lname = name:lower()
 						local x, y, vx, vy, oz, track = motion(npc, nil, now_t)
 						if not is_hero then is_hero = NPC.IsHero(npc) end

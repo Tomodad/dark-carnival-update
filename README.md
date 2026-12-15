@@ -1,6 +1,6 @@
 # Dark Carnival
 
-**Актуальная версия — [3.8.45](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v3.8.45)** · [Версия автообновления](latest.txt)
+**Актуальная версия — [3.8.46](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v3.8.46)** · [Версия автообновления](latest.txt)
 
 [![Проверка сборки](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml) [![Проверка оригинала](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml)
 
@@ -28,7 +28,7 @@ scripts/
     └── … остальные папки из архива
 ```
 
-**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 3.8.45 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
+**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 3.8.46 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
 
 <details>
 <summary>Переход со старых версий 3.7.0 и 3.7.1</summary>
@@ -79,6 +79,13 @@ scripts/
 В **Лавка → Автозакупка → Покупки для достижений** можно включить приоритет недостающих реликвий. По умолчанию он выключен. Предметы, которые полезны для обычной сборки, по-прежнему доступны. После получения реликвии приоритет снимается, в том числе пока прогресс ждёт подтверждения после босса.
 
 На Snapfire и Venomancer лавка рассматривает маску для Slippers, когда уже есть Phase Boots, два основных предмета стоимостью от 1500 каждый и нет Armlet. Для самой маски нужны свободное место и достаточно золота. Если в предыдущем бою герой погибал или часто оставался с малым запасом здоровья, покупка маски откладывается. Ветка Phase Boots с Armlet ведёт к Berserker’s Sabatons.
+
+## Что изменилось в 3.8.46
+
+- Gyrocopter учит ракету в начале матча. С Aviator’s Radio и Wingman’s Badge использует раннюю ульту, с Rocket Rig выбирает союзника или место для турели. Napalm Array влияет на Flak Cannon.
+- Гиро экономит Barrage на добивании и разносит попадания ракет по времени. При действующем Flak Cannon и с Gatling Core герой удерживает безопасную позицию между атаками.
+- Лич. Доджер видит дальний замах, отходит от точки взрыва и выбирает промежуток между реальными осколками. Герой не идёт к движущемуся шпилю с Frost Shield и учитывает путь Chain Frost.
+- Кольяччи. Скорость выпуска колёс определяется по текущей серии. Герой реже разворачивается посреди безопасного прохода и не уходит из него из-за уже пройденной границы наземной метки.
 
 ## Что изменилось в 3.8.45
 

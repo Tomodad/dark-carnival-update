@@ -890,7 +890,7 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 	end
 
 	local pri = q.primary
-	if pri and pri.trample then HAZ.escape.candidates(pri,hx,hy,hull,add) end
+	if pri and (pri.trample or (pri.spire and pri.vx and pri.vy)) then HAZ.escape.candidates(pri,hx,hy,hull,add) end
 	if pri and (pri.acid or pri.burn or (pri.bounce and pri.landing)) then
 		local edge=pri.r+hull+68
 		local bearing=math.atan(hy-pri.y,hx-pri.x)
@@ -993,7 +993,7 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 		local abs_p = math.abs(perp_s)
 		local d_near = math.max(56, (half_w - abs_p) + 38)
 		local d_far  = math.max(64, (half_w + abs_p) + 38)
-		if pri.flame or pri.charge or pri.hook then
+		if pri.flame or pri.charge or pri.hook or pri.ice_aim then
 			-- Cross the near edge before trying to run along a moving stream.
 			local side=d_near+45
 			add(hx+px*near_s*side,hy+py*near_s*side,780)
@@ -1314,7 +1314,7 @@ function D.melee_pressure(x,y,enemies,hp)
 	return -math.min(950,cost*((hp or 1)<0.6 and 1.5 or 1))
 end
 
-local function collect_wheels(t)
+local function collect_wheels(t,landing)
 	local flying, spawning, ax, ay = {}, {}, nil, nil
 	local list = HAZ.active_list()
 	for i = 1, #list do
@@ -1323,7 +1323,9 @@ local function collect_wheels(t)
 			if not ax and h.ax and h.ay then ax, ay = h.ax, h.ay end
 			if h.sh == "capsule" and h.vx and h.vy and (h.spd or 0) > 100 then
 				flying[#flying + 1] = h
-			elseif h.sh == "wheel_proj" or h.sh == "circle" then
+			-- A ringmaster_wheel_aoe is a ground warning. Its actual radius
+			-- is evaluated by HAZ. It is not a new wheel waiting on the rim.
+			elseif h.sh == "wheel_proj" or (landing and h.sh=="circle") then
 				spawning[#spawning + 1] = h
 				local guess = HAZ.wheel_forecast(h,t)
 				if guess then flying[#flying+1] = guess end
@@ -1546,10 +1548,19 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			-- A glancing route should lose to open space even if it preserves DPS.
 			-- When boxed in (rank == 2.5), centering the narrow gap dominates future risk along the lane!
 			if seg.wheel_gap then sc = sc - (HAZ.WHEEL_GAP-seg.wheel_gap)*(rank == 2.5 and 240 or 65) end
-			if has_wheels and rank == 3 then
+			if is_wheel and dist<48 and not spot_sz then
+					-- An 8-unit correction near the rim wastes the next order.
+					sc=sc-1300*(1-dist/48)
+				end
+				if has_wheels and rank == 3 then
 				sc = sc - wheel_future_risk(cx,cy,t+t_reach,t,def.hull,flying_w,spawn_w,w_ax,w_ay,hx,hy,ft,w_lag)
 			end
-			if seg.wheel_hits and not seg.other_hit and not seg.outside_safe and best_rank < 3 then
+			if is_wheel and rank>=2.5 and dist>10 and cur_ux then
+					local dot=(dx*cur_ux+dy*cur_uy)/dist
+					sc=sc+dot*410-ft*600
+					if dot<0 then sc=sc+dot*520 end
+				end
+				if seg.wheel_hits and not seg.other_hit and not seg.outside_safe and best_rank < 3 then
 				-- In a dense volley there may be no safe stationary endpoint.
 				-- Protect the next step before optimizing a later direction change.
 				local f = math.min(1,0.40/math.max(0.01,t_reach))
@@ -1858,7 +1869,7 @@ local function cm_evade(hero,pos,def,q,ctx,lat,walk,walk_time)
 	local function avoid(hz) return hz.sh~="tracking" end
 	local best,rank
 	local enemies,blockers=collect_enemies(hero,pos,false,def.gt,true)
-	local flying,spawns,ax,ay=collect_wheels(def.gt)
+	local flying,spawns,ax,ay=collect_wheels(def.gt,true)
 	local pad=meteor(h) and 28 or 14
 	local function check(ux,uy)
 		local x,y=pos.x+ux*length,pos.y+uy*length
@@ -2154,6 +2165,8 @@ function D.filter_order(hero, kind, target, pos, diff, context)
 		local dx, dy = tp.x - hx, tp.y - hy
 		-- Already in attack range (zero movement needed) -> ALLOW 100% DPS!
 		if dx * dx + dy * dy <= math.max(1, atk_r + melee_hulls(hero,target) - 8) ^ 2 then
+			if inside.primary and (inside.primary.ice_aim or inside.primary.spire or inside.primary.wheel
+				or (inside.primary.guarded and inside.primary.sh=="capsule")) then return "block",nil end
 			return "allow", pos
 		end
 		local dl = math.sqrt(dx * dx + dy * dy)
@@ -2885,7 +2898,7 @@ function D.tick(hero, ctx)
 				corner = best_pt.corner, hazard = best_pt.corner and q.primary or nil,
 				escape = (q.escape or HAZ.escape.urgent(q.primary)) and true or nil,
 				radial = q.primary and (q.primary.radial_ray or q.primary.pugna_warning or q.primary.icicle_warning) and q.primary or nil,
-				wheel_until = q.primary and q.primary.wheel and best_pt.safe and def.gt+math.min(0.55,t_reach+0.12) or nil,
+				wheel_until = q.primary and q.primary.wheel and best_pt.safe and def.gt+math.min(1.05,t_reach+0.12) or nil,
 				finish_by = def.gt + t_reach + 0.30,
 				set_t = t_now, stall_t = stationary and prev.stall_t or t_now + face_time(hero,best_pt.x,best_pt.y,hz_z) + math.min(0.10, math.max(0, live_lat - 0.06)),
 				remaining = math.sqrt((best_pt.x-hx)^2+(best_pt.y-hy)^2),

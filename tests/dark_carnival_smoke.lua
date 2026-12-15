@@ -1281,6 +1281,212 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3846()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local fight=play.fight
+        local q=ability("gyrocopter_rocket_barrage_dc",{range=0,cast_point=0})
+        local w=ability("gyrocopter_homing_missile_dc",{range=1050,cast_point=0,behavior=B_UNIT})
+        local e=ability("gyrocopter_flak_cannon",{cast_point=0})
+        local r=ability("gyrocopter_call_down",{ult=true,range=1000,behavior=B_POINT})
+        local function equip(...)
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(id,value) hero.mods["modifier_item_dark_carnival_relic_"..id]=value end
+        local p0,u0=Hero.GetAbilityPoints,Ability.CanBeUpgraded
+        Hero.GetAbilityPoints=function() return 1 end
+        Ability.CanBeUpgraded=function() return true end
+        equip(q,w,e,r)
+        q.level,w.level,e.level,r.level=0,0,0,0
+        local function checklevel(ab)
+            world.t=world.t+0.8
+            run.next_order=0
+            assert(play.level_up(hero) and run.last_train.index==ab.idx,"Gyro start "..ab.name)
+            ab.level=1
+        end
+        checklevel(e);checklevel(q);checklevel(w)
+        assert(not run.train_blocked[q.idx] and not run.train_blocked[e.idx],"level earned during train treated as rejection")
+        relic("aviators_radio",true)
+        checklevel(r)
+        Hero.GetAbilityPoints,Ability.CanBeUpgraded=p0,u0
+        local pos,nt,tgt=Ability.CastPosition,Ability.CastNoTarget,Ability.CastTarget
+        local fired,arg=nil,nil
+        local function stub(a,v) fired,arg=a,v;return true end
+        Ability.CastPosition,Ability.CastNoTarget,Ability.CastTarget=stub,stub,stub
+        local function act(units,dt,pending)
+            world.t=world.t+(dt or 1.2)
+            fired,arg=nil,nil
+            local ctx=fight.engagement(hero,units,nil,"dc_selfplay")
+            ctx.dodge_pending=pending
+            if fight.hero_brain_step(hero,ctx) then return ctx.cast_name end
+        end
+        local dying=unit("dying",150,35)
+        local elite=unit("captain",330,1580)
+        elite.elite=true
+        local other=unit("second",770,514)
+        equip(w)
+        assert(act({dying,elite})==w.name and arg==elite.npc,"Radio on dying creep")
+        assert(not act({elite},0.65),"overlapping missiles on same target")
+        assert(not act({dying}),"missile for a single last hit")
+        assert(not act({elite,other},1.6,true),"missile over pending dodge")
+        assert(act({elite,other})==w.name and arg==elite.npc,"missile lock did not expire")
+        equip(e)
+        assert(not act({elite}),"Flak fired at lone target without Napalm")
+        relic("napalm_array",true)
+        assert(act({elite})==e.name,"Napalm lost first volley")
+        assert(not act({elite,other},0.65),"repeat Flak before ack")
+        hero.mods.modifier_gyrocopter_flak_cannon=true
+        assert(not act({elite,other}),"double Flak while active")
+        hero.mods.modifier_gyrocopter_flak_cannon=nil
+        local far=unit("far",613,865)
+        assert(not act({far,other}),"Flak without valid immediate attack")
+        equip(q)
+        assert(not act({dying}),"Barrage wasted on last hit")
+        q.behavior,q.range=B_POINT+B_UNIT,650
+        relic("rocket_rig",true)
+        assert(act({far,other})==q.name and arg and arg.x<=650 and arg.x>=370,"Rig turret not in range")
+        equip(r)
+        assert(not act({far,other}),"Napalm reduced Call Down threshold")
+        relic("wingmans_badge",true)
+        assert(act({far,other})==r.name,"Wingman did not target durable pair")
+        assert(not act({dying,unit("small",310,25)}),"Wingman overkill")
+        Ability.CastPosition,Ability.CastNoTarget,Ability.CastTarget=pos,nt,tgt
+    end
+    do
+        local fight=play.fight
+        local D=play.use("assets.dc_dodger")
+        local lich=npc("npc_dota_lich_automaton",3,-2163,-240)
+        local bomb=ability("dark_carnival_lich_automaton_icicle_bomb",{behavior=B_POINT,phase=true,cast_point=0.75,range=2500})
+        lich.abilities={[0]=bomb,[bomb.name]=bomb}
+        NPCs.InRadius=old_enemies
+        play.shared.boss_active_name=nil
+        play.shared.run_stage="combat_9_lich_automaton"
+        D.reset();H.reset()
+        world.t=world.t+2
+        H.tick(hero)
+        local aim=H.query(0,0,world.t).primary
+        assert(aim and aim.ice_aim and aim.dist==2500 and aim.w>=275,"Lich opener beyond old scan cap")
+        assert(not H.query(0,120,world.t).primary,"Lich: do not dodge far from windup")
+        local ctx={diff=5,encounter="combat_9_lich_automaton"}
+        assert(D.tick(hero,ctx) and D.commit and D.commit.y>0,"Lich windup sidestep")
+        bomb.phase=false
+        D.reset();H.reset()
+        world.t=world.t+1
+        H.tick(hero)
+        H.on_particle_create({index=433,fullName="particles/icicle_bomb_projectile.vpcf",entity=lich,position=lich.pos})
+        H.on_particle_update({index=433,controlPoint=5,position=Vector(-600,0,128)})
+        H.tick(hero)
+        local warning=H.query(0,0,world.t).primary
+        assert(warning and warning.icicle_warning and warning.guarded and warning.r>=640,"no time for radial sidestep")
+        assert(D.tick(hero,ctx) and D.commit,"Lich CP5: did not clear burst")
+        world.t=world.t+1.23
+        for i=0,7 do
+            local a=i*math.pi/4
+            H.on_linear_create({handle=1590+i,name="lich_icicle",source=lich,origin=Vector(-600,0,128),
+                velocity=Vector(1200*math.cos(a),1200*math.sin(a),0)})
+        end
+        H.tick(hero)
+        assert(warning.icicle_burst and warning.r<=275,"warning blocked gaps after burst")
+        local ray=H.query(0,0,world.t).primary
+        assert(ray and ray.radial_ray and ray.dist==1500 and ray.ability_name==bomb.name,"actual ray takeover")
+        assert(not H.query(-60,225,world.t).primary,"no gap between confirmed icicles")
+        assert(D.tick(hero,ctx) and D.commit and math.abs(D.commit.y)>100,"Lich radial change")
+        D.reset();H.reset()
+        local spire=npc("npc_dota_lich_ice_spire",3,705,0)
+        hero.attack_range=650
+        local function present()
+            world.t=world.t+0.12
+            fight.invalidate_world()
+            for _,u in ipairs(fight.enemies(hero,hero.pos,1500)) do if u.npc==spire then return true end end
+        end
+        spire.mods.modifier_lich_frost_shield=true
+        assert(not present(),"walked toward Frost Shield")
+        spire.pos=Vector(524,0,128)
+        assert(not present(),"chased moving pulse")
+        spire.mods.modifier_lich_frost_shield=false
+        assert(present(),"unshielded spire ignored")
+        lich.pos=Vector(-2700,0,128)
+        local chain=ability("dark_carnival_lich_automaton_chain_frost_linear",{behavior=B_POINT,phase=true,cast_point=2,range=3000})
+        lich.abilities={[0]=chain,[chain.name]=chain}
+        D.reset();H.reset();world.t=world.t+2
+        H.tick(hero)
+        local lane=H.query(0,0,world.t).primary
+        assert(lane and lane.guarded and lane.dist==3000 and lane.ability_name==chain.name,"Chain Frost range")
+        assert(D.filter_order(hero,Enum.UnitOrder.DOTA_UNIT_ORDER_ATTACK_TARGET,spire,nil,5,ctx)=="block","attack interrupted Chain Frost escape")
+        chain.phase=false
+        hero.pos=Vector(0,235,128)
+        H.on_linear_create({handle=1625,name="lich_linear_chain_frost",source=lich,origin=Vector(-360,0,128),velocity=Vector(700,0,0)})
+        H.tick(hero)
+        local decision=D.filter_order(hero,Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,Vector(0,0,128),5,ctx)
+        assert(decision~="allow","re-entered Chain Frost while approaching")
+        hero.pos=Vector(0,0,128)
+        NPCs.InRadius=function() return {} end
+        play.shared.run_stage=nil
+        hero.attack_range=365
+    end
+    do
+        local D=play.use("assets.dc_dodger")
+        local ctx={diff=5,encounter="combat_16_cogliacci_transformed"}
+        local batch={start=world.t-0.2,time=world.t,first=1,last=3,seen=3,vx=800,vy=0,speed=800}
+        local h={sh="wheel_proj",x=-850,y=0,r=70,w=70,ordinal=7,batch=batch}
+        assert(math.abs(H.wheel_forecast(h,world.t).t0-world.t-0.4)<0.001,"base wheel cadence")
+        batch.start=world.t-0.1
+        assert(math.abs(H.wheel_forecast(h,world.t).t0-world.t-0.2)<0.001,"transformed wheel cadence")
+        batch.invalid=true
+        assert(not H.wheel_forecast(h,world.t),"invalidated wave projected")
+        D.reset();H.reset()
+        world.t=world.t+3
+        hero.move_to=nil
+        H.tick(hero)
+        local list=H.active_list()
+        local ring={layer="pt",sh="circle",t=3,dt="pure",wheel=true,x=210,y=0,r=120,bkb=true,
+            t0=world.t,t_hit=0,t_exp=world.t+1.4,label="ringmaster_wheel_aoe"}
+        list[1]=ring
+        assert(not D.tick(hero,ctx),"left a safe wheel gap because of cleared ground marker")
+        ring.x=45
+        assert(D.tick(hero,ctx) and D.commit,"ignored active ground marker")
+        D.reset();H.reset()
+        world.t=world.t+2
+        H.tick(hero)
+        list=H.active_list()
+        for i,y in ipairs({0,300,-145,-290,-435,445}) do
+            list[i]={sh="capsule",layer="lin",t=3,dt="pure",wheel=true,w=70,spd=800,dist=3000,
+                x=-765-31*i,y=y,vx=800,vy=0,ux=1,uy=0,t0=world.t,t_exp=world.t+3.75,bkb=true,label="cog_wheel_projectile_l"}
+        end
+        assert(D.tick(hero,ctx) and D.commit,"no gap search")
+        assert(D.commit.y>118 and D.commit.y<182,"did not use the safe side of the wheel wave "..D.commit.y)
+        D.reset();H.reset()
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.46: Gyrocopter opening and souvenirs OK\n")
+end
+
 local function regressions3845()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -7399,7 +7605,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

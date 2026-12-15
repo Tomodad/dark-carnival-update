@@ -3943,6 +3943,25 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	-- alternate every 0.3s and the hero just shuffled in place while the pack hit it. Once a flee direction is
 	-- chosen, commit to it for ~0.9s — BUT ranged heroes still orb-walk shoot whenever attack is ready and safe,
 	-- and if we get ROOTED or BOXED IN (shut >= 10 / body-blocked), drop flee_lock immediately and FIGHT!
+	-- A movement order discards every Gatling stack. Hold between volleys
+	-- only with a real follow-up shot and a clear, stable firing position.
+	if target and ranged and hp>=0.48 and adjacent==0 and threatened<=allowance
+		and not (goal or door_left or run.guard_zone or need_chase_prio or evade or pinched or trapped
+			or is_tethered or run.minigame or run.flee_lock or boss_tgt or spot.active
+			or shared.dc_dodger_pending or shared.dc_spotlight_active or target.closing)
+		and (NPC.HasModifier(hero,"modifier_gyrocopter_flak_cannon")
+			or NPC.HasModifier(hero,"modifier_gyrocopter_flak_cannon_dc")
+			or fight.has_relic(hero,"gatling_core"))
+		and not NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_DISARMED)
+		and fight.dist(hx,hy,target.x+(target.vx or 0)*0.28,target.y+(target.vy or 0)*0.28)<=range+(target.hull or 0)
+		and spot.point_hazard(hx,hy,t)<0.25 then
+		if ready then return shoot() end
+		if not NPC.IsRunning(hero) and run.last_shot and t>=run.last_shot and t-run.last_shot<=spa+0.18 then
+			set_task("fight")
+			run.mv,run.spot=nil,nil
+			return true
+		end
+	end
 	if snap and not (goal or door_left or run.guard_zone or need_chase_prio or evade or pinched
 		or trapped or is_tethered or run.minigame) and adjacent==0 and threatened<=allowance and here_haz<0.7 then
 		if ready then return shoot() end

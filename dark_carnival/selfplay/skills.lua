@@ -13,6 +13,20 @@ local function next_skill(hero)
 	local h_lvl = NPC.GetCurrentLevel(hero)
 	local npc_name = NPC.GetUnitName(hero)
 	local hkey = hero_key(hero)
+	if hkey=="gyrocopter" or hkey=="gyrocopter_dc" then
+		local function first(id)
+			local nm="gyrocopter_"..id
+			local ab=NPC.GetAbility(hero,nm.."_dc") or NPC.GetAbility(hero,nm)
+			if ab and Ability.GetLevel(ab)==0 and not Ability.IsHidden(ab)
+				and Ability.CanBeUpgraded(ab) and t>=(run.train_blocked[Entity.GetIndex(ab)] or 0) then return ab end
+		end
+		local radio=fight.has_relic(hero,"aviators_radio")
+		local early_r=radio or fight.has_relic(hero,"wingmans_badge")
+		local ab=(early_r and first("call_down")) or (radio and first("homing_missile"))
+			or (fight.has_relic(hero,"rocket_rig") and first("rocket_barrage"))
+			or first("flak_cannon") or first("rocket_barrage") or first("homing_missile")
+		if ab then return ab,"gyro_open" end
+	end
 	if hkey=="hoodwink" or hkey=="hoodwink_dc" then
 		local function learn(id,first)
 			local nm="hoodwink_"..id
@@ -192,26 +206,39 @@ end
 local function level_up(hero)
 	local points = Hero.GetAbilityPoints(hero)
 	local last = run.last_train
-	if last and now() - last.t < 0.6 then return false end
-	if last and points >= last.points then
-		run.train_fails = run.train_fails or {}
-		local fc = (run.train_fails[last.index] or 0) + 1
-		run.train_fails[last.index] = fc
-		local cd = fc == 1 and 10 or (fc == 2 and 45 or 120)
-		run.train_blocked[last.index] = now() + cd
-	elseif last and points < last.points and run.train_fails then
-		run.train_fails[last.index] = nil
+	local t=now()
+	if last and t>=last.t and t-last.t<0.6 then return false end
+	if last and t>=last.t then
+		-- Earning another skill point while a train order is in flight is
+		-- normal. Check the ability itself, not just the unspent point count.
+		local live=last.name and NPC.GetAbility(hero,last.name)
+		local same=live and Entity.GetIndex(live)==last.index
+		local lvl=same and Ability.GetLevel(live)
+		local confirmed=(lvl and last.level and lvl>last.level) or (not same and points<last.points)
+		if confirmed then
+			if run.train_fails then run.train_fails[last.index]=nil end
+			run.train_blocked[last.index]=nil
+			if Log and Log.Write and same then
+				Log.Write(string.format("[SelfPlay] Изучено %s ур.%d",last.name,lvl))
+			end
+		elseif points>0 then
+			run.train_fails=run.train_fails or {}
+			local fc=(run.train_fails[last.index] or 0)+1
+			run.train_fails[last.index]=fc
+			run.train_blocked[last.index]=t+(fc==1 and 1.2 or fc==2 and 5 or fc==3 and 15 or 60)
+		end
 	end
 	run.last_train = nil
 	if points <= 0 then return false end
 	local ab, src_tag = next_skill(hero)
 	if not ab then return false end
-	order(ORDER.DOTA_UNIT_ORDER_TRAIN_ABILITY, nil, nil, ab)
-	run.last_train = {index = Entity.GetIndex(ab), points = points, t = now()}
+	local name,level=Ability.GetName(ab),Ability.GetLevel(ab)
+	if order(ORDER.DOTA_UNIT_ORDER_TRAIN_ABILITY, nil, nil, ab)==false then return false end
+	run.last_train={index=Entity.GetIndex(ab),points=points,t=t,name=name,level=level}
 	if Log and Log.Write then
 		Log.Write(string.format("[SelfPlay] Прокачка: %s -> ур.%d (%s)",
-			tostring(Ability.GetName(ab) or "?"), math.floor((Ability.GetLevel(ab) or 0) + 1),
-			src_tag == "hw_relic" and "Hoodwink souvenir" or src_tag == "veno_open" and "Venomancer" or src_tag == "mirror" and "Pocket Mirror" or (src_tag == "brain" and "dc-build-brain" or "HERO_PLAN")))
+			tostring(name or "?"), math.floor((level or 0) + 1),
+			src_tag=="gyro_open" and "Gyrocopter" or src_tag == "hw_relic" and "Hoodwink souvenir" or src_tag == "veno_open" and "Venomancer" or src_tag == "mirror" and "Pocket Mirror" or (src_tag == "brain" and "dc-build-brain" or "HERO_PLAN")))
 	end
 	return true
 end
