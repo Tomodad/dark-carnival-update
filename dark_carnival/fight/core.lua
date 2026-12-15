@@ -10,6 +10,17 @@ function fight.has_relic(hero,key)
 		or NPC.GetItem(hero,"item_"..stem,true)~=nil
 end
 
+-- Gorgon's Gem makes mana a damage barrier. Use this estimate only for
+-- positioning and risk. Actual healing decisions still use the health bar.
+function fight.combat_health(hero,hp)
+	if not fight.has_relic(hero,"gorgons_gem") then return hp end
+	local cap=NPC.GetMaxMana(hero) or 0
+	if cap<=0 then return hp end
+	local maxhp=math.max(1,Entity.GetMaxHealth(hero) or 1)
+	local mana=math.max(0,NPC.GetMana(hero) or 0)
+	return math.min(hp,(maxhp*hp+mana)/(maxhp+cap)),mana,cap
+end
+
 -- Read equipped upgrades at decision time. A Scepter parked in the
 -- backpack must not silently unlock abilities. Also accept absorbed ones.
 function fight.has_scepter(hero)

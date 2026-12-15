@@ -3105,7 +3105,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			return true
 		end
 	end
-	local hp = hp_frac(hero)
+	local hp = fight.combat_health(hero,hp_frac(hero))
 	local ranged = NPC.IsRanged(hero)
 	if hp<0.39 and not fight.brawl then units=scope.guard_eggs(units,pos,hp) end
 	run.standoff = ranged

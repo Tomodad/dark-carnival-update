@@ -51,9 +51,18 @@ end
 
 local function field(hero,center,t)
 	local risks,prizes={},{}
-	local function risk(p,r,from,until_t)
+	local function risk(p,r,from,until_t,marker)
 		if p and length(p.x-center.x,p.y-center.y)<2200 then
-			risks[#risks+1]={x=p.x,y=p.y,r=r,from=from,stop=until_t}
+			if not marker and r>=300 then
+				for _,h in ipairs(risks) do
+					if h.marker and (p.x-h.x)^2+(p.y-h.y)^2<55^2 then
+						h.r=math.max(h.r,r)
+						h.stop=math.max(h.stop,until_t)
+						return
+					end
+				end
+			end
+			risks[#risks+1]={x=p.x,y=p.y,r=r,from=from,stop=until_t,marker=marker}
 		end
 	end
 	for _,a in ipairs(scope.fight.heroes()) do
@@ -64,7 +73,7 @@ local function field(hero,center,t)
 		end
 	end
 	for _,h in pairs(side.hazards) do
-		if h.expires>t then risk(h.pos,math.max(310,h.r or 0),0,h.expires-t) end
+		if h.expires>t then risk(h.pos,math.max(310,h.r or 0),0,h.expires-t,h.globe_marker) end
 	end
 	for id,r in pairs(side.rewards) do
 		if r.is_globe_drop and r.expires>t and r.pos and r.kind then
@@ -134,7 +143,18 @@ local function plan(s,p,c,risks,prizes)
 		if worst==0 then score=score-gain else target=nil end
 		if not best or score<best then best,choice=score,{x=ax,y=ay,target=target,emergency=worst>0} end
 	end
-	candidate(0,0)
+	-- Keep intentional braking in open space. At rest on a bomb,
+	-- compare only actual escape headings with the same wind/edge model.
+	local coast=true
+	if length(s.vx,s.vy)<55 and length(p.x-c.x,p.y-c.y)<730 then
+		for _,h in ipairs(risks) do
+			if h.r>=300 and h.from<=0.9 and h.stop>0 and (p.x-h.x)^2+(p.y-h.y)^2<(h.r+32)^2 then
+				coast=false
+				break
+			end
+		end
+	end
+	if coast then candidate(0,0) end
 	for i=0,23 do
 		local a=i*math.pi/12
 		candidate(math.cos(a),math.sin(a))
@@ -196,6 +216,7 @@ function side.drive_globe(hero,t,dash)
 	s.t,s.x,s.y,s.started=t,p.x,p.y,true
 	if NPC.IsStunned(hero) or NPC.HasModifier(hero,"modifier_dark_carnival_rolling_globe_mad_dash")
 		or NPC.HasModifier(hero,"modifier_dark_carnival_rolling_globe_catch_breath") then return end
+	side.prune_fx(t)
 	local risks,prizes=field(hero,g.center,t)
 	if dash and t>=(s.dash_after or 0) and can_dash(hero,s,p,g.center,t,risks)
 		and Ability.IsCastable(dash,NPC.GetMana(hero)) then

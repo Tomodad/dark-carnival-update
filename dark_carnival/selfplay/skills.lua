@@ -182,6 +182,18 @@ local function next_skill(hero)
 	local hkey = hero_key(hero)
 	local skill,relic=souvenir_open(hero,hkey:gsub("_dc$",""),t)
 	if skill then return skill,"souvenir "..relic end
+	if (hkey=="techies" or hkey=="techies_dc") and h_lvl>=4 then
+		-- Unlock a defensive cast before the first automaton. Keep the
+		-- ultimate at levels 6/12/18 if a level-up was missed earlier.
+		local mines=NPC.GetAbility(hero,"techies_land_mines")
+		local w=NPC.GetAbility(hero,"techies_reactive_tazer_dc") or NPC.GetAbility(hero,"techies_reactive_tazer")
+		local can_mine=mines and not Ability.IsHidden(mines) and Ability.CanBeUpgraded(mines)
+			and h_lvl>=6 and t>=(run.train_blocked[Entity.GetIndex(mines)] or 0)
+		if not can_mine and w and Ability.GetLevel(w)==0 and not Ability.IsHidden(w)
+			and Ability.CanBeUpgraded(w) and t>=(run.train_blocked[Entity.GetIndex(w)] or 0) then
+			return w,"early disarm"
+		end
+	end
 	if hkey=="spirit_breaker" or hkey=="spirit_breaker_dc" then
 		local function first(id)
 			local nm="spirit_breaker_"..id

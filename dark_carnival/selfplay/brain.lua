@@ -937,7 +937,7 @@ local function stage_step(hero)
 			local eff_d = math.max(d, plen)
 			local speed = math.max(200, NPC.GetMoveSpeed(hero))
 			local travel = math.max(1.22 * plen, 1.45 * d) / speed
-			local hp_now = hp_frac(hero)
+			local hp_now = fight.combat_health(hero,hp_frac(hero))
 			local units = ui.fight:Get() and fight.enemies(hero, pos, 1050) or {}
 			local cw = 0
 			for _, u in ipairs(units) do
@@ -2440,10 +2440,12 @@ local function selfplay_on_update_body()
 		local hp = Entity.GetHealth(hero) / math.max(1, Entity.GetMaxHealth(hero))
 		local near = fight.enemies(hero, Entity.GetAbsOrigin(hero), 650)
 		local exit = exit_spot(hero)
+		local risk,mana,cap=fight.combat_health(hero,hp)
+		local shield=mana and string.format(" mana %.0f/%.0f effective %.0f%%",mana,cap,risk*100) or ""
 		log("beat", string.format("hp %.0f%% (%d) crowd %.1f limit %.1f lvl %d left %s exit %s", hp * 100, math.floor(Entity.GetHealth(hero) or 0),
-			crowd_weight(hero, near, 650), engage_limit(hero, hp), math.floor(NPC.GetCurrentLevel(hero) or 0), tostring(phase_left()),
+			crowd_weight(hero, near, 650), engage_limit(hero, risk), math.floor(NPC.GetCurrentLevel(hero) or 0), tostring(phase_left()),
 			exit and string.format("%.0f at %.0f,%.0f me %.0f,%.0f", (exit - Entity.GetAbsOrigin(hero)):Length2D(), exit.x, exit.y,
-				Entity.GetAbsOrigin(hero).x, Entity.GetAbsOrigin(hero).y) or "-"))
+				Entity.GetAbsOrigin(hero).x, Entity.GetAbsOrigin(hero).y) or "-")..shield)
 		log("combat", string.format("think %.1fms swings %d xp %.0f ", run.think_ms or 0, run.attacks or 0, Hero.GetCurrentXP(hero)) .. (run.dbg or ""))
 		run.think_ms, run.dbg, run.attacks = 0, nil, 0
 		if run.hurt then

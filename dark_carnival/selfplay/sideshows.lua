@@ -141,6 +141,7 @@ function side.on_particle_create(data)
 		end
 	end
 	local is_gdrop = side_is_globe_drop_fx(nm)
+	if is_gdrop then side.hazards[data.index]=nil end
 	if enc == "bonus_player_battle" or enc == "bonus_mystery_box" then return end
 	if not enc:find("^bonus_") and not (is_gdrop and not run.in_airlock) then return end
 	if ui.debug:Get() and not side.seen_fx[nm] then
@@ -151,6 +152,13 @@ function side.on_particle_create(data)
 	local eid = data.entity_id or data.entity_for_modifiers_id
 	local init_pos = (data.position and (data.position.x ~= 0 or data.position.y ~= 0)) and Vector(data.position.x, data.position.y, data.position.z) or nil
 	-- Track minigame reward particles (including Valve's rolling_globe_drop.vpcf!)
+	-- In Rolling Globe a ground warning may be the only observable
+	-- indication of a bomb. Never depend on its drop model or CP2.
+	if enc:find("rolling_globe",1,true) and nm:find("calldown_marker",1,true) then
+		side.rewards[data.index]=nil
+		side.hazards[data.index]={pos=init_pos,r=355,expires=t+4.9,name=nm,globe_marker=true}
+		return
+	end
 	if side_is_reward_fx(nm) and not nm:find("bomb", 1, true) and not nm:find("hazard", 1, true) and not nm:find("trap", 1, true) then
 		local val = nm:find("life", 1, true) and 170
 			or (nm:find("tome", 1, true) and 125
@@ -201,6 +209,14 @@ function side.on_particle_update(data)
 	if cp ~= nil and cp ~= 0 and cp ~= 1 and cp ~= 2 then return end
 	local p = data.position
 	local h = side.hazards[data.index]
+	if h and h.globe_marker then
+		if cp==0 and (p.x~=0 or p.y~=0 or p.z~=0) then
+			h.pos=Vector(p.x,p.y,p.z)
+		elseif cp==1 and p.x>=150 and p.x<=440 and math.abs(p.y)<=p.x+2 and math.abs(p.z)<=p.x+2 then
+			h.r=math.max(355,p.x+80)
+		end
+		return
+	end
 	if h then
 		if p.x == 0 and p.y == 0 and p.z == 0 then return end
 		if cp == 1 and p.x > 60 and p.x < 520 and p.y == 0 and p.z == 0 then
@@ -285,7 +301,12 @@ end
 
 function side.on_particle_destroy(data)
 	if not (data and data.index) then return end
-	side.hazards[data.index] = nil
+	local old=side.hazards[data.index]
+	if old and old.globe_marker and old.pos then
+		old.expires=math.min(old.expires,now()+0.28)
+	else
+		side.hazards[data.index]=nil
+	end
 	local drop=side.rewards[data.index]
 	if drop and drop.kind=="bomb" and drop.pos and side.globe and side.globe.center
 		and drop.pos.z-side.globe.center.z<=380 then

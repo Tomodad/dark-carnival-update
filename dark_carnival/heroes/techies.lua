@@ -2,113 +2,204 @@ return function(scope)
 local hb, origin, fight, dist = scope.hb, scope.origin, scope.fight, scope.dist
 local has, B_UNIT, B_POINT, B_NO_TARGET = scope.has, scope.B_UNIT, scope.B_POINT, scope.B_NO_TARGET
 
--- =============================================================================
--- TECHIES: Medic Spring Launch -> Damaging Minefield Sign -> Reactive Tazer
---          (+ Spare Coil ground Tesla Coil + early detonate!) -> Sticky Bomb ->
---          Proximity Mines (spaced!) -> Safe Blast Off!
--- =============================================================================
-function hb.techies(hero, ctx, allow_fn)
-	local hx, hy = origin(hero)
-	local units = ctx.units
-	local t = GameRules.GetGameTime()
+local function value(ab,key,fallback)
+	local v=scope.special(ab,{key})
+	return v>0 and v or fallback
+end
 
-	-- 0) Medic Spring souvenir: Blast Off! enters a windup to load allies and unlocks techies_suicide_launch_dc!
-	--    Launch cleanly after 0.35s (or immediately at low HP) so Techies never sits frozen in windup!
-	local slaunch = hb.find_ab(hero, {"techies_suicide_launch_dc", "techies_suicide_launch"}, allow_fn)
-	if slaunch and not Ability.IsHidden(slaunch) and hb.ready_ok(hero, slaunch, ctx) then
-		if (t - (hb.medic_windup_t or -99)) >= 0.35 or ctx.hp < 0.55 then
-			return hb.cast_nt(slaunch, ctx)
+-- Don't spend the last part of the damage barrier on one creep. Damage
+-- refunds are not guaranteed and only arrive after contact.
+local function affordable(mana,cap,ab,risk,valuable)
+	if not mana then return true end
+	local cost=math.max(0,Ability.GetManaCost(ab) or 0)
+	if cost==0 then return true end
+	local reserve=valuable and 0.12 or 0.27
+	if risk<0.42 then reserve=reserve+0.07 end
+	return mana-cost>=cap*reserve
+end
+
+local function tazer(hero,ctx,ab,t,risk,coil)
+	local hx,hy=origin(hero)
+	local beh=hb.ab_beh(ab)
+	local range=hb.ab_range(hero,ab,600)
+	local radius=value(ab,"explosion_radius",400)
+	if coil then radius=math.max(radius,600) end
+	local danger,elite=hb.contact(ctx,390,0.12)
+	local close=danger>=2 or (danger>=1 and (elite or risk<0.72 or ctx.kiting))
+	local target,urgent
+	if has(beh,B_UNIT) then
+		local ally,health=hb.aid_target(hero,ctx,range,0.68,false)
+		if ally and ally~=hero then
+			local ax,ay=origin(ally)
+			if hb.future_hits(ctx.units,ax,ay,430,0.20)>0 then
+				target,urgent=ally,health<0.40
+			end
 		end
+		if close and (risk<0.43 or (not urgent and (ctx.trapped or ctx.kiting or not target))) then
+			target,urgent=hero,true
+		end
+	end
+	-- A stationary coil lasts twice as long. Keep it pulsing through a
+	-- crowd; only give up the ground cast for a threatened hero.
+	if not urgent and (has(beh,B_POINT) or coil) then
+		local x,y,_,n=fight.best_circle(hx,hy,ctx.units,radius-45,range,0.70,ctx.focus,true)
+		if x and (n>=2 or (ctx.focus and fight.elite(ctx.focus) and
+			dist(x,y,ctx.focus.x,ctx.focus.y)<radius)) then
+			local ok,cp,inst=hb.cast_pos(ab,x,y,ctx)
+			if ok then hb.techies_tazer={hero=hero,at=t,ground=true} end
+			return ok,cp,inst
+		end
+	end
+	if not target and has(beh,B_UNIT) then
+		local front=hb.best_ally(hero,range,"frontline",ctx.units)
+		if front then
+			local ax,ay=origin(front)
+			if hb.future_hits(ctx.units,ax,ay,390,0.22)>=2 then target=front end
+		end
+		if not target and danger>0 then target=hero end
+	end
+	local ok,cp,inst
+	if target then
+		ok,cp,inst=hb.cast_tgt(ab,target,ctx)
+	elseif has(beh,B_NO_TARGET) and close then
+		ok,cp,inst=hb.cast_nt(ab,ctx)
+		target=hero
+	end
+	if ok then
+		hb.techies_tazer={hero=hero,at=t,target=target,radius=radius,duration=value(ab,"duration",6)}
+	end
+	return ok,cp,inst
+end
+
+local function stop_tazer(hero,ctx,t,allow_fn)
+	local buff=hb.techies_tazer
+	if not buff or buff.hero~=hero or buff.ground or t-buff.at<0.32 or t-buff.at>buff.duration-0.18 then return end
+	local tgt=buff.target
+	if not tgt or not Entity.IsEntity(tgt) or not Entity.IsAlive(tgt) then return end
+	local hp=Entity.GetHealth(tgt)/math.max(1,Entity.GetMaxHealth(tgt))
+	if hp>0.45 then return end
+	local x,y=origin(tgt)
+	if hb.future_hits(ctx.units,x,y,buff.radius-38,0.12)<2 then return end
+	local stop=hb.find_ab(hero,{"techies_reactive_tazer_stop_dc","techies_reactive_tazer_stop"},allow_fn)
+	if not stop or not hb.ready_ok(hero,stop,ctx) then return end
+	local ok,cp,inst=hb.cast_nt(stop,ctx)
+	if ok then hb.techies_tazer=nil end
+	return ok,cp,inst
+end
+
+local function sticky(hero,ctx,ab,risk,mana,cap)
+	local hx,hy=origin(hero)
+	local range=hb.ab_range(hero,ab,1000)
+	local bonus=fight.has_relic(hero,"cluster_charge") or fight.has_relic(hero,"caustic_finale")
+	local splash=value(ab,"explosion_radius",350)
+	local x,y,_,n=fight.best_circle(hx,hy,ctx.units,hb.radius(ab,300),range,0.38,ctx.focus,bonus)
+	if not x then return end
+	-- The primary bomb latches; count the nearby victims again during the chase.
+	local future=hb.future_hits(ctx.units,x,y,splash,0.90)
+	local major=ctx.focus and fight.elite(ctx.focus) and dist(ctx.focus.x,ctx.focus.y,x,y)<=splash
+	if n<1 or not affordable(mana,cap,ab,risk,major or math.max(n,future)>=2) then return end
+	return hb.cast_pos(ab,x,y,ctx)
+end
+
+local function mines(hero,ctx,ab,risk,mana,cap)
+	if ctx.last_hit then return end
+	local hx,hy=origin(hero)
+	local radius=hb.radius(ab,500)
+	local arm=value(ab,"activation_delay",1)
+	local range=hb.ab_range(hero,ab,450)
+	local spacing=value(ab,"placement_radius",350)+5
+	local x,y=hb.new_zone("mine",ctx,radius-32,range,arm,spacing,1,math.huge)
+	if not x then return end
+	local ordnance=fight.has_relic(hero,"bombastic_ordnance")
+	if ordnance and dist(hx,hy,x,y)<115 then
+		-- An automatic forward launch can strand us across an obstacle.
+		-- Offset the mine toward the pack, keeping our current path clear.
+		local f=ctx.focus or ctx.units[1]
+		if not f then return end
+		local dx,dy=f.x-hx,f.y-hy
+		local d=math.sqrt(dx*dx+dy*dy)
+		if d<1 or range<160 then return end
+		x,y=hx+dx*160/d,hy+dy*160/d
+		for _,p in ipairs(hb.zones.mine or {}) do
+			if dist(p.x,p.y,x,y)<spacing then return end
+		end
+	end
+	local n=hb.future_hits(ctx.units,x,y,radius-24,arm)
+	local focus=ctx.focus
+	local major=focus and fight.elite(focus) and dist(x,y,focus.x+(focus.vx or 0)*arm,focus.y+(focus.vy or 0)*arm)<radius
+	if n<1 or (n<2 and not major) or not affordable(mana,cap,ab,risk,major or n>=3) then return end
+	local count=Ability.GetCurrentCharges and Ability.GetCurrentCharges(ab)
+	if count==1 and not major and n<3 and not ctx.trapped then return end
+	return hb.place("mine",ab,x,y,ctx,6)
+end
+
+local function blast(hero,ctx,ab,risk,mana,cap,t)
+	if ctx.no_dash or ctx.dodge_pending or ctx.dodge_only or risk<0.46 then return end
+	local hx,hy=origin(hero)
+	local radius=hb.radius(ab,400)
+	local medic=fight.has_relic(hero,"medic_spring")
+	local range=hb.ab_range(hero,ab,1000)
+	if medic then range=math.max(range,1400+(NPC.GetCastRangeBonus(hero) or 0)) end
+	local prep=math.max(0,Ability.GetCastPoint(ab,false) or 1)
+	local flight=value(ab,"duration",0.75)
+	local lead=flight+(medic and math.min(prep,0.35) or prep)
+	local x,y,_,n=fight.best_circle(hx,hy,ctx.units,radius-24,range,lead,ctx.focus,true,lead)
+	local rescue=false
+	if medic then
+		local ally=hb.aid_target(hero,ctx,range,0.52,false)
+		if ally and ally~=hero then
+			local ax,ay=origin(ally)
+			local around=hb.future_hits(ctx.units,ax,ay,radius-40,lead)
+			if around>0 and fight.safe_dash(ctx,ax,ay) then
+				x,y,n,rescue=ax,ay,around,true
+			end
+		end
+	end
+	if not x or not affordable(mana,cap,ab,risk,rescue or n>=3) then return end
+	if not rescue and (ctx.kiting or risk<0.60 or n<3) then return end
+	if ctx.danger_fn and (ctx.danger_fn(hx,hy) or 0)>0.25 then return end
+	if not fight.safe_dash(ctx,x,y) then return end
+	local ok,cp,inst=hb.cast_pos(ab,x,y,ctx)
+	if ok then hb.medic_windup_t=t end
+	return ok,cp,inst
+end
+
+function hb.techies(hero,ctx,allow_fn)
+	local hx,hy=origin(hero)
+	local t=GameRules.GetGameTime()
+	local risk,mana,cap=fight.combat_health(hero,ctx.hp)
+	local launch=hb.find_ab(hero,{"techies_suicide_launch_dc","techies_suicide_launch"},allow_fn)
+	if launch and hb.ready_ok(hero,launch,ctx) then
+		if t-(hb.medic_windup_t or -99)>=0.35 or risk<0.55 then return hb.cast_nt(launch,ctx) end
 		return false
 	end
-
-	-- 0b) Reactive Tazer early detonate when surrounded & hurt (disarms + blasts attackers immediately!)
-	local tz_stop = hb.find_ab(hero, {"techies_reactive_tazer_stop_dc", "techies_reactive_tazer_stop"}, allow_fn)
-	if tz_stop and not Ability.IsHidden(tz_stop) and hb.ready_ok(hero, tz_stop, ctx) then
-		if ctx.hp < 0.48 and hb.enemies_in(units, hx, hy, 380) >= 2 then
-			return hb.cast_nt(tz_stop, ctx)
-		end
+	local ok,cp,inst=stop_tazer(hero,ctx,t,allow_fn)
+	if ok then return ok,cp,inst end
+	local tz=hb.find_ab(hero,{"techies_reactive_tazer_dc","techies_reactive_tazer"},allow_fn)
+	if tz and hb.ready_ok(hero,tz,ctx) then
+		ok,cp,inst=tazer(hero,ctx,tz,t,risk,fight.has_relic(hero,"spare_coil"))
+		if ok then return ok,cp,inst end
 	end
-
-	-- 1) Reactive Tazer (DC: FRIENDLY UNIT_TARGET MS+disarm; Spare Coil ALSO targets ground as a 2x-duration Tesla Coil!)
-	local tz = hb.find_ab(hero, {"techies_reactive_tazer_dc", "techies_reactive_tazer"}, allow_fn)
-	if tz and hb.ready_ok(hero, tz, ctx) then
-		local beh = hb.ab_beh(tz)
-		local coil = hb.has_mod(hero, "modifier_item_dark_carnival_relic_spare_coil")
-		local rng = hb.ab_range(hero, tz, 650)
-		-- Emergency self/ally save takes priority if someone is hurt or swarmed
-		if has(beh, B_UNIT) then
-			local ally = hb.best_ally(hero, rng, "hurt", units)
-			local ahp = ally and (Entity.GetHealth(ally) / math.max(1, Entity.GetMaxHealth(ally))) or 1
-			if ally and ahp < 0.62 then
-				return hb.cast_tgt(tz, ally, ctx)
-			elseif ctx.hp < 0.68 or hb.enemies_in(units, hx, hy, 380) >= 2 then
-				return hb.cast_tgt(tz, hero, ctx)
-			end
-		end
-		-- Spare Coil ground Tesla Coil: lasts 2x duration & shocks enemies around it!
-		if (coil or has(beh, B_POINT)) and has(beh, B_POINT) then
-			local x, y, sc, hits = fight.best_circle(hx, hy, units, 420, rng, 0.15, ctx.focus)
-			if x and (hits >= 2 or sc >= 2.0 or ctx.big) then
-				return hb.cast_pos(tz, x, y, ctx)
-			end
-		end
-		if has(beh, B_UNIT) then
-			local ally = hb.best_ally(hero, rng, "frontline", units)
-			if ally then
-				local ax, ay = origin(ally)
-				if hb.enemies_in(units, ax, ay, 450) >= 2 then
-					return hb.cast_tgt(tz, ally, ctx)
-				end
-			end
-			if hb.enemies_in(units, hx, hy, 420) >= 1 then
-				return hb.cast_tgt(tz, hero, ctx)
-			end
-		elseif has(beh, B_NO_TARGET) and (ctx.hp < 0.75 or hb.enemies_in(units, hx, hy, 400) >= 1) then
-			return hb.cast_nt(tz, ctx)
-		end
+	local sb=hb.find_ab(hero,{"techies_sticky_bomb"},allow_fn)
+	if sb and hb.ready_ok(hero,sb,ctx) then
+		ok,cp,inst=sticky(hero,ctx,sb,risk,mana,cap)
+		if ok then return ok,cp,inst end
 	end
-
-	-- 2) Minefield Sign (Dark Carnival: REAL DAMAGING MINEFIELD AURA! Short 10u cast range -> plant under feet when pack/boss is near!)
-	local msign = hb.find_ab(hero, {"techies_minefield_sign_dc"}, allow_fn)
-	if msign and hb.ready_ok(hero, msign, ctx) then
-		local n_ms, sc_ms = hb.enemies_in(units, hx, hy, 480)
-		if n_ms >= 2 or sc_ms >= 2.2 or (ctx.big and n_ms >= 1) then
-			return hb.cast_pos(msign, hx, hy, ctx)
-		end
+	local mine=hb.find_ab(hero,{"techies_land_mines"},allow_fn)
+	if mine and hb.ready_ok(hero,mine,ctx) then
+		ok,cp,inst=mines(hero,ctx,mine,risk,mana,cap)
+		if ok then return ok,cp,inst end
 	end
-
-	-- 3) Sticky Bomb (Cluster Charge spawns extra sticky bombs!)
-	local sb = hb.find_ab(hero, {"techies_sticky_bomb"}, allow_fn)
-	if sb and hb.ready_ok(hero, sb, ctx) then
-		local rng = hb.ab_range(hero, sb, 1000)
-		local x, y, sc, hits = fight.best_circle(hx, hy, units,hb.radius(sb,300),rng,0.35,ctx.focus)
-		if x and (hits >= 1 or sc >= 1.5) then
-			return hb.cast_pos(sb, x, y, ctx)
-		end
+	local sign=hb.find_ab(hero,{"techies_minefield_sign_dc"},allow_fn)
+	if sign and hb.ready_ok(hero,sign,ctx) and risk>=0.58 and hb.can_channel(ctx,230) then
+		local radius=value(sign,"aura_radius",650)
+		local n,elite=hb.contact(ctx,radius-55,0.75)
+		if n>=3 or (elite and n>=1) then return hb.cast_pos(sign,hx,hy,ctx) end
 	end
-
-	-- 4) Proximity Mines (space mines >= 355u apart so they never fail placement; Bombastic Ordnance aware!)
-	local lm = hb.find_ab(hero, {"techies_land_mines"}, allow_fn)
-	if lm and hb.ready_ok(hero, lm, ctx) then
-		local rng = hb.ab_range(hero, lm, 450)
-		local x,y=hb.new_zone("mine",ctx,400,rng,0.4,355,1,math.huge)
-		if x then return hb.place("mine",lm,x,y,ctx,6) end
-	end
-
-	-- 5) Blast Off! (ONLY when healthy >= 0.56 and jumping onto a real pack/boss; tracks Medic Spring windup!)
-	local bo = hb.find_ab(hero, {"techies_suicide_dc", "techies_suicide"}, allow_fn)
-	if bo and hb.ready_ok(hero, bo, ctx) and not ctx.kiting and ctx.hp >= 0.56 then
-		local rng = hb.ab_range(hero, bo, 1000)
-		local x, y, sc, hits = fight.best_circle(hx, hy, units, 400, rng, 0.75, ctx.focus)
-		if x and (hits >= 3 or sc >= 3.5) and fight.safe_dash(ctx, x, y) then
-			local fired, cp, instant = hb.cast_pos(bo, x, y, ctx)
-			if fired then hb.medic_windup_t = t end
-			return fired, cp, instant
-		end
-	end
+	local bo=hb.find_ab(hero,{"techies_suicide_dc","techies_suicide"},allow_fn)
+	if bo and hb.ready_ok(hero,bo,ctx) then return blast(hero,ctx,bo,risk,mana,cap,t) end
 	return false
 end
 
-hb.DISPATCH.techies = hb.techies
+hb.DISPATCH.techies=hb.techies
 end

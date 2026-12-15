@@ -58,6 +58,7 @@ function hb.reset()
 	hb.summon_target = {}
 	hb.troll_hatchet_t = -99
 	hb.medic_windup_t = -99
+	hb.techies_tazer=nil
 end
 
 function hb.valid_ab(ab)

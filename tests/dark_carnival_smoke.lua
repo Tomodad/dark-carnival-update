@@ -1281,6 +1281,186 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3861()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local side=play.side
+        local g=side.globe
+        local save,mini,enc=play.order,run.minigame,run.encounter
+        run.minigame,run.encounter=true,"bonus_rolling_globe"
+        local last
+        g.center=Vector(600,3430,128)
+        hero.pos=Vector(595,3437,128)
+        play.order=function(_,_,p) last=p;return true end
+        local function step(dt)
+            last=nil
+            world.t=world.t+dt
+            side.drive_globe(hero,world.t,nil)
+        end
+        local id=9881
+        local fx={index=id,fullName="particles/enemies/calldown_marker.vpcf"}
+        side.on_particle_create(fx)
+        side.on_particle_update({index=id,controlPoint=1,position=Vector(275,-275,-275)})
+        assert(side.hazards[id] and not side.hazards[id].pos,"Marker radius became position")
+        side.on_particle_update({index=id,controlPoint=0,position=Vector(679,3437,128)})
+        step(0.10)
+        assert(last and last.x<430 and side.hazards[id].r==355,"Globe ignored lone warning")
+        side.release_globe()
+        step(2.6)
+        assert(last and last.x<430,"Marker prematurely expired")
+        side.on_particle_destroy(fx)
+        side.release_globe()
+        step(0.1)
+        assert(last and last.x<430,"Brake at explosion")
+        side.release_globe()
+        step(0.35)
+        assert(not side.hazards[id] and last and last.x==595,"Ghost marker")
+        side.release_globe()
+        side.on_particle_create(fx)
+        side.on_particle_update({index=id,controlPoint=0,position=hero.pos})
+        step(0.12)
+        assert(last and (last-hero.pos):Length2D()>350,"Globe zero move on top of warning")
+        side.on_particle_destroy(fx)
+        side.on_particle_create({index=id,name="rolling_globe_drop"})
+        assert(not side.hazards[id] and side.rewards[id],"Stale warning on reused ID")
+        side.on_particle_destroy(fx)
+        side.release_globe()
+        run.minigame,run.encounter,play.order=mini,enc,save
+        side.on_particle_create(fx)
+        assert(not side.hazards[id],"Globe handling outside minigame")
+        hero.pos=Vector(0,0,128)
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_m,old_p,old_t,old_n=Ability.GetCurrentCharges,Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,level,mods=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.level,hero.mods
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.name=500,500,1300,1500,"npc_dota_hero_techies"
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who
+        Ability.GetCurrentCharges=function(a) return a.charges end
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(...)
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_item_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local a,b,c=unit("a",350,500),unit("b",400,510),unit("c",315,520)
+        local function step(pack,extra)
+            where,which,who=nil,nil,nil
+            world.t=world.t+1.50
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            hb.techies(hero,ctx)
+            return which
+        end
+        local w=ability("techies_reactive_tazer_dc",{level=0,behavior=B_UNIT,range=600})
+        local oldpts,oldcan=Hero.GetAbilityPoints,Ability.CanBeUpgraded
+        Hero.GetAbilityPoints=function() return 1 end
+        Ability.CanBeUpgraded=function() return true end
+        hero.level=4
+        equip(w)
+        relic(nil)
+        assert(play.level_up(hero) and run.last_train.index==w.idx,"Techies: missing early support skill")
+        Hero.GetAbilityPoints,Ability.CanBeUpgraded=oldpts,oldcan
+        w.level=1
+        local stop=ability("techies_reactive_tazer_stop_dc")
+        ally.hp=172
+        assert(step({a,b})==w and who==ally,"Tazer did not protect injured frontline")
+        equip(stop)
+        assert(step({a,b})==stop,"Low ally tazer")
+        ally.hp=700
+        equip(w,stop)
+        relic("spare_coil")
+        assert(step({unit("b",650,790),unit("c",700,950)})==w and where and where.x<=601,"Coil missed pack")
+        equip(stop)
+        assert(not step({a,b}),"Coil stopped early")
+        local mine=ability("techies_land_mines",{behavior=B_POINT,charges=1,mana_cost=175,range=450})
+        equip(mine)
+        relic(nil)
+        hb.reset()
+        assert(not step({a}) and not step({a,b}),"Mine wasted last charge")
+        a.big=true
+        assert(step({a})==mine,"Mine missed single elite")
+        a.big=false
+        hb.reset()
+        mine.charges=2
+        relic("bombastic_ordnance")
+        assert(step({unit("d",30,670),unit("e",40,667)})==mine and where.x>=120,"Ordnance launch under feet")
+        assert(not step({unit("d",30,670),unit("e",40,667)}),"Mine too close to last placement")
+        hb.reset()
+        hero.mana=365
+        relic("gorgons_gem")
+        local r,mn,mx=f.combat_health(hero,1)
+        assert(math.abs(r-0.4325)<0.001 and mn==365 and mx==1500 and f.combat_health(hero,0.20)<=0.20,"Barrier math")
+        assert(not step({a,b}) and step({a,b,c})==mine,"Gorgon reserve for unimportant target")
+        hb.reset()
+        hero.mana=215
+        assert(not step({a,b,c}),"Low barrier mine")
+        local q=ability("techies_sticky_bomb",{behavior=B_POINT,mana_cost=100,range=1000})
+        equip(q)
+        assert(not step({a}) and f.managed_spell(q.name),"Generic fallback consumes shield")
+        hero.mana=1350
+        relic("cluster_charge")
+        assert(step({a,b,unit("far",910,330)})==q and where.x<690,"Cluster ignored nearby pack")
+        local e=ability("techies_suicide",{behavior=B_POINT,range=1000,cast_point=1})
+        equip(e)
+        relic(nil)
+        a.vx,b.vx,c.vx=240,240,240
+        assert(step({a,b,c})==e and where.x>700,"Blast Off: ignored preparation time")
+        assert(not step({a,b,c},{danger_fn=function(x) return x>600 and 1 or 0 end}),"Unsafe Blast Off")
+        a.vx,b.vx,c.vx=0,0,0
+        relic("medic_spring")
+        ally.hp,ally.pos=153,Vector(1250,0,128)
+        local single=unit("d",1290,810)
+        assert(step({single})==e and where.x==1250,"No long emergency heal")
+        assert(not step({single},{danger_fn=function(x) return x>=1000 and 1 or 0 end}),"Unsafe spring")
+        ally.hp=700
+        assert(not step({single}),"Wasted spring")
+        local sign=ability("techies_minefield_sign_dc",{behavior=B_POINT,range=10,cast_point=1.25})
+        equip(sign)
+        relic(nil)
+        assert(step({a,b,c})==sign and not step({a,b,c},{kiting=true}),"Channel while kiting")
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.GetCurrentCharges,Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_m,old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.level,hero.mods=hp,max_hp,mana,cap,level,mods
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.61: Techies, Gorgon barrier and charged mines OK\n")
+end
+
 local function regressions3860()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -10477,7 +10657,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end
