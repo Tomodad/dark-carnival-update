@@ -2313,7 +2313,8 @@ local function selfplay_on_update_body()
 			-- Only stage bosses use the boss scoring profile.
 			dctx.is_boss = (spot.boss ~= nil and Entity.IsEntity(spot.boss) and Entity.IsAlive(spot.boss) and spot.is_stage_boss(spot.boss))
 			dctx.items = ui.items:Get()
-			dctx.exit_shot = run._is_hoodwink and fight.hw_evade or nil
+			dctx.exit_shot = run._is_hoodwink and fight.hw_evade or run._is_bex and fight.bex_evade or nil
+			dctx.exit_reason = run._is_bex and "stop_shriek" or nil
 			dctx.stop_field = run._is_cm and fight.cm_cancel or nil
 		dctx.cm_mode = run._is_cm and fight.cm_field_mode or nil
 			dctx.stop_kisses = run._is_snapfire and scope.stop_kisses or nil
@@ -2383,7 +2384,7 @@ local function selfplay_on_update_body()
 				if run._is_largo and ui.fight:Get() and not largo_paused and not dd.issued_step and not fight.busy(hero)
 					and fight.largo_beat_tick(hero,TAG,false,true,run.task=="backstage",scope.spell_user_enabled) then return end
 				-- Cast-While-Stepping: fire instant no-turn items/spells only once moving (never race frame-0 move!)
-				if shared.dc_spotlight_active or dd.last_reason=="release_sharpshooter" or (dd.cm_until and t<dd.cm_until) or dd.last_reason=="stop_freezing_field" or dd.last_reason=="spotlight_stop_kisses" or (dd.cookie_until and t<dd.cookie_until) then return end
+				if shared.dc_spotlight_active or dd.last_reason=="release_sharpshooter" or dd.last_reason=="stop_shriek" or (dd.cm_until and t<dd.cm_until) or dd.last_reason=="stop_freezing_field" or dd.last_reason=="spotlight_stop_kisses" or (dd.cookie_until and t<dd.cookie_until) then return end
 				if ui.fight:Get() and t >= (run.next_dodge_cast or 0) and NPC.IsRunning(hero) then
 					run.next_dodge_cast = t + 0.16
 					dodge_cast(hero)
@@ -2404,9 +2405,15 @@ local function selfplay_on_update_body()
 			if fight.largo_hold(hero,t) then return end
 		elseif run._is_invoker and fight.invoker_fast_tick then
 			fight.invoker_fast_tick(hero, TAG, false)
-		elseif run._is_bex and fight.bex_check_shriek_stop and NPC.IsChannellingAbility(hero) then
+		elseif run._is_bex and fight.bex_shrieking(hero) then
 			local pos_b = Entity.GetAbsOrigin(hero)
-			fight.bex_check_shriek_stop(hero, fight.enemies(hero, pos_b, 1190+(NPC.GetCastRangeBonus(hero) or 0)), TAG, false, shared.danger_at)
+			if run.in_airlock or run.minigame or backstage_open() or run.task=="to_exit" or run.task=="backstage"
+				or (wants("Survive") and (phase_left() or 90)<=5) then
+				fight.bex_evade(hero,t,TAG)
+			else
+				fight.bex_check_shriek_stop(hero, fight.enemies(hero, pos_b, 1190+(NPC.GetCastRangeBonus(hero) or 0)), TAG, false, shared.danger_at)
+			end
+			return
 		elseif fight.check_channel_stop and (NPC.IsChannellingAbility(hero)
 			or NPC.HasModifier(hero, "modifier_crystal_maiden_freezing_field")
 			or NPC.HasModifier(hero, "modifier_crystal_maiden_freezing_field_dc")) then

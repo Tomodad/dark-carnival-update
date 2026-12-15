@@ -1281,6 +1281,120 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3866()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            f.bex_step(hero,ctx)
+            return which
+        end
+        local D=play.use("assets.dc_dodger")
+        H.reset();D.reset()
+        local e=ability("bex_shriek",{behavior=B_POINT,range=1100,cast_point=0.3})
+        local stop=ability("bex_shriek_stop",{behavior=B_NO_TARGET})
+        stop.hidden=true
+        equip("bex",e,stop)
+        local a,b,c=mob(710,0),mob(900,80),mob(831,-92)
+        assert(step({a,b,c})==e and not f.bex_shrieking(hero),"Bex: no confirmed beam yet")
+        e.hidden,stop.hidden=true,false
+        world.t=world.t+0.4
+        assert(not NPC.IsChannellingAbility(hero) and f.bex_shrieking(hero),"Bex: swapped skill was missed")
+        assert(not f.bex_check_shriek_stop(hero,{a,b,c},"dc_selfplay",false),"Bex: interrupted useful beam")
+        local boss=npc("npc_dota_dark_carnival_pugna_automaton",3,920,0,{hp=8200,max_hp=9000})
+        NPCs.InRadius=function() return {boss} end
+        local opts={items=false,diff=5,exit_shot=f.bex_evade,exit_reason="stop_shriek"}
+        hero.move_to=nil
+        H.on_particle_create({index=6866,fullName="particles/pugna_dc_netherblast_pre.vpcf",entity=boss})
+        H.on_particle_update({index=6866,controlPoint=0,position=Vector(0,0,128)})
+        H.on_particle_update({index=6866,controlPoint=1,position=Vector(250,0,0)})
+        world.t=world.t+0.05;H.tick(hero)
+        local q=H.query(0,0,world.t)
+        assert(q.primary and q.primary.nether_pre,"Bex: no Nether Blast")
+        assert(D.tick(hero,opts) and D.last_reason=="stop_shriek" and which==stop and not hero.move_to,"Bex: steer instead of cancel "..tostring(D.last_reason))
+        e.hidden,stop.hidden=false,true
+        world.t=world.t+0.07;H.tick(hero)
+        assert(D.tick(hero,opts) and hero.move_to and hero.move_to:Length2D()>255,"Bex: no getaway "..tostring(D.last_reason))
+        assert(not f.bex_evade(hero,world.t,"dc_selfplay"),"Bex: stop hidden")
+        hero.move_to=nil
+        NPCs.InRadius=function() return {} end
+        H.reset();D.reset()
+        relic("frostbite_skull")
+        assert(not step({a}),"Bex: Skull wasted on one mob")
+        assert(not step({a,b},{kiting=true}),"Bex: Skull rooted while retreating")
+        a.vy,b.vy=-160,190
+        assert(not step({a,b}),"Bex: counted a fleeting second target")
+        a.vy,b.vy=0,0
+        assert(step({a,b})==e,"Bex: no recurring Skull hits")
+        e.hidden,stop.hidden=true,false
+        local eng=ability("bex_engorge",{behavior=B_NO_TARGET})
+        equip("bex",e,stop,eng)
+        assert(not f.bex_evade(hero,world.t,"dc_selfplay") and not f.bex_shrieking(hero),"Bex: broke mobile radial attack")
+        eng.hidden=true
+        assert(f.bex_evade(hero,world.t,"dc_selfplay"),"Bex: missed directed beam after Mass")
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.66: Shriek interrupt, Frostbite and Nether Blast escape OK\n")
+end
+
 local function regressions3865()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -11514,7 +11628,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

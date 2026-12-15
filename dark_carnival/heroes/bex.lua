@@ -109,10 +109,12 @@ local function shriek_cast(hero,ctx,ab,mass,t)
 	local cp=Ability.GetCastPoint(ab,false) or 0.3
 	local x,y=origin(hero)
 	local whistle=fight.has_relic(hero,"curse_whistle")
+	local frost=fight.has_relic(hero,"frostbite_skull")
 	local targets={}
 	local function add(rx,ry,pad,score,kind,solid,save)
 		if rx*rx+ry*ry<=(range+pad+20)^2 then
 			targets[#targets+1]={x=rx,y=ry,pad=pad,weight=score,kind=kind,solid=solid,save=save}
+			return targets[#targets]
 		end
 	end
 	for _,u in ipairs(ctx.units or {}) do
@@ -125,7 +127,13 @@ local function shriek_cast(hero,ctx,ab,mass,t)
 			local solid=boss or hp>=220 or frac>=0.35
 			local w=boss and 7 or elite and 4 or solid and 2 or 0.4
 			if disabled(u.npc) or bex_is_mad(u.npc) then w=w+0.6 end
-			add(px-x,py-y,(u.hull or 24)*0.45,w,boss and "boss" or elite and "elite" or "mob",solid)
+			local v=add(px-x,py-y,(u.hull or 24)*0.45,w,boss and "boss" or elite and "elite" or "mob",solid)
+			-- Stacks reward repeated pulses. Check that the same target will still
+			-- be in the beam later, without assuming the slow has already applied.
+			if v and frost and hp>=320 then
+				local fx,fy=forecast(u,math.min(1.65,cp+dist(x,y,u.x,u.y)/speed+0.78))
+				v.fx,v.fy=fx-x,fy-y
+			end
 		end
 	end
 	if whistle then
@@ -142,7 +150,7 @@ local function shriek_cast(hero,ctx,ab,mass,t)
 	end
 	local best,dx,dy,detail
 	local function evaluate(ax,ay)
-		local score,hits,solid,elite,boss,saves,critical=0,0,0,0,0,0,0
+		local score,hits,solid,elite,boss,saves,critical,sustained=0,0,0,0,0,0,0,0
 		for _,v in ipairs(targets) do
 			if (radial and v.x*v.x+v.y*v.y<=(range+v.pad)^2)
 				or (not radial and in_beam(v.x,v.y,ax,ay,range,start_w,end_w,v.pad)) then
@@ -154,6 +162,11 @@ local function shriek_cast(hero,ctx,ab,mass,t)
 				else
 					hits=hits+1
 					if v.solid then solid=solid+1 end
+					if v.fx and ((radial and v.fx^2+v.fy^2<=range^2)
+						or (not radial and in_beam(v.fx,v.fy,ax,ay,range,start_w,end_w,0))) then
+						sustained=sustained+1
+						score=score+1.25
+					end
 					if v.kind=="boss" then boss=boss+1 elseif v.kind=="elite" then elite=elite+1 end
 				end
 			end
@@ -161,9 +174,11 @@ local function shriek_cast(hero,ctx,ab,mass,t)
 		local enough=boss>0 or critical>0 or saves>=2 or (saves>0 and solid>=1)
 			or (solid>=2 and (hits>=4 or radial and hits>=3 or elite>=1))
 			or solid>=3 or (radial and elite>0 and score>=4.5)
+			or (sustained>=2 and not ctx.kiting and (ctx.hp or 1)>=0.6 and (ctx.mana or 1)>=0.35)
 		if enough and (not best or score>best) then
 			best,dx,dy=score,ax,ay
 			detail=string.format(" %s hits=%d heal=%d",radial and "mass" or "beam",hits,saves)
+				..(frost and " frost="..sustained or "")
 		end
 	end
 	if radial then evaluate(0,0) else
@@ -199,15 +214,51 @@ local function shriek_cast(hero,ctx,ab,mass,t)
 	end
 	if accepted==false then return false end
 	bex_mem.shriek_t,bex_mem.shriek_mass,bex_mem.shriek_dx,bex_mem.shriek_dy=t,radial,dx,dy
-	bex_mem.beam={hero=hero,range=range,start_w=start_w,end_w=end_w,whistle=whistle}
+	bex_mem.beam={hero=hero,range=range,start_w=start_w,end_w=end_w,whistle=whistle,
+		until_age=0.85+math.min(10,value(ab,"AbilityDuration",4))}
 	return issued(ctx,ab,detail)
 end
 
-function fight.bex_check_shriek_stop(hero, units, tag, push, danger_fn)
-	if not hero or not Entity.IsAlive(hero) or not NPC.IsChannellingAbility(hero) then return false end
-	if not (NPC.GetUnitName(hero) or ""):find("bex",1,true) then return false end
+-- Shriek has a channel time but lacks the CHANNELLED flag. Move orders
+-- steer the beam until the linked Stop spell has actually replaced E.
+local function active_stop(hero)
 	local stop=bex_get_ab(hero,"bex_shriek_stop")
+	if not stop or Ability.IsHidden(stop) or (Ability.GetLevel(stop) or 0)<=0 then return end
+	-- During Howling Mass the radial pulses follow a mobile hero.
+	if not NPC.IsChannellingAbility(hero) and bex_in_mass(hero) then return end
+	local beam=bex_mem.beam
+	if beam and beam.hero==hero then
+		local age=GameRules.GetGameTime()-bex_mem.shriek_t
+		if age>=0 and age<=beam.until_age then return stop end
+	end
+	if NPC.IsChannellingAbility(hero) or NPC.HasModifier(hero,"modifier_bex_shriek") then return stop end
+	local ab=bex_get_ab(hero,"bex_shriek")
+	if ab and Ability.IsHidden(ab) then return stop end
+end
+
+function fight.bex_shrieking(hero)
+	return hero and Entity.IsAlive(hero) and (NPC.GetUnitName(hero) or ""):find("bex",1,true)
+		and active_stop(hero)~=nil
+end
+
+local function end_beam(hero,stop,tag,push,reason)
 	if not stop or not ready(hero,stop) then return false end
+	if Ability.CastNoTarget(stop,false,push==true,true,tag or "dc_bex")==false then return false end
+	mark(stop)
+	bex_mem.beam=nil
+	log("bex: shriek_stop",reason,string.format("hp=%.0f%%",Entity.GetHealth(hero)*100/math.max(1,Entity.GetMaxHealth(hero))))
+	return true
+end
+
+function fight.bex_evade(hero,t,tag)
+	if not hero or not Entity.IsAlive(hero) or not (NPC.GetUnitName(hero) or ""):find("bex",1,true) then return false end
+	return end_beam(hero,active_stop(hero),tag,false,"escape")
+end
+
+function fight.bex_check_shriek_stop(hero, units, tag, push, danger_fn)
+	if not hero or not Entity.IsAlive(hero) or not (NPC.GetUnitName(hero) or ""):find("bex",1,true) then return false end
+	local stop=active_stop(hero)
+	if not stop then return false end
 	local x,y=origin(hero)
 	local hp=Entity.GetHealth(hero)/math.max(1,Entity.GetMaxHealth(hero))
 	local now=GameRules.GetGameTime()
@@ -218,7 +269,7 @@ function fight.bex_check_shriek_stop(hero, units, tag, push, danger_fn)
 		local age=now-(bex_mem.shriek_t or 0)
 		if age>=0 and age<0.37 then return false end
 		local b=bex_mem.beam
-		if not b or b.hero~=hero or age>5.5 or age<0 then return false end
+		if not b or b.hero~=hero or age>b.until_age or age<0 then return false end
 		local dx,dy=bex_mem.shriek_dx,bex_mem.shriek_dy
 		local radial=bex_mem.shriek_mass
 		local function covers(px,py,pad)
@@ -242,11 +293,7 @@ function fight.bex_check_shriek_stop(hero, units, tag, push, danger_fn)
 		if now-b.empty<0.17 then return false end
 		reason="empty"
 	end
-	if Ability.CastNoTarget(stop,false,push==true,true,tag or "dc_bex")==false then return false end
-	mark(stop)
-	bex_mem.beam=nil
-	log("bex: shriek_stop",reason,string.format("hp=%.0f%%",hp*100))
-	return true
+	return end_beam(hero,stop,tag,push,reason)
 end
 
 local function can_use(hero,ctx,name,allow)

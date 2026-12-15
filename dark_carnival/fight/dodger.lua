@@ -2754,7 +2754,7 @@ function D.tick(hero, ctx)
 	if ctx and ctx.exit_shot and (q.outside_safe or q.spread or q.danger>0)
 		and ctx.exit_shot(hero,def.gt,"dc_selfplay") then
 		D.commit,D.pending,last_move_x,last_move_y=nil,nil,nil,nil
-		D.state,D.last_reason,D.active="escape","release_sharpshooter",true
+		D.state,D.last_reason,D.active="escape",ctx.exit_reason or "release_sharpshooter",true
 		return true
 	end
 	-- Homing spells cannot be sidestepped. Keep their defensive deadline
@@ -2919,7 +2919,7 @@ function D.tick(hero, ctx)
 	D.recentering = spotlight_drift or q.outside_safe
 	D.moving_light = spot_sz and ((spot_sz.vx or 0)^2+(spot_sz.vy or 0)^2>45^2) or false
 	if spot_sz and D.recentering and ctx and ctx.exit_shot and ctx.exit_shot(hero,def.gt,"dc_selfplay") then
-		D.commit,D.state,D.last_reason,D.active=nil,"escape","release_sharpshooter",true
+		D.commit,D.state,D.last_reason,D.active=nil,"escape",ctx.exit_reason or "release_sharpshooter",true
 		return true
 	end
 	if spot_sz and ctx then
