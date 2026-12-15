@@ -592,7 +592,7 @@ local function on_event(name, data)
 		run.backstage_since, run.plate_direct_until, run.talk_direct_until, run.shop_closed, run.walk_direct = nil, nil, nil, nil, nil
 		Config.WriteString("dc_shared", "shop_done", "")
 		run.hints = {}
-		run.boss_samples, run.boss_hopeless, run.survive_boss, run.timed_stage, run.arrow = nil, nil, nil, nil, nil
+		run.boss_watch, run.boss_hopeless, run.survive_boss, run.timed_stage, run.arrow = nil, nil, nil, nil, nil
 		run.rope_fresh = true
 		run.escort_vip, run.escort_since, run.escort_rocks, run.escort_watch, run.escort_roam, run.escort_waiting, run.next_channel_click = nil, nil, nil, nil, nil, nil, nil
 		if not (in_brawl_n0 and (run.brawl_done or (run.brawl_state and (run.brawl_state.started or run.brawl_state.done)))) then

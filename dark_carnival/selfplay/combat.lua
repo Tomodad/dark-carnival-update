@@ -2204,20 +2204,34 @@ local function breakout_safe(hero,pos,dest,hull,t)
 	return spot.point_hazard(dest.x,dest.y,t)<0.8
 end
 
-local function breakout_step(hero,pos,near,t)
+function scope.breakout_step(hero,pos,near,t,goal)
 	local ms=Enum.ModifierState
 	local phased=(ms.MODIFIER_STATE_NO_UNIT_COLLISION and NPC.HasState(hero,ms.MODIFIER_STATE_NO_UNIT_COLLISION))
 		or NPC.HasModifier(hero,"modifier_item_phase_boots_active") or NPC.HasModifier(hero,"modifier_item_spider_legs_active")
 	local hull=NPC.GetHullRadius(hero) or 24
 	local old=run.breakout
-	if old and t>=old.until_t then old=nil end
+	if old and (t>=old.until_t or (old.t and t<old.t) or old.room~=run.encounter) then
+		run.breakout,old=nil,nil
+	end
+	-- A cluster expanding around the hero can switch modes every frame.
+	-- Keep the existing escape if the way is still safe and we are moving.
+	local peel=run.peel
+	if not old and peel and peel.room==run.encounter and t>=peel.at and t<peel.until_t
+		and run.last_move and run.last_move.pos==peel.dest and (peel.dest-pos):Length2D()>78
+		and (t-peel.at<0.24 or (NPC.IsRunning(hero) and (peel.pos-pos):Length2D()>24))
+		and breakout_lane(pos,peel.dest,near,hull,phased) and breakout_safe(hero,pos,peel.dest,hull,t) then
+		set_task("evade")
+		shared.kiting_until=t+0.28
+		return true
+	end
 	if old and old.wait and not phased and t<old.wait then return true end
 	local function send(dest)
 		set_task("breakout")
 		local sent,actual=order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,dest)
 		if not sent then return false end
 		dest=actual or dest
-		run.breakout={pos=pos,dest=dest,t=t,until_t=t+0.65}
+		run.breakout={pos=pos,dest=dest,t=t,until_t=t+0.65,room=run.encounter}
+		run.peel=nil
 		run.flee_lock,run.mv,run.spot,run.swing=nil,nil,nil,nil
 		if run.anim and t<run.anim.t+run.anim.point then run.anim,run.last_shot=nil,nil end
 		run.last_move={pos=dest,attack=false,sent_t=t,until_t=t+0.65}
@@ -2235,13 +2249,16 @@ local function breakout_step(hero,pos,near,t)
 		end
 		if stalled then
 			avoid=math.atan(old.dest.y-pos.y,old.dest.x-pos.x)
-			old={avoid=avoid,until_t=t+0.40}
+			old={avoid=avoid,until_t=t+0.40,room=run.encounter}
 		end
 	end
 	run.breakout=avoid and old or nil
 	local try_phase=not phased and ui.items:Get() and t>=(run.phase_retry_at or 0)
 		and not (ms.MODIFIER_STATE_MUTED and NPC.HasState(hero,ms.MODIFIER_STATE_MUTED))
 	local candidates={}
+	local goal_d=goal and (goal-pos):Length2D() or 0
+	local heading=peel and peel.room==run.encounter and t>=peel.at and t<peel.until_t
+		and math.atan(peel.dest.y-peel.pos.y,peel.dest.x-peel.pos.x)
 	for j=0,23 do
 		local a=j*math.pi/12
 		local ux,uy=math.cos(a),math.sin(a)
@@ -2251,6 +2268,8 @@ local function breakout_step(hero,pos,near,t)
 				local gap,needs_phase=breakout_lane(pos,dest,near,hull,phased or try_phase)
 				if gap and plates.grid_ok(dest.x,dest.y,pos.z) then
 					local score=gap+dist*0.16
+					if goal_d>160 then score=score+(goal_d-(goal-dest):Length2D())*0.68 end
+					if heading then score=score+math.cos(a-heading)*86 end
 					if not plates.grid_ok(dest.x+ux*100,dest.y+uy*100,pos.z) then score=score-100 end
 					candidates[#candidates+1]={dest=dest,score=score,requires_item=needs_phase and not phased}
 				end
@@ -2275,7 +2294,7 @@ local function breakout_step(hero,pos,near,t)
 				local ok,accepted=pcall(Ability.CastNoTarget,item,false,false,true,TAG)
 				run.phase_retry_at=t+0.65
 				if ok and accepted~=false then
-					run.breakout={wait=t+0.15,until_t=t+0.2}
+					run.breakout={wait=t+0.15,until_t=t+0.2,room=run.encounter}
 					run.last_move,run.flee_lock=nil,nil
 					set_task("breakout")
 					return true
@@ -2318,7 +2337,7 @@ function scope.crowded_route(pos,units,goal,hp)
 	return false
 end
 
-function scope.peel(hero,pos,units,near,t,hp,goal)
+function scope.peel(hero,pos,units,near,t,hp,goal,retreat)
 	local old=run.peel
 	if old and (t<old.at or t>old.until_t or old.room~=run.encounter) then run.peel=nil;old=nil end
 	local burst=burst_pressure(t,hp)
@@ -2369,7 +2388,7 @@ function scope.peel(hero,pos,units,near,t,hp,goal)
 		local gap=breakout_lane(pos,p,near,hull,phased)
 		if gap then
 			local progress=goal and gdist-(p-goal):Length2D() or 0
-			local score=gap*0.68+progress*0.62
+			local score=gap*0.68+progress*(run.survive_boss and 1.85 or retreat and 1.38 or 0.62)
 			if crowd then
 				-- Aim along a flank. Do not select the same blocked path just
 				-- because the next waypoint is closer to the exit.
@@ -3031,7 +3050,7 @@ function scope.guard_eggs(units,pos,hp)
 	return out
 end
 
-function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, door_left)
+function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, door_left, retreat_hint)
 	local t = now()
 	local pos = Entity.GetAbsOrigin(hero)
 	local hx, hy = pos.x, pos.y
@@ -3245,7 +3264,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			run.breakout,run.largo_walk=nil,nil
 			return true
 		end
-		if breakout_step(hero,pos,close_u,t) then return true end
+		if scope.breakout_step(hero,pos,close_u,t,retreat_hint or goal or anchor or goal_final) then return true end
 	else
 		run.breakout=nil
 	end
@@ -3368,7 +3387,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	-- Step away between swings, keeping ready attacks in reach unless contact is lethal.
 	if not (exit_rush or is_rooted or is_tethered or shield or (target and target.prio_destroy))
 		and (burst_pressure(t,hp) or (not trapped and (hp<0.49 or run.peel)))
-		and scope.peel(hero,pos,units,close_u,t,hp,goal or anchor or goal_final) then return true end
+		and scope.peel(hero,pos,units,close_u,t,hp,goal or anchor or goal_final or retreat_hint,retreat_hint~=nil) then return true end
 	if largo and not (shield or exit_rush or door_left or trapped or is_tethered or run.guard_zone
 		or fight.brawl or shared.dc_dodger_pending or NPC.IsStunned(hero) or (target and target.prio_destroy))
 		and close_melee>0 and (hp<0.50 or (close_melee>=2.5 and hp<0.80) or (not ready and close_melee>=2))

@@ -909,7 +909,7 @@ local function stage_step(hero)
 	-- or near the end of the clock.
 	local is_bonus_closed = (not open) and (run.encounter or ""):lower():find("^bonus_") ~= nil
 	local hold, hold_exit, hold_left, hunt_reach, corridor_goal, anchor_pull
-	local free_wave, wave_exit
+	local free_wave, wave_exit, retreat_hint
 	if ui.objectives:Get() and wants("Survive") and not wants("DefeatBoss") and not is_bonus_closed then
 		local left = phase_left()
 		local exit = exit_spot(hero)
@@ -954,6 +954,11 @@ local function stage_step(hero)
 			-- Strong Schmitt-trigger hysteresis stops optional/capture <-> pull ping-pong,
 			-- while releasing immediately once we're already close to the gate with plenty of clock left.
 			free_wave=not plates.exit_window(left,travel,buf)
+			-- A bad wave can force a retreat long before the usual exit window.
+			-- Only inform the escape planner; do not order a healthy hero to wait.
+			if free_wave and hp_now<0.49 and overwhelmed and left<=42 and eff_d>460 then
+				retreat_hint=bend or (corridor and waypoint(pos,hold)) or hold
+			end
 			if free_wave then
 				run.exit_commit_until,run.to_exit_lock,run.hold_override=nil,nil,nil
 			end
@@ -1105,10 +1110,10 @@ local function stage_step(hero)
 	elseif run.survive_boss then
 		-- When surviving a truly unkillable Act 1/2 boss clock, only lean toward the exit in the final 14s
 		local left = phase_left()
-		local exit = left and left <= 14 and exit_spot(hero)
+		local exit = left and left <= 28 and exit_spot(hero)
 		if exit then
-			hold, hold_exit, hold_left = hold_spot(exit), exit, left
-			anchor_pull = left <= 7 and 1.75 or 0.75
+			hold, hold_exit, hold_left = hold_spot(exit,pos), exit, left
+			anchor_pull = left<=9 and 3.0 or 1.9
 		end
 	end
 	-- optional objective first, unless something is already on top of us
@@ -1252,7 +1257,9 @@ local function stage_step(hero)
 				local anchor_ok=not free_wave and (not is_boss_stage or run.survive_boss)
 				local eff_hold=anchor_ok and hold or nil
 				local eff_pull=anchor_ok and anchor_pull or nil
-				if combat_step(hero, units, nil, eff_pull, eff_hold) then return true end
+				if run.survive_boss and eff_hold and (eff_hold-pos):Length2D()>515 then
+					if combat_step(hero,units,waypoint(pos,eff_hold),eff_pull,eff_hold,eff_hold) then return true end
+				elseif combat_step(hero,units,nil,eff_pull,eff_hold,nil,false,nil,retreat_hint) then return true end
 			end
 		else
 			run.combat_since = nil
@@ -1262,6 +1269,12 @@ local function stage_step(hero)
 	-- NEVER run pre-round start-button fallback after any minigame has already finished or while Big Top Brawl is active!
 	-- Boss stages (Cogliacci, Automatons, Ringmaster, combat_14/15/16) have NO start pressure plates: even before HUD
 	-- populates DefeatBoss (empty objectives right as the curtain opens), NEVER step onto stale backstage pads!
+	if run.survive_boss and hold and not open then
+		local aim=hold_left<=6 and hold_exit or hold
+		set_task("to_exit")
+		if (aim-pos):Length2D()>145 then walk_to(aim,false) end
+		return true
+	end
 	local quiet_no_enemies = #fight.enemies(hero, pos, 3200) == 0
 	local enc_low = (run.encounter or ""):lower()
 	local bonus_done = run.brawl_done or side.brawl_done or side.mbox_done or side.cannon_done or side.globe_done or side.uni_done or side.rope_done
@@ -2759,7 +2772,8 @@ function selfplay.OnGameEnd()
 	run.next_think, run.next_ground, run.focus, run.last_shot, run.err_seen = 0, 0, nil, nil, nil
 	run.box_anchor, run.body_trapped_until, run.body_trapped_pos = nil, nil, nil
 	run._gs_val, run._gs_next = nil, nil
-	run.crystal_click_t, run.crystal_yield_until, run.had_crystal_at = nil, nil, nil
+	run.crystal_click_t, run.crystal_yield_until, run.had_crystal_at, run.crystal_wait = nil, nil, nil, nil
+	run.boss_watch,run.boss_hopeless=nil,false
 	run.channel_wait, run.nav_stick, run.nav_far_log, run.skirt, run.door_hyst = nil, nil, nil, nil, nil
 	run.rush_commit_until, run.rush_blk_at, run.finale_commit_until = nil, nil, nil
 	run.last_exit_goal, run.to_exit_lock, run.opt_open_since, run.boss_killed_at, run.door_side_t = nil, nil, nil, nil, nil

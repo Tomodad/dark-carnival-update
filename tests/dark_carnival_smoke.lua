@@ -1281,6 +1281,128 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3856()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        H.reset()
+        local D=play.use("assets.dc_dodger")
+        local def={gt=world.t,hull=24,ms=355}
+        local prev={pos=Vector(0,185,128),start=hero.pos,at=world.t-0.09,requested=Vector(750,0,128)}
+        local function keep(x,y,block)
+            return D.keep_sidestep(prev,hero,hero.pos,x,y,def,block,function() return true end)
+        end
+        assert(keep(735,15),"safe detour replaced on next frame")
+        assert(not keep(-710,0),"new path should drop the detour")
+        assert(not keep(735,15,{{x=10,y=128,r=24}}),"crowd entered old detour")
+        local eval=H.eval_segment
+        H.eval_segment=function() return {end_danger=0,bounce=true} end
+        assert(not keep(735,15),"new Bounce threat should override detour")
+        H.eval_segment=eval
+        def.gt=world.t+0.32
+        assert(not keep(735,15),"stale detour")
+        local old,prepare=D.filter_order,Player.PrepareUnitOrders
+        local n=0
+        D.filter_order=function(_,_,_,_,_,_,last)
+            if last then return "reuse",last.pos end
+            return "redirect",Vector(0,185,128)
+        end
+        Player.PrepareUnitOrders=function() n=n+1;return true end
+        run._dodger,run.task=D,"approach"
+        local kind=Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION
+        local function go() return play.order(kind,nil,Vector(740,0,128)) end
+        assert(go())
+        for i=1,3 do world.t=world.t+0.04;assert(go()) end
+        assert(n==1,"revalidated movement repeated")
+        world.t=world.t+0.22
+        assert(go() and n==2,"no new command when sidestep expires")
+        D.filter_order,Player.PrepareUnitOrders=old,prepare
+        run.redirect_move,run._dodger,run.next_order=nil,nil,0
+        D.reset();H.reset()
+    end
+    do
+        local pos=hero.pos
+        local a,b,c,d=unit("a",155,600),unit("b",275,480),unit("c",308,526),unit("d",351,490)
+        local crowd={a,b,c,d}
+        local crystal,vip,exit=Vector(450,0,128),Vector(1450,0,128),Vector(-850,0,128)
+        local function check(pick,left,hp,units)
+            return play.crystal_route(pos,pick,vip,exit,left,340,hp,units,3)
+        end
+        local yes,reason=check(crystal,55,0.51,crowd)
+        assert(not yes and reason=="crowd","must not pick up in the middle of a pack")
+        yes,reason=check(nil,55,0.51,crowd)
+        assert(not yes and reason=="crowd","carrying does not supersede escape")
+        a.x,b.x,c.x,d.x=570,590,630,720
+        yes,reason=check(nil,55,0.51,crowd)
+        assert(not yes and reason=="blocked","unsafe delivery corridor")
+        for _,u in ipairs(crowd) do u.y=410;u.vy=-520 end
+        assert(not check(nil,55,0.51,crowd),"cross traffic not predicted")
+        for _,u in ipairs(crowd) do u.vy=30 end
+        assert(check(nil,55,0.51,crowd),"safe delivery blocked")
+        yes,reason=check(crystal,17,0.9,{})
+        assert(not yes and reason=="clock","forgot to include exit from VIP")
+        assert(check(crystal,30,0.9,{}))
+        assert(play.crystal_route(pos,nil,Vector(130,0,128),exit,11,330,0.8,crowd,3))
+        assert(not play.crystal_route(pos,nil,nil,exit,55,340,0.8,{},3))
+        local samples={{t=670,hp=12800},{t=675,hp=11300},{t=678,hp=10915}}
+        local function skip(hp,left,health,busy)
+            return play.boss_clock(samples,hp,21000,682.2,left,health,2,busy)
+        end
+        local avoid,rate=skip(10276,21,0.24)
+        assert(avoid and rate>180,"Tidehunter still chased at low HP")
+        assert(not skip(10276,21,0.9),"abandoned too soon")
+        assert(skip(10276,11,0.9),"unwinnable fight still chased")
+        assert(not skip(2100,4,0.2),"near kill")
+        assert(not skip(5650,14,0.3,true),"rapid DPS gain should reengage")
+        assert(not skip(16000,36,0.2),"too early to abandon")
+        assert(not play.boss_clock({},10276,21000,0,20,0.23,1))
+        assert(not play.boss_clock({{t=680,hp=10500}},10276,21000,682.2,21,0.23,1))
+        assert(not play.boss_clock({{t=692,hp=10500}},10276,21000,682.2,21,0.23,1))
+        local old,rr=play.plates.clear_line_wide,NPC.IsRunning
+        local dest=Vector(395,0,128)
+        play.plates.clear_line_wide=function(_,pt) return true end
+        NPC.IsRunning=function() return true end
+        hero.hp,hero.max_hp,hero.mods,hero.abilities=535,2700,{},{}
+        run.peel={dest=dest,pos=pos,at=world.t-0.1,until_t=world.t+0.6,room=run.encounter}
+        run.last_move={pos=dest,attack=false,sent_t=world.t-0.1}
+        local before=#orders
+        assert(play.breakout_step(hero,pos,{},world.t,vip))
+        assert(#orders==before and run.peel and not run.breakout,"breakout interrupted a safe escape")
+        play.plates.clear_line_wide=function(_,pt) return pt.y< -40 end
+        assert(play.breakout_step(hero,pos,{},world.t+0.05,vip))
+        assert(#orders==before+1 and not run.peel and run.breakout.dest.y< -40 and run.breakout.dest.x>0,
+            "a newly blocked lane should be replaced with a safer one towards the gate")
+        play.plates.clear_line_wide,NPC.IsRunning=old,rr
+        run.breakout,run.peel,run.last_move,run.next_order=nil,nil,nil,0
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.56: Crystal routes and souvenir combos OK\n")
+end
+
 local function regressions3855()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -9530,7 +9652,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

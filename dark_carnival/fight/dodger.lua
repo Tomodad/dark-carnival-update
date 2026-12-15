@@ -2281,7 +2281,30 @@ end
 -- Prevents SelfPlay from walking straight back into an active hazard/projectile right after a dodge,
 -- Veto sealed paths through pending landings or moving wheels while already safe.
 -- Returns: action ("allow" | "redirect" | "block"), new_pos (Vector?)
-function D.filter_order(hero, kind, target, pos, diff, context)
+-- Hold an already issued short sidestep only while the original request is
+-- still compatible and the remaining segment is clear on this tick.
+function D.keep_sidestep(prev,hero,p,dest_x,dest_y,def,blockers,filter)
+	if not (prev and prev.pos and prev.start) then return false end
+	local age=def.gt-prev.at
+	if age<0 or age>=0.33 or (age>=0.15 and not NPC.IsRunning(hero)) then return false end
+	local a,b=prev.pos,prev.start
+	local dx,dy=a.x-p.x,a.y-p.y
+	local len2=dx*dx+dy*dy
+	if len2<68^2 or len2>390^2 or dx*(a.x-b.x)+dy*(a.y-b.y)<=0 then return false end
+	if age>=0.23 and (b.x-p.x)^2+(b.y-p.y)^2<23^2 then return false end
+	if not prev.target and prev.requested then
+		local x,y=prev.requested.x-p.x,prev.requested.y-p.y
+		local nx,ny=dest_x-p.x,dest_y-p.y
+		if x*nx+y*ny<0.82*math.sqrt((x*x+y*y)*(nx*nx+ny*ny)) then return false end
+	end
+	local ok,clear=check_walkable(p.x,p.y,a.x,a.y,p.z)
+	if not ok or not clear or segment_bodyblocked(p.x,p.y,a.x,a.y,def.hull,blockers) then return false end
+	local s=HAZ.eval_segment(p.x,p.y,a.x,a.y,def.gt,def.ms,filter,face_time(hero,a.x,a.y,p.z),WHEEL_ORDER)
+	return s.end_danger==0 and not (s.imminent_mid or s.outside_safe or s.other_hit or s.guarded
+		or s.wheel_hits or s.bounce or s.blast_hit or s.landing)
+end
+
+function D.filter_order(hero, kind, target, pos, diff, context, active)
 	if shared.auto_dodge_v4 and not shared.auto_dodge_v4:Get() then return 'allow',pos end
 	if not check_context(hero, context) then return "allow", pos end
 	if kind ~= ORDER_MOVE and kind ~= ORDER_AMOVE and kind ~= ORDER_ATK then return "allow", pos end
@@ -2368,6 +2391,10 @@ function D.filter_order(hero, kind, target, pos, diff, context)
 	local best_sx, best_sy, best_side
 	local best_sc = -math.huge
 	local enemies, blockers, close_melee, _, pack_info = collect_enemies(hero, hpos, false, def.gt)
+	if active and not light and inside.danger==0 and not (rush_door or seg.wheel_hits or seg.bounce or seg.blast_hit)
+		and D.keep_sidestep(active,hero,hpos,dest_x,dest_y,def,blockers,filter_fn) then
+		return "reuse",active.pos
+	end
 	local is_boss_f = (context and context.is_boss) == true
 	local kiting_f = (context and context.kiting) == true
 	local atk_r_h = (context and context.attack_range) or (NPC.GetAttackRange and NPC.GetAttackRange(hero)) or 180
@@ -2383,7 +2410,7 @@ function D.filter_order(hero, kind, target, pos, diff, context)
 		local ok_d, ok_l = check_walkable(hx, hy, sx, sy, hz_z)
 		if ok_d and ok_l and not segment_bodyblocked(hx,hy,sx,sy,def.hull,blockers) then
 			local sseg = HAZ.eval_segment(hx, hy, sx, sy, def.gt, def.ms, filter_fn, face_time(hero,sx,sy,hz_z), WHEEL_ORDER)
-			if not sseg.guarded and not sseg.wheel_hits and sseg.end_danger == 0 and not sseg.imminent_mid and not sseg.outside_safe then
+			if not (sseg.guarded or sseg.wheel_hits or sseg.blast_hit or sseg.bounce or sseg.imminent_mid or sseg.outside_safe) and sseg.end_danger==0 then
 				local cpen = seg.wheel_hits and D.melee_pressure(sx,sy,enemies,def.hp_frac)
 					or creep_crowd_penalty(sx, sy, hx, hy, enemies, is_ranged_h, def.hp_frac, pack_info, kiting_f, is_boss_f)
 				local sc = 200 - math.abs(ang) * 100 + cpen * 0.45

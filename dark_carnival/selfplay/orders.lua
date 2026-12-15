@@ -54,13 +54,21 @@ local function order(kind, target, pos, ability, skip_clip)
 	-- Native v4 Destination Safety Gate: prevents SelfPlay from walking straight back into an active hazard
 	-- or flying projectile. A blocked landing is retried once the path clears.
 	local redirected = false
+	local requested,original=pos,target
 	if shared.dc_dodger_native_active and not skip_clip and run.encounter ~= "bonus_tight_rope"
 		and (walk or chase) then
 		local dd = run._dodger
 		if dd and dd.filter_order then
 			local diff_v = (run._dctx and run._dctx.diff) or 3
-			local act, new_pos = dd.filter_order(hero, kind, target, pos, diff_v, run._dctx)
-			if act == "block" then
+			local active=run.redirect_move
+			if active and (active.hero~=hero or active.task~=run.task or active.target~=target
+				or active.room~=run.encounter or t<active.at or t-active.at>=0.33
+				or shared.dc_dodger_pending or t<(shared.dodge_until or 0)) then active=nil end
+			local act, new_pos = dd.filter_order(hero, kind, target, pos, diff_v, run._dctx,active)
+			if act=="reuse" and active then
+				run.next_order=t+0.045
+				return true,active.pos,true
+			elseif act == "block" then
 				if NPC.IsRunning(hero) and t >= (run.hazard_hold or 0) then
 					run.hazard_hold = t + 0.15
 					Player.PrepareUnitOrders(player, ORDER.DOTA_UNIT_ORDER_HOLD_POSITION, nil, Vector(0,0,0), nil, ISSUER, hero, false, false, cb, true, TAG)
@@ -116,7 +124,8 @@ local function order(kind, target, pos, ability, skip_clip)
 	if kind == ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET and target then
 		scope.routines.summonFocus = {npc=target, time=t}
 	end
-	run.redirect_move=redirected and {at=t,pos=pos,hero=hero} or nil
+	run.redirect_move=redirected and {at=t,pos=pos,hero=hero,start=from,task=run.task,
+		room=run.encounter,target=original,requested=requested} or nil
 	if not walk or redirected then run.last_move=nil end
 	-- `target` can be a non-NPC entity (Ringmaster mystery box, thinker, physical drop):
 	-- NPC.GetUnitName validates the class and throws — never let the debug log kill the order!

@@ -161,6 +161,7 @@ local function objective_walk(hero, obj_pt, close_enough, opts)
 			if opts and opts.smooth_walk and d > close_enough and hp >= min_sm_hp
 				and not fleeing_ow and crowd_ow <= engage_limit(hero, hp) * 0.95 then
 				-- Keep walking smoothly while tossing instant/fast spells instead of stopping every 50u!
+				if opts.crystal then set_task("optional","crystal") end
 				if fight_step(hero, units, true, true, {kiting = true, max_cp = (opts and opts.max_cp) or 0.18}) then return end
 				local blk = fight.nearest(pos.x, pos.y, units)
 				if blk and fight.dist(pos.x, pos.y, blk.x, blk.y) < 175 and stalled(pos, obj_pt, 1.5) then
@@ -178,6 +179,7 @@ local function objective_walk(hero, obj_pt, close_enough, opts)
 			return
 		end
 	end
+	if opts and opts.crystal then set_task("optional","crystal") end
 	if d > close_enough then
 		if d <= 145 then move_to(obj_pt, false) else walk_to(obj_pt, false) end
 	end
@@ -346,17 +348,60 @@ function spot.escort_active(hero)
 	return vip, vpos, rock_pos, rock_d
 end
 
+-- Budget all three legs before collecting a crystal. If already carrying,
+-- reserve time for delivery AND getting back to the gate. Allow for
+-- detours without overwriting the navigation cache for the actual route.
+function scope.crystal_route(pos,crystal,vip,exit,left,speed,hp,units,limit)
+	local target=crystal or vip
+	if not target then return false,"no destination" end
+	local distance=(target-pos):Length2D()
+	local route=distance
+	if crystal and vip then route=route+(vip-crystal):Length2D() end
+	if exit then route=route+(exit-(vip or target)):Length2D() end
+	local slack=(crystal and 5 or 2.5)+(hp<0.5 and 3 or 0)
+	if left and left<1.32*route/math.max(200,speed or 300)+slack then return false,"clock" end
+	if not crystal and distance<195 and hp>=0.26 then return true end
+	local dx=(target.x-pos.x)/math.max(1,distance)
+	local dy=(target.y-pos.y)/math.max(1,distance)
+	local path,close=0,0
+	for _,u in ipairs(units) do
+		if u.visible~=false and not (u.decoy or u.prio_destroy or u.caster_boss) then
+			local x,y=u.x-pos.x,u.y-pos.y
+			local weight=math.max(u.big and 2 or 0.62,u.weight or 1)
+			if x*x+y*y<475^2 then close=close+weight end
+			x,y=x+(u.vx or 0)*0.45,y+(u.vy or 0)*0.45
+			local fwd=x*dx+y*dy
+			if fwd>0 and fwd<math.min(940,distance+150) and math.abs(x*dy-y*dx)<235 then
+				path=path+weight
+			end
+		end
+	end
+	if close>limit*(hp<0.62 and 1.18 or 1.68) then return false,"crowd" end
+	if path>limit*(hp<0.62 and 0.93 or 1.37) then return false,"blocked" end
+	return true
+end
+
+local function crystal_wait(t)
+	local p=run.crystal_wait
+	return p and p.room==run.encounter and t>=p.at and t<p.until_t
+end
+
+local function pause_crystal(t,why)
+	if not crystal_wait(t) then
+		run.crystal_wait={at=t,until_t=t+2.25,room=run.encounter}
+		log("crystal: pause",why)
+	end
+	return false
+end
+
 local function optional_safe(hero)
 	local hp = hp_frac(hero)
 	local pos = Entity.GetAbsOrigin(hero)
 	-- Already carrying a crystal: prioritize delivering it to the VIP even late in the round
 	-- (never run to a closed exit still holding the crystal when we have time to turn it in!)
 	if carrying_crystal(hero) then
-		if hp < 0.24 then return false end
-		local near_c = fight.enemies(hero, pos, 520)
-		if #near_c > 0 and crowd_weight(hero, near_c, 460) > engage_limit(hero, hp) * 2.45 then
-			return false
-		end
+		local t=now()
+		if hp<0.24 or crystal_wait(t) then return false end
 		local vip = crystal_vip(hero)
 		if not vip then return false end
 		local speed = math.max(200, NPC.GetMoveSpeed(hero) or 300)
@@ -367,8 +412,11 @@ local function optional_safe(hero)
 			if rpos then return false end
 			return to_vip <= 2.4 and hp >= 0.36
 		end
-		if not left then return true end
-		return left > to_vip + 1.5
+		local dest=Entity.GetAbsOrigin(vip)
+		local ready,why=scope.crystal_route(pos,nil,dest,exit_spot(hero),left,speed,hp,
+			fight.enemies(hero,pos,1020),engage_limit(hero,hp))
+		if not ready then return pause_crystal(t,why) end
+		return true
 	end
 	-- Actively leading the Escort VIP to crystals: finish the quest instead of dragging the VIP
 	-- away to a closed exit 25-35s early and failing the objective!
@@ -802,11 +850,11 @@ local function optional_step(hero)
 				end
 			end
 			if vd > 190 then
-				objective_walk(hero, vpos, 110, {smooth_walk = true, min_smooth_hp = 0.24, max_cp = 0.06, pull = 3.2})
+				objective_walk(hero,vpos,110,{crystal=true,smooth_walk=true,min_smooth_hp=0.24,max_cp=0.06,pull=2.2})
 			else
-				move_to(vpos, false)
+				set_task("optional","crystal")
+				move_to(vpos,false)
 			end
-			set_task("optional", "crystal")
 			return true
 		end
 		return false
@@ -850,22 +898,34 @@ local function optional_step(hero)
 		end
 		-- Never chase/steal a crystal while an ally already holds the only one or just took ours
 		if #free_crystals > 0 and (not run.crystal_yield_until or t_cr >= run.crystal_yield_until or #carriers == 0) then
+			if crystal_wait(t_cr) then return false end
+			local vip,exit=crystal_vip(hero),exit_spot(hero)
+			local dest=vip and Entity.GetAbsOrigin(vip)
+			local left,hp=phase_left(),hp_frac(hero)
+			local enemies=fight.enemies(hero,pos,1020)
+			local limit,speed=engage_limit(hero,hp),NPC.GetMoveSpeed(hero)
+			local reason
 			local crystal = closest(hero, free_crystals, function(npc)
 				-- If a teammate is already standing right on this crystal and we're far, let them pick it up if another exists
 				if #free_crystals > 1 and held(npc, 145, hero) and (Entity.GetAbsOrigin(npc) - pos):Length2D() > 240 then
 					return true
 				end
-				return false
-			end) or closest(hero, free_crystals)
+				local ok,why=scope.crystal_route(pos,Entity.GetAbsOrigin(npc),dest,exit,left,speed,hp,enemies,limit)
+				if not ok then reason=why end
+				return not ok
+			end)
+			if not crystal and reason then return pause_crystal(t_cr,reason) end
 			if crystal then
-				set_task("optional", "crystal")
 				local crp = Entity.GetAbsOrigin(crystal)
 				local crd = (crp - pos):Length2D()
 				if crd > 210 then
-					objective_walk(hero, crp, 155, {smooth_walk = true, min_smooth_hp = 0.30, max_cp = 0.08, pull = 2.4})
-				elseif t_cr >= (run.crystal_click_t or 0) then
-					run.crystal_click_t = t_cr + 0.75
-					talk_to(crystal)
+					objective_walk(hero,crp,155,{crystal=true,smooth_walk=true,min_smooth_hp=0.30,max_cp=0.08,pull=1.95})
+				else
+					set_task("optional","crystal")
+					if t_cr>=(run.crystal_click_t or 0) then
+						run.crystal_click_t=t_cr+0.75
+						talk_to(crystal)
+					end
 				end
 				return true
 			end

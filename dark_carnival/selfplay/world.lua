@@ -1280,53 +1280,85 @@ end
 
 -- Stage 1 and 2 finale bosses leave when the 120 s clock runs out; only Cogliacci (rounds 14-15)
 -- has to die. If the boss won't go down in time, just stay alive until the clock frees the way.
+-- Use both a sustained damage rate and a shorter window so a fresh
+-- burst of damage can immediately return the party to a winnable fight.
+function scope.boss_clock(samples,hp,maxhp,t,left,hero_hp,allies,leaving)
+	if left>32 or hp<=math.max(350,maxhp*0.075) then return false,0 end
+	local first=samples[1]
+	if not first or t<first.t then return false,0 end
+	local age=t-first.t
+	local critical=hero_hp<0.39
+	local deadline=critical and 28 or hero_hp<0.62 and 21 or 15
+	if leaving then deadline=math.max(deadline,25) end
+	if left>deadline or age<math.min(critical and 6 or 10,math.max(2.5,left*0.65)) then return false,0 end
+	local recent=first
+	for i=#samples,1,-1 do
+		if t-samples[i].t>=5 then recent=samples[i];break end
+	end
+	local rate=math.max(0,(first.hp-hp)/age,(recent.hp-hp)/math.max(1,t-recent.t))
+	local margin=(allies>=2 and 1.75 or 1.45)*(leaving and 0.85 or 1)
+	local potential=rate*math.max(1,left)*margin
+	-- A close kill is worth staying for even across a brief invulnerability.
+	if hp<=math.max(potential,maxhp*0.13) then return false,rate end
+	return true,rate
+end
+
 local function boss_out_of_reach(hero)
-	local round = run.gamemode and Entity.GetField(run.gamemode, "m_nCurrentRoundNumber")
+	local round = run.gamemode and Entity.GetField(run.gamemode,"m_nCurrentRoundNumber")
 	local left = phase_left()
-	-- rounds 11-13 have no boss, so 12 splits the finales from Cogliacci whichever way rounds count
-	if type(round) ~= "number" or round >= 12 or not left then return false end
-	-- Stay aggressive unless timer is actually getting low!
-	if left > 42 then
-		run.boss_hopeless = false
+	local room=run.encounter or ""
+	-- Only timed early bosses can be left alive. The final show is mandatory.
+	if type(round)~="number" or round>=12 or room:find("cogliacci",1,true)
+		or not left or left>52 or left<0 then
+		run.boss_watch,run.boss_hopeless=nil,false
 		return false
 	end
-	local boss
-	for _, u in ipairs(fight.enemies(hero, Entity.GetAbsOrigin(hero), 14000)) do
-		local un = NPC.GetUnitName(u.npc) or ""
-		if un:find("_automaton$") or NPC.IsBoss(u.npc) or un:find("_boss_", 1, true) then
-			boss = u
-			break
+	local t=now()
+	local w=run.boss_watch
+	if not w or w.room~=room or w.round~=round or t<w.at or left>(w.left or left)+3 then
+		w={room=room,round=round,at=t,left=left,series={}}
+		run.boss_watch,run.boss_hopeless=w,false
+	elseif t-w.at<0.38 then return run.boss_hopeless==true end
+	w.at,w.left=t,left
+	local pos=Entity.GetAbsOrigin(hero)
+	local ratio=Entity.GetHealth(hero)/math.max(1,Entity.GetMaxHealth(hero))
+	local found,hopeless=false,true
+	local remain,damage=0,0
+	local seen={}
+	for _,u in ipairs(fight.enemies(hero,pos,14000)) do
+		local un=u.name or NPC.GetUnitName(u.npc) or ""
+		if not (u.decoy or u.prio_destroy) and (un:find("_automaton$") or NPC.IsBoss(u.npc) or un:find("_boss_",1,true)) then
+			local id=Entity.GetIndex(u.npc)
+			local maxhp=math.max(1,Entity.GetMaxHealth(u.npc))
+			local data=w.series[id]
+			if not data or data.npc~=u.npc or data.maxhp~=maxhp then
+				data={npc=u.npc,maxhp=maxhp,samples={}}
+				w.series[id]=data
+			end
+			local samples=data.samples
+			if #samples==0 or t-samples[#samples].t>=0.95 then samples[#samples+1]={t=t,hp=u.hp} end
+			while #samples>1 and t-samples[1].t>22 do table.remove(samples,1) end
+			seen[id],found=true,true
+			local allies=0
+			if left<=32 then
+				for _,ally in ipairs(Heroes.InRadius(Vector(u.x,u.y,u.z or 0),1800,Entity.GetTeamNum(hero),Enum.TeamType.TEAM_FRIEND,true,true) or {}) do
+					if ally~=hero and Entity.IsAlive(ally) and not NPC.IsIllusion(ally) then allies=allies+1 end
+				end
+			end
+			local skip,rate=scope.boss_clock(samples,u.hp,maxhp,t,left,ratio,allies,run.boss_hopeless)
+			remain,damage=remain+u.hp,damage+rate
+			if not skip then hopeless=false end
 		end
 	end
-	if not boss then return false end
-	-- Never give up on a killable boss (below 58% HP) — fight to the death!
-	local bmax = math.max(1, Entity.GetMaxHealth(boss.npc))
-	if boss.hp / bmax < 0.58 then
-		run.boss_hopeless = false
-		return false
+	for id,data in pairs(w.series) do
+		if not seen[id] and t-data.samples[#data.samples].t>2 then w.series[id]=nil end
 	end
-	local t = now()
-	local samples = run.boss_samples or {}
-	run.boss_samples = samples
-	if #samples == 0 or t - samples[#samples].t >= 1 then samples[#samples + 1] = {t = t, hp = boss.hp} end
-	while #samples > 1 and t - samples[1].t > 45 do table.remove(samples, 1) end
-	local first = samples[1]
-	-- Require a full 36s damage window so invulnerable/jump/spotlight phases never falsely abort DPS!
-	if t - first.t < 36 then return false end
-	local rate = (first.hp - boss.hp) / (t - first.t)
-	local near_allies = 0
-	for _, ally in ipairs(Heroes.InRadius(Vector(boss.x, boss.y, boss.z or 0), 1800, Entity.GetTeamNum(hero), Enum.TeamType.TEAM_FRIEND, true, true) or {}) do
-		if ally ~= hero and Entity.IsAlive(ally) and not NPC.IsIllusion(ally) then
-			near_allies = near_allies + 1
-		end
+	hopeless=found and hopeless
+	if hopeless~=run.boss_hopeless then
+		log("boss",hopeless and "out of reach, surviving the clock" or "within reach",
+			string.format("hp %.0f, %.0f/s, %.0fs left",remain,damage,left))
 	end
-	-- Much stricter threshold: only concede a truly hopeless unkillable DPS wall in the final seconds
-	local margin = near_allies >= 2 and 1.95 or 1.60
-	local hopeless = (rate <= 0 and left < 22) or (rate > 0 and boss.hp / rate > left * margin and left < 30)
-	if hopeless ~= run.boss_hopeless then
-		log("boss", hopeless and "out of reach, surviving the clock" or "within reach", string.format("hp %.0f, %.0f/s, %.0fs left", boss.hp, rate, left))
-	end
-	run.boss_hopeless = hopeless
+	run.boss_hopeless=hopeless
 	return hopeless
 end
 
