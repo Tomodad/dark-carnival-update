@@ -3734,7 +3734,9 @@ end
 local function roll_ball(hz, t)
 	if not hz.x or not hz.y then return end
 	local dt = t - (hz.last_t or t)
-	if not hz.last_t or dt >= 0.04 then
+	-- A duplicated position between CP updates does not imply a stop.
+	local same=dt<0.15 and hz.last_x==hz.x and hz.last_y==hz.y
+	if not hz.last_t or (dt >= 0.04 and not same) then
 		local vx,vy = 0,0
 		if dt > 0 and dt <= 0.35 then
 			vx,vy = (hz.x-hz.last_x)/dt, (hz.y-hz.last_y)/dt
@@ -3963,6 +3965,17 @@ end
 
 -- Exact geometric hit test of one hazard against point (px, py) at time t_eval.
 -- Returns: inside (bool), tti (seconds, 0 = active now), d_out (min distance to exit hitbox)
+-- The final radius is 320 after four seconds. Keep the hero's hull
+-- separate so a clamped ball still collides with the edge of the hero.
+local function ball_contact(x,y,vx,vy,r,dt,cap)
+	if r>=cap then return contact(x,y,vx,vy,cap,dt) end
+	local span=math.min(dt,(cap-r)/25)
+	local hit=contact(x,y,vx,vy,r,span,25)
+	if hit or span>=dt then return hit end
+	local late=contact(x+vx*span,y+vy*span,vx,vy,cap,dt-span)
+	if late then return span+late end
+end
+
 local function eval_one(hz, px, py, t_eval, hull)
 	local hx, hy = hz.x, hz.y
 	if not hx or not hy or (hz.gaoler and t_eval>=hz.ends)
@@ -4080,6 +4093,17 @@ local function eval_one(hz, px, py, t_eval, hull)
 		local lead = hz.lead or 0.4
 		local elapsed = math.max(0, t_eval - (hz.t0 or t_eval))
 		hx, hy = hx + vx * elapsed, hy + vy * elapsed
+		if hz.rolling then
+			local life=math.min(lead,(hz.t_exp or t_eval+lead)-t_eval)
+			if life<=0 then return false,99,0 end
+			local rad=(hz.r or 220)+hull+elapsed*25
+			local cap=math.max(320,hz.r or 0)+hull
+			local rx,ry=px-hx,py-hy
+			local hit=ball_contact(rx,ry,-vx,-vy,rad,life,cap)
+			if not hit then return false,99,0 end
+			local near=math.max(hit,math.min(life,(rx*vx+ry*vy)/math.max(1,vx*vx+vy*vy)))
+			return true,hit,math.max(0,math.min(cap,rad+25*near)-math.sqrt((rx-vx*near)^2+(ry-vy*near)^2))
+		end
 		local ex, ey = hx + vx * lead, hy + vy * lead
 		local sx, sy = ex - hx, ey - hy
 		local sl2 = sx * sx + sy * sy
@@ -4219,7 +4243,8 @@ local function clip_axis(p,v,r,lo,hi)
 	if lo<=hi then return lo,hi end
 end
 
-local function phase_contact(h,x,y,vx,vy,radius,duration,growth)
+local function phase_contact(h,x,y,vx,vy,radius,duration,growth,cap)
+	if cap then return ball_contact(x,y,vx,vy,radius,duration,cap) end
 	if not h.depth then return contact(x,y,vx,vy,radius,duration,growth) end
 	local ux,uy=h.ux,h.uy
 	local a,b=clip_axis(x*ux+y*uy,vx*ux+vy*uy,radius-h.w+h.depth,0,duration)
@@ -4229,22 +4254,25 @@ end
 local function moving_contact_at(h, x, y, dx, dy, vx, vy, age, radius, life, turn, walk, settle)
 	if life <= 0 then return nil end
 	local rx, ry = x - h.x - vx*age, y - h.y - vy*age
-	local growth
-	if h.ew then
+	local growth,cap
+	if h.rolling then
+		growth,cap=25,radius+math.max(0,320-(h.r or 220))
+		radius=radius+age*growth
+	elseif h.ew then
 		growth=(h.ew-h.w)*h.spd/(h.range or h.dist)
 		radius=radius-h.w+H.line_radius(h,h.spd*age)
 	end
-	local hit = phase_contact(h,rx,ry,-vx,-vy,radius,math.min(turn,life),growth)
+	local hit = phase_contact(h,rx,ry,-vx,-vy,radius,math.min(turn,life),growth,cap)
 	if hit then return hit end
 	if life <= turn then return nil end
 	rx, ry = rx - vx*turn, ry - vy*turn
 	if walk > 0 then
-		hit = phase_contact(h,rx,ry,dx/walk-vx,dy/walk-vy,radius+(growth or 0)*turn,math.min(walk,life-turn),growth)
+		hit = phase_contact(h,rx,ry,dx/walk-vx,dy/walk-vy,radius+(growth or 0)*turn,math.min(walk,life-turn),growth,cap)
 		if hit then return turn + hit end
 	end
 	local arrive = turn + walk
 	if life <= arrive then return nil end
-	hit = phase_contact(h,rx+dx-vx*walk,ry+dy-vy*walk,-vx,-vy,radius+(growth or 0)*arrive,math.min(settle,life-arrive),growth)
+	hit = phase_contact(h,rx+dx-vx*walk,ry+dy-vy*walk,-vx,-vy,radius+(growth or 0)*arrive,math.min(settle,life-arrive),growth,cap)
 	if hit then return arrive + hit end
 	return nil
 end
@@ -4266,6 +4294,10 @@ local function moving_contact(h, x, y, dx, dy, t, turn, walk, hull, lag)
 	local settle = (linear and lag and lag > 0) and ((speed <= 500) and 1.35 or 0.90) or 0.50
 	-- The alert horizon is not a despawn time. A short forward step
 	-- can delay impact without ever leaving the rolling lane.
+	if h.rolling then
+		life=math.min(h.lead or 1.25, (h.t_exp or t+1.25)-t)
+		settle=life
+	end
 	if h.bounce and not linear then
 		life,settle = math.max(life,turn+walk+1.15),1.15
 	end
@@ -4290,7 +4322,7 @@ local function moving_contact(h, x, y, dx, dy, t, turn, walk, hull, lag)
 		return nil
 	end
 	local hit = moving_contact_at(h, x, y, dx, dy, vx, vy, age, radius, life, turn, walk, settle)
-	if (h.radial_ray or h.depth or h.ew or h.hook) and lag and lag > 0 then
+	if (h.radial_ray or h.depth or h.ew or h.hook or h.rolling) and lag and lag > 0 then
 		local late = moving_contact_at(h,x,y,dx,dy,vx,vy,age,radius,life,turn+lag,walk,settle)
 		if late and (not hit or late<hit) then hit = late end
 	end
@@ -4534,7 +4566,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 				end
 				at_end = impact and impact >= arrive
 			elseif h.sh == "zone" or h.sh == "circle" or h.sh == "wheel_proj"
-				or (h.sh == "moving_unit" and (h.lead == 0 or ((h.vx or 0)^2+(h.vy or 0)^2 < 1))) then
+				or (h.sh == "moving_unit" and not h.rolling and (h.lead == 0 or ((h.vx or 0)^2+(h.vy or 0)^2 < 1))) then
 				if (h.bounce or h.flop or h.lob or h.hammer or h.landing=="smash" or h.landing=="frog") and h.landing and (not filter_fn or filter_fn(h,math.max(0,(h.eta or t0)-t0))) then
 					local g=H.escape.impact_gap(h,x0,y0,dx,dy,t0,turn,walk,hull,lag,wheels and wheels.dot)
 					if g then seg.bounce_gap=math.min(seg.bounce_gap or 128,g) end

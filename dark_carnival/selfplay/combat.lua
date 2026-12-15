@@ -1592,7 +1592,8 @@ local function start_swing(hero,target,t,point,units,tide_only,basic_only)
 		end
 	end
 	if sent and not redirected then
-		local ack=t+face_time(hero,target)+0.18
+		local protected=NPC.GetUnitName(target)=="npc_dota_lich_ice_spire" or NPC.IsBoss(target)
+		local ack=t+face_time(hero,target)+(protected and math.min(0.34,point+0.07) or 0.18)
 		run.swing={target=target,t=t,in_range=true,ack=ack,release=ack+point}
 		run.last_shot,run.last_move=t,nil
 		if run.snap_physical then run.snap_target=target end
@@ -3135,6 +3136,27 @@ end
 
 -- Shodo Tanto triggers on a basic attack. Check the actual owner and
 -- enemy debuff rather than guessing which creep had the most HP at spawn.
+-- Spires die in four hero attacks regardless of spell damage. Finish a
+-- damaged spire first and stay on it through ordinary boss target changes.
+function spot.spire_shot(hero,pos,units,t,point)
+	local best,score
+	for _,u in ipairs(units) do
+		if u.name=="npc_dota_lich_ice_spire" and u.visible~=false and u.npc and Entity.IsEntity(u.npc)
+			and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) and NPC.IsVisible(u.npc)
+			and not NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
+			and fight.safe_spire(hero,u.npc,t,point+face_time(hero,u.npc)+0.13) then
+			local p=Entity.GetAbsOrigin(u.npc)
+			local hp=Entity.GetHealth(u.npc)
+			if p and hp>0 and clear_line(pos,p) then
+				local hits=math.ceil(4*hp/math.max(1,Entity.GetMaxHealth(u.npc)))
+				local sc=hits*1000+(run.focus==u.npc and -500 or 0)+(p-pos):Length2D()*0.1
+				if not best or sc<score then best,score=u,sc end
+			end
+		end
+	end
+	return best
+end
+
 function spot.shodo_target(hero,pos,units,range)
 	local mark="modifier_item_dark_carnival_relic_mark"
 	local best,cost
@@ -3612,6 +3634,18 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	local spa,point=attack_interval(hero),attack_point(hero)
 	local swinging,ready=attack_clock(hero,t,hx,hy,range,spa)
 	if swinging and hp>0.20 then return true end
+	if ready and not (swinging or exit_rush or goal or door_left or trapped or is_tethered or run.guard_zone
+		or fight.brawl or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending)
+		and t>=(shared.dodge_until or 0) and hp>0.20
+		and ((run.encounter or ""):find("lich_automaton",1,true) or (target and target.name=="npc_dota_lich_ice_spire")) then
+		local spire=spot.spire_shot(hero,pos,units,t,point)
+		if spire and (close_melee<2 or hp>=0.58) and not (NPC.IsStunned(hero) or fight.busy(hero))
+			and spot.point_hazard(hx,hy,t)<0.8 and start_swing(hero,spire.npc,t,point,nil,false,true) then
+			run.focus=spire.npc
+			set_task("boss","ice_spire")
+			return true
+		end
+	end
 	local kiting_now = (not trapped) and (exit_rush or (hp < (run.frontline and 0.40 or 0.64) and close_melee > 0) or close_melee > engage_limit(hero, hp) * (run.frontline and 1.15 or 0.78) or t < (shared.kiting_until or 0))
 	local cast_max_cp
 	if not trapped then
@@ -5354,6 +5388,10 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	ctx.trapped = opts.trapped == true
 	ctx.skip_solar=opts.exit_rush or opts.breakout or opts.local_defense
 	ctx.auto_cycle=run._is_cm and ui.items:Get() and not ctx.skip_solar and not run.minigame
+	local gate=run._is_cm and run.cm_gate
+	if gate and gate.room==run.encounter and now()>=gate.at and now()-gate.at<0.7 then
+		ctx.cm_gate_left=gate.left
+	end
 	if run._is_cm and not fight.has_scepter(hero) and not run.minigame then
 		ctx.hold_field=use("assets.dc_hazard").lich_channel_unsafe(hero,now())
 	end
@@ -5475,7 +5513,13 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 		for _, item in ipairs(fight.items_in_order(hero, allowed_item)) do
 			local spec, iname = fight.item_spec(item)
 			local role = spec and spec.role
-			local early = is_arc and (role == "heal" or role == "blink")
+			if spec and spec.meteor then
+				local left=phase_left()
+				ctx.meteor_block=on_the_move or run.in_airlock or run.minigame or shared.dc_spotlight_active
+					or spot.active or run.guard_zone or opts.snap_volley or (left and left<=4)
+					or run.backstage_since~=nil or now()<(shared.dodge_until or 0)
+			end
+			local early = spec and spec.meteor or is_arc and (role == "heal" or role == "blink")
 				or (not is_arc and (role == "heal" or role == "blink" or role == "toggle" or role == "buff" or role == "self" or role == "disable"
 					or iname == "item_veil_of_discord" or iname == "item_shivas_guard" or iname == "item_crellas_crozier"))
 			-- On the move: allow all instant heals, defensive/speed buffs, self-casts, and zero-cast-point auras
@@ -5490,6 +5534,11 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 				think_log("ITEM", "e:" .. tostring(iname),
 					string.format("Прожал ранний предмет %s (врагов=%d, hp=%d%%)", tostring(iname):gsub("^item_", ""), #units, math.floor(ctx.hp * 100)), 1.5)
 				if spec.when=="necronomicon" then scope.ext.book_order(iname) return true end
+				if spec.meteor then
+					think_log("ITEM","meteor:"..iname,string.format("%s в (%.0f,%.0f), к падению целей %d, суммарно ~%.0f HP через %.2f с",iname,ctx.meteor_x,ctx.meteor_y,ctx.meteor_hits,ctx.meteor_hp,ctx.meteor_delay),0.50)
+					run.next_order,run.swing,run.last_move=now()+0.22,nil,nil
+					return true
+				end
 				if (on_the_move or shared.dc_dodger_native_active) and move_ok then
 					-- Zero-cast-point item: keep attacking/moving without halting for 0.1s!
 					break
@@ -5579,7 +5628,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 				or iname == "item_veil_of_discord" or iname == "item_crellas_crozier"
 			local aw_skip = (is_arc and fight.aw_item_managed and fight.aw_item_managed(iname))
 				or (is_lc and fight.lc_item_managed and fight.lc_item_managed(iname))
-			if role and not aw_skip and (role=="heal" or not fight.ship_pending(hero,TAG)) and (not on_the_move or is_instant_aoe) and fight.use_item(item, ctx) then
+			if role and not spec.meteor and not aw_skip and (role=="heal" or not fight.ship_pending(hero,TAG)) and (not on_the_move or is_instant_aoe) and fight.use_item(item, ctx) then
 				log("item", iname)
 				if spec.when=="necronomicon" then scope.ext.book_order(iname) return true end
 				if (on_the_move or shared.dc_dodger_native_active) and is_instant_aoe then break end

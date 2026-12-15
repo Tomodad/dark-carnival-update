@@ -402,10 +402,19 @@ function fight.cm_observe(hero,t)
 	end
 end
 
+-- Keep the shard for the exit if another offensive combo would spend
+-- its cooldown. Saves and the separate dodger path can still use it.
+function fight.cm_reserve_shard(ctx,shard)
+	if not ctx.cm_gate_left or ctx.trapped or ctx.breakout or ctx.exit_rush or ctx.hp<0.68 then return false end
+	local cd=Ability.GetCooldownLength and Ability.GetCooldownLength(shard) or 0
+	if not cd or cd<=0 then cd=12 end
+	return ctx.cm_gate_left<=cd+0.20
+end
+
 local function clone_start(hero,ctx,allow_fn)
 	if ctx.no_dash or ctx.dodge_only or ctx.dodge_pending or hb.cm_clone then return false end
 	local shard=hb.find_ab(hero,{"crystal_maiden_crystal_clone","crystal_maiden_crystal_clone_dc"},allow_fn)
-	if not shard or not hb.ready_ok(hero,shard,ctx) then return false end
+	if not shard or not hb.ready_ok(hero,shard,ctx) or fight.cm_reserve_shard(ctx,shard) then return false end
 	local q=hb.find_ab(hero,{"crystal_maiden_crystal_nova_dc","crystal_maiden_crystal_nova"},allow_fn)
 	if not q or not hb.ready_ok(hero,q,ctx) or NPC.GetMana(hero)<(Ability.GetManaCost(q) or 0)+(Ability.GetManaCost(shard) or 0) then return false end
 	local p=Entity.GetAbsOrigin(hero)

@@ -971,6 +971,54 @@ local function meteor(h)
 	return h and (h.label=="elite_meteoric_target" or h.label=="elite_meteoric") and h.x and h.y
 end
 
+-- Leave a projectile lane on a diagonal leading to the open door.
+-- The normal planner still rejects walls, bodies and other incoming hits.
+function D.exit_angles(add,hx,hy,hull,p,ctx)
+	if not (p and (p.whoopie or p.ranged_shot) and p.ux and p.uy and p.x and p.y
+		and ctx and ctx.exit_lane and ctx.exit_x and ctx.exit_y) then return end
+	local ex,ey=ctx.exit_x-hx,ctx.exit_y-hy
+	local dist=math.sqrt(ex*ex+ey*ey)
+	if dist<110 then return end
+	local nx,ny=-p.uy,p.ux
+	local off=(hx-p.x)*nx+(hy-p.y)*ny
+	local pad=(p.w or p.r or 140)+hull+48
+	local sign=ex*p.ux+ey*p.uy>=0 and 1 or -1
+	for _,side in ipairs({1,-1}) do
+		local cut=pad*side-off
+		for _,run in ipairs({85,171,275}) do
+			local f=math.min(dist,run)*sign
+			local dx,dy=nx*cut+p.ux*f,ny*cut+p.uy*f
+			if dx*dx+dy*dy<465^2 and (ex-dx)^2+(ey-dy)^2<dist*dist then
+				add(hx+dx,hy+dy,370)
+			end
+		end
+	end
+	for _,d in ipairs({130,240,345}) do
+		if d<=dist then add(hx+ex*d/dist,hy+ey*d/dist,200) end
+	end
+end
+
+-- A rolling ball can steer. Step across its track and open distance from
+-- the moving centre instead of running parallel or reversing after a tick.
+function D.ball_angles(add,hx,hy,hull,h)
+	if not (h and h.rolling and h.x and h.y) then return end
+	local vx,vy=h.vx or 0,h.vy or 0
+	local speed=math.sqrt(vx*vx+vy*vy)
+	if speed<50 then return end
+	local nx,ny=-vy/speed,vx/speed
+	local offset=(hx-h.x)*nx+(hy-h.y)*ny
+	local pad=math.min(320,(h.r or 220)+25*math.min(1.25,h.lead or 1.25))+hull+56
+	for _,side in ipairs({1,-1}) do
+		local cut=side*pad-offset
+		if math.abs(cut)<495 then
+			for _,drift in ipairs({0,0.44,0.82}) do
+				local step=math.abs(cut)*drift
+				add(hx+nx*cut+ny*step,hy+ny*cut-nx*step,520)
+			end
+		end
+	end
+end
+
 local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor, lanes, ms)
 	local cands = {}
 	local n = 0
@@ -996,6 +1044,8 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 	end
 
 	local pri = q.primary
+	if not (spot_sz or tether_anchor) then D.exit_angles(add,hx,hy,hull,pri,ctx) end
+	D.ball_angles(add,hx,hy,hull,pri)
 	if pri and pri.time_field then HAZ.escape.time_edges(pri,hx,hy,hull,add) end
 	if pri and (pri.swipe_reach or pri.trample or (pri.pulverize and pri.precaution) or ((pri.spire or pri.frost_aura) and pri.vx and pri.vy)) then HAZ.escape.candidates(pri,hx,hy,hull,add) end
 	if pri and (pri.burn or pri.whip or pri.gaoler or (q.escape and q.escape.gaoler) or (pri.bounce and pri.landing)) then
@@ -1721,6 +1771,9 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 		cur_ux, cur_uy = hero_forward(hero)
 	end
 
+	local lane_shot=ctx and ctx.exit_lane and q.primary and (q.primary.whoopie or q.primary.ranged_shot)
+		and not (spot_sz or is_wheel or has_wheels or q.outside_safe or def.tethered or tether_anchor)
+	local rolling=q.primary and q.primary.rolling and not (spot_sz or has_wheels or def.tethered)
 	local swinging=HAZ.escape.cleave(q.primary)
 	local moving=NPC.IsRunning and NPC.IsRunning(hero)
 	if moving and (q.escape or is_wheel or (q.primary and q.primary.landing=="smash")) then
@@ -1767,7 +1820,8 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 		if in_leash then
 			dest_ok, line_clear = check_walkable(hx, hy, cx, cy, hz_z)
 		end
-		if dest_ok and line_clear and not segment_bodyblocked(hx,hy,cx,cy,def.hull,blockers) then
+		local hull=lane_shot and math.max(1,def.hull-8) or def.hull
+		if dest_ok and line_clear and not segment_bodyblocked(hx,hy,cx,cy,hull,blockers) then
 			local dx, dy = cx - hx, cy - hy
 			local dist = math.sqrt(dx * dx + dy * dy)
 			-- Skip useless <10u micro-steps when actively escaping non-wheel danger (eliminates STEP d=1..5 rim jitter!)
@@ -1792,6 +1846,14 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			local rank = strictly_safe and 3 or (seg.outside_safe and 0 or (seg.end_danger > 0 and 1 or 2))
 			local reach_w = radial and 750 or (spot_sz and q.danger <= 0) and 150 or (is_tether_break and 320 or ((is_wheel or has_wheels) and 520 or (multi_whip and 950 or 1850)))
 			local sc = bonus - t_reach*reach_w - seg.exposure*2000
+			if rolling and dist>10 then
+				local h=q.primary
+				local dt=math.min(t_reach+w_lag,h.lead or 1.25)
+				local bx,by=h.x+(h.vx or 0)*dt,h.y+(h.vy or 0)*dt
+				local gap=math.sqrt((cx-bx)^2+(cy-by)^2)-(h.r or 220)-def.hull-25*dt
+				sc=sc+math.min(100,gap)*9-ft*1300
+				if cur_ux then sc=sc+920*(cur_ux*dx+cur_uy*dy)/dist end
+			end
 			if seg.cleave_gap then
 					-- Prefer a real margin at impact. When boxed in, maximize
 					-- progress across the edge instead of reversing for a shorter point.
@@ -1949,7 +2011,9 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 				local gain=d_ex0-d_ex1
 				if ctx.exit_lane and not spot_sz then
 					sc=sc+math.max(-1800,math.min(1200,gain*4.8))
-					if gain< -95 and strictly_safe and not seg.cleave_gap and not seg.bounce_gap then
+					if lane_shot and strictly_safe and gain< -40 and not seg.cleave_gap and not seg.bounce_gap then
+						rank=math.min(rank,2.83)
+					elseif gain< -95 and strictly_safe and not seg.cleave_gap and not seg.bounce_gap then
 						rank=math.min(rank,2.88)
 					end
 				else

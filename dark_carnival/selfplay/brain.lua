@@ -1042,6 +1042,9 @@ local function stage_step(hero)
 			end
 			local flood_raw = not free_wave and left < travel + buf
 			local t_fl = now()
+			if run._is_cm then
+				run.cm_gate=left<=14 and d<=2300 and {at=t_fl,room=run.encounter,left=left} or nil
+			end
 			if flood_raw then
 				if left<=7 and d<=2300 then
 					run.gate_lane={room=run.encounter,t=t_fl,door=exit,via=bend or exit,swarm=overwhelmed or cw>=lim_s*1.6}
@@ -2542,6 +2545,7 @@ local function selfplay_on_update_body()
 				ext.resume_after_dodge(t)
 			end
 		end
+		if fight.meteor_wait(hero,t) and not (run.in_airlock or run.minigame or backstage_open()) then return end
 		if run._is_cm and run.cm_cycle and scope.cm_cycle_stop(hero,t) then return end
 		if run._is_hoodwink and ui.fight:Get() and not (run.in_airlock or run.minigame or run.dialog)
 			and fight.hw_charge(hero,t,TAG,scope.spell_user_enabled,shared.danger_at) then return end

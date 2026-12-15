@@ -2376,7 +2376,7 @@ local function socket_step()
 	local want = job.final and job.aug and job.aug.ability
 	local n = 0
 	for idx, name in pairs(cur_aff) do
-		if not job.before[idx] then
+		if not job.before[idx] and not B.block_auto_affix(name) then
 			n = n + 1
 			new = idx
 			if not want or name:find(want:lower():gsub("_dc$", ""),1,true) then n = 1; break end
@@ -2489,6 +2489,15 @@ function B.try_auto_socket_loose(sync_only)
 		end
 	end
 	local cur = affix_set()
+	-- Filter before discovery, reconciliation and HUD fallback. Abilities.GetAll
+	-- can list a rejected card again after the grid closes or Lua reloads.
+	local blocked = false
+	for idx, nm in pairs(cur) do
+		if B.block_auto_affix(nm) then
+			cur[idx], blocked = nil, true
+			if B.deferred_loose then B.deferred_loose[idx] = nil end
+		end
+	end
 	local tick_new = {}
 	if not B.seen_affixes then
 		-- Do NOT silently swallow starting augments that already exist on match start!
@@ -2507,9 +2516,7 @@ function B.try_auto_socket_loose(sync_only)
 				or nm:find("^item_dark_carnival_affix_event_npc_") ~= nil
 				or nm:find("^item_dark_carnival_affix_relic_") ~= nil
 			if (is_hero_aff or is_gen_aff)
-				and not nm:find("eldritch", 1, true)
-				and not nm:find("glass_cannon", 1, true)
-				and not nm:find("tiny_shrink", 1, true) then
+				and not nm:find("eldritch", 1, true) then
 				B.loose_queue[#B.loose_queue + 1] = idx
 			end
 		end
@@ -2555,9 +2562,11 @@ function B.try_auto_socket_loose(sync_only)
 			return
 		end
 		-- Never auto-socket cursed Eldritch augments into our equipped items; close the menu instead
-		if view.placing.eldritch or (view.placing.rarity and view.placing.rarity < 0) then
+		if view.placing.eldritch or (view.placing.rarity and view.placing.rarity < 0)
+			or B.block_auto_card(view.placing)
+			or (blocked and not view.placing.ability and not view.placing.title) then
 			if age >= 1.2 then
-				Log.Write("[Build] Пропускаем проклятую (Eldritch) примочку — закрываем окно сокетов")
+				Log.Write("[Build] Пропускаем опасную или неопознанную примочку, закрываем окно сокетов")
 				B.loose_grid_since = nil
 				B.loose_next = t + 2.5
 				B.schedule_close_grid(t, 0.05)
@@ -2609,7 +2618,7 @@ function B.try_auto_socket_loose(sync_only)
 				if (cur[B.loose_queue[i]] or ""):find(want_ab, 1, true) then pick_pos = i break end
 			end
 		end
-		pick_pos = pick_pos or (#B.loose_queue > 0 and #B.loose_queue or nil)
+		pick_pos = pick_pos or (not blocked and #B.loose_queue > 0 and #B.loose_queue or nil)
 		if pick_pos then
 			aff_idx = table.remove(B.loose_queue, pick_pos)
 		elseif want_ab and want_ab ~= "" then
@@ -2929,7 +2938,6 @@ function B.try_auto_socket_loose(sync_only)
 	local total_hero_cur = 0
 	for idx, nm in pairs(cur) do
 		if not nm:find("eldritch", 1, true)
-			and not nm:find("glass_cannon", 1, true) and not nm:find("tiny_shrink", 1, true)
 			and not nm:find("^item_dark_carnival_affix_relic_") then
 			local is_my_hero_aff = hero_pref and nm:sub(1, #hero_pref) == hero_pref
 			if is_my_hero_aff then total_hero_cur = total_hero_cur + 1 end

@@ -67,13 +67,42 @@ function B.find_item_option_card(panel, want_item)
 end
 
 -- Check Splashy's Plunge/Splash cards for a beneficial +PrimaryAttr / -DumpAttr offer (e.g. +30 STR / -20 INT on Axe).
+-- Splashy uses the same translated title for six different stat exchanges.
+-- A title lookup alone maps every Plunge to str_agi. Require the actual loss.
+function B.splashy_trade(blob)
+	local s = upper(tostring(blob or ""):gsub("<[^>]+>", " "):gsub("–", "-"):gsub("−", "-"):gsub("—", "-"))
+	if not (s:find("PLUNGE",1,true) or s:find("SPLASH",1,true) or s:find("ПОГРУЖ",1,true) or s:find("ВСПЛЕСК",1,true)) then return end
+	local function stat(part)
+		if not part then return end
+		if part:find("STRENGTH",1,true) or part:find("СИЛ",1,true) then return "str" end
+		if part:find("AGILITY",1,true) or part:find("ЛОВК",1,true) then return "agi" end
+		if part:find("INTELL",1,true) or part:find("ИНТЕЛ",1,true) then return "int" end
+	end
+	return true,stat(s:match("%+%s*%d+([^+%-]+)")),stat(s:match("%-%s*%d+([^+%-]+)"))
+end
+
+function B.block_auto_affix(name)
+	local n = tostring(name or ""):lower()
+	return n:find("glass_cannon",1,true) ~= nil or n:find("tiny_shrink",1,true) ~= nil
+		or n:match("splashy_plunge_%a+_str$") ~= nil or n:match("splashy_splash_%a+_str$") ~= nil
+end
+
+function B.block_auto_card(aug)
+	if not aug then return false end
+	local ab = tostring(aug.ability or "")
+	if B.block_auto_affix(ab) then return true end
+	local swap,_,loss = B.splashy_trade((aug.title or "") .. " " .. table.concat(aug.lines or {}, " "))
+	if swap then return not loss or loss == "str" end
+	return false
+end
+
 function B.pick_splashy_card(panel, hero)
 	if not (panel and hero and Hero and Hero.GetPrimaryAttribute) then return nil end
 	local ok_a, pa = pcall(Hero.GetPrimaryAttribute, hero)
 	if not (ok_a and type(pa) == "number") then return nil end
 	-- 0=STR, 1=AGI, 2=INT (skip Universal=3: losing any stat hurts universal damage)
 	if pa < 0 or pa > 2 then return nil end
-	local want_words = pa == 0 and {"STRENGTH", "СИЛ"} or (pa == 1 and {"AGILITY", "ЛОВК"} or {"INTELLECT", "INTELLIGENCE", "ИНТЕЛ"})
+	local want = ({"str","agi","int"})[pa+1]
 	local best = nil
 	each_child(panel, function(p)
 		if best or not p:IsVisible() then return false end
@@ -85,18 +114,8 @@ function B.pick_splashy_card(panel, hero)
 			local t = text_of(c)
 			if t and t ~= "" then blob = blob .. " " .. t end
 		end)
-		local ub = upper(blob)
-		if ub:find("PLUNGE", 1, true) or ub:find("SPLASH", 1, true) or ub:find("ПОГРУЖ", 1, true) or ub:find("ВСПЛЕСК", 1, true) then
-			for _, w in ipairs(want_words) do
-				-- Positive gain on our primary attribute: "+30 ... STR" or "+10 ... STR"
-				local p_pos = ub:find("%+%d+[^%-]*" .. w)
-				local m_pos = ub:find("[%-–]%d+[^%+]*" .. w)
-				if p_pos and not m_pos then
-					best = p
-					return false
-				end
-			end
-		end
+		local swap,gain,loss = B.splashy_trade(blob)
+		if swap and gain == want and loss and loss ~= "str" and loss ~= gain then best = p end
 		return false
 	end)
 	return best

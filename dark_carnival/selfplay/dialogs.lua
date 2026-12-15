@@ -114,7 +114,7 @@ local function handle_dialog(hero)
 	if not pick and not safe_only then
 		local ln = d.npc:lower()
 		local free = ln:find("zappy", 1, true) or ln:find("tonko", 1, true) or ln:find("bashy", 1, true)
-			or ln:find("splashy", 1, true) or ln:find("tubby", 1, true) or ln:find("ogre_magi", 1, true)
+			or ln:find("tubby", 1, true) or ln:find("ogre_magi", 1, true)
 			or ln:find("ditto", 1, true) or ln:find("doozy", 1, true) or ln:find("scroll_dealer", 1, true)
 			or ln:find("crumpy", 1, true) or ln:find("souvenir_dealer", 1, true)
 			or ln:find("egg_keeper", 1, true) or ln:find("egg", 1, true)

@@ -776,7 +776,7 @@ local AUTO_ITEM_SKIP = {
 	item_force_staff = true, item_hurricane_pike = true, item_sphere = true,
 	item_moon_shard = true, item_ultimate_scepter = true, item_ultimate_scepter_roshan = true, item_aghanims_shard_roshan = true,
 	item_courier = true, item_flying_courier = true, item_tome_of_knowledge = true,
-	item_helm_of_the_dominator = true, item_helm_of_the_overlord = true, item_meteor_hammer = true,
+	item_helm_of_the_dominator = true, item_helm_of_the_overlord = true,
 	item_ofrenda_shovel = true, item_ofrenda_pledge = true, item_dc_unknown_antique = true,
 	item_dark_carnival_souvenir_activator = true,
 }

@@ -290,7 +290,7 @@ hb.AW_CLONE_TARGET_ITEMS = {
 	"item_dc_devils_will", "item_rod_of_atos", "item_diffusal_blade", "item_disperser",
 }
 hb.AW_CLONE_POINT_ITEMS = {
-	"item_gungir", "item_veil_of_discord", "item_crellas_crozier", "item_starforge", "item_fallen_sky",
+	"item_gungir", "item_veil_of_discord", "item_crellas_crozier", "item_fallen_sky",
 }
 hb.AW_DEBUFF_MODS = {
 	item_bloodthorn = {"modifier_bloodthorn_debuff", "modifier_orchid_malevolence_debuff"},
@@ -1061,7 +1061,7 @@ function fight.arc_warden_burst_items(hero, ctx, allowed_item)
 		end
 	end
 
-	-- 5) Point AoE items (Gleipnir / Veil with chaining / Crella / Starforge / Fallen Sky)
+	-- 5) Point AoE items (Gleipnir / Veil with chaining / Crella / Fallen Sky)
 	if not tight_kite then
 		for i = 1, #hb.AW_CLONE_POINT_ITEMS do
 			if fired >= max_fire then break end

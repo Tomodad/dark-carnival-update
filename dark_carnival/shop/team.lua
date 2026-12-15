@@ -415,7 +415,7 @@ function B.best_tool_target(tool_name, prof, v, state, extract_slot)
 						local ab = (sock.ability and sock.ability ~= "") and sock.ability or (raw_a or "")
 						local kind = aug_lib.classify({rarity = rar, ability = ab}, raw_a)
 						local is_special_s = (kind == "extra_charge" or kind == "support_all" or kind == "support_adjacent" or kind == "active_bonus" or kind == "stat_bonus")
-						local valid = rar > 0 and kind ~= "curse" and (not is_upg or rar < 8) and not B.is_other_hero_ability(ab)
+						local valid = rar > 0 and kind ~= "curse" and not B.block_auto_affix(raw_a) and not B.block_auto_affix(ab) and (not is_upg or rar < 8) and not B.is_other_hero_ability(ab)
 						if valid then
 							local fake_aug = {ability = ab, rarity = rar, lines = {}}
 							local aw, is_main, is_top = augment_worth(fake_aug, iname, prof, v, state)
@@ -497,7 +497,10 @@ function B.extract_step(job,t)
 		-- The seller checks the destination again before unlocking this item.
 		if grid_open() then B.schedule_close_grid(t,0.10) end
 		buyer.tool_job=nil
-	elseif not job.sent and affix_set()[job.aff_idx] then
+	elseif not job.sent then
+		local name=affix_set()[job.aff_idx]
+		if not name then return true end
+		if B.block_auto_affix(name) then buyer.tool_job=nil return false end
 		local dest,slot=B.extract_destination(hero,job.item_idx,B.read_grid(true),counts,ids)
 		if dest then
 			net.send("dark_carnival_move_affix",{{"affix",job.aff_idx},{"dest_item",dest},{"dest_slot",-1},{"dest_socket",slot}})

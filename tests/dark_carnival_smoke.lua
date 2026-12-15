@@ -1281,6 +1281,219 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3878()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        H.reset()
+        local D=play.use("assets.dc_dodger")
+        D.reset()
+        local snow=npc("npc_dota_dark_carnival_undead_tusk",3,-650,0,{})
+        H.on_particle_create({index=811,fullName="particles/undead_bone_ball.vpcf",entity=snow})
+        H.tick(hero)
+        world.t=world.t+0.1
+        snow.pos=Vector(-615,0,128)
+        H.tick(hero)
+        local danger=H.query(0,0,world.t)
+        local ball=danger.primary
+        assert(ball and ball.rolling and math.abs(danger.min_tti-(615-ball.r-24)/375)<0.02,"Tusk: wrong expanding radius arrival")
+        world.t=world.t+0.05
+        H.tick(hero)
+        assert(ball.vx>345,"Tusk: duplicate update erased the roll")
+        world.t=world.t+0.05
+        snow.pos=Vector(-580,0,128)
+        H.tick(hero)
+        assert(H.query(-300,262,world.t).primary and not H.query(-300,300,world.t).primary,"Tusk: expanding flank")
+        local seg=H.eval_segment(-370,262,-256,262,world.t,380,nil,0,{lag=0.07})
+        assert(seg.other_hit or seg.imminent_mid or seg.end_danger>0,"Tusk: end will be covered by growth")
+        local away=H.eval_segment(-370,262,-256,410,world.t,380,nil,0,{lag=0.07})
+        assert(not away.other_hit and not away.imminent_mid and away.end_danger==0,"Tusk: clear escape unavailable")
+        local points={}
+        local function add(x,y) points[#points+1]={x=x,y=y} end
+        D.ball_angles(add,0,0,24,ball)
+        assert(#points>=4 and points[2].x>0 and points[2].y>295,"Tusk: no diagonal escape")
+        H.reset()
+        local shot={whoopie=true,ux=0,uy=-1,x=0,y=490,w=140}
+        points={}
+        D.exit_angles(add,0,0,24,shot,{exit_lane=false,exit_x=320,exit_y=-750})
+        assert(#points==0)
+        D.exit_angles(add,0,0,24,shot,{exit_lane=true,exit_x=320,exit_y=-750})
+        local diagonal=false
+        for _,c in ipairs(points) do
+            assert((320-c.x)^2+(-750-c.y)^2 < 320^2+750^2,"Door fallback ran back into mobs")
+            if c.x>182 and c.y< -160 then diagonal=true end
+        end
+        assert(diagonal,"Whoopie: missing forward sidestep")
+        D.reset()
+    end
+    do
+        local f=play.fight
+        local cast,chan=Ability.CastPosition,NPC.IsChannellingAbility
+        local hp,cap,mana,inventory=hero.hp,hero.max_hp,hero.mana,hero.items
+        hero.hp,hero.max_hp,hero.mana=1427,1427,1200
+        local chosen,aim
+        Ability.CastPosition=function(a,p) chosen,aim=a,p return true end
+        local function hammer(name)
+            return ability(name,{behavior=B_POINT+B_AOE,range=600,specials={impact_radius=400,land_time=0.5,max_duration=2}})
+        end
+        local normal,star=hammer("item_meteor_hammer"),hammer("item_starforge")
+        local a,b,c=unit("a",395,1500),unit("b",470,1400),unit("c",535,1350)
+        for _,u in ipairs({a,b,c}) do u.npc.max_hp=1600 end
+        local function use(it,pack,opt)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(opt or {}) do ctx[k]=v end
+            return f.use_item(it,ctx),ctx
+        end
+        assert(not use(normal,{a}) and not use(star,{b,c}),"wasted meteor on trash")
+        assert(not use(normal,{a,b,c},{dodge_pending=true}) and not use(normal,{a,b,c},{exit_rush=true}))
+        assert(not use(star,{a,b,c},{danger_fn=function() return 1 end}))
+        a.vx=-125
+        assert(not use(star,{a,b,c}),"channel while being rushed")
+        a.vx=0
+        assert(not use(star,{a,b,c},{kiting=true}))
+        a.track={npc=a.npc}
+        f.sample_health(a.track,1600,1600,world.t-0.44)
+        f.sample_health(a.track,850,1600,world.t)
+        a.npc.hp=850
+        assert(f.expected_health(a,850,world.t,2.5)==0)
+        assert(not use(star,{a,b,c}),"aimed at a dying third creep")
+        a.big=true
+        assert(not use(star,{a}),"captain dying before the meteor")
+        a.big,a.npc.hp=false,1500
+        f.sample_health(a.track,1500,1600,world.t)
+        assert(f.expected_health(a,1500,world.t,2.5)==1500)
+        b.npc.hp=82
+        assert(not use(normal,{a,b,c}),"low HP should not count from a stale frame")
+        b.npc.hp,b.npc.alive=1400,false
+        assert(not use(normal,{a,b,c}),"dead target counted")
+        b.npc.alive=true
+        local fired,ctx=use(normal,{a,b,c})
+        assert(fired and chosen==normal and ctx.meteor_hits==3 and ctx.meteor_delay==2.5,"Meteor Hammer excluded")
+        assert(not use(star,{a,b,c}),"shared meteor channel")
+        NPC.IsChannellingAbility=function() return true end
+        world.t=world.t+0.8
+        assert(f.meteor_wait(hero,world.t),"broke meteor channel")
+        NPC.IsChannellingAbility=chan
+        assert(not f.meteor_wait(hero,world.t),"interrupted channel stalled combat")
+        a.big,a.vx=true,60
+        assert(use(star,{a}) and aim.x>=535 and aim.x<=590 and chosen==star,"Starforge predicted impact")
+        world.t=world.t+3
+        assert(not f.meteor_wait(hero,world.t))
+        a.vx=0
+        hero.items={[0]=normal}
+        chosen=nil
+        play.ui.items:Set(true)
+        assert(play.fight_step(hero,{a,b,c},false,false,{}) and chosen==normal,"rotation skipped meteor")
+        world.t=world.t+3
+        f.meteor_wait(hero,world.t)
+        Ability.CastPosition,hero.hp,hero.max_hp,hero.mana,hero.items=cast,hp,cap,mana,inventory
+    end
+    do
+        local sh=ability("crystal_maiden_crystal_clone",{cd_len=12})
+        local reserve=play.fight.cm_reserve_shard
+        assert(reserve({cm_gate_left=10,hp=0.89},sh) and not reserve({cm_gate_left=14,hp=1},sh))
+        assert(not reserve({cm_gate_left=8,hp=0.37},sh) and not reserve({cm_gate_left=8,hp=1,trapped=true},sh))
+    end
+    do
+        local prefix="item_dark_carnival_affix_event_npc_splashy_"
+        local bad=prefix.."plunge_int_str"
+        for _,gain in ipairs({"int","agi","str"}) do
+            for _,loss in ipairs({"int","agi","str"}) do
+                for _,swap in ipairs({"plunge","splash"}) do
+                    local name=prefix..swap.."_"..gain.."_"..loss
+                    if gain~=loss then assert(B.block_auto_affix(name)==(loss=="str"),name) end
+                end
+            end
+        end
+        assert(B.block_auto_card({title="Погружение",lines={"+30 к интеллекту","–20 силы"}}))
+        assert(B.block_auto_card({title="Plunge",lines={"+30 intelligence","-20 strength"}}))
+        assert(B.block_auto_card({ability=bad}))
+        assert(B.block_auto_card({title="Всплеск"}) and not B.block_auto_card({title="Crystal Nova"}))
+        assert(not B.block_auto_card({title="PLUNGE",lines={"+30 Intelligence","-20 Agility"}}))
+        local function choice(i,text) return panel("EventOption"..i,{}, {panel("Label",{},{},{kind="Label",text=text})}) end
+        local danger=choice(0,"Погружение <b>+30</b> к интеллекту <b>–20</b> силы")
+        local good=choice(1,"Погружение +30 к интеллекту −20 ловкости")
+        assert(B.pick_splashy_card(panel("dlg",{},{danger,good}),hero)==good,"Splashy card must preserve STR")
+        assert(not B.pick_splashy_card(panel("dlg",{},{danger}),hero))
+        local all=Abilities.GetAll
+        local a,b=ability(bad,{idx=1838}),ability(prefix.."plunge_agi_str",{idx=1872})
+        local ok=ability(prefix.."plunge_int_agi",{idx=1997})
+        Abilities.GetAll=function() return {a,ok} end
+        B.loose_next,B.seen_affixes=0,nil
+        B.try_auto_socket_loose(true)
+        assert(#B.loose_queue==1 and B.loose_queue[1]==ok.idx,"Splashy initial scan")
+        Abilities.GetAll=function() return {a,b,ok} end
+        B.loose_next=0
+        B.try_auto_socket_loose(true)
+        assert(#B.shop_new_affixes==0,"Splashy must not reappear after a purchase")
+        Abilities.GetAll=all
+    end
+    do
+        local f=play.fight
+        local hp,cap=hero.hp,hero.max_hp
+        hero.hp,hero.max_hp,hero.attack_range=1427,1427,600
+        run.encounter,run.objectives="combat_9_lich_automaton",{DefeatBoss=false}
+        local boss=unit("npc_dota_lich_automaton",563,42137)
+        boss.big,boss.weight,boss.npc.boss,boss.npc.max_hp=true,4,true,48000
+        local function spike(d,hp)
+            local u=unit("npc_dota_lich_ice_spire",d,hp)
+            u.max_hp,u.npc.max_hp,u.immune,u.prio_destroy,u.attack_only=16,16,true,1400,true
+            u.npc.mods.modifier_lich_frost_shield=true
+            return u
+        end
+        local fresh,damaged=spike(551,16),spike(592,4)
+        local danger,far=spike(465,4),spike(720,4)
+        assert(f.safe_spire(hero,damaged.npc,world.t,0.6) and f.safe_spire(hero,fresh.npc,world.t,0.6))
+        assert(not f.safe_spire(hero,danger.npc,world.t,0.55) and not f.safe_spire(hero,far.npc,world.t))
+        local pack={boss,fresh,damaged}
+        local function shot()
+            world.t=world.t+1.6
+            hero.attack,hero.move_to=nil,nil
+            run.next_order,run.next_think,run.swing,run.last_move,run.anim,run.last_shot=0,0,nil,nil,nil,nil
+            play.ext.resume_after_dodge(world.t-0.18)
+            play.combat_step(hero,pack,nil,nil,nil,nil,false)
+        end
+        run.focus=fresh.npc
+        shot()
+        assert(hero.attack==damaged.npc and not hero.move_to,"Lich: ignored last hit after dodge")
+        damaged.npc.alive=false
+        pack={boss,fresh}
+        shot()
+        assert(hero.attack==fresh.npc and not hero.move_to,"Lich: did not switch spire after kill")
+        hero.ranged,hero.attack_range=false,160
+        assert(not f.safe_spire(hero,danger.npc,world.t))
+        hero.ranged,hero.attack_range,hero.hp,hero.max_hp,hero.attack,hero.move_to=true,365,hp,cap,nil,nil
+        run.swing,run.last_move,run.anim,run.last_shot,run.focus=nil,nil,nil,nil,nil
+        run.objectives,run.encounter={Survive=false},"combat_12_cosmic_voids"
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.78: early HP, encounter angles and boss pressure OK\n")
+end
+
 local function regressions3877()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -13989,7 +14202,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

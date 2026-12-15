@@ -174,7 +174,8 @@ fight.ITEMS = {
 	item_dc_cluster_bomb = {role = "ground", key = "radius"},
 	item_blood_grenade = {role = "ground", key = "radius"},
 	item_fallen_sky = {role = "ground", key = "impact_radius"},
-	item_starforge = {role = "ground", key = "area_of_effect"},
+	item_meteor_hammer = {role = "ground", key = "impact_radius", meteor = true},
+	item_starforge = {role = "ground", key = "impact_radius", meteor = true},
 
 	item_rod_of_atos = {role = "disable", when = "big"},
 	item_orchid = {role = "disable", when = "big"},
@@ -237,7 +238,7 @@ fight.COMBO_ITEMS = {
 	"item_sheepstick", "item_abyssal_blade", "item_rod_of_atos", "item_orchid", "item_bloodthorn",
 	"item_heavens_halberd", "item_skypiercer", "item_nullifier", "item_diffusal_blade", "item_dc_minotaur_horn", "item_harpoon",
 	"item_dagon_5", "item_dagon_4", "item_dagon_3", "item_dagon_2", "item_dagon",
-	"item_dc_devils_will", "item_ethereal_blade", "item_gungir", "item_starforge", "item_shivas_guard",
+	"item_dc_devils_will", "item_ethereal_blade", "item_gungir", "item_meteor_hammer", "item_starforge", "item_shivas_guard",
 	"item_crellas_crozier", "item_veil_of_discord", "item_dc_havoc_hammer", "item_dc_ogre_seal_totem", "item_watchers_gaze",
 	"item_refresher", "item_refresher_shard", "item_hand_of_midas",
 	"item_crimson_guard", "item_pipe", "item_blade_mail", "item_lotus_orb", "item_pavise", "item_glimmer_cape",
@@ -469,16 +470,49 @@ end
 ---@return table[]
 -- Frost Shield pulses while the spire moves. A ranged attack is useful only
 -- from a firing position already outside the present and predicted pulse.
-local function safe_spire(hero,spire,now_t)
+-- Reuse the bounded movement record. Capture damage from the whole party,
+-- and forget it quickly after a reset, heal or loss of vision.
+function fight.sample_health(track,hp,cap,t)
+	local prev=track.hp_t
+	if not prev or t<prev or t-prev>1.25 or track.hp_cap~=cap or hp>track.hp_seen then
+		track.hp_rate,track.hp_start=0,t
+	elseif t>prev or hp<track.hp_seen then
+		local dt=t-prev
+		track.hp_rate=(track.hp_rate or 0)/(1+dt/0.8)+(track.hp_seen-hp)/0.8
+	end
+	track.hp_seen,track.hp_t,track.hp_cap=hp,t,cap
+end
+
+function fight.expected_health(u,hp,t,delay)
+	local track=u.track
+	if not track or not track.hp_t or track.npc~=u.npc or t<track.hp_t or t-track.hp_t>1.25 then return hp end
+	local recent=(track.hp_rate or 0)/(1+(t-track.hp_t)/0.8)
+	local fresh=math.max(0,track.hp_seen-hp)
+	return math.max(0,hp-delay*(recent+fresh/0.8))
+end
+
+function fight.spire_shield(npc)
+	return NPC.HasModifier(npc,"modifier_lich_frost_shield")
+		or NPC.HasModifier(npc,"modifier_dark_carnival_lich_automaton_lich_frost_shield")
+end
+
+-- Frost Shield pulses at 400. Allow a shot from the outer edge only if
+-- the spire will stay outside the pulse until the projectile leaves.
+function fight.safe_spire(hero,spire,now_t,hold)
+	local hull=NPC.GetHullRadius(hero) or 24
 	local reach=(NPC.GetAttackRange(hero) or 0)+(NPC.GetAttackRangeBonus(hero) or 0)
-	if reach<500 then return false end
+		+hull+math.min(32,NPC.GetHullRadius(spire) or 24)-9
 	local p=Entity.GetAbsOrigin(hero)
 	local x,y,vx,vy=motion(spire,nil,now_t)
 	local dx,dy=x-p.x,y-p.y
-	local d2=dx*dx+dy*dy
-	if d2>(reach+math.min(32,NPC.GetHullRadius(spire) or 24))^2 then return false end
-	local t=math.max(0,math.min(0.65,-(dx*vx+dy*vy)/math.max(1,vx*vx+vy*vy)))
-	return (dx+vx*t)^2+(dy+vy*t)^2>=(430+(NPC.GetHullRadius(hero) or 24)+88)^2
+	local dist=math.sqrt(dx*dx+dy*dy)
+	if dist>reach then return false end
+	if not fight.spire_shield(spire) then return true end
+	if not NPC.IsRanged(hero) then return false end
+	local lock=math.max(0.35,hold or 0.46)
+	local t=math.max(0,math.min(lock,-(dx*vx+dy*vy)/math.max(1,vx*vx+vy*vy)))
+	local pad=400+hull+26
+	return dist>=pad+75*lock and (dx+vx*t)^2+(dy+vy*t)^2>=pad^2
 end
 
 function fight.enemies(hero, center, radius)
@@ -504,8 +538,8 @@ function fight.enemies(hero, center, radius)
 				if is_foe and hittable(npc) then
 					local name = NPC.GetUnitName(npc)
 					if name and not IGNORE_UNITS[name]
-						and not (name=="npc_dota_lich_ice_spire" and NPC.HasModifier(npc,"modifier_lich_frost_shield")
-							and not safe_spire(hero,npc,now_t)) then
+						and not (name=="npc_dota_lich_ice_spire" and fight.spire_shield(npc)
+							and not fight.safe_spire(hero,npc,now_t)) then
 						local lname = name:lower()
 						local x, y, vx, vy, oz, track = motion(npc, nil, now_t)
 						if not is_hero then is_hero = NPC.IsHero(npc) end
@@ -513,6 +547,7 @@ function fight.enemies(hero, center, radius)
 						-- finale & mid-stage bosses by name too, in case engine flags don't say so (never tag boss summons as boss!)
 						local big = (not prio_d) and (is_hero or NPC.IsBoss(npc) or NPC.IsAncient(npc) or is_dc_boss_name(lname))
 						local hp, max = Entity.GetHealth(npc), math.max(1, Entity.GetMaxHealth(npc))
+						fight.sample_health(track,hp,max,now_t)
 						local weight = is_hero and 4 or big and 3 or (prio_d and not atk_only and 2.6 or 1)
 						-- finish off what is already low
 						weight = weight + (1 - hp / max) * 0.5

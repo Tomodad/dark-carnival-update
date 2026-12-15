@@ -9,6 +9,7 @@ local special, ROLE_RANK, clone_spell, B_TOGGLE = scope.special, scope.ROLE_RANK
 local B_HIDDEN, motion = scope.B_HIDDEN, scope.motion
 
 fight.brain_resets[1] = function()
+	fight.meteor=nil
 	for id in pairs(sent) do sent[id] = nil end
 	for id in pairs(chakram_spot) do chakram_spot[id] = nil end
 	inv_reset_mem(0)
@@ -85,6 +86,82 @@ local function can_berserk(hero,ctx)
 				and (NPC.GetMana(hero) or 0)>=(Ability.GetManaCost(ab) or 0) then return false end
 		end
 	end
+	return true
+end
+
+-- Meteor Hammer and Starforge share the same channel and item cooldown.
+-- Protect only a confirmed channel (or its short order acknowledgement).
+function fight.meteor_wait(hero,t)
+	local a=fight.meteor
+	if not a or a.hero~=hero then return false end
+	if t>=a.at and t<a.until_t and Entity.IsAlive(hero) then
+		if NPC.IsChannellingAbility(hero) then a.active=true;return true end
+		if not a.active and t-a.at<0.24 then return true end
+	end
+	fight.meteor=nil
+	return false
+end
+
+function fight.meteor_cast(item,ctx,range)
+	local hero=ctx.hero
+	local t=GameRules.GetGameTime()
+	if ctx.dodge_only or ctx.dodge_pending or ctx.trapped or ctx.kiting or ctx.exit_rush or ctx.skip_solar
+		or ctx.meteor_block or (ctx.hp or 1)<0.43 or fight.meteor_wait(hero,t) or fight.busy(hero)
+		or (fight.cm_field_active and fight.cm_field_active(hero)) or fight.largo_active(hero) then return false end
+	local channel=special(item,{"max_duration"})
+	if channel<=0 or channel>4 then channel=2 end
+	if ctx.max_cast_point and ctx.max_cast_point<channel then return false end
+	local land=special(item,{"land_time"})
+	local delay=channel+(land>0 and land or 0.5)
+	local radius=special(item,{"impact_radius","area_of_effect"})
+	if radius<=0 then radius=400 end
+	local hx,hy=origin(hero)
+	if ctx.danger_fn and (ctx.danger_fn(hx,hy) or 0)>0.05 then return false end
+	local reach=math.max(0,range-14)
+	if reach<100 then return false end
+	local pool={}
+	local attack=attack_damage(hero)
+	for _,u in ipairs(ctx.units) do
+		if u.visible~=false and not (u.decoy or u.attack_only) and (u.hp or 1)>0 and u.npc and Entity.IsEntity(u.npc)
+			and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) and NPC.IsVisible(u.npc) then
+			local p=Entity.GetAbsOrigin(u.npc)
+			local rooted=disabled(u.npc) or NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_ROOTED)
+			local vx,vy=rooted and 0 or u.vx or 0,rooted and 0 or u.vy or 0
+			local dx,dy=p.x-hx,p.y-hy
+			local speed2=vx*vx+vy*vy
+			local near=math.max(0,math.min(channel,-(dx*vx+dy*vy)/math.max(1,speed2)))
+			local contact=u.ranged and 175 or math.max(225,math.min(340,(u.reach or 150)+78))
+			if not rooted and (dx+near*vx)^2+(dy+near*vy)^2<contact^2 then return false end
+			local hp=Entity.GetHealth(u.npc)
+			local after=fight.expected_health(u,hp,t,delay)
+			local heavy=u.big or u.hero or u.elite
+			local enough=after>math.max(120,attack*(heavy and 1.3 or 1.65))
+				and (heavy or after>Entity.GetMaxHealth(u.npc)*0.20)
+			if enough and not u.immune and not NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
+				and speed2<=(radius*0.68)^2 and (dx+vx*delay)^2+(dy+vy*delay)^2<=(reach+radius-25)^2 then
+				pool[#pool+1]={npc=u.npc,x=p.x,y=p.y,vx=vx,vy=vy,hull=u.hull or 24,weight=heavy and 4 or 1,
+					strong=heavy,after=after}
+			end
+		end
+	end
+	if #pool==0 then return false end
+	local x,y=fight.best_circle(hx,hy,pool,math.max(80,radius-45),reach,delay,nil,false,delay)
+	if not x or dist(hx,hy,x,y)>reach+1 then return false end
+	local hits,heavy,total=0,false,0
+	for _,u in ipairs(pool) do
+		if dist(x,y,u.x+u.vx*delay,u.y+u.vy*delay)<=radius-20 then
+			hits,heavy,total=hits+1,heavy or u.strong,total+u.after
+		end
+	end
+	if not heavy and hits<3 then return false end
+	if ctx.tag=="dc_selfplay" then
+		local haz=scope.use("assets.dc_hazard")
+		local q=haz.query(hx,hy,t)
+		if q.outside_safe or (q.danger>0 and q.min_tti<=channel+0.25) then return false end
+	end
+	if not cast_point(item,x,y,ctx) then return false end
+	fight.meteor={hero=hero,at=t,until_t=t+channel+0.55}
+	ctx.meteor_hits,ctx.meteor_delay,ctx.meteor_hp,ctx.meteor_x,ctx.meteor_y=hits,delay,total,x,y
 	return true
 end
 
@@ -169,6 +246,7 @@ function fight.use_item(item, ctx)
 		mark(item)
 		return true
 	elseif role == "ground" then
+		if spec.meteor then return fight.meteor_cast(item,ctx,range) end
 		local radius = math.max((spec.key and Ability.GetLevelSpecialValueFor(item, spec.key, 1)) or special(item, {"radius", "area_of_effect", "impact_radius"}), 180)
 		local x, y, score, hits = fight.best_circle(hx, hy, ctx.units, radius, math.max(range, 250), 0, ctx.focus)
 		if not x or not worth(score, hits, ctx) then return false end

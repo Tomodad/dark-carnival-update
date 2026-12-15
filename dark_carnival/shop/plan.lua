@@ -1564,7 +1564,7 @@ B.read_grid = read_grid
 -- Smart Augment Grid solver (understands +1 Charge, Active Bonus, Stat Bonus, Adjacent/Universal Amplifiers & Eldritch curses)
 function socket_advice(view, prof)
 	local hero = Heroes.GetLocal()
-	if not (hero and view and view.cells and view.placing) then return nil end
+	if not (hero and view and view.cells and view.placing) or B.block_auto_card(view.placing) then return nil end
 	local v = B.stats_view()
 	local state = inventory_state(prof, v)
 	local aug_lib = B.AUG or use("assets.dc_augments")

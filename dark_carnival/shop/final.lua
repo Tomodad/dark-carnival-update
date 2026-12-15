@@ -42,7 +42,7 @@ end
 
 local function allowed(name, hk)
 	local n = name:gsub("^item_dark_carnival_affix_", "")
-	if n:find("glass_cannon",1,true) or n:find("tiny_shrink",1,true) then return false end
+	if B.block_auto_affix(n) then return false end
 	return (hk ~= "" and n:sub(1,#hk+1) == hk.."_") or n:match("^item_")
 		or n:match("^support_") or n:match("^event_npc_")
 end
