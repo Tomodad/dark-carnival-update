@@ -1,6 +1,6 @@
 # Dark Carnival
 
-**Актуальная версия — [3.8.82](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v3.8.82)** · [Версия автообновления](latest.txt)
+**Актуальная версия — [3.8.83](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v3.8.83)** · [Версия автообновления](latest.txt)
 
 [![Проверка сборки](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml) [![Проверка оригинала](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml)
 
@@ -28,7 +28,7 @@ scripts/
     └── … остальные папки из архива
 ```
 
-**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 3.8.82 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
+**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 3.8.83 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
 
 <details>
 <summary>Переход со старых версий 3.7.0 и 3.7.1</summary>
@@ -79,6 +79,13 @@ scripts/
 В **Лавка → Автозакупка → Покупки для достижений** можно включить приоритет недостающих реликвий. По умолчанию он выключен. Предметы, которые полезны для обычной сборки, по-прежнему доступны. После получения реликвии приоритет снимается, в том числе пока прогресс ждёт подтверждения после босса.
 
 На Snapfire и Venomancer лавка рассматривает маску для Slippers, когда уже есть Phase Boots, два основных предмета стоимостью от 1500 каждый и нет Armlet. Для самой маски нужны свободное место и достаточно золота. Если в предыдущем бою герой погибал или часто оставался с малым запасом здоровья, покупка маски откладывается. Ветка Phase Boots с Armlet ведёт к Berserker’s Sabatons.
+
+## Что изменилось в 3.8.83
+
+- Акс. Culling Blade сначала проверяет добивание капитана и безопасное приземление. Для обычных крипов с Executioner’s Whetstone учитывает количество целей независимо от их HP.
+- Добавлена отдельная логика для Raging Rotor, Red Mist War Drum и Bloody Stew. Акс проверяет расход маны, приближение пачки и союзников в радиусе общего лечения.
+- Марси. С Porter’s Gauntlets ищет группу для захвата и завершает бросок, даже когда все захваченные цели пропадают из обзора. Во время серии ударов Unleash сохраняет цель.
+- Rebound учитывает уровень способности, маршрут и Springstep Boots. С Royal Escort Sash Марси учитывает радиус ауры и пропускает активное применение Bodyguard.
 
 ## Что изменилось в 3.8.82
 

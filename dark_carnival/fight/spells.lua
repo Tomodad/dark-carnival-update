@@ -111,7 +111,7 @@ local function ready(hero, ability)
 			local min_gap = 0.32 + (Ability.GetCastPoint(ability, true) or 0)
 			-- Axe's Raging Rotor souvenir requires 5 Counter Helix activations within 2.0s to trigger Flight Frenzy!
 			local aname = Ability.GetName(ability) or ""
-			if aname:find("counter_helix", 1, true) and NPC.HasModifier(hero, "modifier_item_dark_carnival_relic_raging_rotor") then
+			if aname:find("counter_helix", 1, true) and fight.has_relic(hero,"raging_rotor") then
 				min_gap = 0.14
 			end
 			if dt < min_gap then

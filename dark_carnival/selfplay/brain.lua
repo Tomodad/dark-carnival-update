@@ -2095,6 +2095,26 @@ end
 
 -- Dodge and manual input already run before think. Don't let path checks,
 -- crates or a rune take the short window between launching R and casting Q.
+function ext.marci_follow(hero,t)
+	-- All captured units can vanish from the target list until Throw.
+	-- Continue an accepted Dispose even when combat has no visible unit.
+	if fight.marci_pending(hero,t) and ui.fight:Get() and not run.in_airlock and not run.minigame
+		and not run.dialog and not run.interaction and not spot.active and not shared.dc_spotlight_active
+		and not run.backstage_since and not backstage_open() and not shared.dc_dodger_pending
+		and Entity.IsAlive(hero) and not hero_restricted(hero) and not fight.busy(hero) then
+		local units=fight.enemies(hero,Entity.GetAbsOrigin(hero),1350)
+		local ctx=fight.context(hero,units,nil,TAG,false)
+		local sent,cp=fight.marci_throw(hero,ctx,scope.spell_user_enabled)
+		if sent then
+			ext.pt_on_cast(hero,cp or 0)
+			run.next_order,run.last_move=t+(cp or 0)+0.1,nil
+			think_log("BRAIN","hb:marci:throw","marci_grapple_throw_dc"..(ctx.aim_log or ""),0.25)
+			return true
+		end
+	end
+	return false
+end
+
 function ext.ship_followup(hero)
 	if not fight.ship_pending(hero,TAG) or not ui.fight:Get() or run.in_airlock or run.minigame
 		or run.dialog or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending
@@ -2685,6 +2705,7 @@ local function selfplay_on_update_body()
 		run.next_order=t+0.08
 		return
 	end
+	if ext.marci_follow(hero,t) then return end
 	if run._is_cm and fight.cm_clone_pending(t) and ui.fight:Get() and not run.in_airlock and not run.minigame
 		and not run.dialog and not run.interaction and not spot.active and not backstage_open() and not shared.dc_dodger_pending
 		and Entity.IsAlive(hero) and not hero_restricted(hero) and not fight.busy(hero)

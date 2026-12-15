@@ -1281,6 +1281,228 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3883()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            hb.DISPATCH[key](hero,ctx)
+            return which
+        end
+        do
+            local hunger=ability("axe_battle_hunger_dc",{behavior=B_UNIT,range=900})
+            local r=ability("axe_culling_blade_dc",{behavior=B_POINT,range=650,specials={leap_speed=1100,leap_radius=310,captain_execute_pct=12,damage=150}})
+            local pack={mob(450,0,3200),mob(495,-50,2900)}
+            equip("axe",r)
+            relic(nil)
+            assert(not step(pack),"two ordinary creeps without a bonus")
+            relic("executioners_whetstone")
+            assert(step(pack)==r and where.x>200,"Culling Blade used HP limit on normal creeps")
+            assert(not step(pack,{danger_fn=function(x) return x>150 and 1 or 0 end}),"leap ignored danger")
+            assert(not step(pack,{dodge_pending=true}),"leap stole an escape")
+            pack[2].npc.alive=false
+            assert(not step(pack),"dead second creep counted")
+            pack[2].npc.alive=true
+            local big=mob(545,0,1000,true)
+            assert(step({big})==r and where.x>300,"captain inside execute percentage was spared")
+            big.npc.boss=true
+            assert(not step({big},{kiting=true}))
+            local a1=npc("npc_dota_hero_marci",2,815,0,{max_hp=1000,hp=490})
+            local a2=npc("npc_dota_hero_lina",2,865,0,{max_hp=1000,hp=510})
+            hero.hp=380
+            ally.hp,ally.max_hp,ally.pos=530,1000,Vector(460,0,128)
+            f.heroes=function() return {hero,ally,a1,a2} end
+            equip("axe",hunger)
+            relic("bloody_stew")
+            assert(step(pack)==hunger and who==ally,"shared heal missed central ally")
+            a2.hp=185
+            assert(step(pack)==hunger and who==a2,"cluster outweighed emergency")
+            a2.mods.modifier_axe_battle_hunger_dc=true
+            assert(step(pack)==hunger and who~=a2,"recast active Hunger")
+            a2.hp,hero.hp=900,1000
+            f.heroes=function() return {hero,ally} end
+            local q=ability("axe_berserkers_call_dc",{cast_point=0.3,specials={radius=315}})
+            equip("axe",q,r)
+            assert(step({mob(148,0,500,true)})==r,"used Call before a guaranteed execution")
+            local nav=GridNav.IsTraversable
+            GridNav.IsTraversable=function() return false end
+            assert(step({mob(148,0,500,true)})==q,"leapt onto a blocked cell")
+            GridNav.IsTraversable=nav
+            equip("axe",q)
+            relic("red_mist_war_drum")
+            local near={mob(407,-24),mob(402,42)}
+            assert(not step(near),"drum spent on stationary pack outside range")
+            near[1].vx,near[2].vx=-238,-240
+            assert(step(near)==q,"incoming drum pull not anticipated")
+            hero.mana=hero.mana-100
+            assert(not step(near,nil,1),"second charge during drum")
+            assert(step(near,nil,6.6)==q,"drum stayed blocked after expiry")
+            local e=ability("axe_counter_helix_dc",{cast_point=0,behavior=B_NO_TARGET,mana_cost=60,specials={radius=275}})
+            equip("axe",e)
+            relic("raging_rotor")
+            local close={mob(122,0,2200,true)}
+            hero.mana=295
+            assert(not step(close),"started rotor without enough mana")
+            hero.mana=430
+            for n=1,5 do
+                assert(step(close,nil,0.31)==e,"missed paid spin "..n)
+                hero.mana=hero.mana-60
+            end
+            assert(not step(close,nil,0.32))
+            hero.mana=790
+            assert(not step(close,nil,1.05),"sixth spin during active rage")
+            assert(step(close,nil,2.1)==e,"new rotor cycle after rage")
+            assert(not step(close,nil,0.18),"unconfirmed spin was retried too early")
+            hero.mana,hero.hp,ally.hp,ally.max_hp=1800,1000,700,700
+            relic(nil)
+        end
+        do
+            local q=ability("marci_grapple_dc",{behavior=B_UNIT,range=175,cast_point=0.2})
+            local toss=ability("marci_grapple_throw_dc",{behavior=B_POINT,range=0,cast_point=0.1,hidden=true})
+            local r=ability("marci_unleash",{cast_point=0.2})
+            local w=ability("marci_companion_run",{behavior=B_UNIT,target_team=1,range=650,specials={max_jump_distance=450,landing_radius=300}})
+            local e=ability("marci_bodyguard_dc",{behavior=B_UNIT})
+            local close=mob(100,0)
+            local target=mob(-155,0)
+            local far=mob(-300,20)
+            local pack={close,target,far,mob(-342,-30)}
+            equip("marci",q,toss)
+            relic("porters_gauntlets")
+            assert(step(pack)==q and who==target.npc and hb.marci_lift.count==3,"wrong Dispose group")
+            assert(not f.marci_pending(hero,world.t),"threw before sub-ability")
+            q.hidden,toss.hidden=true,false
+            assert(f.marci_pending(hero,world.t+0.25),"Throw did not follow successful grapple")
+            local hurt=npc("npc_dota_hero_bex",2,-435,0,{max_hp=900,hp=213})
+            f.heroes=function() return {hero,hurt} end
+            world.t=world.t+0.27
+            local context=f.context(hero,{},nil,"dc_selfplay",false)
+            assert(not f.marci_throw(hero,context,function(a) return a~=q end),"bypassed disabled Dispose")
+            local inhabitants=f.enemies
+            f.enemies=function() return {} end
+            play.ui.fight:Set(true)
+            play.shared.dc_dodger_pending=true
+            assert(not play.ext.marci_follow(hero,world.t),"Throw stole a dodge")
+            play.shared.dc_dodger_pending=false
+            assert(play.ext.marci_follow(hero,world.t) and which==toss and where:Length2D()>=240
+                and (where-hurt.pos):Length2D()>300,"all held units stranded or thrown at injured ally")
+            f.enemies=inhabitants
+            assert(not f.marci_pending(hero,world.t+0.25),"duplicate throw in acknowledgement window")
+            assert(not f.marci_pending(hero,world.t+4.4),"hold after expiry")
+            f.heroes=function() return {hero,ally} end
+            local corpse=mob(-300,0,500,true)
+            corpse.npc.alive=false
+            local combo={corpse,mob(545,0),mob(590,-36),mob(719,80)}
+            assert(step(combo)==toss and where.x>391 and where.x<=775,"Throw missed a fresh group")
+            assert(not step(combo,{dodge_pending=true}))
+            q.hidden,toss.hidden=false,true
+            relic(nil)
+            assert(not step({close}),"ordinary Dispose spent on one weak creep")
+            assert(step({close,far,mob(-225,0)})==q and who==close.npc,"normal behind-head landing")
+
+            local prepare=Player.PrepareUnitOrders
+            local anchor,ep
+            Player.PrepareUnitOrders=function(_,kind,a,pos,spell)
+                if spell==w then
+                    if a then anchor=a else ep=pos end
+                    which=w
+                end
+                return true
+            end
+            ally.hp,ally.max_hp,ally.pos=700,700,Vector(450,0,128)
+            local lone={mob(925,0)}
+            relic("springstep_boots")
+            r.level=0
+            equip("marci",w,r)
+            assert(not step(lone),"springstep before Unleash learned")
+            r.level=1
+            assert(step(lone)==w and anchor==ally and ep.x>650 and (ep-ally.pos):Length2D()<=451,"springstep landing")
+            assert(not step(lone,{danger_fn=function(x) return x>670 and 1 or 0 end}),"unsafe Rebound")
+            assert(not step(lone,{no_dash=true}),"movement restriction")
+            local auto=Ability.GetAutoCastState
+            Ability.GetAutoCastState=function(a) return a==w end
+            assert(not step(lone),"dragged a partner through alternate Rebound")
+            Ability.GetAutoCastState=auto
+            Player.PrepareUnitOrders=prepare
+            equip("marci",e)
+            relic("royal_escort_sash")
+            ally.hp=90
+            assert(not step(pack),"cast passive Bodyguard aura")
+            relic(nil)
+            assert(step(pack)==e and who==ally,"missed regular emergency barrier")
+            ally.hp=700
+            equip("marci",q,r)
+            relic("tempest_wraps")
+            hero.mods.modifier_marci_unleash_flurry=true
+            assert(not step({mob(95,0,4000,true),close}),"Dispose interrupted a flurry")
+            hero.mods.modifier_marci_unleash_flurry=nil
+            hero.mods.modifier_marci_unleash=true
+            assert(not step({mob(95,0,4000,true),close}),"captain thrown away during Unleash")
+            assert(f.managed_spell("marci_grapple_dc") and f.managed_spell("marci_grapple_throw_dc")
+                and f.managed_spell("marci_bodyguard_dc") and f.managed_spell("axe_counter_helix_dc"))
+        end
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.83: Marci and Axe souvenir combos OK\n")
+end
+
 local function regressions3882()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -14840,7 +15062,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

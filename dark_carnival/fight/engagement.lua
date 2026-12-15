@@ -170,6 +170,8 @@ local managed = {
 	dark_seer_vacuum=true, dark_seer_ion_shell=true, dark_seer_surge=true,
 	sniper_shrapnel=true, sniper_headshot=true, sniper_assassinate=true, sniper_concussive_grenade=true,
 	snapfire_firesnap_cookie=true,
+	axe_counter_helix=true, axe_battle_hunger=true,
+	marci_grapple=true, marci_grapple_throw=true, marci_bodyguard=true, marci_special_delivery=true,
 	marci_companion_run=true, axe_culling_blade=true, axe_berserkers_call=true, kez_grappling_claw=true,
 	ursa_enrage=true, ursa_overpower=true, troll_warlord_battle_trance=true,
 	sniper_take_aim=true, gyrocopter_flak_cannon=true, windrunner_focusfire=true,

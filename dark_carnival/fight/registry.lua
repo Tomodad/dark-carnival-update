@@ -29,6 +29,7 @@ local hb = {
 }
 
 function hb.reset()
+	hb.axe_drum,hb.axe_rotor,hb.marci_lift=nil,nil,nil
 	hb.ship=nil
 	hb.zones={}
 	hb.tide_hit,hb.tide_charged=nil,nil
