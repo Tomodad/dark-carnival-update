@@ -198,7 +198,7 @@ local function read_hud()
 		run.explore_steps, run.plate_settled, run.plate_recheck, run.plate_ready_cnt = 0, nil, nil, 0
 		run.plate_avoid, run.plate_entered_at, run.plate_overlap_since = nil, nil, nil
 		run.escort_vip, run.escort_since, run.escort_rocks, run.escort_watch, run.escort_roam, run.escort_waiting = nil, nil, nil, nil, nil, nil
-		run.hurt_by, run.opt_yield_until,run.hit_at,run.pressure = nil,nil,nil,nil
+		run.hurt_by, run.opt_yield_until,run.hit_at,run.pressure,run.heavy_melee = nil,nil,nil,nil,nil
 		if run.side_reset then run.side_reset() end
 		if run.sready_reset then run.sready_reset(run.encounter or "") end
 		if plates.get_scene_lists then plates.get_scene_lists(true) end
@@ -681,6 +681,13 @@ function selfplay.OnEntityHurt(data)
 			if amount>0 then
 				-- Two short buckets avoid allocating an entry for every creep hit.
 				local t=run.hit_at
+				if not data.ability and amount>=math.max(1,Entity.GetMaxHealth(data.target))*0.12
+					and not NPC.IsRanged(data.source) then
+					local old=run.heavy_melee
+					if not old or old.room~=run.encounter or t<old.t or t-old.t>1.3 or old.amount<=amount or old.idx==sidx then
+						run.heavy_melee={room=run.encounter,idx=sidx,npc=data.source,amount=amount,t=t}
+					end
+				end
 				local p=run.pressure
 				if not p or t<p.start or t-p.start>=1.2 or p.room~=run.encounter then
 					p={room=run.encounter,start=t,last=0,now=0}

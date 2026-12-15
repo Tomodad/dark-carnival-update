@@ -1281,6 +1281,139 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3867()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        H.reset()
+        local D=play.use("assets.dc_dodger")
+        D.reset()
+        local seal=npc("npc_dota_dark_carnival_undead_ogre_seal",3,-575,0,{move_to=Vector(0,0,128)})
+        seal.move_to=Vector(0,0,128)
+        local ab=ability("dark_carnival_undead_ogre_seal_flop",{cast_point=0.4})
+        seal.abilities={[0]=ab,[ab.name]=ab}
+        local rot=Entity.GetRotation
+        local sign=1
+        Entity.GetRotation=function(e) return {GetForward=function() return Vector(sign,0,0) end} end
+        NPCs.InRadius=function() return {seal} end
+        local function tick(dt)
+            world.t=world.t+dt
+            H.tick(hero)
+            return H.query(0,0,world.t)
+        end
+        local q=tick(0.13)
+        assert(q.primary and q.primary.flop_ready and q.precaution_only,"Flop: preempt first hop")
+        assert(D.tick(hero,{items=false,diff=5}),"Flop: precaution discarded")
+        sign=-1
+        assert(not tick(0.2).primary,"Flop: moving away")
+        sign,ab.cd=1,world.t+3
+        assert(not tick(0.2).primary,"Flop: cooldown")
+        ab.cd,ab.phase=0,true
+        q=tick(0.2)
+        assert(q.primary and not q.precaution_only and q.primary.flop,"Flop: confirmed windup")
+        H.reset();D.reset()
+        local clown=npc("npc_dota_dark_carnival_undying_clown",3,-90,-144)
+        local bite=ability("dark_carnival_undying_clown_zombie_bite",{cast_point=1,phase=true})
+        clown.abilities={[0]=bite,[bite.name]=bite}
+        NPCs.InRadius=function() return {clown} end
+        q=tick(0.12)
+        assert(q.primary and q.primary.bite and q.primary.x==60 and q.primary.guarded,"bite reaches both sides")
+        assert(not H.query(-210,-144,world.t).primary,"bite behind caster")
+        q=tick(0.24)
+        assert(q.primary and q.min_tti<0.82 and D.tick(hero,{items=false,diff=5}),"bite: attack timer must not reset")
+        Entity.GetRotation=rot
+        H.reset();D.reset()
+        hero.move_to=nil
+        local lich=npc("npc_dota_lich_automaton",3,600,0)
+        NPCs.InRadius=function() return {lich} end
+        assert(not tick(0.15).primary,"Lich: assume no shield initially")
+        lich.mods.modifier_lich_frost_shield=true
+        lich.pos=Vector(540,0,128)
+        q=tick(0.1)
+        assert(q.primary and q.primary.frost_aura and q.primary.vx<0 and q.min_tti<0.58,"Lich: moving carrier ignored")
+        lich.mods={}
+        assert(not tick(0.09).primary,"Lich: stale shield in path")
+        lich.pos,lich.mods=Vector(140,0,128),{modifier_dark_carnival_lich_automaton_lich_frost_shield=true}
+        q=tick(0.11)
+        assert(q.primary and q.primary.guarded and D.tick(hero,{items=false,diff=5}),"Lich: custom shield ignored")
+        H.reset();D.reset()
+        hero.move_to=nil
+        NPCs.InRadius=function() return {} end
+    end
+    do
+        local pos=hero.pos
+        local gate=Vector(0,320,128)
+        local a=unit("npc_dota_dark_carnival_undead_ogre_seal",20,6000)
+        a.y,a.npc.pos,a.npc.ranged,a.npc.attack_range=210,Vector(20,210,128),false,185
+        local function avoid(dt,left,hp)
+            world.t=world.t+dt
+            run.next_order=0
+            return play.plates.evade_at_gate(hero,pos,{a},gate,left,320,380,hp,world.t)
+        end
+        local before=order_count
+        assert(not avoid(0.10,7,0.84) and not avoid(0.10,0.21,0.16),"gate: free passage and final crossing")
+        assert(avoid(0.10,7,0.16) and order_count==before+1 and run.peel.gate,"gate: step before being hit")
+        local p=run.peel.dest
+        assert((p-a.npc.pos):Length2D()>350 and (p-gate):Length2D()<555,"gate: no crossing the attacking seal or giving up the door")
+        assert(avoid(0.17,6.83,0.16) and order_count==before+1,"gate: no retreat-turn loop")
+        run.peel,run.last_move,run.next_order=nil,nil,0
+        a.x,a.npc.pos=660,Vector(660,210,128)
+        assert(not avoid(0.74,5,0.16),"gate: clear path must not force a detour")
+        a.x,a.npc.pos,a.vx=445,Vector(445,210,128),-485
+        assert(avoid(0.20,4.8,0.16),"gate: anticipate incoming attacker")
+        run.peel,run.last_move,run.next_order=nil,nil,0
+        play.shared.kiting_until=0
+    end
+    do
+        local h,m,idx=hero.hp,hero.max_hp,run._hero_idx
+        hero.hp,hero.max_hp,run._hero_idx=443,1870,Entity.GetIndex(hero)
+        local a=unit("npc_dota_dark_carnival_undead_ogre_seal",392,3769)
+        a.npc.ranged,a.npc.attack_range=false,160
+        local function check(dt)
+            world.t=world.t+dt
+            run.next_order=0
+            return play.peel(hero,hero.pos,{a},{a},world.t,0.24,nil,false)
+        end
+        play.selfplay.OnEntityHurt({source=a.npc,target=hero,ability=ability("undead_ogre_seal_flop"),damage=566})
+        assert(not run.heavy_melee and not check(0.13),"melee: do not infer attacks from a spell")
+        play.selfplay.OnEntityHurt({source=a.npc,target=hero,damage=498})
+        assert(run.heavy_melee,"missing attacker")
+        assert(check(1.2),"melee: no escape command")
+        assert(run.peel and run.peel.dest.x<0,"melee: dangerous direction "..tostring(run.peel and run.peel.dest.x))
+        run.peel,run.last_move,run.next_order=nil,nil,0
+        assert(not check(2.1),"melee: only use recent damage")
+        run.heavy_melee,run.pressure,run.hurt_by,run.hit_at=nil,nil,nil,nil
+        play.shared.kiting_until=0
+        hero.hp,hero.max_hp,run._hero_idx=h,m,idx
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.67: Ogre Seal first jump, Lich shield, escape and closing gates OK\n")
+end
+
 local function regressions3866()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -11628,7 +11761,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

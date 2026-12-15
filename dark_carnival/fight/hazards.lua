@@ -144,7 +144,7 @@ local KV_ABILITIES = {
 	["dark_carnival_undead_tusk_walrus_kick"] = {t=2, sh="cone", dt="magic", bkb=true, cc=true, cp=1, ang=0.65, r=320, dmax=1700},
 	["dark_carnival_undying_clown_decay"] = {t=1, sh="circle", dt="magic", cp=0.3, dly=1.2, r=345, dur=20, dmin=475, dmax=500},
 	["dark_carnival_undying_clown_tombstone"] = {t=1, sh="circle", dt="none", bkb=true, cp=0.6, r=1100, dur=15},
-	["dark_carnival_undying_clown_zombie_bite"] = {t=3, sh="cone", dt="magic", cp=1, ang=0.85, r=360, dmax=1400},
+	["dark_carnival_undying_clown_zombie_bite"] = {t=3, sh="circle", dt="magic", cp=1, offset=150, r=165, dmax=1400},
 	["dark_carnival_unicycle_race_track"] = {t=2, sh="passive", dt="none", cc=true, r=70, d=400},
 	["dark_carnival_whoopie_blast"] = {t=2, sh="capsule", dt="magic", cp=1, w=140, d=1200, spd=600, dmax=490},
 	["darkcarnival_slark_dark_pact"] = {t=1, sh="circle", dt="magic", pbaoe=true, cp=0, dly=1.5, r=325, dur=1, dmin=75, dmax=300},
@@ -2465,10 +2465,20 @@ local function match_moving_spec(ent)
 	return nil, nil
 end
 
-local function register_moving_ent(ent)
+-- Frost Shield follows its carrier. Only track extra carriers in the Lich
+-- encounter, without turning an ordinary creep into an untargetable spire.
+function H.lich_shield(ent)
+	return NPC.HasModifier(ent,"modifier_lich_frost_shield")
+		or NPC.HasModifier(ent,"modifier_dark_carnival_lich_automaton_lich_frost_shield")
+end
+MOVING_UNITS.npc_dota_lich_automaton={t=TIER_LETHAL,dt="magic",r=430,lead=0.58,
+	dmax=825,frost_aura=true,ability="dark_carnival_lich_automaton_lich_frost_shield"}
+
+local function register_moving_ent(ent,shield)
 	if not (ent and Entity.IsEntity(ent) and Entity.IsNPC(ent)) then return end
 	if is_ally_npc(ent) then return end
 	local un, spec = match_moving_spec(ent)
+	if not spec and shield then un,spec=safe_uname(ent),MOVING_UNITS.npc_dota_lich_automaton end
 	if not spec then return end
 	local idx = Entity.GetIndex(ent)
 	local ok_p, p = pcall(Entity.GetAbsOrigin, ent)
@@ -2749,6 +2759,19 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 		end
 		return true
 	end
+	if anm=="dark_carnival_undying_clown_zombie_bite" then
+		-- A disc centred ahead of the caster also reaches the flanks.
+		local fx,fy,known=ent_forward(npc)
+		local offset=kv.offset or 150
+		local step=known and offset or 0
+		local hit=t0+cp
+		active[id]={id=id,layer="cast",sh="circle",bite=true,guarded=true,
+			x=np.x+fx*step,y=np.y+fy*step,z=np.z or 0,r=r+offset-step+25,
+			t=kv.t,dt=kv.dt,dmax=kv.dmax,src_ent=npc,source_idx=idx,
+			label="zombie_bite",ability_name=anm,exact_tti=false,
+			t0=t0,t_hit=hit,t_exp=math.min(t+0.36,hit+0.14)}
+		return true
+	end
 	local exact_cast = (not in_ch) and (not kv.no_lazy) and ((dly >= 1.1) or (cp >= 1.1))
 	if sh == "cone" then
 		-- Cone length comes from kv.r (NOT kv.d, which is often knockback_distance!)
@@ -2987,7 +3010,28 @@ end
 
 -- Belly Flop starts with a 400-unit hop. Each subsequent hop loses
 -- 50 units. Estimate the current leg from displacement, not facing alone.
+function H.flop_ready(npc,idx,p,hpos,t)
+	local id="flop_ready:"..idx
+	active[id]=nil
+	local dx,dy=hpos.x-p.x,hpos.y-p.y
+	local d2=dx*dx+dy*dy
+	if d2>860^2 or d2<160^2 or not NPC.IsRunning(npc) or NPC.IsStunned(npc)
+		or NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_SILENCED) then return end
+	local fx,fy,known=ent_forward(npc)
+	if not known or dx*fx+dy*fy<math.sqrt(d2)*0.84 then return end
+	local ab=NPC.GetAbility(npc,"dark_carnival_undead_ogre_seal_flop")
+	if not ab or (Ability.GetLevel(ab) or 0)<=0 or Ability.IsHidden(ab) or Ability.IsInAbilityPhase(ab) then return end
+	local cd=math.max(0,Ability.GetCooldown(ab) or 0)
+	if cd>0.27 then return end
+	local lead=math.min(105,(NPC.GetMoveSpeed(npc) or 320)*(cd+0.12))
+	active[id]={id=id,layer="cast",sh="circle",label="flop_ready",source_idx=idx,
+		x=p.x+fx*(400+lead),y=p.y+fy*(400+lead),z=p.z or 0,r=372,
+		t=TIER_HEAVY,dt="phys",cc=false,bkb=true,dmax=0,guarded=true,precaution=true,
+		t0=t,t_hit=t+0.78+cd,t_exp=t+0.15,exact_tti=false,flop_ready=true}
+end
+
 function H.track_flop(npc,idx,p,t,windup)
+	active["flop_ready:"..idx]=nil
 	local key="cast:"..idx
 	local cast=active[key]
 	local prev=active["flop_next:"..idx]
@@ -3172,7 +3216,8 @@ local function scan_casts_and_units(hero, t)
 			local idx = Entity.GetIndex(npc)
 			if not moving_ents[idx] then
 				local _, sp = match_moving_spec(npc)
-				if sp then register_moving_ent(npc) end
+				if sp then register_moving_ent(npc)
+					elseif boss:find("lich_automaton",1,true) and H.lich_shield(npc) then register_moving_ent(npc,true) end
 			end
 			local ok_p, np = pcall(Entity.GetAbsOrigin, npc)
 			if ok_p and np then
@@ -3263,6 +3308,8 @@ local function scan_casts_and_units(hero, t)
 							label = "ogre_seal_flop", ability_name="dark_carnival_undead_ogre_seal_flop", source_idx=idx,
 						}
 						H.track_flop(npc,idx,np,t,false)
+					else
+						H.flop_ready(npc,idx,np,hpos,t)
 					end
 				elseif un_s == "npc_dota_dark_carnival_morphling_mars_soldier" then
 					-- Morphling Mars Soldiers telegraph spear for 1.25s then fire 1400-spd spear (w=125, d=2700, 800 dmg + 1.4s stun)
@@ -3281,21 +3328,6 @@ local function scan_casts_and_units(hero, t)
 						t0 = prev and prev.t0 or t, t_hit = (prev and prev.t0 or t) + 1.25, t_exp = t + 0.35,
 						label = "mars_soldier_spear", ability_name="dark_carnival_morphling_automaton_mars_soldier_spear", source_idx=idx,
 					}
-				elseif un_s == "npc_dota_lich_automaton" then
-					-- Lich Frost Shield active aura: 275 dmg/s in 400u for up to 8s
-					if NPC.HasModifier(npc, "modifier_lich_frost_shield") then
-						local id = "aura:" .. tostring(idx)
-						active[id] = {
-							id = id, layer = "cast", sh = "zone",
-							t = TIER_HEAVY, dt = "magic", bkb = false, cc = false,
-							dmax = 275,
-							x = np.x, y = np.y, z = np.z or 0,
-							r = 415, src_ent = npc,
-							exact_tti = false,
-							t0 = t, t_hit = 0, t_exp = t + 0.35,
-							label = "lich_frost_shield", ability_name="dark_carnival_lich_automaton_lich_frost_shield", source_idx=idx,
-						}
-					end
 				elseif un_s=="npc_dota_dark_carnival_gaoler" and not cast_hit then
 					local id="cast:"..idx
 					if NPC.IsChannellingAbility(npc) and NPC.GetAbility(npc,"dark_carnival_gaoler_shock") then
@@ -3467,7 +3499,7 @@ local function update_moving_units(t)
 				end
 				local sp = m.spec
 				local spd2 = m.vx * m.vx + m.vy * m.vy
-				local suppress = (sp.spire and not NPC.HasModifier(ent,"modifier_lich_frost_shield"))
+				local suppress = ((sp.spire or sp.frost_aura) and not H.lich_shield(ent))
 				or (sp.unicycle and not NPC.HasModifier(ent,"modifier_dark_carnival_cogliacci_unicycle_move"))
 				if sp.ground_only then
 					-- Airborne balls only damage at the particle's ground target.
@@ -3510,8 +3542,8 @@ local function update_moving_units(t)
 						r = sp.r or 180,
 						src_ent = ent,
 						t0 = t, t_hit = 0, t_exp = t + 0.5,
-						label = sp.unicycle and "cog_unicycle" or sp.spire and "lich_frost_shield" or short_label(m.name), bounce = sp.ground_only,
-						spire=sp.spire, source_idx=idx, guarded=sp.spire or sp.ground_only, roshan_body=sp.roshan_body,
+						label = sp.unicycle and "cog_unicycle" or (sp.spire or sp.frost_aura) and "lich_frost_shield" or short_label(m.name), bounce = sp.ground_only,
+						spire=sp.spire, frost_aura=sp.frost_aura, source_idx=idx, guarded=sp.spire or sp.frost_aura or sp.ground_only, roshan_body=sp.roshan_body,
 						ability_name = sp.ability,
 					}
 				end

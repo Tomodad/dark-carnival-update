@@ -1048,6 +1048,7 @@ local function stage_step(hero)
 				hold, d, eff_d = closest, (closest - pos):Length2D(), (closest - pos):Length2D()
 				far = eff_d > (flood and leash or reach)
 			end
+			if not free_wave and not open and not bend and plates.evade_at_gate(hero,pos,units,hold,left,eff_d,speed,hp_now,t_fl) then return true end
 			if not free_wave and plates.defend_exit(hero,units,hold,left,eff_d,speed,anchor_pull,open) then return true end
 			if far and not hurt and not fighting then
 				local urgency = flood and math.min(3.5, math.max(1.5, (travel + buf - left) / 4.2)) or (corridor and 1.35 or 1.15)
