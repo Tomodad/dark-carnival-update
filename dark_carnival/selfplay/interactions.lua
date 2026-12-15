@@ -45,6 +45,12 @@ function I.cancel()
 	run.interaction, run.channel_wait, run.chest_watch = nil, nil, nil
 end
 
+local function capture_threat(hero)
+	if run.in_airlock or run.minigame or not ui.native_dodge:Get() then return nil end
+	local dd=run._dodger or scope.use("assets.dc_dodger")
+	return dd.objective_danger(hero,run._dctx and run._dctx.diff)
+end
+
 -- Some event interactions never set IsChannellingAbility. Protect the whole interval,
 -- including the first few frames before any modifier arrives. A timeout is not success.
 function I.wait(hero, t)
@@ -71,6 +77,15 @@ function I.wait(hero, t)
 		return false
 	end
 	if (Entity.GetAbsOrigin(n)-Entity.GetAbsOrigin(hero)):Length2D() > 390 then I.cancel(); return false end
+	local threat=not chest and capture_threat(hero)
+	if threat then
+		run.interact_retry[n].after=t+2.6
+		scope.log("outpost: dodge",threat)
+		I.cancel()
+		if scope.__suppress_pchan then scope.__suppress_pchan(os.clock()+0.85) end
+		run.next_think,run.next_order=0,0
+		return false
+	end
 	if not chest and t-w.start>=0.55 and not NPC.IsChannellingAbility(hero)
 		and Entity.GetHealth(hero)<math.min(w.hp-0.12*w.maxhp,0.52*w.maxhp) then
 		run.interact_retry[n].after=t+3
@@ -107,6 +122,10 @@ function I.begin(hero, target, kind)
 	run.interact_retry = run.interact_retry or {}
 	local retry = run.interact_retry[target] or {tries=0,after=0}
 	run.interact_retry[target] = retry
+	if not chest and capture_threat(hero) then
+		retry.after=t+1.25
+		return false
+	end
 	retry.tries = retry.tries + 1
 	local spell
 	if chest then

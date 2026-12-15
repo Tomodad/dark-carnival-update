@@ -959,6 +959,16 @@ local function read_post_game_ui(want_hero, want_persona, want_match_id, expect_
 	return info
 end
 
+-- The result panel may already carry the right match id while its difficulty
+-- badge still shows the initial value 1. Keep the confirmed in-game level.
+function scope.report_difficulty(snap,pg)
+	local live=tonumber(snap.diff) or 0
+	if snap.diff_hud and live>=1 and live<=6 then return live end
+	local result=tonumber(pg.diff) or 0
+	if result>=1 and result<=6 then return result end
+	return live
+end
+
 local function send_match_log(outcome, pg_info, snap_override)
 	local snap = snap_override or match
 	if not snap_override and match.logged then return end
@@ -1010,10 +1020,7 @@ local function send_match_log(outcome, pg_info, snap_override)
 		or math.max(snap.real_deaths or 0, snap.deaths or 0)
 	local networth = (pg.has_col and pg.has_gold and (pg.gold or 0) > 0) and pg.gold
 		or math.max(snap.networth or 0, pg.gold or 0)
-	local diff = (pg.has_dc_pg and pg.diff and pg.diff > 0 and (pg.pg_mid == mid or not snap.diff_hud)) and pg.diff
-		or ((snap.diff_hud and tonumber(snap.diff) and tonumber(snap.diff) > 0) and tonumber(snap.diff))
-		or ((pg.diff and pg.diff > 0) and pg.diff)
-		or (tonumber(snap.diff) or 0)
+	local diff = scope.report_difficulty(snap,pg)
 
 	local sid = get_steam_info()
 	local sv_cnt, rl_cnt, h5_cnt = ACH.counts()

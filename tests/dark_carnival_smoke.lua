@@ -1281,6 +1281,168 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3847()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local I,D=play.interact,play.use("assets.dc_dodger")
+        local post=npc("npc_dota_dark_carnival_channel_outpost",2,100,0)
+        local cap=ability("ability_dark_carnival_channel_outpost",{behavior=B_UNIT,mana_cost=0})
+        hero.abilities[cap.name]=cap
+        play.ui.optional:Set(true)
+        play.ui.native_dodge:Set(true)
+        run.backstage_open=false
+        D.reset();H.reset()
+        H.tick(hero)
+        local ctx={items=false,diff=5,encounter=run.encounter}
+        D.tick(hero,ctx)
+        assert(I.begin(hero,post,"outpost"),"cannot start safe capture")
+        local channel=NPC.IsChannellingAbility
+        NPC.IsChannellingAbility=function(n) return n==hero end
+        local list=H.active_list()
+        local hit={layer="think",sh="circle",t=1,dt="phys",dmax=25,x=0,y=0,r=250,
+            t0=world.t,t_hit=world.t+0.98,t_exp=world.t+1.1,label="ordinary"}
+        list[1]=hit
+        world.t=world.t+0.10
+        assert(I.wait(hero,world.t),"minor damage interrupted capture")
+        hit.t,hit.cc,hit.landing,hit.dmax,hit.label=2,true,"smash",1500,"giga_clown_melee_smash"
+        assert(not I.wait(hero,world.t) and I.deferred(post) and not run.channel_wait,"capture swallowed smash warning")
+        assert(D.tick(hero,ctx) and D.issued_step and D.commit,"no dodge on first frame after interrupt")
+        assert(not I.begin(hero,post,"outpost"),"immediate capture retry")
+        NPC.IsChannellingAbility=channel
+        local clock=os.clock
+        local base=clock()
+        os.clock=function() return base+0.155 end
+        local c=D.commit
+        hero.pos=Vector(c.x*0.33,c.y*0.33,128)
+        world.t=world.t+0.155
+        D.tick(hero,ctx)
+        assert(D.commit and D.commit.progress,"escape progress not observed")
+        os.clock=function() return base+0.265 end
+        world.t=world.t+0.11
+        hero.pos=Vector(c.x*0.15,c.y*0.15,128)
+        assert(D.tick(hero,ctx) and D.commit~=c,"continued blocked escape after knockback")
+        os.clock=clock
+        hero.pos=Vector(0,0,128)
+        world.t=world.t+3
+        hit.t_hit,hit.t_exp=world.t+1,world.t+1.1
+        assert(not I.begin(hero,post,"outpost") and I.deferred(post),"started new capture during smash")
+        D.reset();H.reset()
+        world.t=world.t+2
+        assert(I.begin(hero,post,"outpost"),"safe capture disabled after interrupt")
+        I.cancel()
+    end
+    do
+        local fight=play.fight
+        local e=unit("npc_dota_boss_cogliacci",145,54000)
+        e.boss=true
+        local ctx=fight.context(hero,{e},e,"dc_selfplay",false)
+        ctx.dodge_only,ctx.kiting=true,true
+        local function press(name,behavior,cp)
+            local it=ability(name,{behavior=behavior or B_NO_TARGET,cast_point=cp or 0})
+            return fight.use_item(it,ctx)
+        end
+        assert(not press("item_mask_of_madness"),"silenced while dodging")
+        assert(not press("item_mjollnir",B_UNIT),"Mjollnir replaced step")
+        assert(not press("item_satanic"),"wasted lifesteal while running")
+        assert(not press("item_necronomicon"),"summons during dodge")
+        assert(not press("item_phase_boots",B_NO_TARGET,0.41),"cast locked during step")
+        assert(press("item_phase_boots"),"instant movement item suppressed")
+    end
+    do
+        local D=play.use("assets.dc_dodger")
+        local ctx={diff=5,items=false,encounter=run.encounter}
+        D.reset();H.reset()
+        local clown=npc("npc_dota_ranged_clown",3,-486,0)
+        clown.abilities[0]=ability("ranged_clown_attack",{phase=true})
+        NPCs.InRadius=function() return {clown} end
+        world.t=world.t+1
+        H.tick(hero)
+        hero.hp,hero.max_hp=5400,5400
+        local shot=H.query(0,0,world.t).primary
+        assert(shot and shot.guarded and shot.ranged_shot,"unprotected ranged windup")
+        assert(D.tick(hero,ctx) and D.commit,"late wave shot treated as chip damage")
+        D.reset();H.reset()
+        local fire=npc("npc_dota_ranged_clown_flamethrower",3,-467,0)
+        fire.abilities[0]=ability("dark_carnival_flamethrower",{phase=true})
+        NPCs.InRadius=function() return {fire} end
+        world.t=world.t+1
+        H.tick(hero)
+        local lane=H.query(0,0,world.t).primary
+        assert(lane and lane.guarded and lane.flame,"flame lane not protected")
+        hero.pos=Vector(0,289,128)
+        local kind=Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION
+        local act=D.filter_order(hero,kind,nil,Vector(0,-300,128),5,ctx)
+        assert(act~="allow","allowed return through fire lane")
+        D.reset();H.reset()
+        NPCs.InRadius=function() return {} end
+        hero.hp,hero.max_hp,hero.pos=2400,2400,Vector(0,0,128)
+        world.t=world.t+1
+        H.tick(hero)
+        local list=H.active_list()
+        for i=1,2 do
+            list[i]={x=(i==1 and -170 or 170),y=0,r=216,t=2,dt="magic",burn=true,guarded=true,
+                sh="zone",layer="pt",t0=world.t,t_hit=0,t_exp=world.t+3,label="cog_bounce_burn"}
+        end
+        assert(D.tick(hero,ctx) and D.commit,"no escape from double burn")
+        local c=D.commit
+        for i=1,2 do
+            assert((c.x-list[i].x)^2+c.y^2>(216+24+42)^2,"committed to narrow gap between burns")
+        end
+        assert(math.abs(c.y)>140,"did not use the open corridor")
+        D.reset();H.reset()
+        local real_filter=D.filter_order
+        local offset=1
+        D.filter_order=function() return "redirect",Vector(185*offset,1,128) end
+        play.shared.dc_dodger_native_active=true
+        run._dodger=D
+        local old_prepare,count=Player.PrepareUnitOrders,0
+        Player.PrepareUnitOrders=function() count=count+1;return true end
+        local function redirected()
+            return play.order(kind,nil,Vector(0,900,128))
+        end
+        world.t=world.t+1
+        assert(redirected())
+        for i=1,2 do world.t=world.t+0.06;assert(redirected()) end
+        assert(count==1,"repeated identical detour")
+        offset=-1
+        assert(redirected() and count==2,"new safe direction suppressed")
+        world.t=world.t+0.28
+        assert(redirected() and count==3,"no retry for rejected movement")
+        Player.PrepareUnitOrders=old_prepare
+        D.filter_order=real_filter
+        local diff=api.party.report_difficulty
+        assert(diff({diff=5,diff_hud=true},{diff=1,has_dc_pg=true})==5,"postgame default replaced live difficulty")
+        assert(diff({diff=1},{diff=5})==5 and diff({diff="3"},{})==3,"fallback difficulty")
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.47: outposts, escape and moving orders OK\n")
+end
+
 local function regressions3846()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -7605,7 +7767,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

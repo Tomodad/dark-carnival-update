@@ -211,7 +211,10 @@ local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult)
 	if HAZ.escape.urgent(hz) then return true,"escape" end
 	local d_idx = math.max(1, math.min(5, tonumber(diff) or 3))
 	local mult = (hz.barrage and barrage_mult and barrage_mult > 1) and barrage_mult or 1
-	local raw = (tonumber(hz.dmax) or 650) * (0.55 + d_idx * 0.10) * mult
+	-- The spell KV contains projectile geometry only. On high difficulty the
+	-- late waves hit for 630+ per shot, often three on the same line.
+	local scaled=hz.ranged_shot and d_idx>=4
+	local raw = math.max(tonumber(hz.dmax) or 650,scaled and 630 or 0) * (0.55 + d_idx * 0.10) * mult
 	if hz.hp_pct then raw = math.ceil(def.max_hp * hz.hp_pct / 100) end
 	local post = raw
 	local shield = def.bar_all or 0
@@ -241,6 +244,7 @@ local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult)
 	end
 	-- Pie slow matters even at full HP. A generic landing marker does not
 	-- carry reliable damage data and may be the only event for that shot.
+	if scaled and def.grave_rem<=t_in+0.30 then return true, "clown_volley" end
 	if hz.whoopie then return true, "whoopie" end
 	if hz.pie_size then
 		return true, "landing"
@@ -891,6 +895,9 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 
 	local pri = q.primary
 	if pri and (pri.trample or (pri.spire and pri.vx and pri.vy)) then HAZ.escape.candidates(pri,hx,hy,hull,add) end
+	if pri and (pri.burn or pri.whip or (pri.bounce and pri.landing)) then
+		HAZ.escape.field_edges(HAZ.active_list(),hx,hy,hull,t,RAY_COS,RAY_SIN,add)
+	end
 	if pri and (pri.acid or pri.burn or (pri.bounce and pri.landing)) then
 		local edge=pri.r+hull+68
 		local bearing=math.atan(hy-pri.y,hx-pri.x)
@@ -1475,7 +1482,13 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			local urgent=q.escape or HAZ.escape.urgent(q.primary)
 			if urgent then
 				sc=sc-seg.exposure*2600-ft*1350
-				if seg.escape_gap then sc=sc+math.min(74,seg.escape_gap)*7 end
+				if seg.escape_gap then
+					sc=sc+math.min(74,seg.escape_gap)*7
+					-- An exit with no safety margin is a fallback if no wider
+					-- corridor exists. Account for the next order and server tick.
+					if strictly_safe and seg.escape_gap<math.min(52,ms*0.10)
+						and not seg.outside_safe and not spot_sz then rank=2.92 end
+				end
 				if cur_ux and dist>10 then
 					local dot=(cur_ux*dx+cur_uy*dy)/dist
 					if dot<0 then sc=sc+dot*960 end
@@ -2273,6 +2286,20 @@ function D.filter_order(hero, kind, target, pos, diff, context)
 	return "allow", pos
 end
 
+-- Outpost capture owns the order stream. Let dangerous casts reach the
+-- normal movement solver without spending an order or breaking harmless channels.
+function D.objective_danger(hero, diff)
+	if not shared.dc_dodger_native_active or (#HAZ.active_list()==0 and #HAZ.safe_zones()==0) then return nil end
+	local p,def=Entity.GetAbsOrigin(hero),hero_defenses(hero)
+	local mult=count_nearby_barrage(p.x,p.y)
+	local q=HAZ.query(p.x,p.y,def.gt,function(hz,tti)
+		return should_dodge(hz,tti,def,diff or 3,false,mult)
+	end,0)
+	if should_break_channel(q,def) then
+		return (q.primary and q.primary.label) or "unsafe"
+	end
+end
+
 -- Main 60 Hz solver entry point!
 -- Returns: took_control (bool) — true ONLY when v4 actively moved/escaped in combat.
 function D.tick(hero, ctx)
@@ -2375,7 +2402,9 @@ function D.tick(hero, ctx)
 	local finishing_commit = false
 	if q.danger<=0 and not q.outside_safe and D.after_control and def.gt<=D.after_control then
 		local padded=HAZ.query(hx,hy,def.gt,filter_fn,62)
-		if padded.escape then q,finishing_commit=padded,true end
+		if padded.escape or (padded.primary and (padded.primary.charge or padded.primary.ranged_shot or padded.primary.flame)) then
+				q,finishing_commit=padded,true
+			end
 	end
 	if D.commit and q.danger <= 0 and not q.outside_safe then
 		local cdx, cdy = D.commit.x - hx, D.commit.y - hy
@@ -2384,7 +2413,9 @@ function D.tick(hero, ctx)
 			-- Do not hand movement back to the attack order on the very edge.
 			-- Re-query live hazards in case the marker expired or the boss turned.
 			local padded=HAZ.query(hx,hy,def.gt,filter_fn,48)
-			if padded.escape then q,finishing_commit=padded,true end
+			if padded.escape or (padded.primary and (padded.primary.charge or padded.primary.ranged_shot or padded.primary.flame)) then
+				q,finishing_commit=padded,true
+			end
 		elseif D.commit.radial and D.commit.radial.t_exp and cd>16 and cd<350 and D.commit.radial.t_exp>def.gt
 			and def.gt<D.commit.finish_by and filter_fn(D.commit.radial,0) then
 			local endseg=HAZ.eval_segment(hx,hy,D.commit.x,D.commit.y,def.gt,def.ms,filter_fn,
@@ -2643,15 +2674,18 @@ function D.tick(hero, ctx)
 		if D.commit.escape and def.ms>220 and not def.tethered then
 			stall_wait=math.max(0.16,math.min(0.25,live_lat+0.07))
 		end
-		-- The first movement sample may arrive late during the clown windup.
-		-- Keep validating the route below, but don't blacklist it on a single late tick.
-		if q.primary and (q.primary.label or ""):find("clown_melee_smash",1,true)
-			and q.min_tti>0.40 and not def.tethered then
-			stall_wait=0.36
+		local smash=q.primary and q.primary.landing=="smash"
+		if smash and not def.tethered then
+			-- Allow turn + transit on the first sample. Once walking, a shove or
+			-- a blocked route costs almost half the windup at the old 360 ms wait.
+			local left=q.min_tti-remaining/math.max(1,def.ms)-live_lat
+			stall_wait=math.max(0.13,math.min(stall_wait,left+0.07))
 		end
+		local backwards=D.commit.progress and remaining>(D.commit.remaining or remaining)+28
+			and (smash or D.commit.escape or q.has_cc) and not def.tethered
 		if remaining < (D.commit.remaining or math.huge) - math.min(16,def.ms*0.08) then
-			D.commit.remaining, D.commit.stall_t = remaining, t_now
-		elseif can_walk and D.commit.sent and t_now - D.commit.stall_t > stall_wait then
+			D.commit.remaining, D.commit.stall_t, D.commit.progress = remaining, t_now, true
+		elseif can_walk and D.commit.sent and t_now-D.commit.stall_t>(backwards and 0.075 or stall_wait) then
 			-- Instant bodyblock breaker: pop Phase Boots / Spider Legs when stalled inside a creep/zombie pack!
 			if items_allowed and not def.tethered and NPC.GetItem then
 				local mana_p = NPC.GetMana(hero) or 0
@@ -2744,7 +2778,7 @@ function D.tick(hero, ctx)
 						replan = score >= 1800
 					end
 					if (cseg.bounce_slack and cseg.bounce_slack<0)
-						or (D.commit.escape and cseg.escape_gap and cseg.escape_gap<32) then replan=true end
+						or ((q.escape or D.commit.escape) and cseg.escape_gap and cseg.escape_gap<math.min(52,def.ms*0.10)) then replan=true end
 					if (cseg.pie_slack and cseg.pie_slack<0) or (cseg.blast_hit and not D.commit.corner) then replan=true end
 					if meteor(q.primary) and (cseg.meteor_late or (not D.commit.corner and
 					(D.commit.x-q.primary.x)^2+(D.commit.y-q.primary.y)^2 < ((q.primary.r or 275)+def.hull+26)^2)) then replan=true end
@@ -2896,7 +2930,7 @@ function D.tick(hero, ctx)
 				start_x = stationary and prev.start_x or hx, start_y = stationary and prev.start_y or hy,
 				x = best_pt.x, y = best_pt.y, z = best_pt.z,
 				corner = best_pt.corner, hazard = best_pt.corner and q.primary or nil,
-				escape = (q.escape or HAZ.escape.urgent(q.primary)) and true or nil,
+				escape = (q.escape or HAZ.escape.urgent(q.primary) or (q.primary and (q.primary.charge or q.primary.ranged_shot or q.primary.flame))) and true or nil,
 				radial = q.primary and (q.primary.radial_ray or q.primary.pugna_warning or q.primary.icicle_warning) and q.primary or nil,
 				wheel_until = q.primary and q.primary.wheel and best_pt.safe and def.gt+math.min(1.05,t_reach+0.12) or nil,
 				finish_by = def.gt + t_reach + 0.30,

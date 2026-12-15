@@ -2056,6 +2056,7 @@ end
 -- A step before the attack point cancels the windup. A shot already
 -- released still has its normal cooldown. A deferred order cancels neither.
 function ext.dodge_step(t,issued)
+	run.redirect_move=nil
 	run.largo_walk=nil
 	run.breakout=nil
 	shared.dodge_resume_at=nil

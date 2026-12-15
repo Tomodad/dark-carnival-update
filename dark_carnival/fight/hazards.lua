@@ -461,7 +461,7 @@ local PARTICLE_RULES = {
 	{pat = "cogliacci_wheel_windup",                       sh = "circle",    t = TIER_LETHAL, dt = "pure",  bkb = true, r = 240, dly = 1.50, exact_tti = true, ttl = 2.4, dmax = 2000},
 	{pat = "ringmaster_wheel_aoe",                         sh = "circle",    t = TIER_LETHAL, dt = "pure",  bkb = true, wheel = true, r = 120, dly = 0.0, ttl = 1.4, dmax = 2000, cp_rad = 1},
 	-- Unicycle Move charge telegraph: primal_beast_onslaught_range_finder (cp0=boss, cp1=endpoint, hit_radius=225 -> w=240, immediate dodge!)
-	{pat = "primal_beast_onslaught_range_finder",          sh = "capsule",   t = TIER_LETHAL, dt = "phys",  bkb = true, cc = true, w = 240, d = 1600, dly = 1.15, exact_tti = false, ttl = 2.8, dmax = 3120, cp_end = 1, static_beam = true, enemy_only = true, ally_hero = "primal_beast"},
+	{pat = "primal_beast_onslaught_range_finder", guarded=true, sh = "capsule",   t = TIER_LETHAL, dt = "phys",  bkb = true, cc = true, w = 240, d = 1600, dly = 1.15, exact_tti = false, ttl = 2.8, dmax = 3120, cp_end = 1, static_beam = true, enemy_only = true, ally_hero = "primal_beast"},
 	{pat = "cogliacci_unicycle_spawn",                     sh = "circle",    t = TIER_LETHAL, dt = "phys",  bkb = true, cc = true, r = 240, dly = 1.10, ttl = 1.8, dmax = 3120, ability = "dark_carnival_cogliacci_unicycle_move"},
 	-- Whoopee Cloud (unicycle poison/slow puddle, cp1=450; lingers up to ~15s on ground, cleared immediately on OnParticleDestroy!)
 	{pat = "ringmaster_innate_whoopee_cushion",            sh = "zone",      t = TIER_HEAVY,  dt = "magic", r = 450, ttl = 16.0, dmax = 1050, cp_rad = 1, ability = "dark_carnival_cogliacci_unicycle_move"},
@@ -1127,7 +1127,7 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	active[id] = {
 		id=id, layer="lin", sh="capsule", handle=data.handle, wheel=rule and rule.wheel,
 		whoopie=whoopie, ranged_shot=rule==RANGED_RULE, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray,
-		guarded=rule and (rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
+		guarded=rule and (rule==RANGED_RULE or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
 		launch=launch, ox=start.x, oy=start.y, range=range, classified=rule~=nil, pending_wave=pending_wave,
 		t=(rule and rule.t) or TIER_HEAVY, dt=(rule and rule.dt) or "magic",
 		bkb=rule and rule.bkb==true or false, cc=rule and rule.cc==true or false,
@@ -2376,7 +2376,7 @@ function H.onslaught(npc,idx,p,t)
 		local stop=mod and Modifier.GetDieTime and Modifier.GetDieTime(mod)
 		if type(stop)~="number" or stop<=t or stop>t+duration+0.5 then stop=t+duration end
 		if not known and not h then return end
-		h={id=id,layer="charge",sh="capsule",charge=true,running=moving,static_beam=not moving,
+		h={id=id,layer="charge",sh="capsule",charge=true,guarded=true,running=moving,static_beam=not moving,
 			t=TIER_LETHAL,dt="phys",cc=true,bkb=true,dmax=3120,src_ent=npc,source_idx=idx,
 			w=spec.r+22,spd=spec.spd,ux=known and fx or h.ux,uy=known and fy or h.uy,
 			label=moving and "primal_charge" or "primal_windup",ability_name=name,
@@ -2415,7 +2415,7 @@ function H.flame_lane(npc,idx,p,t,channel)
 	local name="dark_carnival_flamethrower"
 	local kv=KV_ABILITIES[name]
 	if not h or h.src_ent~=npc or t>=h.t_exp then
-		h={id=id,layer="cast",sh="capsule",static_beam=true,flame=true,
+		h={id=id,layer="cast",sh="capsule",static_beam=true,flame=true,guarded=true,
 			t=TIER_LETHAL,dt="magic",dmax=kv.dmax*12,source_idx=idx,src_ent=npc,
 			w=195,dist=kv.r,spd=800,exact_tti=false,ability_name=name,label="flamethrower",
 			t0=t,t_hit=t+kv.cp}
@@ -2513,7 +2513,7 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 			local fx,fy,known=ent_forward(npc)
 			if not known then return false end
 			active[id]={id=id,layer="cast",sh="capsule",windup=true,caster_idx=idx,
-				whoopie=anm==WHOOPIE,ranged_shot=anm==RANGED_ATTACK,bkb=kv.bkb,
+				whoopie=anm==WHOOPIE,ranged_shot=anm==RANGED_ATTACK,guarded=anm==RANGED_ATTACK,bkb=kv.bkb,
 				x=np.x,y=np.y,z=np.z or 0,ux=fx,uy=fy,dist=kv.d,spd=kv.spd,w=kv.w,
 				t=kv.t,dt=kv.dt,dmax=kv.dmax,launch=launch,t0=launch,t_hit=launch,
 				t_exp=math.min(t+0.18,launch+0.2),exact_tti=false,label=anm==WHOOPIE and "whoopie_blast" or "clown_windup",ability_name=anm,source_idx=idx}

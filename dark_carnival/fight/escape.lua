@@ -105,6 +105,40 @@ function E.sweep(h,x,y,dx,dy,t,turn,walk,hull,lag)
 	return hit,false,initial and exposure or nil,gap
 end
 
+-- Find the edge of overlapping landings and burns in one step. A small
+-- gap at the edge of a single marker can be inside the next marker.
+function E.field_edges(list,hx,hy,hull,t,cosines,sines,add)
+	local nearby={}
+	for i=1,#list do
+		local h=list[i]
+		if (h.burn or h.whip or (h.bounce and h.landing)) and h.r and h.x and h.y
+			and (not h.t_exp or t<h.t_exp) then
+			local x,y,r=h.x-hx,h.y-hy,h.r+hull+62
+			if x*x+y*y<(r+630)^2 then nearby[#nearby+1]={x=x,y=y,c=x*x+y*y-r*r} end
+		end
+	end
+	if #nearby<2 then return end
+	for i=1,#cosines,2 do
+		local ux,uy=cosines[i],sines[i]
+		local edge=0
+		for pass=1,3 do
+			local old=edge
+			for j=1,#nearby do
+				local n=nearby[j]
+				local along=n.x*ux+n.y*uy
+				if edge*edge-2*edge*along+n.c<=0 then
+					edge=math.max(edge,along+math.sqrt(math.max(0,along*along-n.c)))
+				end
+			end
+			if edge==old or edge>680 then break end
+		end
+		if edge>0 and edge<=680 then
+			edge=math.max(86,edge+4)
+			add(hx+edge*ux,hy+edge*uy,750)
+		end
+	end
+end
+
 function E.candidates(h,hx,hy,hull,add)
 	local ux,uy=h.vx,h.vy
 	local speed=math.sqrt(ux*ux+uy*uy)

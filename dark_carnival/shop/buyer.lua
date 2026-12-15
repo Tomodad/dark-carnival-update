@@ -329,7 +329,11 @@ end
 local function recover_layout(hero,t)
 	local layout=B.box_layout
 	if not layout then return false end
-	if t>layout.expires then B.box_layout=nil return false end
+	if t>layout.expires then
+		Log.Write(string.format("[Build] %.2f истекло время ожидания исходных предметов",t))
+		B.box_layout=nil
+		return false
+	end
 	local misplaced,missing=false,false
 	local choices={}
 	for dst=0,5 do
@@ -362,7 +366,15 @@ local function recover_layout(hero,t)
 		end
 	end
 	if choices.src then send_swap(hero,choices.src,choices.dst,t) return true end
-	if not misplaced and not missing then B.box_layout=nil end
+	if not misplaced and not missing then
+		if layout.hidden>0 then
+			local hp=Entity.GetMaxHealth(hero)
+			Log.Write(string.format("[Build] %.2f раскладка восстановлена, переносов в рюкзак %d, возврат %.2f с, максимум HP %d/%d",
+				t,layout.hidden,t-(layout.clear or t),hp,layout.hp))
+			if hp<layout.hp then B.box_recovery={at=t,hp=layout.hp} end
+		end
+		B.box_layout=nil
+	end
 	return misplaced or missing
 end
 
@@ -374,9 +386,17 @@ function B.try_swap_backpack()
 	if hero~=B.swap_hero or t<(B.swap_last or -1) then
 		B.swap_hero,B.swap_origin,B.swap_retry,B.box_layout=hero,{},{},nil
 		B.pending_swap,B._swap_skip_sig,B.swap_next,B.box_until=nil,nil,0,nil
-		B.box_tracks={}
+		B.box_tracks,B.box_recovery={},nil
 	end
 	if t<B.swap_next then return end
+	local check=B.box_recovery
+	if check then
+		local hp=Entity.GetMaxHealth(hero)
+		if hp>=check.hp or t-check.at>=9 then
+			Log.Write(string.format("[Build] %.2f через %.2f с после возврата максимум HP %d/%d",t,t-check.at,hp,check.hp))
+			B.box_recovery=nil
+		end
+	end
 	if not (ui.box_swap:Get() or ui.auto_swap:Get() or B.pending_swap or B.box_layout) then return end
 	B.swap_last,B.swap_next=t,t+((B.pending_swap or B.box_layout) and 0.045 or 0.14)
 	local free={}
@@ -397,6 +417,7 @@ function B.try_swap_backpack()
 			if ps.src and ps.src<6 and ps.dst<6 then
 				Log.Write(string.format("[Build] Вернул %s из слота %d в %d",ps.bp_name,ps.src,ps.dst))
 			elseif ps.dst>=6 then
+				if B.box_layout then B.box_layout.hidden=B.box_layout.hidden+1 end
 				Log.Write(string.format("[Build] Убрал %s в рюкзак, слот %d",ps.bp_name,ps.dst))
 			else
 				Log.Write(string.format("[Build] Переложил %s из рюкзака в слот %d вместо %s",ps.bp_name,ps.dst,ps.old_name))
@@ -438,7 +459,8 @@ function B.try_swap_backpack()
 	if ui.box_swap:Get() then near,threat=box_near(hero,t) end
 	if threat then
 		if not B.box_layout then
-			local layout={owned={},guard_last=not reserved or #free<5}
+			local layout={owned={},guard_last=not reserved or #free<5,hp=Entity.GetMaxHealth(hero),hidden=0}
+			B.box_recovery=nil
 			for i=0,5 do
 				local original=B.swap_origin[i]
 				if original and t-original.seen<=0.4 then
@@ -447,13 +469,14 @@ function B.try_swap_backpack()
 			end
 			B.box_layout=layout
 		end
-		B.box_layout.expires=t+15
+		B.box_layout.expires,B.box_layout.clear=t+15,nil
 		B.box_until=t+0.27
 		B.swap_next=t+0.045
 		-- An empty MAIN slot does not consume any backpack capacity.
 		if #free<5 or (#free==5 and B.box_layout.guard_last) then shelter(hero,t) end
 		return
 	end
+	if B.box_layout then B.box_layout.clear=B.box_layout.clear or t end
 	if ui.box_swap:Get() and t<(B.box_until or 0) then return end
 	if recover_layout(hero,t) then return end
 	if near or not ui.auto_swap:Get() then return end

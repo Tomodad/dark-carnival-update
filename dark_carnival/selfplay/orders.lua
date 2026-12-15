@@ -65,10 +65,25 @@ local function order(kind, target, pos, ability, skip_clip)
 					run.hazard_hold = t + 0.15
 					Player.PrepareUnitOrders(player, ORDER.DOTA_UNIT_ORDER_HOLD_POSITION, nil, Vector(0,0,0), nil, ISSUER, hero, false, false, cb, true, TAG)
 				end
-				run.last_move, shared.goal = nil, nil
+				run.last_move, run.redirect_move, shared.goal = nil, nil, nil
 				run.next_order = t + 0.06
 				return false,nil,false,"blocked"
 			elseif act == "redirect" and new_pos then
+				-- Keep the accepted detour if the new safe segment contains it.
+				-- A blocked hero gets a retry; a changed hazard can turn immediately.
+				local prev=run.redirect_move
+				if prev and prev.hero==hero and t>=prev.at and t-prev.at<0.24
+					and (t-prev.at<0.15 or NPC.IsRunning(hero)) then
+					local ax,ay=prev.pos.x-from.x,prev.pos.y-from.y
+					local bx,by=new_pos.x-from.x,new_pos.y-from.y
+					local along=ax*bx+ay*by
+					local len2=bx*bx+by*by
+					if along>0 and along<=len2+4*math.sqrt(len2)
+						and ax*ax+ay*ay>52^2 and (ax*by-ay*bx)^2<=10^2*len2 then
+						run.next_order=t+0.045
+						return true,prev.pos,true
+					end
+				end
 				kind, target, pos = ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, new_pos
 				redirected = true
 			end
@@ -101,6 +116,7 @@ local function order(kind, target, pos, ability, skip_clip)
 	if kind == ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET and target then
 		scope.routines.summonFocus = {npc=target, time=t}
 	end
+	run.redirect_move=redirected and {at=t,pos=pos,hero=hero} or nil
 	if not walk or redirected then run.last_move=nil end
 	-- `target` can be a non-NPC entity (Ringmaster mystery box, thinker, physical drop):
 	-- NPC.GetUnitName validates the class and throws — never let the debug log kill the order!

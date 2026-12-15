@@ -525,7 +525,7 @@ function build.OnGameEnd()
 			buyer.reroll_spent, buyer.visit_money = 0, nil
 	B.shop_rerolls_done = 0
 	B.swap_hero,B.swap_origin,B.swap_retry,B.pending_swap=nil,nil,nil,nil
-	B.box_tracks,B.box_layout,B.box_until=nil,nil,nil
+	B.box_tracks,B.box_layout,B.box_until,B.box_recovery=nil,nil,nil,nil
 	B.sockets_full_sig,B._swap_skip_sig=nil,nil
 	B.deferred_loose, B.last_inv_sig, B.inv_sig_changed_at = {}, nil, nil
 	B.bad_affix_fails, B.perm_bad_affixes, B.need_hud_loose_click, B.hud_loose_next = {}, {}, nil, 0

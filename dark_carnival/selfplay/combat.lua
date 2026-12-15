@@ -4829,12 +4829,8 @@ function dodge_cast(hero)
 	if ui.items:Get() then
 		for _, item in ipairs(fight.items_in_order(hero, allowed_item)) do
 			local spec, iname = fight.item_spec(item)
-			local role = spec and spec.role
-			local dodge_ok = role == "heal" or role == "buff" or role == "self"
-				or iname == "item_shivas_guard" or iname == "item_veil_of_discord" or iname == "item_crellas_crozier"
-			if dodge_ok and fight.use_item(item, ctx) then
+			if spec and (spec.role=="heal" or spec.role=="buff") and fight.use_item(item, ctx) then
 				log("item", iname, "while dodging")
-				if spec.when=="necronomicon" then scope.ext.book_order(iname) end
 				return
 			end
 		end

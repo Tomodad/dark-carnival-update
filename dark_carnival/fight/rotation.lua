@@ -29,6 +29,20 @@ end
 ---@param item CAbility
 ---@param ctx CarnivalFightCtx
 ---@return boolean
+-- Preserve the pending step. Unit/ground orders, even on self, can replace
+-- movement. Panic saves and displacement are handled by the dodge solver.
+local function safe_moving_item(item, name, spec, beh)
+	if not has(beh, B_NO_TARGET) or has(beh,B_UNIT) or has(beh,B_POINT) or has(beh,128) then return false end
+	if not has(beh,2048) and (Ability.GetCastPoint(item) or 0)>0 then return false end
+	if spec.role=="heal" then return true end
+	if name=="item_mask_of_madness" or name=="item_dc_mask_of_madness"
+		or name=="item_satanic" or name=="item_dc_satanic" or name=="item_mjollnir"
+		or name=="item_flicker" or name=="item_dc_explosive_spring" then return false end
+	if spec.role~="buff" then return false end
+	return spec.when=="team_hurt" or spec.when=="hurt" or spec.when=="bloodstone"
+		or spec.when=="chase" or spec.when=="danger" or spec.when=="close_danger"
+end
+
 function fight.use_item(item, ctx)
 	local hero = ctx.hero
 	local spec, name = fight.item_spec(item)
@@ -39,7 +53,7 @@ function fight.use_item(item, ctx)
 	end
 	if not spec or NPC.HasState(hero, MUTED) or not Ability.IsCastable(item, NPC.GetMana(hero)) then return false end
 	local active, beh = item_is_active(item)
-	if not active then return false end
+	if not active or (ctx.dodge_only and not safe_moving_item(item,name,spec,beh)) then return false end
 	local idx = Entity.GetIndex(item)
 	local last = sent[idx]
 	if last then

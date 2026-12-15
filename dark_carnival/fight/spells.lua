@@ -969,6 +969,7 @@ local function gate(spec, ctx, target, item)
 	if when == "mana" then return ctx.mana < 0.48 end
 	if when == "hero" then return target ~= nil and target.hero end
 	if when == "chase" then
+		if ctx.dodge_only and spec.role=="buff" then return true end
 		local hx, hy = origin(ctx.hero)
 		return target ~= nil and dist(hx, hy, target.x, target.y) > fighting_range(ctx)
 	end
