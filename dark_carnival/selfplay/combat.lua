@@ -2290,10 +2290,16 @@ end
 -- calls this after the native dodge pass. Keep hard threats and exits first.
 -- Hold a short, actually passable escape lane through changes of focus. A
 -- disappearing target or another HP loss should not reverse a successful run.
+local function burst_pressure(t,hp)
+	local p=run.pressure
+	return hp<=0.82 and p and p.room==run.encounter and p.until_t and t>=p.start and t<p.until_t
+end
+
 function scope.peel(hero,pos,units,near,t,hp,goal)
 	local old=run.peel
 	if old and (t<old.at or t>old.until_t or old.room~=run.encounter) then run.peel=nil;old=nil end
-	if hp>0.53 or fight.brawl or run.minigame or run.guard_zone or spot.active or shared.dc_spotlight_active
+	local burst=burst_pressure(t,hp)
+	if (hp>0.53 and not burst and not old) or fight.brawl or run.minigame or run.guard_zone or spot.active or shared.dc_spotlight_active
 		or shared.dc_dodger_pending or t<(shared.dodge_until or 0) or NPC.IsStunned(hero)
 		or NPC.HasModifier(hero,"modifier_item_satanic_unholy") or NPC.HasModifier(hero,"modifier_item_satanic_active")
 		or fight.busy(hero) then run.peel=nil;return false end
@@ -2308,7 +2314,7 @@ function scope.peel(hero,pos,units,near,t,hp,goal)
 		end
 	end
 	local hurt=run.hit_at and t>=run.hit_at and t-run.hit_at<=1.35
-	if not old and not ((hp<=0.22 and hurt and close>0 and (goal or total>=2))
+	if not old and not ((burst and close>=3 and total>=5) or (hp<=0.22 and hurt and close>0 and (goal or total>=2))
 		or (hp<=0.36 and close>=2 and total>=4) or (hp<=0.48 and hurt and total>=7 and close>=3)) then return false end
 	local hull=NPC.GetHullRadius(hero) or 24
 	local ms=Enum.ModifierState
@@ -3301,8 +3307,9 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		snap_volley=volley, tide=tide,exit_rush=exit_rush,kiting=kiting_now, max_cp=cast_max_cp, trapped=trapped, boss_uptime=solo_boss,
 		no_dash=is_tethered or is_rooted or exit_rush, chain_escape=kiting_now and not spot.active}) then return true end
 	-- Step away between swings, keeping ready attacks in reach unless contact is lethal.
-	if not (exit_rush or trapped or is_tethered or shield or (target and target.prio_destroy))
-		and (hp<0.49 or run.peel) and scope.peel(hero,pos,units,close_u,t,hp,goal or anchor) then return true end
+	if not (exit_rush or is_rooted or is_tethered or shield or (target and target.prio_destroy))
+		and (burst_pressure(t,hp) or (not trapped and (hp<0.49 or run.peel)))
+		and scope.peel(hero,pos,units,close_u,t,hp,goal or anchor) then return true end
 	if largo and not (shield or exit_rush or door_left or trapped or is_tethered or run.guard_zone
 		or fight.brawl or shared.dc_dodger_pending or NPC.IsStunned(hero) or (target and target.prio_destroy))
 		and close_melee>0 and (hp<0.50 or (close_melee>=2.5 and hp<0.80) or (not ready and close_melee>=2))
@@ -4819,6 +4826,11 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	ctx.snap_in_range,ctx.snap_shot,ctx.snap_volley=opts.snap_in_range,opts.snap_shot,opts.snap_volley
 	ctx.dodge_pending = shared.dc_dodger_pending and true or false
 	ctx.no_dash = opts.no_dash
+	local dd=run._dodger
+	if dd and dd.primal_close and dd.primal_close(hero,now()) then
+		ctx.max_cast_point=math.min(ctx.max_cast_point or 0.12,0.12)
+		ctx.no_dash,ctx.kiting=true,true
+	end
 	ctx.chain_escape = opts.chain_escape and not ctx.no_dash and not ctx.dodge_pending
 	-- Lazy Dodge window: never start a long cast/channel that exceeds the remaining free window before stepping!
 	local dpend = shared.dc_dodger_pending

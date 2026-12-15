@@ -7,12 +7,181 @@ local function hero_key(hero)
 	return NPC.GetUnitName(hero):gsub("^npc_dota_hero_", "")
 end
 
+-- A souvenir opens one ability or a pair. Learn only the first rank of each
+-- available part, then resume the existing statistics and fallback plans.
+-- Keep hero-specific openers for heroes with their own stance/level rules.
+local souvenir_skills={
+	kunkka={
+		{"captains_wheel","ghostship","torrent"},
+		{"tiny_boat","torrent","ghostship"},
+		{"sea_legs","torrent","x_marks_the_spot"},
+		{"claddish_cutlass","tidebringer"},
+	},
+	legion_commander={
+		{"commanders_warhorn","gladiators_unite"},
+		{"pyrebrand","press_the_attack"},
+		{"bronze_legion_emblem","overwhelming_odds"},
+		{"stonehall_gauntlet","moment_of_courage"},
+	},
+	dark_seer={
+		{"pocket_mirror","wall_of_replica","ion_shell"},
+		{"damathryx_belt","surge","ion_shell"},
+		{"quantum_knuckles","vacuum","ion_shell"},
+		{"ishkafels_kaleidoscope","ion_shell"},
+	},
+	lina={
+		{"splintered_bolt","laguna_blade"},
+		{"dancing_dragon","dragon_slave","light_strike_array"},
+		{"brightest_core","light_strike_array"},
+		{"smoldering_soul","fiery_soul","dragon_slave"},
+	},
+	kez={
+		{"kraws_old_faithful","grappling_claw","raptor_dance"},
+		{"shadowhawks_charm","ravens_veil"},
+		{"adepts_talon","shodo_sai"},
+		{"resonant_uchigatana","echo_slash"},
+	},
+	shredder={
+		{"warped_saw","chakram"},
+		{"barbed_plate","reactive_armor","chakram"},
+		{"lifeline_chain","timber_chain"},
+		{"whirlwind_rig","timber_chain","whirling_death"},
+	},
+	muerta={
+		{"veilwalkers_shroud","pierce_the_veil"},
+		{"revenant_charm","the_calling"},
+		{"deadeye_flintlocks","dead_shot","gunslinger"},
+		{"restless_round","dead_shot","the_calling"},
+	},
+	techies={
+		{"bombastic_ordnance","land_mines"},
+		{"medic_spring","suicide"},
+		{"spare_coil","reactive_tazer"},
+		{"cluster_charge","sticky_bomb"},
+	},
+	sniper={
+		{"training_scope","assassinate"},
+		{"drum_magazine","take_aim"},
+		{"sawed_off_barrel","headshot"},
+		{"flak_bombs","shrapnel"},
+	},
+	snapfire={
+		{"autocannon","mortimer_kisses","scatterblast"},
+		{"dragon_shells","scatterblast","mortimer_kisses"},
+		{"spread_shooter","lil_shredder"},
+		{"sugarsnaps","firesnap_cookie"},
+	},
+	void_spirit={
+		{"dimensional_blade","astral_step"},
+		{"aether_echoes","astral_step","aether_remnant"},
+		{"rift_aid_kit","dissimilate"},
+		{"reverberating_gloves","resonant_pulse"},
+	},
+	mirana={
+		{"sunburst_quiver","solar_flare","celestial_quiver"},
+		{"starcallers_sight","starfall"},
+		{"moonlit_fletching","arrow"},
+		{"moonstrider_saddle","leap"},
+	},
+	troll_warlord={
+		{"hypnotic_salts","battle_trance"},
+		{"trick_hatchets","whirling_axes_ranged","whirling_axes_melee"},
+		{"berserkers_kit","whirling_axes_ranged","berserkers_rage"},
+		{"rage_band","fervor"},
+	},
+	axe={
+		{"raging_rotor","counter_helix"},
+		{"red_mist_war_drum","counter_helix","berserkers_call"},
+		{"executioners_whetstone","culling_blade","counter_helix"},
+		{"bloody_stew","battle_hunger"},
+	},
+	marci={
+		{"springstep_boots","companion_run","unleash"},
+		{"tempest_wraps","unleash"},
+		{"porters_gauntlets","grapple"},
+		{"royal_escort_sash","bodyguard"},
+	},
+	arc_warden={
+		{"attunement_core","tempest_double"},
+		{"flux_repulsor","flux"},
+		{"double_bubble","magnetic_field"},
+		{"blastfire_wraith","spark_wraith"},
+	},
+	dazzle={
+		{"nothl_sigil","nothl_projection"},
+		{"dezun_charm","shadow_wave"},
+		{"gravediggers_cloak","shallow_grave"},
+		{"hexbloom_orchid","poison_touch"},
+	},
+	ursa={
+		{"rampage_paws","earthshock","enrage"},
+		{"bear_scouts_sash","fury_swipes"},
+		{"dirty_claws","earthshock","fury_swipes"},
+		{"sharp_shredders","overpower"},
+	},
+	oracle={
+		{"false_prophets_manuscripts","false_promise"},
+		{"wheel_of_fortune","fortunes_end"},
+		{"fatespinners_threads","fates_edict","purifying_flames"},
+		{"pyromancers_flint","purifying_flames"},
+	},
+	keeper_of_the_light={
+		{"wizards_staff","spirit_form"},
+		{"celestial_saddle","illuminate"},
+		{"sanctified_shroud","blinding_light"},
+		{"prayer_beads","chakra_magic"},
+	},
+	windrunner={
+		{"sunbreeze_twine","shackleshot"},
+		{"behemoths_sinew","powershot"},
+		{"bladed_fletchettes","windrun"},
+		{"scattering_prism","focusfire"},
+	},
+	mars={
+		{"boomstick","spear"},
+		{"total_rebuke","gods_rebuke"},
+		{"legion_standard","bulwark"},
+		{"colosseum","arena_of_blood"},
+	},
+	dawnbreaker={
+		{"gleaming_hammer","celestial_hammer","solar_guardian"},
+		{"pulsar_explosion","solar_guardian"},
+		{"sunward_armor","fire_wreath","luminosity"},
+		{"solar_battery","luminosity"},
+	},
+	bex={
+		{"engorgers_orb","howling_mass"},
+		{"bloated_bilesac","cosmic_horrors"},
+		{"fertile_wraps","eldritch_grasp","cosmic_horrors"},
+		{"curse_whistle","shriek"},
+	},
+}
+
+local function souvenir_open(hero,key,t)
+	local plans=souvenir_skills[key]
+	if not plans then return end
+	for _,plan in ipairs(plans) do
+		if fight.has_relic(hero,plan[1]) then
+			for i=2,#plan do
+				local name=key.."_"..plan[i]
+				local ab=NPC.GetAbility(hero,name.."_dc") or NPC.GetAbility(hero,name)
+				if ab and Ability.GetLevel(ab)==0 and not Ability.IsHidden(ab) and Ability.CanBeUpgraded(ab)
+					and t>=(run.train_blocked[Entity.GetIndex(ab)] or 0) then
+					return ab,plan[1]
+				end
+			end
+		end
+	end
+end
+
 -- Follows live dc-build-brain winning skill_order first; falls back to HERO_PLAN.abilities when offline or exhausted.
 local function next_skill(hero)
 	local t = now()
 	local h_lvl = NPC.GetCurrentLevel(hero)
 	local npc_name = NPC.GetUnitName(hero)
 	local hkey = hero_key(hero)
+	local skill,relic=souvenir_open(hero,hkey:gsub("_dc$",""),t)
+	if skill then return skill,"souvenir "..relic end
 	if hkey=="spirit_breaker" or hkey=="spirit_breaker_dc" then
 		local function first(id)
 			local nm="spirit_breaker_"..id
@@ -87,11 +256,6 @@ local function next_skill(hero)
 	end
 	-- Largo's trainable skills are cast by fight.largo_step (only skipped by the generic caster),
 	-- so NEVER block leveling Frogstomp / Croak of Genius / Catchy Lick / Amphibian Rhapsody!
-	if (hkey=="dark_seer" or hkey=="dark_seer_dc") and NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_pocket_mirror") then
-		local wall=NPC.GetAbility(hero,"dark_seer_wall_of_replica_dc") or NPC.GetAbility(hero,"dark_seer_wall_of_replica")
-		if wall and Ability.GetLevel(wall)==0 and not Ability.IsHidden(wall) and Ability.CanBeUpgraded(wall)
-			and t>=(run.train_blocked[Entity.GetIndex(wall)] or 0) then return wall,"mirror" end
-	end
 	local is_invoker = hkey == "invoker"
 	-- Invoker's orbs and Invoke are OUR play tools: they must be leveled even though the
 	-- generic caster never presses them (they are in SKIP for cast purposes only).
@@ -228,6 +392,41 @@ end
 
 -- The server can turn a point down (hero level gates, between stages); when the points don't
 -- move, that spell waits 10 s and the next one gets a turn.
+-- At the entrance the shop/award UI can reject every training order until
+-- the prize response arrives. Do not mark the preferred spell as failed just
+-- before the souvenir appears. Keep a timeout for incomplete HUD snapshots.
+local function waiting_for_prize(hero,t)
+	if NPC.GetCurrentLevel(hero)~=1 then return false end
+	local obj=run.objectives or {}
+	if obj.Survive==false or obj.DefeatBoss==false or (run.encounter or ""):find("^combat_") then return false end
+	local wait=run.skill_prize
+	if not wait or wait.hero~=hero or t<wait.start then
+		wait={hero=hero,start=t}
+		run.skill_prize=wait
+	end
+	if wait.done or t-wait.start>=14 then return false end
+	if obj.ClaimDoorPrize==false then
+		wait.last=t
+		return true
+	end
+	if not wait.last and not run.in_airlock and obj.ClaimDoorPrize==nil and (run.encounter or "")~="" then return false end
+	if t-(wait.last or wait.start)<1.12 then
+		if not wait.poll or t>=wait.poll then
+			wait.poll=t+0.12
+			for _,mod in ipairs(NPC.GetModifiers(hero) or {}) do
+				local name=Modifier.GetName(mod) or ""
+				if name:find("^modifier_item_dark_carnival_relic_") or name:find("^modifier_dark_carnival_relic_") then
+					wait.done=true
+					return false
+				end
+			end
+		end
+		return true
+	end
+	wait.done=true
+	return false
+end
+
 local function level_up(hero)
 	local points = Hero.GetAbilityPoints(hero)
 	local last = run.last_train
@@ -254,7 +453,7 @@ local function level_up(hero)
 		end
 	end
 	run.last_train = nil
-	if points <= 0 then return false end
+	if points <= 0 or waiting_for_prize(hero,t) then return false end
 	local ab, src_tag = next_skill(hero)
 	if not ab then return false end
 	local name,level=Ability.GetName(ab),Ability.GetLevel(ab)
@@ -263,7 +462,7 @@ local function level_up(hero)
 	if Log and Log.Write then
 		Log.Write(string.format("[SelfPlay] Прокачка: %s -> ур.%d (%s)",
 			tostring(name or "?"), math.floor((level or 0) + 1),
-			src_tag=="sb_open" and "Spirit Breaker" or src_tag=="gyro_open" and "Gyrocopter" or src_tag == "hw_relic" and "Hoodwink souvenir" or src_tag == "veno_open" and "Venomancer" or src_tag == "mirror" and "Pocket Mirror" or (src_tag == "brain" and "dc-build-brain" or "HERO_PLAN")))
+			src_tag=="sb_open" and "Spirit Breaker" or src_tag=="gyro_open" and "Gyrocopter" or src_tag == "hw_relic" and "Hoodwink souvenir" or src_tag == "veno_open" and "Venomancer" or (src_tag and src_tag:find("^souvenir ")) and src_tag or (src_tag == "brain" and "dc-build-brain" or "HERO_PLAN")))
 	end
 	return true
 end

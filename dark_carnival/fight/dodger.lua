@@ -1807,6 +1807,7 @@ local function cookie_value(ab,key,fallback)
 end
 
 local function cookie_candidate(hero,origin,ab,target,p,def,q,lat)
+	if q.primary and q.primary.precaution and q.count==1 then return end
 	local h=q.primary
 	if not h or q.outside_safe or q.tracking_soon or h.sh=="tracking" or h.self_host or h.break_tether
 		or h.infest or def.tethered or (h.t<TIER_HEAVY and not h.cc) then return end
@@ -2071,6 +2072,7 @@ local forward_escapes = {
 
 -- Last-Millisecond Defensive Escape (when walking out is impossible or hero is rooted/boxed in)
 local function try_defensive_escape(hero, hpos, def, q, best_pt, items_allowed)
+	if q.primary and q.primary.precaution and q.count==1 and not q.outside_safe then return false end
 	local t = os.clock()
 	if last_escape_t > 0 and t - last_escape_t < 0.20 then return false, nil end
 	local mana = NPC.GetMana(hero) or 0
@@ -2531,6 +2533,15 @@ function D.tick(hero, ctx)
 	end
 	-- 2) Exit Hysteresis: brief +18u clearance cushion only on HEAVY/LETHAL/CC so hero releases & resumes attacking fast!
 	local finishing_commit = false
+	-- Real Trample samples can change direction between ticks. Once clear,
+	-- allow one running step of separation before giving back the attack order.
+	if q.primary and q.primary.trample then
+		D.trample_clear=def.gt+0.48
+	elseif q.danger<=0 and not q.outside_safe and D.trample_clear
+		and def.gt<D.trample_clear and def.gt>=D.trample_clear-0.48 then
+		local padded=HAZ.query(hx,hy,def.gt,filter_fn,86)
+		if padded.primary and padded.primary.trample then q,finishing_commit=padded,true end
+	end
 	if q.danger<=0 and not q.outside_safe and D.after_control and def.gt<=D.after_control then
 		local padded=HAZ.query(hx,hy,def.gt,filter_fn,62)
 		if padded.escape or (padded.primary and (padded.primary.charge or padded.primary.ranged_shot or padded.primary.flame)) then
@@ -2982,8 +2993,9 @@ function D.tick(hero, ctx)
 			blocked=(def.gt-last.t>0.16 and moved<10^2)
 			if blocked or q.min_tti<t_reach+live_lat+0.26 then walk=nil end
 		end
-		if cm and cm_evade(hero,hpos,def,q,ctx,live_lat,walk,t_reach) then return true end
-		if items_allowed and can_walk and not rush_door and ctx_reason=="ok"
+		local walk_only=q.primary and q.primary.precaution and q.count==1 and not q.outside_safe
+		if not walk_only and cm and cm_evade(hero,hpos,def,q,ctx,live_lat,walk,t_reach) then return true end
+		if not walk_only and items_allowed and can_walk and not rush_door and ctx_reason=="ok"
 			and D.force_escape(hero,hpos,def,q,live_lat,walk,t_reach,mobile_field) then return true end
 		if mobile_field and steering and should_break_channel(q,def) and (blocked or not walk or not walk.safe)
 			and D.end_field(hero,ctx,q) then return true end
@@ -3131,6 +3143,7 @@ function D.draw_preview()
 end
 
 function D.reset()
+	D.trample_clear=nil
 	D.force_next,D.field_walk=nil,nil
 	D.after_control=nil
 	D.cm_until=nil
@@ -3225,6 +3238,12 @@ end
 
 -- A cast outside effective range silently creates an engine move order.
 -- Reject that cast before charging its cooldown/animation budget in dc_fight.
+function D.primal_close(hero,t)
+	if not shared.dc_dodger_native_active then return false end
+	local p=Entity.GetAbsOrigin(hero)
+	return HAZ.escape.primal_close(HAZ.active_list(),p.x,p.y,t)
+end
+
 function D.can_cast_at(hero, ab, pt)
 	if not shared.dc_dodger_native_active or not pt then return true end
 	local p = Entity.GetAbsOrigin(hero)

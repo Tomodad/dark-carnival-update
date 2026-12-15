@@ -110,7 +110,7 @@ local KV_ABILITIES = {
 	["dark_carnival_nyx_assassin_impale"] = {t=2, sh="capsule", dt="magic", cc=true, cp=0.4, w=155, d=500, spd=500, dur=1, dmin=303, dmax=356},
 	["dark_carnival_nyx_assassin_spiked_carapace"] = {t=2, sh="buff", dt="pure", cc=true, cp=0.4, dur=3},
 	["dark_carnival_primal_beast_boss_onslaught"] = {t=2, sh="tracking", dt="none", bkb=true, cc=true, cp=0.05, dly=2.5, r=220, spd=1700, dur=1.3},
-	["dark_carnival_primal_beast_pulverize"] = {t=3, sh="circle", dt="magic", pbaoe=true, bkb=true, cc=true, ch=3, r=600, dmax=1200},
+	["dark_carnival_primal_beast_pulverize"] = {t=3, sh="circle", dt="magic", pbaoe=true, bkb=true, cc=true, ch=4, r=600, dmax=1200},
 	["dark_carnival_primal_beast_trample"] = {t=2, sh="zone", dt="magic", pbaoe=true, cp=0.25, r=330, dmax=510},
 	["dark_carnival_primal_beast_uproar"] = {t=1, sh="buff", dt="none"},
 	["dark_carnival_primal_spring"] = {t=1, sh="circle", dt="magic", ch=1, r=375, dur=4, dmin=100, dmax=100},
@@ -578,7 +578,7 @@ local LINEAR_RULES = {
 	{pat = "scuttle_dagger",            t = TIER_HEAVY,  dt = "phys",  bkb = true, w = 95,  dmax = 1100, d = 1200, ability = "dark_carnival_cogliacci_unicycle_move"},
 	{pat = "tidehunter_carnival_gush",  t = TIER_HEAVY,  dt = "magic", w = 250,    dmax = 575, d = 5000, ability = "dark_carnival_tidehunter_automaton_gush"},
 	{pat = "gush",                      t = TIER_HEAVY,  dt = "magic", w = 250,    dmax = 575, d = 5000, ability = "dark_carnival_tidehunter_automaton_gush"},
-	{pat = "clinkz_searing_arrow",      t = TIER_HEAVY,  dt = "phys",  bkb = true, w = 140, dmax = 280, d = 1400, ability = "jester_arrow_barrage"},
+	{pat = "clinkz_searing_arrow",      t = TIER_HEAVY,  dt = "phys",  bkb = true, w = 140, dmax = 280, d = 1400, ability = "jester_arrow_barrage", volley=true},
 	{pat = "splitting_horror_eldritch", t = TIER_LETHAL, dt = "magic", cc = true,  w = 125, dmax = 350, d = 1100, ability = "dark_carnival_splitting_horror_eldritch_grasp"},
 	{pat = "eldritch_grasp",            t = TIER_LETHAL, dt = "magic", cc = true,  w = 125, dmax = 350, d = 1100, ability = "dark_carnival_splitting_horror_eldritch_grasp"},
 	{pat = "sven_cleave_wave",          t = TIER_LETHAL, dt = "magic", w = 150,    dmax = 1715, d = 5000, ability = "dark_carnival_sven_automaton_cleave_wave"},
@@ -730,7 +730,6 @@ local CAST_SKIP = {
 	dark_carnival_cogliacci_impalement_arts        = true, -- telegraphed by linear daggers
 	dark_carnival_bubble_cannon                    = true, -- emits real Layer A linear projectiles
 	-- Flamethrower needs both windup detection and the individual mini_rosh_fire projectiles.
-	jester_arrow_barrage                           = true, -- emits real Layer A clinkz_searing_arrow_linear_proj
 	dark_carnival_nyx_assassin_impale              = true, -- emits real Layer A linear projectile
 	dark_carnival_pugna_automaton_decrepify        = true, -- emits 7/10 Layer A linear projectiles with dodgeable gaps (+ 5.8s warning zone)
 	dark_carnival_life_stealer_automaton_open_wounds = true, -- ground-targeted leap telegraphed by pink calldown_marker circle (NOT a 1000x550 rectangle!)
@@ -1193,7 +1192,7 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	active[id] = {
 		id=id, layer="lin", sh="capsule", handle=data.handle, wheel=rule and rule.wheel,
 		whoopie=whoopie, ranged_shot=rule==RANGED_RULE, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray,
-		guarded=rule and (rule==RANGED_RULE or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
+		volley=rule and rule.volley, guarded=rule and (rule==RANGED_RULE or rule.volley or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
 		launch=launch, ox=start.x, oy=start.y, range=range, classified=rule~=nil, pending_wave=pending_wave,
 		t=(rule and rule.t) or TIER_HEAVY, dt=(rule and rule.dt) or "magic",
 		bkb=rule and rule.bkb==true or false, cc=rule and rule.cc==true or false,
@@ -2484,6 +2483,28 @@ end
 
 -- Keep the lane unsafe between individual projectiles. The windup fixes the
 -- first launch time, while facing and origin are refreshed throughout the cast.
+-- 1 s cast, then three arrows over a 1 s channel. Keep the line through
+-- the gaps between arrows. Live projectiles still travel after interruption.
+function H.archer_lane(npc,idx,p,t,channel)
+	local key="archer:"..idx
+	local name="jester_arrow_barrage"
+	local kv=KV_ABILITIES[name]
+	local fx,fy,known=ent_forward(npc)
+	local h=active[key]
+	if not known or not kv then return false end
+	if not h or h.src_ent~=npc or t<h.t0 or t>h.t_exp then
+		h={id=key,layer="cast",sh="capsule",static_beam=true,volley=true,guarded=true,
+			src_ent=npc,source_idx=idx,ability_name=name,label="jester_barrage",
+			t=2,dt="phys",bkb=true,w=kv.w,dist=kv.d,spd=kv.spd,dmax=3*kv.dmax,
+			exact_tti=false,t0=t,t_hit=t+kv.cp}
+		active[key]=h
+	end
+	if channel then h.t_hit=0 end
+	h.ux,h.uy,h.x,h.y,h.z=fx,fy,p.x,p.y,p.z or 0
+	h.t_exp=t+0.20
+	return true
+end
+
 function H.flame_lane(npc,idx,p,t,channel)
 	local fx,fy,known=ent_forward(npc)
 	if not known then return false end
@@ -2525,10 +2546,14 @@ end
 
 local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 	if anm==MORPH.."crystal_maiden_freezing_field" then return H.morph_field(npc,idx,np,t) end
+	if anm=="dark_carnival_primal_beast_pulverize" then
+		return H.escape.pulverize(active,npc,idx,np,t,in_ch)
+	end
 	if anm=="dark_carnival_primal_beast_trample" then
 		return H.escape.trample(active,npc,idx,np,t,true)
 	end
 	if anm==MORPH.."hoodwink_sharpshooter" and active["hw_aim:"..idx] then return true end
+	if anm=="jester_arrow_barrage" then return H.archer_lane(npc,idx,np,t,in_ch) end
 	if anm=="dark_carnival_flamethrower" then return H.flame_lane(npc,idx,np,t,in_ch) end
 	if not (kv and kv.sh ~= "buff" and kv.sh ~= "passive" and kv.sh ~= "summon") then return false end
 	local ck = tostring(idx) .. ":" .. anm
@@ -2817,12 +2842,21 @@ function H.track_flop(npc,idx,p,t,windup)
 	local remaining=track.step-track.progress
 	local delay=windup and math.max(0,(cast and cast.t_hit or t+0.4)-t) or 0
 	local eta=t+delay+remaining/track.speed
-	local id="flop_next:"..idx
-	active[id]={id=id,layer="guard",sh="circle",label="ogre_seal_landing",t=TIER_LETHAL,dt="phys",cc=true,
-		r=360,guarded=true,x=p.x+track.ux*remaining,y=p.y+track.uy*remaining,z=p.z,
-		t0=t,t_hit=eta,t_exp=t+0.28,dmax=1200,source_idx=idx,track=track,flop=true}
+	-- The forecast is refreshed more often than the animal lands. Its next
+	-- sample timeout is not the impact time. Avoid escaping into hop two.
+	local function landing(id,label,d,hit)
+		active[id]={id=id,layer="guard",sh="circle",label=label,t=TIER_LETHAL,dt="phys",cc=true,
+			r=360,guarded=true,x=p.x+track.ux*d,y=p.y+track.uy*d,z=p.z,landing="flop",eta=hit,
+			t0=t,t_hit=hit,t_exp=t+0.28,dmax=1200,source_idx=idx,track=track,flop=true}
+	end
+	landing("flop_next:"..idx,"ogre_seal_landing",remaining,eta)
+	local step=math.max(100,track.step-50)
+	local second="flop_second:"..idx
+	if track.step>100 and eta+step/track.speed-t<=1.62 then
+		landing(second,"ogre_seal_followup",remaining+step,eta+step/track.speed)
+	else active[second]=nil end
 	if cast then
-		cast.flop=true
+		cast.flop,cast.guarded=true,true
 		cast.ux,cast.uy=track.ux,track.uy
 		cast.dist=remaining+math.max(100,track.step-50)
 		cast.spd=track.speed
@@ -2960,7 +2994,12 @@ local function scan_casts_and_units(hero, t)
 					elseif active[id] and active[id].gaoler then
 						active[id]=nil
 					end
-				elseif un_s=="npc_dota_ranged_clown_flamethrower" then
+				elseif un_s=="npc_dota_jester_archer" then
+						if not cast_hit then
+							if NPC.IsChannellingAbility(npc) then H.archer_lane(npc,idx,np,t,true)
+							else active["archer:"..idx]=nil end
+						end
+					elseif un_s=="npc_dota_ranged_clown_flamethrower" then
 					if not cast_hit then
 						if NPC.IsChannellingAbility(npc) then H.flame_lane(npc,idx,np,t,true)
 						else active["flame:"..idx]=nil end
@@ -2968,6 +3007,8 @@ local function scan_casts_and_units(hero, t)
 				elseif un_s == "npc_dota_creature_primal_beast" then
 					H.onslaught(npc,idx,np,t)
 					H.escape.trample(active,npc,idx,np,t,false)
+						local grab=active["grab:"..idx]
+						if not (cast_hit and grab and grab.t0==t) then H.escape.pulverize(active,npc,idx,np,t,false) end
 				end
 				-- Lifestealer Automaton Infest host detector on enemy creeps/partner Lifestealer (450u 685..750 dmg explosion!)
 				local boss_nm = shared.boss_active_name
@@ -3963,7 +4004,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 				at_end = impact and impact >= arrive
 			elseif h.sh == "zone" or h.sh == "circle" or h.sh == "wheel_proj"
 				or (h.sh == "moving_unit" and (h.lead == 0 or ((h.vx or 0)^2+(h.vy or 0)^2 < 1))) then
-				if h.bounce and h.landing and (not filter_fn or filter_fn(h,math.max(0,(h.eta or t0)-t0))) then
+				if (h.bounce or h.flop) and h.landing and (not filter_fn or filter_fn(h,math.max(0,(h.eta or t0)-t0))) then
 					local g=H.escape.impact_gap(h,x0,y0,dx,dy,t0,turn,walk,hull,lag,wheels and wheels.dot)
 					if g then seg.bounce_gap=math.min(seg.bounce_gap or 128,g) end
 				end
@@ -4038,7 +4079,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 			if exposure and (not filter_fn or filter_fn(h,exposure)) then
 				-- Clearing a disk eventually does not mean clearing it before
 				-- impact. Keep the tightest deadline across overlapping pies.
-				if h.bounce and h.eta and h.eta>=t0 then
+				if (h.bounce or h.flop) and h.eta and h.eta>=t0 then
 					local slack=h.eta-t0-exposure-lag-0.09
 					seg.bounce_slack=math.min(seg.bounce_slack or math.huge,slack)
 				end

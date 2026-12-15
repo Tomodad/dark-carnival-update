@@ -42,7 +42,7 @@ function E.kidnap(active,hero,npc,idx,p,hpos,t)
 end
 
 function E.urgent(h)
-	return h and (h.trample or h.burn or h.bounce or h.acid or h.gaoler or h.flame)
+	return h and (h.trample or h.pulverize or h.flop or h.volley or h.burn or h.bounce or h.acid or h.gaoler or h.flame)
 end
 
 -- The jelly dies well before its burst particle exists. A confirmed pool
@@ -69,8 +69,57 @@ function E.pool(active,h)
 	if key then active[key]=nil; h.matched=true end
 end
 
--- Keep one sample per boss across the short cast and the moving modifier.
--- Animation, scan and modifier events can all arrive in the same frame.
+-- Pulverize has no cast point. During the short cooldown, an ordinary
+-- approach is valid. Near readiness keep a buffer, then cover the slam area
+-- while the beast channels. This is separate for every beast on the map.
+function E.pulverize(active,npc,idx,p,t,channel)
+	local key="grab:"..idx
+	local name="dark_carnival_primal_beast_pulverize"
+	local ab=NPC.GetAbility(npc,name)
+	if not channel then
+		if not ab or Ability.GetLevel(ab)<=0 or Ability.IsHidden(ab)
+			or NPC.IsStunned(npc) or NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_SILENCED)
+			or NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_HEXED)
+			or (Ability.GetCooldown(ab) or 0)>0.42 or active["onslaught:"..idx]
+			or NPC.IsChannellingAbility(npc) then
+			active[key]=nil
+			return false
+		end
+	end
+	local h=active[key]
+	if not h or h.src_ent~=npc or h.t_exp<t or t<h.t0 then
+		h={id=key,layer="cast",sh="zone",guarded=true,pulverize=true,dt="magic",bkb=true,
+			src_ent=npc,source_idx=idx,ability_name=name,t_hit=0,exact_tti=false}
+		active[key]=h
+	end
+	h.x,h.y,h.z,h.t0,h.t_exp=p.x,p.y,p.z or 0,t,t+0.21
+	h.precaution=not channel
+	h.t,h.cc,h.dmax=channel and 3 or 2,channel,channel and 1200 or 0
+	h.label=channel and "pulverize" or "pulverize_reach"
+	if channel then
+		h.r=600
+	else
+		local range=Ability.GetCastRange(ab) or 0
+		h.r=(range>=300 and range<=500 and range or 400)+55
+	end
+	return true
+end
+
+-- Clearance for a cast or attack wind-up just after leaving Trample. The
+-- damage area remains unchanged. This only postpones actions that lock feet.
+function E.primal_close(list,x,y,t)
+	for _,h in ipairs(list) do
+		if (h.trample or h.pulverize) and t<h.t_exp then
+			local dx,dy=h.x-x,h.y-y
+			local vx,vy=h.vx or 0,h.vy or 0
+			local dt=math.min(0.85,math.max(0,-(vx*dx+vy*dy)/math.max(1,vx*vx+vy*vy)))
+			if (dx+vx*dt)^2+(dy+vy*dt)^2<(h.r+155)^2 then return true end
+		end
+	end
+	return false
+end
+
+-- Keep one velocity sample per beast across the cast and the moving modifier.
 function E.trample(active,npc,idx,p,t,windup)
 	local key="aura:"..idx
 	local h=active[key]
@@ -147,7 +196,7 @@ end
 -- Recheck the position at the actual impact. A straight walk may already
 -- be underway, but reversing needs a fresh order and a full turn.
 function E.impact_gap(h,x,y,dx,dy,t,turn,walk,hull,lag,dot)
-	if not (h.bounce and h.landing and h.eta and h.eta>=t) then return end
+	if not ((h.bounce or h.flop) and h.landing and h.eta and h.eta>=t) then return end
 	local rx,ry=x-h.x,y-h.y
 	local edge=(h.r or 225)+hull
 	local eta=h.eta-t
@@ -284,7 +333,7 @@ end
 function E.candidates(h,hx,hy,hull,add)
 	local ux,uy=h.vx,h.vy
 	local speed=math.sqrt(ux*ux+uy*uy)
-	local r=h.r+hull+74
+	local r=h.r+hull+(h.trample and 132 or 74)
 	if speed>45 then
 		ux,uy=ux/speed,uy/speed
 		local offset=(hy-h.y)*ux-(hx-h.x)*uy

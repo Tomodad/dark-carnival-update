@@ -1281,6 +1281,278 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3854()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        H.reset()
+        local D=play.use("assets.dc_dodger")
+        local beast=npc("npc_dota_creature_primal_beast",3,-425,0)
+        local ab=ability("dark_carnival_primal_beast_pulverize",{cast_point=0,range=400})
+        beast.abilities={[0]=ab,[ab.name]=ab}
+        NPCs.InRadius=function() return {beast} end
+        local c0,ac0=NPC.IsChannellingAbility,Ability.IsChannelling
+        NPC.IsChannellingAbility=function(n) return n.channel==true end
+        Ability.IsChannelling=function(a) return a.channel==true end
+        local function tick(dt)
+            world.t=world.t+dt
+            H.tick(hero)
+            return H.query(0,0,world.t)
+        end
+        local q=tick(0.10)
+        assert(q.primary and q.primary.pulverize and q.primary.precaution and q.primary.guarded,"instant grab prewarning")
+        assert(not H.query(185,0,world.t).primary and H.eval_segment(185,0,-10,0,world.t,400).guarded)
+        assert(D.tick(hero,{items=false,diff=5}),"keep away before Pulverize")
+        assert(hero.move_to and hero.move_to.x>0)
+        ab.cd=world.t+3
+        assert(not tick(0.1).primary,"recovery window was not respected")
+        ab.cd=world.t+0.36
+        assert(tick(0.1).primary.precaution)
+        beast.states[Enum.ModifierState.MODIFIER_STATE_SILENCED]=true
+        assert(not tick(0.1).primary,"a silenced beast cannot grab")
+        beast.states={}
+        beast.channel,ab.channel,ab.cd=true,true,world.t+5
+        beast.pos=Vector(-570,0,128)
+        q=tick(0.1)
+        assert(q.primary and q.primary.pulverize and q.primary.r==600 and not q.primary.precaution,"active slam radius")
+        beast.channel,ab.channel=false,false
+        assert(not tick(0.1).primary,"interrupted channel persists")
+        beast.mods.modifier_dark_carnival_primal_beast_trample=true
+        beast.pos=Vector(-416,0,128)
+        q=tick(0.10)
+        assert(not q.primary and D.primal_close(hero,world.t),"started long cast just outside Trample")
+        beast.pos=Vector(-306,0,128)
+        q=tick(0.10)
+        assert(q.primary and q.primary.trample)
+        assert(D.tick(hero,{items=false,diff=5}),"first escape")
+        beast.pos=Vector(-409,0,128)
+        assert(not tick(0.1).primary)
+        assert(D.tick(hero,{items=false,diff=5}),"must retain Trample clearance on exit")
+        beast.mods={}
+        tick(0.10)
+        assert(not D.primal_close(hero,world.t))
+        H.reset()
+        D.reset()
+        play.shared.dc_dodger_native_active=true
+        NPC.IsChannellingAbility,Ability.IsChannelling=c0,ac0
+        NPCs.InRadius=function() return {} end
+    end
+    do
+        H.reset()
+        local archer=npc("npc_dota_jester_archer",3,-575,0)
+        local ab=ability("jester_arrow_barrage",{cast_point=1,phase=true})
+        archer.abilities={[0]=ab,[ab.name]=ab}
+        NPCs.InRadius=function() return {archer} end
+        local c0,ac0=NPC.IsChannellingAbility,Ability.IsChannelling
+        NPC.IsChannellingAbility=function(n) return n.channel==true end
+        Ability.IsChannelling=function(a) return a.channel==true end
+        local function tick(dt)
+            world.t=world.t+dt
+            H.tick(hero)
+            return H.query(0,0,world.t)
+        end
+        local q=tick(0.10)
+        assert(q.primary and q.primary.volley and q.primary.guarded and math.abs(q.min_tti-1)<0.02,"archer windup")
+        for i=1,7 do q=tick(0.10) end
+        assert(q.min_tti<0.39 and not H.query(0,235,world.t).primary)
+        ab.phase=false
+        assert(not tick(0.10).primary,"interruption")
+        archer.channel,ab.channel=true,true
+        q=tick(0.10)
+        assert(q.primary and q.primary.volley and q.min_tti==0)
+        assert(H.eval_segment(0,260,0,-80,world.t,395).guarded,"entering a volley")
+        local get=LinearProjectiles.GetAll
+        local shot={handle=1585,source=archer,start_position=archer.pos,position=Vector(-480,0,128),
+                    velocity=Vector(1200,0,0),name="clinkz_searing_arrow"}
+        LinearProjectiles.GetAll=function() return {shot} end
+        H.on_linear_create({handle=1585,source=archer,origin=archer.pos,velocity=Vector(1200,0,0),name="clinkz_searing_arrow"})
+        tick(0.08)
+        local casts,arrows=0,0
+        for _,h in ipairs(H.active_list()) do
+            if h.volley and h.guarded then
+                if h.layer=="cast" then casts=casts+1 else arrows=arrows+1 end
+            end
+        end
+        assert(casts==1 and arrows==1,"lost aim between arrows")
+        archer.channel,ab.channel=false,false
+        shot.position=Vector(-380,0,128)
+        q=tick(0.08)
+        LinearProjectiles.GetAll=get
+        assert(q.primary and q.primary.volley and q.primary.layer=="lin","in-flight arrow lost after channel")
+        NPC.IsChannellingAbility,Ability.IsChannelling=c0,ac0
+        NPCs.InRadius=function() return {} end
+        H.reset()
+        local seal=npc("npc_dota_dark_carnival_undead_ogre_seal",3,-420,0)
+        H.track_flop(seal,seal.idx,seal.pos,world.t,false)
+        H.tick(hero)
+        local follow
+        for _,h in ipairs(H.active_list()) do if h.label=="ogre_seal_followup" then follow=h end end
+        assert(follow and follow.x==330 and follow.landing=="flop","second 350-unit hop")
+        local into=H.eval_segment(0,0,530,0,world.t,520,nil,0.05,{lag=0.07})
+        local side=H.eval_segment(0,0,0,555,world.t,660,nil,0.01,{lag=0.01})
+        assert(into.bounce_gap and into.bounce_gap<0 and into.guarded,"would dodge into second hop")
+        assert(side.end_danger==0 and side.bounce_gap and side.bounce_gap>0,"perpendicular escape")
+        tick(0.35)
+        assert(not H.query(0,0,world.t).primary,"seal projection outlived samples")
+        H.reset()
+    end
+    do
+        local near={}
+        for i=1,6 do near[i]=unit("clown",-44*i-24,760) end
+        local old=play.plates.clear_line_wide
+        local rr=NPC.IsRunning
+        NPC.IsRunning=function() return true end
+        play.plates.clear_line_wide=function(_,pt) return pt.x>0 end
+        hero.hp,hero.max_hp,hero.mods=943,1172,{}
+        run.pressure,run.peel,run._hero_idx=nil,nil,hero.idx
+        local function check(dt,hp,units)
+            world.t=world.t+dt
+            return play.peel(hero,hero.pos,units or near,near,world.t,hp or 0.80,Vector(1300,200,128))
+        end
+        local function hurt(n)
+            play.selfplay.OnEntityHurt({source=near[1].npc,target=hero,damage=n})
+        end
+        hurt(0)
+        hurt(13)
+        assert(not check(0.20),"chip damage should not force a disengage")
+        hurt(100)
+        assert(not check(0.43))
+        hurt(110)
+        assert(not check(0.02,0.80,{near[1]}),"single opponent")
+        assert(check(0.05) and run.peel and run.peel.dest.x>0,"235 HP lost to a group of six")
+        run.peel=nil
+        assert(not check(1.02),"resume when the burst ends")
+        hurt(232)
+        hero.mods.modifier_item_satanic_active=true
+        assert(not check(0.05),"keep attacking with Satanic")
+        hero.mods={}
+        play.plates.clear_line_wide=function() return false end
+        assert(not check(0.12),"no sidestep through wall")
+        play.plates.clear_line_wide=old
+        NPC.IsRunning=rr
+        run.pressure=nil
+    end
+    do
+        local p0,u0=Hero.GetAbilityPoints,Ability.CanBeUpgraded
+        Hero.GetAbilityPoints=function() return 1 end
+        Ability.CanBeUpgraded=function(a) return not a.locked end
+        local example={
+            {"kunkka","tiny_boat","torrent","ghostship"},
+            {"legion_commander","commanders_warhorn","gladiators_unite"},
+            {"dark_seer","pocket_mirror","wall_of_replica","ion_shell"},
+            {"lina","splintered_bolt","laguna_blade"},
+            {"kez","kraws_old_faithful","grappling_claw","raptor_dance"},
+            {"kez","shadowhawks_charm","ravens_veil"},
+            {"shredder","barbed_plate","reactive_armor","chakram"},
+            {"muerta","veilwalkers_shroud","pierce_the_veil"},
+            {"techies","bombastic_ordnance","land_mines"},
+            {"sniper","training_scope","assassinate"},
+            {"snapfire","dragon_shells","scatterblast","mortimer_kisses"},
+            {"snapfire","autocannon","mortimer_kisses","scatterblast"},
+            {"void_spirit","aether_echoes","astral_step","aether_remnant"},
+            {"mirana","sunburst_quiver","solar_flare","celestial_quiver"},
+            {"troll_warlord","hypnotic_salts","battle_trance"},
+            {"axe","raging_rotor","counter_helix"},
+            {"marci","springstep_boots","companion_run","unleash"},
+            {"arc_warden","attunement_core","tempest_double"},
+            {"dazzle","nothl_sigil","nothl_projection"},
+            {"ursa","rampage_paws","earthshock","enrage"},
+            {"oracle","false_prophets_manuscripts","false_promise"},
+            {"keeper_of_the_light","wizards_staff","spirit_form"},
+            {"windrunner","scattering_prism","focusfire"},
+            {"mars","boomstick","spear"},
+            {"dawnbreaker","gleaming_hammer","celestial_hammer","solar_guardian"},
+            {"bex","engorgers_orb","howling_mass"}
+        }
+        local function next_train(expected)
+            world.t=world.t+0.65
+            run.next_order=0
+            assert(play.level_up(hero) and run.last_train.index==expected.idx,"opener "..expected.name)
+            expected.level=1
+        end
+        local function prize()
+            local old=run.encounter
+            hero.name,hero.level="npc_dota_hero_spirit_breaker",1
+            local q=ability("spirit_breaker_charge_of_darkness_dc",{level=0})
+            local e=ability("spirit_breaker_greater_bash_dc",{level=0})
+            hero.abilities={[0]=q,[2]=e,[q.name]=q,[e.name]=e}
+            hero.mods={}
+            run.encounter,run.objectives="",{ClaimDoorPrize=false}
+            run.last_train,run.train_blocked,run.skill_prize=nil,{},nil
+            for i=1,6 do
+                world.t=world.t+0.65
+                assert(not play.level_up(hero) and not run.last_train,"training before door prize")
+            end
+            run.objectives.ClaimDoorPrize=true
+            world.t=world.t+0.37
+            assert(not play.level_up(hero) and not run.last_train,"award object not yet loaded")
+            world.t=world.t+1.25
+            next_train(e)
+            run.skill_prize,run.last_train=nil,nil
+            e.level=0
+            run.objectives.ClaimDoorPrize=false
+            assert(not play.level_up(hero))
+            world.t=world.t+17
+            next_train(e)
+            run.skill_prize=nil
+            run.encounter,run.objectives=old,{Survive=false}
+        end
+        prize()
+        for i,plan in ipairs(example) do
+            hero.name="npc_dota_hero_"..plan[1]..(i%2==0 and "_dc" or "")
+            hero.level,hero.mods,hero.abilities=1,{["modifier_item_dark_carnival_relic_"..plan[2]]=true},{}
+            run.last_train,run.train_blocked=nil,{}
+            for j=3,#plan do
+                local a=ability(plan[1].."_"..plan[j]..((i+j)%2==1 and "_dc" or ""),{level=0})
+                hero.abilities[j-1],hero.abilities[a.name]=a,a
+            end
+            local fallback=ability(plan[1].."_fallback",{level=0})
+            hero.abilities[0],hero.abilities[fallback.name]=fallback,fallback
+            for j=3,#plan do next_train(hero.abilities[j-1]) end
+        end
+        hero.name="npc_dota_hero_kunkka"
+        hero.mods={modifier_dark_carnival_relic_tiny_boat=true}
+        local r=ability("kunkka_ghostship",{level=0,ult=true})
+        local q=ability("kunkka_torrent_dc",{level=0})
+        hero.abilities={[0]=q,[5]=r,[q.name]=q,[r.name]=r}
+        for _,fail in ipairs({"hidden","locked","blocked"}) do
+            run.last_train,run.train_blocked=nil,{}
+            q.hidden,q.locked,q.level,r.level=fail=="hidden",fail=="locked",0,0
+            if fail=="blocked" then run.train_blocked[q.idx]=world.t+10 end
+            next_train(r)
+        end
+        run.last_train,run.train_blocked=nil,{}
+        hero.level,hero.mods,hero.abilities=16,{},{}
+        Hero.GetAbilityPoints,Ability.CanBeUpgraded=p0,u0
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.54: Souvenir leveling, seal landing and archer volleys OK\n")
+end
+
 local function regressions3853()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -9035,7 +9307,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end
