@@ -301,7 +301,7 @@ function plates.roshan_escape_pt(pos, goal, rpos)
 		return nil
 	end
 	local rdist = (rpos - pos):Length2D()
-	if rdist >= 760 then
+	if rdist >= (goal and 920 or 760) then
 		run.roshan_steer = nil
 		return nil
 	end
@@ -363,7 +363,7 @@ function plates.roshan_escape_pt(pos, goal, rpos)
 				local rd = math.sqrt((tx - rpos.x) ^ 2 + (ty - rpos.y) ^ 2)
 				if rd < min_r_st then min_r_st = rd end
 			end
-			if ok_st and min_r_st >= 430 then
+			if ok_st and min_r_st >= 460 and (not goal or (st.pt-goal):Length2D()<glen+70) then
 				return st.pt
 			end
 		end
@@ -391,8 +391,14 @@ function plates.roshan_escape_pt(pos, goal, rpos)
 			local end_r = math.sqrt((fx - rpos.x) ^ 2 + (fy - rpos.y) ^ 2)
 			local g_gain = goal and ((goal - pos):Length2D() - math.sqrt((goal.x - fx) ^ 2 + (goal.y - fy) ^ 2)) or 0
 			-- Strongly prioritize staying outside R'shan's 480u lethal grab zone, smooth heading continuity, and exit progress!
+			-- Grab range is 400. Prefer the shortest tangent with clearance
+			-- over an attractive retreat that runs away from the waypoint.
 			local sc = math.min(end_r, 850) * 2.4 + math.min(min_r, 620) * 1.6 + g_gain * 1.85 + reach * 0.35
-			if min_r < 440 then sc = sc - 1800 end
+			if goal and glen>1 then
+				sc=math.min(end_r,640)*1.5+math.min(min_r,540)*1.8+g_gain*3.1+reach*0.25
+				if g_gain< -70 then sc=sc-480 end
+			end
+			if min_r < 460 then sc = sc - 1800 - (460-min_r)*6 end
 			if prev_dx then
 				local dot_p = ca * prev_dx + sa * prev_dy
 				if dot_p >= 0 then
@@ -413,6 +419,7 @@ function plates.roshan_escape_pt(pos, goal, rpos)
 		return nil
 	end
 	local final_pt = plates.nudge_center(best_pt) or best_pt
+	if (final_pt-rpos):Length2D()<460 or (final_pt-best_pt):Length2D()>75 then final_pt=best_pt end
 	run.roshan_steer = {pt = final_pt, dx = best_ca, dy = best_sa, until_t = t + 0.55, last_t = t}
 	return final_pt
 end
@@ -1300,6 +1307,23 @@ end
 
 -- Lock a stable approach axis even when the hero passes the marker.
 -- Only a newly observed arrow or a real change of destination replaces it.
+-- Shared by the order filter and the main dodge tick. Only hand off
+-- Roshan's moving body to navigation while a real exit route owns it.
+function plates.exit_dodge_ctx(ctx,hero,door,route,t)
+	ctx.rush_door,ctx.exit_x,ctx.exit_y,ctx.exit_run,ctx.exit_roshan=false,nil,nil,false,false
+	if not door or (route and (route.phase=="inside" or route.wait_inside
+		or (route.farm_at and not route.farm_done))) then return end
+	local p=Entity.GetAbsOrigin(hero)
+	if not p then return end
+	local dist=(door-p):Length2D()
+	ctx.exit_x,ctx.exit_y=door.x,door.y
+	ctx.rush_door=dist<=540 and hp_frac(hero)>0.25
+	if not (run.backstage_since and route and route.goal and (door-route.goal):Length2D()<180) then return end
+	local recent=route.roshan_at and t>=route.roshan_at and t-route.roshan_at<=0.32
+	ctx.exit_roshan=recent and true or false
+	ctx.exit_run=recent or dist<=540 or (dist<=2300 and hp_frac(hero)>0.38)
+end
+
 function plates.exit_plan(hero,goal,t)
 	local pos=Entity.GetAbsOrigin(hero)
 	local r=run.exit_route
@@ -1346,7 +1370,8 @@ function plates.exit_plan(hero,goal,t)
 		if phase=="approach" then run.exit_push_ban=t+1.0 end
 	end
 	if phase~=r.phase then
-		r.nudge=nil
+		-- An approach detour is invalid once we have reached the arch.
+		r.nudge,r.step,r.progress,r.best=nil,0,t,score
 		run.last_move,run.path,run.nav_stick,run.walk_direct,run.walk_detour=nil,nil,nil,nil,nil
 	end
 	r.phase,r.depth,r.pending=phase,depth,pending

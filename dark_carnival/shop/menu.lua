@@ -145,6 +145,10 @@ do
 	ui.box_swap:ForceLocalization(language_code=="ru" and "Прятать вещи от Кольяччи" or "Protect items from Cogliacci")
 	ui.box_swap:ToolTip(language_code=="ru" and "В автоигре прячет до трёх вещей. Сначала занимает свободные ячейки, потом меняет с вещами «Подмена». После угрозы возвращает свои вещи в прежние слоты."
 		or "Hide up to three items during autoplay. Use empty backpack slots first, then slots marked Substitute. Restore the original positions when safe.")
+	ui.swap_limit=inventory:Find("Shelter Limit") or inventory:Slider("Shelter Limit",1,3,3,"%d")
+	ui.swap_limit:ForceLocalization(ru and "Сколько вещей прятать" or "Max items to hide")
+	ui.swap_limit:ToolTip(ru and "Максимум вещей в рюкзаке от ящика за один раз. После возврата бонусы могут быть недоступны ещё 6 секунд. Уменьшите лимит или выберите «Не трогать» для важных вещей."
+		or "Limit the items hidden at once. After returning, bonuses may take another 6 seconds to reactivate. Reduce the limit or mark essential items Keep.")
 	ui.swap_only=inventory:Find("Only Prioritized Items") or inventory:Switch("Only Prioritized Items",false,"\u{f0ca}")
 	ui.swap_only:ForceLocalization(ru and "Прятать только выбранные" or "Hide priority items only")
 	ui.swap_only:ToolTip(ru and "От Кольяччи скрываются только предметы с пометкой «Прятать первым». Без отметок ничего не прячется."
@@ -477,6 +481,7 @@ do
 			ui.auto_swap:Visible(ours)
 			ui.equip_only:Visible(ours and ui.auto_swap:Get())
 			ui.box_swap:Visible(ours)
+			ui.swap_limit:Visible(ours and ui.box_swap:Get())
 			ui.swap_only:Visible(ours and ui.box_swap:Get())
 			previous_status=text
 			invalidate()
@@ -496,12 +501,14 @@ do
 	end
 	ui.swap_mode:SetCallback(function() sync_mode(true) end)
 	local function visibility()
+		ui.swap_limit:Visible(B.swap_custom and ui.box_swap:Get())
 		ui.swap_only:Visible(B.swap_custom and ui.box_swap:Get())
 		ui.equip_only:Visible(B.swap_custom and ui.auto_swap:Get())
 		invalidate()
 	end
 	ui.box_swap:SetCallback(visibility)
 	ui.auto_swap:SetCallback(visibility)
+	ui.swap_limit:SetCallback(invalidate)
 	ui.swap_only:SetCallback(invalidate)
 	ui.equip_only:SetCallback(invalidate)
 	sync_mode(false)

@@ -1281,6 +1281,288 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3862()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        H.reset()
+        local D=play.use("assets.dc_dodger")
+        local boss=npc("npc_dota_creature_primal_beast",3,-505,0)
+        local ab=ability("dark_carnival_primal_beast_pulverize",{cast_point=0,range=400})
+        boss.abilities={[0]=ab,[ab.name]=ab}
+        boss.mods.modifier_primal_beast_trample=true
+        NPCs.InRadius=function() return {boss} end
+        local function tick(x,dt)
+            boss.pos=Vector(x,0,128)
+            world.t=world.t+dt
+            H.tick(hero)
+            return H.query(0,0,world.t)
+        end
+        tick(-505,0.12)
+        local q=tick(-443,0.12)
+        assert(q.count>=2 and q.primary and q.primary.trample and q.min_tti==0 and not q.precaution_only,"Stationary grab hid Trample")
+        local g=H.query(330,0,world.t)
+        assert(g.primary and g.primary.pulverize and g.primary.vx>480 and g.primary.precaution,"Grab did not move with Trample")
+        local h=g.primary
+        H.escape.sample_motion(h,boss.pos,world.t+0.05)
+        assert(h.vx>480,"Duplicate update lost approaching Beast")
+        local list={}
+        H.escape.pulverize(list,boss,boss.idx,boss.pos,world.t,false)
+        H.escape.pulverize(list,boss,boss.idx,boss.pos,world.t+0.18,true)
+        local slam=list["grab:"..boss.idx]
+        assert(slam.sh=="zone" and slam.r==600 and slam.vx==0 and not slam.precaution,"Slam drifts after grab")
+        assert(D.tick(hero,{items=false,diff=5}),"No combined escape")
+        H.reset();D.reset()
+        NPCs.InRadius=function() return {} end
+    end
+    do
+        H.reset()
+        local D,p,ctx=play.use("assets.dc_dodger"),play.plates,{items=false,diff=5}
+        D.reset()
+        local goal=Vector(1637,0,128)
+        run.stage_start_pos,run.backstage_since=hero.pos,world.t
+        run.objectives={Survive=true,GetBackstage=false}
+        local r=p.exit_plan(hero,goal,world.t)
+        local boss=npc("npc_dota_creature_primal_beast",3,350,0)
+        local ab=ability("dark_carnival_primal_beast_pulverize",{cast_point=0,range=400})
+        boss.abilities={[0]=ab,[ab.name]=ab}
+        NPCs.InRadius=function() return {boss} end
+        world.t=world.t+0.12
+        H.tick(hero)
+        local q=H.query(0,0,world.t)
+        assert(q.primary and q.primary.pulverize and q.primary.precaution,"missing grab forecast")
+        local walk=Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION
+        assert(D.tick(hero,{items=false,diff=5}),"Ignored grab in combat")
+        D.reset()
+        p.exit_dodge_ctx(ctx,hero,goal,r,world.t)
+        assert(ctx.exit_run and not ctx.rush_door and not ctx.exit_roshan,"exit context")
+        assert(not D.tick(hero,ctx),"Retreated from ready grab after gate opened")
+        assert(D.filter_order(hero,walk,nil,goal,5,ctx)=="allow","filter bounced gate route")
+        r.farm_at=world.t
+        p.exit_dodge_ctx(ctx,hero,goal,r,world.t)
+        assert(not ctx.exit_run and D.tick(hero,ctx),"Ignored grab when farming exit")
+        D.reset()
+        r.farm_done=true
+        p.exit_dodge_ctx(ctx,hero,goal,r,world.t)
+        boss.mods.modifier_primal_beast_trample=true
+        world.t=world.t+0.15
+        H.tick(hero)
+        assert(D.tick(hero,ctx),"Ignored real Trample after gate opened")
+        H.reset();D.reset()
+        local rosh=npc("npc_dota_cosmic_roshan",3,-280,0)
+        NPCs.InRadius=function() return {rosh} end
+        world.t=world.t+0.15
+        H.tick(hero)
+        assert(H.query(0,0,world.t).primary.roshan_body and D.tick(hero,ctx),"Roshan before handoff")
+        D.reset()
+        r.roshan_at=world.t
+        p.exit_dodge_ctx(ctx,hero,goal,r,world.t)
+        assert(ctx.exit_roshan and not D.tick(hero,ctx),"Two drivers steer around Roshan")
+        assert(p.roshan_escape_pt(hero.pos,goal,rosh.pos)==nil,"Retreated towards pursuer")
+        local pt=p.roshan_escape_pt(hero.pos,goal,Vector(705,0,128))
+        assert(pt and pt.x>120 and math.abs(pt.y)>190,"No forward tangent around grab")
+        assert(not p.roshan_escape_pt(hero.pos,goal,Vector(-550,0,128)),"Stale tangent")
+        p.exit_dodge_ctx(ctx,hero,goal,r,world.t+0.4)
+        assert(not ctx.exit_roshan,"Stale steering after losing Roshan")
+        r.step=2
+        hero.pos=Vector(1400,0,128)
+        assert(p.exit_plan(hero,goal,world.t+0.5).step==0 and r.phase=="cross","Kept approach sidestep on threshold")
+        hero.pos=Vector(0,0,128)
+        run.stage_start_pos,run.exit_route,run.backstage_since,run.roshan_steer=nil,nil,nil,nil
+        run.objectives={Survive=false}
+        p.exit_dodge_ctx(ctx,hero,nil,nil,world.t)
+        assert(not ctx.exit_run and not ctx.exit_x and not ctx.rush_door,"Leaked exit context")
+        H.reset();D.reset()
+        NPCs.InRadius=function() return {} end
+    end
+    do
+        local native=Menu.Create("Miscellaneous","Other","Dark Carnival","Main","Final Boss"):Switch("The Box Inventory Shuffle",false)
+        local panel0,engine=Panorama.GetPanelByName,Engine.RunScript
+        Panorama.GetPanelByName=function() return {IsValid=function() return true end} end
+        Engine.RunScript=function() return true end
+        local box=npc("npc_dota_cogliacci_summon_box",3,350,0)
+        local list={box}
+        NPCs.InRadius=function() return list end
+        local a,b=ability("item_octarine_core"),ability("item_ultimate_scepter")
+        hero.items={[0]=a,[1]=b,[6]=ability("item_belt_of_strength")}
+        local ui=s.ui
+        B.update_swap_ui(hero,world.t)
+        B.swap_rows[a.name].w:Set(2)
+        ui.swap_only:Set(false)
+        local function tick(dt)
+            world.t=world.t+dt
+            B.try_swap_backpack()
+            B.update_swap_ui(hero,world.t)
+        end
+        ui.swap_limit:Set(1)
+        assert(ui.swap_limit:Visible() and #B.box_plan(hero)==1 and B.box_plan(hero)[1].slot==0)
+        tick(0.1)
+        assert(B.pending_swap and B.pending_swap.idx==a.idx and B.pending_swap.dst==7)
+        list={}
+        tick(0.42)
+        assert(not B.pending_swap and B.box_layout.late[a.idx] and B.box_layout.orders==1)
+        list={}
+        tick(0.07)
+        assert(B.box_layout and not B.pending_swap,"forgot delayed swap on box disappearance")
+        hero.items[0],hero.items[7]=nil,a
+        tick(0.11)
+        assert(B.box_layout.peak==1 and B.box_layout.hidden==1 and not next(B.box_layout.late),"late move not confirmed")
+        assert(not B.swap_retry[a.idx] and B.pending_swap and B.pending_swap.restore,"late item not restored")
+        hero.items[0],hero.items[7]=a,nil
+        tick(0.3)
+        assert(not B.box_layout and B.swap_report.peak==1)
+        list={npc("npc_dota_cogliacci_summon_box",3,350,0)}
+        tick(0.75)
+        assert(B.pending_swap and B.pending_swap.idx==a.idx)
+        hero.items[0],hero.items[7]=nil,a
+        tick(0.07)
+        tick(0.25)
+        assert(B.box_layout.current==1 and B.box_layout.orders==1 and not B.pending_swap,"ignored shelter limit")
+        ui.swap_limit:Set(2)
+        tick(0.13)
+        assert(B.pending_swap and B.pending_swap.idx==b.idx and B.pending_swap.dst==8,"limit two")
+        hero.items[1],hero.items[8]=nil,b
+        tick(0.14)
+        list={}
+        tick(0.45)
+        for i=1,2 do
+            local req=B.pending_swap
+            assert(req and req.restore)
+            hero.items[req.src],hero.items[req.dst]=hero.items[req.dst],hero.items[req.src]
+            tick(0.17)
+        end
+        assert(B.swap_report.peak==2 and hero.items[0]==a and hero.items[1]==b and not B.box_layout)
+        ui.swap_mode:Set(1)
+        tick(0.5)
+        assert(native:Get() and not ui.swap_limit:Visible(),"native limit")
+        ui.swap_mode:Set(0)
+        ui.swap_limit:Set(3)
+        NPCs.InRadius=function() return {} end
+        Panorama.GetPanelByName,Engine.RunScript=panel0,engine
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            hb.DISPATCH[key](hero,ctx)
+            return which
+        end
+        local w=ability("sniper_headshot_dc",{behavior=B_POINT,range=600})
+        equip("sniper",w)
+        relic("sawed_off_barrel")
+        assert(not step({mob(300,0,180)}),"Sniper: single trash")
+        assert(step({mob(410,-214),mob(410,225)})==w and where.x>500,"Sniper: cone center")
+        assert(step({mob(500,0,2200,true)})==w,"Sniper: close elite")
+        local ult=ability("sniper_assassinate_dc",{behavior=B_UNIT,range=3000,specials={damage=500}})
+        equip("sniper",ult)
+        relic("training_scope")
+        local weak,big=mob(1600,0,275,true),mob(0,1420,4200,true)
+        assert(step({big,weak,mob(1430,0,70)})==ult and who==weak.npc,"Sniper: scope missed finish")
+        assert(not step({mob(890,0,50)}),"Sniper: R on lone trash")
+        local lead=mob(910,0)
+        assert(step({lead,mob(1170,100),mob(1195,-80)})==ult and who==lead.npc,"Sniper: pierce cone")
+        local sh=ability("sniper_shrapnel",{behavior=B_POINT,range=1800,specials={duration=10,radius=400}})
+        equip("sniper",sh)
+        relic("flak_bombs")
+        local crowd={mob(920,0),mob(1100,0),mob(975,150)}
+        assert(step(crowd)==sh and not step(crowd,nil,5.1) and step(crowd,nil,5.2)==sh,"Sniper: Flak Bombs lifetime")
+        local aim=ability("sniper_take_aim_dc")
+        equip("sniper",aim)
+        relic("drum_magazine")
+        assert(not step({mob(540,0,5)}) and step({mob(510,0,2700,true)})==aim,"Sniper: drum target")
+        hb.reset()
+        local arrow=ability("mirana_arrow",{behavior=B_POINT,range=3000,cast_point=0.5,specials={arrow_width=115,arrow_speed=900,pierce_units=1}})
+        equip("mirana",arrow)
+        relic("moonlit_fletching")
+        local leader=mob(1710,0,100,true)
+        leader.vy=118
+        assert(step({mob(270,40),leader,mob(-692,80,4800,true)})==arrow and where.x>=1700 and where.y>210,"Mirana: long intercept")
+        local front,back=mob(222,0,10),mob(1200,0,3800,true)
+        assert(step({front,back})==arrow,"Mirana: piercing line")
+        arrow.specials.pierce_units=0
+        assert(not step({front,back}),"Mirana: non-piercing fallback")
+        local star=ability("mirana_starfall_dc",{behavior=B_NO_TARGET,range=800})
+        equip("mirana",star)
+        relic("starcallers_sight")
+        assert(step({mob(720,100),mob(735,-70)})==star and where and where.x>400,"Mirana: no area cast")
+        assert(not step({mob(720,100),mob(735,-70),mob(65,0)}),"Mirana: unsafe channel")
+        hb.reset()
+        local blast=ability("snapfire_scatterblast",{behavior=B_POINT,range=800,cast_point=0.12})
+        equip("snapfire",blast)
+        relic("dragon_shells")
+        local pair={mob(440,0),mob(453,72)}
+        assert(step(pair)==blast and not step(pair,nil,0.65),"Snapfire: repeat shell")
+        assert(step({mob(-540,0),mob(-570,65)},nil,0.15)==blast,"Snapfire: blocked fresh wave")
+        local e=ability("snapfire_lil_shredder")
+        equip("snapfire",e)
+        relic("spread_shooter")
+        assert(not step({mob(300,0,9)}) and step(pair)==e,"Snapfire: Spread Shooter")
+        local bind=ability("windrunner_shackleshot_dc",{behavior=B_UNIT,range=800})
+        equip("windrunner",bind)
+        relic("sunbreeze_twine")
+        local lined=mob(470,0)
+        assert(step({mob(0,470),mob(0,620),mob(0,720),lined,mob(895,0,6000,true)})==bind and who==lined.npc,"Windranger: missed linked captain")
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.62: Ranged hero upgrades and hazard tracking OK\n")
+end
+
 local function regressions3861()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -10657,7 +10939,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

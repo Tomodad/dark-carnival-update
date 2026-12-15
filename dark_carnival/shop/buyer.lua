@@ -332,6 +332,8 @@ end
 -- prices retain the actual slot order, even after a manual rearrangement.
 function B.box_plan(hero,layout,t)
 	local list={}
+	local slots=math.min(3,math.max(1,ui.swap_limit:Get()))-(layout and layout.current or 0)
+	if slots<=0 then return list end
 	for i=0,5 do
 		local item=NPC.GetItemByIndex(hero,i)
 		if item then
@@ -355,12 +357,13 @@ function B.box_plan(hero,layout,t)
 		if a.score==b.score then return a.slot<b.slot end
 		return a.score>b.score
 	end)
+	for i=#list,slots+1,-1 do list[i]=nil end
 	return list
 end
 
 -- Accepted orders and server inventory snapshots are distinct. A delayed
 -- update, rearrangement or manual swap can put an item in a different slot.
-local function watch_pack(hero,layout)
+local function watch_pack(hero,layout,t)
 	local count=0
 	for slot=6,8 do
 		local item=NPC.GetItemByIndex(hero,slot)
@@ -369,6 +372,14 @@ local function watch_pack(hero,layout)
 			local main=layout.main[id]
 			if main and layout.owned[id]==Ability.GetName(item) then
 				count=count+1
+				local late=layout.late[id]
+				if late then
+					-- The game applied an order past the confirmation window.
+					layout.late[id],B.swap_retry[id]=nil,nil
+					layout.hidden=layout.hidden+1
+					layout.failed,layout.rejected,layout.defer=nil,nil,nil
+					Log.Write(string.format("[Build] Ящик · %.2f подтверждение %s через %.2f с",t,late.bp_name,t-late.sent))
+				end
 				if not layout.seen[id] then
 					layout.seen[id]=true
 					layout.seen_count=layout.seen_count+1
@@ -387,6 +398,9 @@ end
 local function shelter(hero,t)
 	local layout=B.box_layout
 	if layout.defer and t<layout.defer then return end
+	-- Reserve the moving item and destination for one retry interval.
+	-- A second MOVE_ITEM could otherwise displace the first one.
+	if t<(layout.grace or 0) or layout.current>=ui.swap_limit:Get() then return end
 	local dst,spare
 	for i=6,8 do
 		local item=NPC.GetItemByIndex(hero,i)
@@ -419,6 +433,7 @@ local function shelter(hero,t)
 		end
 		send_swap(hero,best,dst,t)
 		if B.pending_swap then
+			layout.late[B.pending_swap.idx]=nil
 			layout.sent[B.pending_swap.idx]=dst.slot
 			layout.orders=layout.orders+1
 		end
@@ -476,6 +491,7 @@ local function recover_layout(hero,t)
 		return true
 	end
 	if not misplaced and not missing then
+		if t<(layout.grace or 0) and next(layout.late) then return true end
 		if layout.hidden>0 or layout.seen_count>0 or layout.orders>0 then
 			local hp=Entity.GetMaxHealth(hero)
 			B.swap_report={hero=hero,at=t,peak=layout.peak,elapsed=t-(layout.clear or t)}
@@ -531,7 +547,7 @@ function B.try_swap_backpack()
 			free[#free+1]=slot
 		end
 	end
-	if B.box_layout then watch_pack(hero,B.box_layout) end
+	if B.box_layout then watch_pack(hero,B.box_layout,t) end
 	local ps=B.pending_swap
 	if ps then
 		local cur=NPC.GetItemByIndex(hero,ps.dst)
@@ -558,7 +574,13 @@ function B.try_swap_backpack()
 			end
 			-- A delayed update may report a different backpack destination.
 			local source=NPC.GetItemByIndex(hero,ps.src)
-			if source and Entity.GetIndex(source)==ps.idx then retry_swap(ps,t) end
+			if source and Entity.GetIndex(source)==ps.idx then
+				if layout and not ps.restore and ps.dst>=6 and ps.src<6 then
+					layout.late[ps.idx]=ps
+					layout.grace=t+0.24
+				end
+				retry_swap(ps,t)
+			end
 		end
 		B.pending_swap=nil
 		B._swap_skip_sig=nil
@@ -618,7 +640,7 @@ function B.try_swap_backpack()
 	if threat then
 		if not B.box_layout then
 			local layout={owned={},guard_last=not reserved or #free<5,hp=Entity.GetMaxHealth(hero),hidden=0,
-				main={},sent={},seen={},orders=0,seen_count=0,peak=0,current=0,locked=0,started=t}
+				main={},sent={},seen={},late={},orders=0,seen_count=0,peak=0,current=0,locked=0,started=t}
 			B.box_recovery=nil
 			for i=0,5 do
 				local original=B.swap_origin[i]
@@ -628,7 +650,7 @@ function B.try_swap_backpack()
 				end
 			end
 			B.box_layout=layout
-			watch_pack(hero,layout)
+			watch_pack(hero,layout,t)
 		end
 		B.box_layout.expires,B.box_layout.clear=t+15,nil
 		B.box_until=t+0.27

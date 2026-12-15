@@ -45,6 +45,56 @@ function hb.future_hits(units,x,y,radius,delay)
 end
 
 -- Read the live special after upgrades, with a fallback for hidden values.
+function hb.magic_hit(hero,u,raw)
+	local mr=NPC.GetMagicalArmorValue and NPC.GetMagicalArmorValue(u.npc)
+	if type(mr)~="number" or mr>1 or mr< -1 then mr=0.25 end
+	local amp=NPC.GetBaseSpellAmp and NPC.GetBaseSpellAmp(hero) or 0
+	if math.abs(amp)>1 then amp=amp/100 end
+	return math.floor(raw*math.max(0,1+amp)*(1-mr))
+end
+
+-- Test the center and both angular edges. Between any two boundaries
+-- the occupants of the cone are the same.
+function hb.blast_cone(ctx,hx,hy,units,range,narrow,wide,speed,near,delay)
+    local targets={}
+    for _,u in ipairs(units) do
+        if u.visible~=false and not (u.decoy or u.immune or u.attack_only or u.prio_destroy) and (u.hp or 1)>0 then
+            local x,y=u.x-hx,u.y-hy
+            local t=delay+math.sqrt(x*x+y*y)/speed
+            x,y=x+(u.vx or 0)*t,y+(u.vy or 0)*t
+            local d=math.sqrt(x*x+y*y)
+            if d>0 and d<=range then
+                local width=narrow+(wide-narrow)*d/range
+                local elite=scope.fight.elite(u)
+                local angle=math.atan(y,x)
+                local half=math.atan(width/d)
+                targets[#targets+1]={a=angle,half=half,elite=elite,
+                    weight=1+(elite and 2 or 0)+(d<=near and 0.6 or 0)+(ctx.focus and u.npc==ctx.focus.npc and 0.2 or 0)}
+            end
+        end
+    end
+    local best,n,score=nil,0,0
+    local function aim(a)
+        local hits,total,priority=0,0,false
+        for _,p in ipairs(targets) do
+            local delta=math.abs((p.a-a+math.pi)%(2*math.pi)-math.pi)
+            if delta<=p.half+1e-6 then
+                hits,total=hits+1,total+p.weight-0.18*delta/p.half
+                priority=priority or p.elite
+            end
+        end
+        if (hits>=2 or priority) and (hits>n or (hits==n and total>score)) then
+            best,n,score=a,hits,total
+        end
+    end
+    for _,p in ipairs(targets) do
+        aim(p.a)
+        aim(p.a-p.half)
+        aim(p.a+p.half)
+    end
+    if best then return hx+math.cos(best)*(range-1),hy+math.sin(best)*(range-1),n end
+end
+
 function hb.radius(ab,default)
 	local r=scope.special(ab,{"radius","aoe_radius","damage_radius","leap_radius"})
 	return r>=80 and r<=1600 and r or default
@@ -92,7 +142,7 @@ local function active_zones(key,hero,t)
 	return list
 end
 
-function hb.new_zone(key,ctx,radius,range,delay,spacing,minimum,weight)
+function hb.new_zone(key,ctx,radius,range,delay,spacing,minimum,weight,most_hits)
 	local hx,hy=origin(ctx.hero)
 	local list=active_zones(key,ctx.hero,GameRules.GetGameTime())
 	local function free(x,y)
@@ -101,7 +151,7 @@ function hb.new_zone(key,ctx,radius,range,delay,spacing,minimum,weight)
 		end
 		return true
 	end
-	local x,y,score,hits=scope.fight.best_circle(hx,hy,ctx.units,radius,range,delay,ctx.focus)
+	local x,y,score,hits=scope.fight.best_circle(hx,hy,ctx.units,radius,range,delay,ctx.focus,most_hits)
 	if not x or (hits<minimum and score<weight) then return end
 	if free(x,y) then return x,y end
 	-- Try a distinct pack instead of giving up on the whole room.
@@ -110,7 +160,7 @@ function hb.new_zone(key,ctx,radius,range,delay,spacing,minimum,weight)
 		if free(u.x+(u.vx or 0)*delay,u.y+(u.vy or 0)*delay) then other[#other+1]=u end
 	end
 	if #other==0 then return end
-	x,y,score,hits=scope.fight.best_circle(hx,hy,other,radius,range,delay,nil)
+	x,y,score,hits=scope.fight.best_circle(hx,hy,other,radius,range,delay,nil,most_hits)
 	if x and free(x,y) and (hits>=minimum or score>=weight) then return x,y end
 end
 

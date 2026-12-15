@@ -228,8 +228,15 @@ local CHIP_THRESH = { [1] = 0.18, [2] = 0.18, [3] = 0.14, [4] = 0.10, [5] = 0.07
 
 -- Physics-Based EHP Damage-Trade & Immunity Filter.
 -- Returns: want_dodge (bool), tag (string: "bkb"|"ethereal"|"barrier"|"grave"|"tank_chip"|"rush_door"|"lethal"|"cc"|"dmg"|"spotlight")
-local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult)
+local function should_dodge(hz, tti, def, diff, rush_door, barrage_mult, ctx)
 	if not hz then return false, "none" end
+	-- A ready grab is not a cast. Do not retreat back into the room
+	-- while running for the gate. Active slams, charges, Trample and
+	-- the Roshan wavefront still go through their normal hit tests.
+	if ctx and ctx.exit_run then
+		if hz.precaution and (hz.pulverize or hz.swipe_reach) then return false,"exit_reach" end
+		if ctx.exit_roshan and hz.roshan_body then return false,"exit_steer" end
+	end
 	if hz.infest then return true,"infest" end
 	if hz.sh == "safe_zone" then return true, "spotlight" end
 	local t_in = tonumber(tti) or 0
@@ -949,7 +956,7 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 
 	local pri = q.primary
 	if pri and pri.time_field then HAZ.escape.time_edges(pri,hx,hy,hull,add) end
-	if pri and (pri.swipe_reach or pri.trample or (pri.spire and pri.vx and pri.vy)) then HAZ.escape.candidates(pri,hx,hy,hull,add) end
+	if pri and (pri.swipe_reach or pri.trample or (pri.pulverize and pri.precaution) or (pri.spire and pri.vx and pri.vy)) then HAZ.escape.candidates(pri,hx,hy,hull,add) end
 	if pri and (pri.burn or pri.whip or pri.gaoler or (q.escape and q.escape.gaoler) or (pri.bounce and pri.landing)) then
 		HAZ.escape.field_edges(HAZ.active_list(),hx,hy,hull,t,RAY_COS,RAY_SIN,add,ms)
 	end
@@ -2518,7 +2525,7 @@ function D.filter_order(hero, kind, target, pos, diff, context, active)
 	local b_mult = count_nearby_barrage(hx, hy)
 	local function filter_fn(hz, tti)
 		if hz.sh == "tracking" then return false end
-		local want = should_dodge(hz, tti, def, diff or 3, rush_door, b_mult)
+		local want = should_dodge(hz, tti, def, diff or 3, rush_door, b_mult, context)
 		return want
 	end
 
@@ -2707,7 +2714,7 @@ function D.tick(hero, ctx)
 	local tank_reason = nil
 	local b_mult = count_nearby_barrage(hx, hy)
 	local function filter_fn(hz, tti)
-		local want, why = should_dodge(hz, tti, def, diff, rush_door, b_mult)
+		local want, why = should_dodge(hz, tti, def, diff, rush_door, b_mult, ctx)
 		if not want and not tank_reason then tank_reason = why end
 		return want
 	end
@@ -2765,12 +2772,12 @@ function D.tick(hero, ctx)
 	local finishing_commit = false
 	-- Real Trample and Swipe samples can change direction between ticks. Once clear,
 	-- allow one running step of separation before giving back the attack order.
-	if q.primary and (q.primary.trample or q.primary.swipe_reach) then
+	if q.primary and (q.primary.trample or q.primary.swipe_reach or (q.primary.pulverize and q.primary.precaution)) then
 		D.trample_clear=def.gt+0.48
 	elseif q.danger<=0 and not q.outside_safe and D.trample_clear
 		and def.gt<D.trample_clear and def.gt>=D.trample_clear-0.48 then
 		local padded=HAZ.query(hx,hy,def.gt,filter_fn,86)
-		if padded.primary and (padded.primary.trample or padded.primary.swipe_reach) then q,finishing_commit=padded,true end
+		if padded.primary and (padded.primary.trample or padded.primary.swipe_reach or (padded.primary.pulverize and padded.primary.precaution)) then q,finishing_commit=padded,true end
 	end
 	if q.danger<=0 and not q.outside_safe and D.after_control and def.gt<=D.after_control then
 		local padded=HAZ.query(hx,hy,def.gt,filter_fn,62)

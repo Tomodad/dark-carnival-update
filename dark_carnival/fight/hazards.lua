@@ -656,7 +656,7 @@ local MOVING_UNITS = {
 	npc_dota_dark_carnival_morphling_aether_remnant             = {t = TIER_LETHAL, dt = "magic", cc = true, r = 160, d = 1000, watch = true, lead = 0.0, dmax = 840, ability = "dark_carnival_morphling_automaton_void_spirit_aether_remnant"},
 	npc_dota_boss_aghanim_spear                                 = {t = TIER_LETHAL, dt = "magic", cc = true, r = 160, lead = 0.35, dmax = 3200, ability = "dark_carnival_aghanim_spear"},
 	npc_dota_dark_carnival_mystery_box_landmine                 = {t = TIER_LETHAL, dt = "magic", r = 340, lead = 0.0, dmax = 1600},
-	npc_dota_cosmic_roshan                                      = {t = TIER_LETHAL, dt = "phys",  bkb = true, cc = true, r = 540, lead = 0.45, dmax = 3500},
+	npc_dota_cosmic_roshan                                      = {roshan_body=true, t = TIER_LETHAL, dt = "phys",  bkb = true, cc = true, r = 540, lead = 0.45, dmax = 3500},
 }
 
 -- `npc_dota_thinker` modifier rules (Layer C backup & authoritative timer for thinkers)
@@ -3455,7 +3455,7 @@ local function update_moving_units(t)
 						src_ent = ent,
 						t0 = t, t_hit = 0, t_exp = t + 0.5,
 						label = sp.unicycle and "cog_unicycle" or sp.spire and "lich_frost_shield" or short_label(m.name), bounce = sp.ground_only,
-						spire=sp.spire, source_idx=idx, guarded=sp.spire or sp.ground_only,
+						spire=sp.spire, source_idx=idx, guarded=sp.spire or sp.ground_only, roshan_body=sp.roshan_body,
 						ability_name = sp.ability,
 					}
 				end
@@ -3905,7 +3905,7 @@ function H.query(px, py, t_eval, filter_fn, extra_pad)
 	local hull = (hero_hull or 24) + (extra_pad or 0)
 	local danger, max_tier, min_tti, max_dout = 0, 0, 99, 0
 	local primary, has_cc, count, wheel_count = nil, false, 0, 0
-	local tracking_soon,escape,precautions = nil,nil,0
+	local tracking_soon,escape,precautions,stomp = nil,nil,0,nil
 	local all_exact_tti = true
 
 	for i = 1, #active_list do
@@ -3922,6 +3922,7 @@ function H.query(px, py, t_eval, filter_fn, extra_pad)
 			if (not filter_fn) or filter_fn(hz, tti) then
 				count = count + 1
 				if hz.precaution then precautions=precautions+1 end
+				if hz.trample then stomp=hz end
 				if H.escape.urgent(hz) then escape=hz end
 				if hz.wheel and hz.sh == "capsule" then wheel_count = wheel_count+1 end
 				if ((hz.ability_name==GUSH or hz.slide) and tti<1.35) or not (hz.exact_tti == true and tti > 0) then
@@ -3945,6 +3946,11 @@ function H.query(px, py, t_eval, filter_fn, extra_pad)
 	end
 
 	-- Inverted safe-zone constraint (Cogliacci Spotlight)
+	-- Keep the earliest deadline for all threats, but steer relative to the
+	-- moving stomp while the same boss only has a grab ready.
+	if stomp and primary and primary.pulverize and primary.precaution and primary.src_ent==stomp.src_ent then
+		primary,escape=stomp,stomp
+	end
 	local outside_safe, best_sz = false, nil
 	if #safe_zones > 0 then
 		local inside_any = false

@@ -618,6 +618,7 @@ local function stage_step(hero)
 			run.walk_detour, run.walk_direct = nil, nil
 			run.exit_push, run.exit_push_ban, run.skirt, run.roshan_steer = nil, nil, nil, nil
 			run.rush_commit_until, run.rush_blk_at = nil, nil
+			run.redirect_move=nil
 			run.opt_open_since, run.finale_commit_until = nil, nil
 			if plates.clear_nav_cache then plates.clear_nav_cache() end
 			shared.kiting_until = 0
@@ -629,6 +630,7 @@ local function stage_step(hero)
 		run.last_exit_goal=exit_goal
 		local rush_s=t_now-run.backstage_since
 		local dist_exit=(exit_goal-pos):Length2D()
+		route.roshan_at=roshan_live and t_now or nil
 		if not route.farm_done and (route.farm_at or (dist_exit<=700 and roshan_live)) then
 			if open and not is_boss_room_now and not enc_c:find("^bonus_") and not enc_c:find("^sideshow_") and not enc_c:find("^minigame_")
 				and plates.exit_farm(hero,route,roshan,roshan_pos,t_now,fleft) then return true end
@@ -638,6 +640,7 @@ local function stage_step(hero)
 				run.swing,run.last_move=nil,nil
 			end
 		end
+		if run._dctx then plates.exit_dodge_ctx(run._dctx,hero,exit_goal,route,t_now) end
 		local past_threshold=route.phase=="cross" and route.pending and route.depth>=260
 		if route.phase=="inside" or past_threshold then
 			shared.goal=nil
@@ -732,13 +735,13 @@ local function stage_step(hero)
 			return true
 		end
 		local roshan_close = roshan_live and roshan_dist < 900
-		if roshan_live and roshan_dist < 760 then
+		if roshan_live and roshan_dist < 920 then
 			-- Active R'shan evasion: curve around R'shan's 400u insta-kill grab zone while sprinting toward the exit!
 			local esc_pt = plates.roshan_escape_pt(pos, exit_wp, roshan_pos)
 			if esc_pt then
 				sustain(hero)
 				set_task("backstage")
-				move_to(esc_pt, false, true)
+				move_to(esc_pt, false)
 				return true
 			end
 		end
@@ -2308,19 +2311,11 @@ local function selfplay_on_update_body()
 			dctx.dialog = run.dialog
 			dctx.diff = (spot.diff_cfg and spot.diff_cfg().diff) or 3
 			dctx.attack_range = (NPC.GetAttackRange(hero) or 180) + (NPC.GetAttackRangeBonus(hero) or 0)
-			-- Backstage rush context: bias escapes toward the open door & suppress non-lethal bounces on the doorstep!
-			dctx.rush_door, dctx.exit_x, dctx.exit_y = false, nil, nil
+			local door
 			if (run.backstage_since or run.backstage_event) and backstage_open() and ui.objectives:Get() then
-				local door = run.arrow or run.last_exit_goal or run.exit_last
-				if door then
-					dctx.exit_x, dctx.exit_y = door.x, door.y
-					local hpos_d = Entity.GetAbsOrigin(hero)
-					if hpos_d and (door - hpos_d):Length2D() <= 540 and hp_frac(hero) > 0.25
-				and not (run.exit_route and run.exit_route.farm_at and not run.exit_route.farm_done) then
-						dctx.rush_door = true
-					end
-				end
+				door=run.arrow or run.last_exit_goal or run.exit_last
 			end
+			plates.exit_dodge_ctx(dctx,hero,door,run.exit_route,t)
 			-- Attack-swing preservation: report remaining windup time so v4 finishes releasing an almost-done shot!
 			local s_rem = 0
 			if run.anim and t < (run.anim.t + run.anim.point) then

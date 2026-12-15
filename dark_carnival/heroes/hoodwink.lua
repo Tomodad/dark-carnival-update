@@ -22,13 +22,6 @@ end
 local function projected(u,delay)
 	return u.x+(u.vx or 0)*delay,u.y+(u.vy or 0)*delay
 end
-local function magic(hero,u,raw)
-	local mr=NPC.GetMagicalArmorValue and NPC.GetMagicalArmorValue(u.npc)
-	if type(mr)~="number" or mr>1 or mr< -1 then mr=0.25 end
-	local amp=NPC.GetBaseSpellAmp and NPC.GetBaseSpellAmp(hero) or 0
-	if math.abs(amp)>1 then amp=amp/100 end
-	return math.floor(raw*math.max(0,1+amp)*(1-mr))
-end
 local function tree(x,y,z,r)
 	local p=Vector(x,y,z)
 	if TempTrees and TempTrees.InRadius then
@@ -70,7 +63,7 @@ local function trap(hero,ctx,s,w,x,y,r,speed,t,planted)
 			if dist(px,py,x,y)<=r then
 				hits=hits+1
 				important=important or fight.elite(u)
-				local dealt=magic(hero,u,damage)
+				local dealt=hb.magic_hit(hero,u,damage)
 				local regen=NPC.GetHealthRegen and NPC.GetHealthRegen(u.npc) or 0
 				local threshold=dealt-math.ceil(math.max(0,regen)*(delay+duration))
 				if (u.hp or Entity.GetHealth(u.npc))<=threshold then
@@ -164,7 +157,7 @@ local function shoot(hero,ctx,s,ss,t,lens)
 	local best,pick
 	for _,u in ipairs(ctx.units) do
 		if live(u) and not doomed(s,u,t) and dist(hx,hy,u.x,u.y)<=range then
-			local execute=lens and captain(u) and (u.hp or math.huge)<=magic(hero,u,damage)
+			local execute=lens and captain(u) and (u.hp or math.huge)<=hb.magic_hit(hero,u,damage)
 			if execute or ((u.big or u.hero) and scope.precious_ok(ctx)) then
 				local score=(execute and 100 or 0)+(u.weight or 1)-dist(hx,hy,u.x,u.y)/range
 				if not best or score>best then best,pick=score,u end
@@ -390,7 +383,7 @@ local function enough(hero,pos,shot,units,t)
 		local major=cap or u.hero or u.big
 		local regen=NPC.GetHealthRegen and NPC.GetHealthRegen(u.npc) or 0
 		local hp=math.max(u.hp or 0,Entity.GetHealth(u.npc))+math.max(0,regen)*hit.flight
-		local lethal=magic(hero,u,raw*(major and 1 or 0.5))>=math.ceil(hp)
+		local lethal=hb.magic_hit(hero,u,raw*(major and 1 or 0.5))>=math.ceil(hp)
 		if u.npc==shot.target then
 			found=lethal
 			important=major

@@ -24,43 +24,7 @@ local function scatter_direction(hero,blast,ctx,hx,hy,units)
     local narrow,wide=value("blast_width_initial",100),value("blast_width_end",300)
     local speed,near=value("blast_speed",3000),value("point_blank_range",450)
     local delay=Ability.GetCastPoint(blast,false) or 0.2
-    local targets={}
-    for _,u in ipairs(units) do
-        if (u.hp or 1)>0 then
-            local x,y=u.x-hx,u.y-hy
-            local t=delay+math.sqrt(x*x+y*y)/speed
-            x,y=x+(u.vx or 0)*t,y+(u.vy or 0)*t
-            local d=math.sqrt(x*x+y*y)
-            if d>0 and d<=range then
-                local width=narrow+(wide-narrow)*d/range
-                local elite=fight.elite(u)
-                local angle=math.atan(y,x)
-                local half=math.atan(width/d)
-                targets[#targets+1]={a=angle,half=half,elite=elite,
-                    weight=1+(elite and 2 or 0)+(d<=near and 0.6 or 0)+(ctx.focus and u.npc==ctx.focus.npc and 0.2 or 0)}
-            end
-        end
-    end
-    local best,n,score=nil,0,0
-    local function aim(a)
-        local hits,total,priority=0,0,false
-        for _,p in ipairs(targets) do
-            local delta=math.abs((p.a-a+math.pi)%(2*math.pi)-math.pi)
-            if delta<=p.half+1e-6 then
-                hits,total=hits+1,total+p.weight-0.18*delta/p.half
-                priority=priority or p.elite
-            end
-        end
-        if (hits>=2 or priority) and (hits>n or (hits==n and total>score)) then
-            best,n,score=a,hits,total
-        end
-    end
-    for _,p in ipairs(targets) do
-        aim(p.a)
-        aim(p.a-p.half)
-        aim(p.a+p.half)
-    end
-    if best then return hx+math.cos(best)*(range-1),hy+math.sin(best)*(range-1) end
+    return hb.blast_cone(ctx,hx,hy,units,range,narrow,wide,speed,near,delay)
 end
 
 -- Revalidate cached contacts before casting and between salvos.
@@ -116,8 +80,20 @@ function hb.snapfire(hero, ctx, allow_fn)
 
 	-- 1) Lil' Shredder (shreds boss armor + huge Spread Shooter AoE!)
 	local shred = hb.find_ab(hero, {"snapfire_lil_shredder"}, allow_fn)
-	if shred and hb.ready_ok(hero, shred, ctx) then
-		if not ctx.kiting and not ctx.snap_volley and hb.enemies_in(units, hx, hy, fighting_range(ctx)-(ctx.snap_shot and 0 or 100)) >= 1 then
+	if shred and hb.ready_ok(hero, shred, ctx) and not ctx.kiting and not ctx.snap_volley then
+		local spread=fight.has_relic(hero,"spread_shooter")
+		local reach=fighting_range(ctx)-((ctx.snap_shot or spread) and 0 or 100)
+		local n=hb.future_hits(units,hx,hy,reach,0.12)
+		local useful=not spread or n>=2
+		if spread and n==1 then
+			for _,u in ipairs(units) do
+				if dist(u.x,u.y,hx,hy)<=reach and (fight.elite(u) or (u.hp or 0)>scope.attack_damage(hero)*2) then
+					useful=true
+					break
+				end
+			end
+		end
+		if n>=1 and useful and not ctx.last_hit then
 			return hb.cast_nt(shred, ctx)
 		end
 	end
@@ -127,9 +103,27 @@ function hb.snapfire(hero, ctx, allow_fn)
 		or NPC.HasModifier(hero,"modifier_snapfire_lil_shredder_buff_dc") then return false end
 	local blast = hb.find_ab(hero, {"snapfire_scatterblast","snapfire_scatterblast_dc"}, allow_fn)
 	if blast and hb.ready_ok(hero, blast, ctx) then
-		local x,y=scatter_direction(hero,blast,ctx,hx,hy,units)
+		local x,y,hits=scatter_direction(hero,blast,ctx,hx,hy,units)
 		if x then
-			return hb.cast_pos(blast, x, y, ctx)
+			local dragon=fight.has_relic(hero,"dragon_shells")
+			local t=GameRules.GetGameTime()
+			local last=dragon and hb.shell
+			local hold=false
+			if last and last.hero==hero and t>=last.t and t-last.t<1.10 and not (ctx.kiting or ctx.trapped) then
+				-- The previous cone is still displacing this pack. Re-aim
+				-- immediately for a different group or a new melee threat.
+				local sx,sy=x-hx,y-hy
+				hold=hits<=last.n and sx*last.dx+sy*last.dy>0.86*math.sqrt(sx*sx+sy*sy)
+					and hb.future_hits(units,hx,hy,270,0.12)==0
+			end
+			if not hold then
+				local ok,cp,inst=hb.cast_pos(blast,x,y,ctx)
+				if ok and dragon then
+					local d=math.max(1,dist(x,y,hx,hy))
+					hb.shell={hero=hero,t=t,n=hits,dx=(x-hx)/d,dy=(y-hy)/d}
+				end
+				return ok,cp,inst
+			end
 		end
 	end
 
@@ -137,7 +131,7 @@ function hb.snapfire(hero, ctx, allow_fn)
 	local cook = hb.find_ab(hero, {"snapfire_firesnap_cookie"}, allow_fn)
 	if cook and hb.ready_ok(hero, cook, ctx) then
 		local rng = hb.ab_range(hero, cook, 700)
-		local sugar = hb.has_mod(hero, "modifier_item_dark_carnival_relic_sugarsnaps")
+		local sugar = fight.has_relic(hero,"sugarsnaps")
 		if sugar and ctx.hp < 0.58 then
 			local fx, fy = hb.hero_forward(hero)
 			if fx and hb.enemies_in(units, hx + fx * 420, hy + fy * 420, 280) <= 1
@@ -164,7 +158,7 @@ function hb.snapfire(hero, ctx, allow_fn)
 
 	-- 4) Safe Mortimer Kisses (Autocannon souvenir fires rapid volleys -> eager on bosses too!)
 	local ult = hb.find_ab(hero, {"snapfire_mortimer_kisses","snapfire_mortimer_kisses_dc"}, allow_fn)
-	local autocan = hb.has_mod(hero, "modifier_item_dark_carnival_relic_autocannon")
+	local autocan = fight.has_relic(hero,"autocannon")
 	if not ctx.snap_in_range and ult and hb.ready_ok(hero, ult, ctx) and not ctx.kiting and ctx.hp >= 0.48 and (precious_ok(ctx) or autocan) then
 		if hb.can_channel(ctx,460) then
 			local x,y=fight.kisses_aim(hero,units,ult,false)

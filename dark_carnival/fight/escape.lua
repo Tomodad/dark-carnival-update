@@ -197,10 +197,21 @@ function E.pulverize(active,npc,idx,p,t,channel)
 	h.t,h.cc,h.dmax=channel and 3 or 2,channel,channel and 1200 or 0
 	h.label=channel and "pulverize" or "pulverize_reach"
 	if channel then
-		h.r=600
+		-- The slam is a fixed 600-unit threat, even after a sprint.
+		h.sh,h.r,h.vx,h.vy,h.lead,h.sample="zone",600,0,0,0,nil
 	else
 		local range=Ability.GetCastRange(ab) or 0
 		h.r=(range>=300 and range<=500 and range or 400)+55
+		local aura=active["aura:"..idx]
+		h.sh,h.lead="moving_unit",0.48
+		if aura and aura.trample and aura.src_ent==npc and t<aura.t_exp then
+			h.vx,h.vy,h.lead=aura.vx,aura.vy,aura.lead
+			h.sx,h.sy,h.sample=aura.sx,aura.sy,aura.sample
+		elseif h.sample then
+			E.sample_motion(h,p,t)
+		else
+			h.vx,h.vy,h.sx,h.sy,h.sample=0,0,p.x,p.y,t
+		end
 	end
 	return true
 end
@@ -222,6 +233,8 @@ end
 -- Keep one velocity sample per beast across the cast and the moving modifier.
 function E.sample_motion(h,p,t)
 	local dt=t-h.sample
+	-- Duplicate origins in the same server update should not erase a rush.
+	if (h.trample or h.pulverize) and dt<0.105 and p.x==h.sx and p.y==h.sy then return end
 	if dt>=0.033 then
 		local vx,vy=(p.x-h.sx)/dt,(p.y-h.sy)/dt
 		local speed2=vx*vx+vy*vy
@@ -471,7 +484,7 @@ end
 function E.candidates(h,hx,hy,hull,add)
 	local ux,uy=h.vx,h.vy
 	local speed=math.sqrt(ux*ux+uy*uy)
-	local r=h.r+hull+((h.trample or h.swipe_reach) and 132 or 74)
+	local r=h.r+hull+((h.trample or h.swipe_reach or h.pulverize) and 132 or 74)
 	if speed>45 then
 		ux,uy=ux/speed,uy/speed
 		local offset=(hy-h.y)*ux-(hx-h.x)*uy

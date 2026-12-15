@@ -16,21 +16,28 @@ local function shackle_target(hero,ab,ctx,hx,hy)
 	local edge=math.cos(math.rad(angle>0 and angle or 23))
 	if behind<=0 then behind=575 end
 	local cp=Ability.GetCastPoint(ab,false) or 0
+	local twine=fight.has_relic(hero,"sunbreeze_twine")
+	local function value(u)
+		local base=u.weight or 1
+		if not twine then return base end
+		-- 20% all damage for a bound captain or boss, 2% for a creep.
+		return base+(fight.elite(u) and 4 or 0.4)
+	end
 	local best,rank=nil,-math.huge
 	for _,u in ipairs(ctx.units) do
 		local d=dist(hx,hy,u.x,u.y)
-		if not u.immune and d<=reach then
+		if not u.immune and u.visible~=false and not (u.attack_only or u.decoy) and (u.hp or 1)>0 and d<=reach then
 			local t=math.min(1.2,cp+d/(speed>0 and speed or 1650))
 			local x,y=u.x+u.vx*t,u.y+u.vy*t
 			local dx,dy=x-hx,y-hy
 			local len=math.max(1,dist(hx,hy,x,y))
-			local score=(u.weight or 1)+(ctx.focus==u and 0.3 or 0)
+			local score=value(u)+(ctx.focus==u and 0.3 or 0)
 			for _,v in ipairs(ctx.units) do
-				if v~=u and not v.immune then
+				if v~=u and not (v.immune or v.attack_only or v.decoy) and v.visible~=false and (v.hp or 1)>0 then
 					local vx,vy=v.x+v.vx*t-x,v.y+v.vy*t-y
 					local gap=vx*vx+vy*vy
 					if gap>1 and gap<=behind*behind and dx*vx+dy*vy>=edge*len*math.sqrt(gap) then
-						score=score+(v.weight or 1)+0.5
+						score=score+value(v)+0.5
 					end
 				end
 			end
@@ -47,7 +54,7 @@ function hb.windrunner(hero, ctx, allow_fn)
 	-- 1) Windrun (100% physical evasion + MS; Bladed Fletchettes turns it into a global team aura!)
 	local wr = hb.find_ab(hero, {"windrunner_windrun_dc", "windrunner_windrun"}, allow_fn)
 	if wr and hb.ready_ok(hero, wr, ctx) then
-		local global_a = hb.has_mod(hero, "modifier_item_dark_carnival_relic_bladed_fletchettes")
+		local global_a = fight.has_relic(hero,"bladed_fletchettes")
 		if ctx.hp < 0.72 or ctx.kiting or hb.enemies_in(units, hx, hy, 400) >= 1 or (global_a and #units >= 2) then
 			return hb.cast_nt(wr, ctx)
 		end
@@ -83,7 +90,7 @@ function hb.windrunner(hero, ctx, allow_fn)
 	if ff and not ctx.kiting and not ctx.dodge_pending and hb.ready_ok(hero, ff, ctx)
 		and not hb.has_mod(hero,"modifier_windrunner_focusfire") and precious_ok(ctx) then
 		local tteam = Ability.GetTargetTeam(ff) or 0
-		local can_whirl = has(tteam, TEAM_FRIENDLY_BIT) or hb.has_mod(hero, "modifier_item_dark_carnival_relic_scattering_prism")
+		local can_whirl = has(tteam, TEAM_FRIENDLY_BIT) or fight.has_relic(hero,"scattering_prism")
 		if can_whirl and #units >= 3 and not (ctx.focus and ctx.focus.big and not ctx.focus.immune) then
 			if hb.enemies_in(units, hx, hy, fighting_range(ctx) + 150) >= 2 then
 				return hb.cast_tgt(ff, hero, ctx)
@@ -99,7 +106,7 @@ function hb.windrunner(hero, ctx, allow_fn)
 	-- 5) Powershot (channeled line; Behemoth's Sinew permanently adds +8 dmg when killing Elite/Captain/Boss within 3s!)
 	local ps = hb.find_ab(hero, {"windrunner_powershot_dc", "windrunner_powershot"}, allow_fn)
 	if ps and hb.ready_ok(hero, ps, ctx) and ctx.hp >= 0.48 and hb.can_channel(ctx,320) then
-		local sinew = hb.has_mod(hero, "modifier_item_dark_carnival_relic_behemoths_sinew")
+		local sinew = fight.has_relic(hero,"behemoths_sinew")
 		if sinew then
 			local best_b, best_hp = nil, math.huge
 			for i = 1, #units do
