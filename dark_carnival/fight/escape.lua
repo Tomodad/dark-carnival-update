@@ -212,6 +212,35 @@ end
 
 -- The jelly dies well before its burst particle exists. A confirmed pool
 -- replaces only a nearby prediction. Overlapping pools keep separate timers.
+-- Leave stationary samples where a Burning elite actually walked. Never
+-- connect a teleport, a period in fog, or a reused entity index with fire.
+function E.burning(active,tracks,npc,idx,p,t)
+    local s=tracks[idx]
+    if not s or s.npc~=npc or t<s.last or t-s.last>0.38 then
+        s={npc=npc,last=t}
+        tracks[idx]=s
+    end
+    s.last=t
+    local prev=s.id and active[s.id]
+    local d=prev and math.sqrt((p.x-prev.x)^2+(p.y-prev.y)^2)
+    if d and d<76 then
+        prev.t_exp=t+3.5
+        return
+    end
+    local pieces=d and d<385 and math.ceil(d/104) or 1
+    for i=1,pieces do
+        local x,y=p.x,p.y
+        if prev and i<pieces then
+            x,y=prev.x+(x-prev.x)*i/pieces,prev.y+(y-prev.y)*i/pieces
+        end
+        local id="burning:"..idx..":"..math.floor(x/60)..":"..math.floor(y/60)
+        active[id]={id=id,layer="ground",sh="zone",t=2,dt="magic",burn=true,guarded=true,
+            source_idx=idx,label="elite_burning",ability_name="dark_carnival_elite_burning",
+            r=120,x=x,y=y,z=p.z or 0,t0=t,t_hit=t,t_exp=t+3.5,trail=true}
+        s.id=id
+    end
+end
+
 function E.jelly(active,idx,p,t)
 	local key="jelly:"..idx
 	local old=active[key]

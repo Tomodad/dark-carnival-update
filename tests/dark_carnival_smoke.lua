@@ -1281,6 +1281,197 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3888()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            hb.DISPATCH[key](hero,ctx)
+            return which
+        end
+        do
+            local q=ability("sniper_shrapnel",{behavior=B_POINT,range=1800,cast_point=0.3,specials={duration=10,radius=400,damage_delay=1.2,shrapnel_damage=30}})
+            equip("sniper",q)
+            relic(nil)
+            local ca,cd=Ability.GetCurrentCharges,NPC.GetMinDamage
+            Ability.GetCurrentCharges=function(ab) assert(ab==q);return q.charges end
+            NPC.GetMinDamage=function() return 92 end
+            q.charges=3
+            local a,b,c=mob(700,0,49),mob(720,5,50),mob(660,-15,46)
+            assert(not step({a,b,c}),"Q into three one-hit units")
+            local hurt=mob(815,0,320)
+            hurt.track={npc=hurt.npc,hp_t=world.t+0.5,hp_seen=320,hp_rate=255}
+            local solid=mob(840,0,1000)
+            assert(not step({hurt,solid},nil,0.5),"dying target counted for a cluster")
+            local fresh=mob(780,10,530)
+            assert(not step({fresh,solid},{wave_left=1.5}),"Q lands after the wave")
+            q.charges=1
+            assert(not step({fresh,solid}),"last charge on a small pack")
+            q.charges=3
+            assert(step({fresh,solid})==q and where.x>760)
+            local x=where.x
+            assert(not step({mob(x+450,0),mob(x+465,0)},nil,2.1),"overlapping circles with distinct centers")
+            local new={mob(x+460,0),mob(x+450,10),mob(x+455,12),mob(-680,0),mob(-720,0)}
+            assert(step(new,nil,2.1)==q and where.x<0,"missed uncovered pack")
+            q.specials.radius=475
+            assert(not step({mob(x+825,10),mob(x+835,20)},nil,1),"ignored original cast radius")
+            assert(not step({fresh,solid},nil,4.6),"early expiry")
+            assert(step({fresh,solid},nil,0.4)==q,"zone past its final tick")
+            hb.reset()
+            q.charges=1
+            assert(not step({mob(760,0,45,true)}),"Q on a dying captain")
+            assert(step({mob(760,0,6000,true)})==q,"saved Q against healthy captain")
+            Ability.GetCurrentCharges,NPC.GetMinDamage=ca,cd
+            hb.reset()
+        end
+        do
+            local r=ability("sniper_assassinate_dc",{behavior=B_UNIT,range=3000,cast_point=2,specials={damage=500,projectile_speed=2500}})
+            local rare=mob(1560,0,290,true)
+            local boss=mob(900,0,90000,true)
+            boss.name,boss.npc.name="npc_dota_boss_cogliacci","npc_dota_boss_cogliacci"
+            local stage={stage_test=play.spot.sniper_boss}
+            equip("sniper",r)
+            relic()
+            assert(not step({rare},stage) and not step({boss},stage),"R needs Training Scope even against a boss")
+            relic("drum_magazine")
+            assert(not step({rare},stage),"different souvenir enabled R")
+            relic("training_scope")
+            assert(step({rare},stage)==r and who==rare.npc,"R captain finish")
+            local nonlethal=mob(1490,0,3000,true)
+            assert(not step({nonlethal},stage),"big does not mean stage boss")
+            assert(step({rare,boss},stage)==r and who==boss.npc,"R on ready stage boss")
+            assert(not step({boss},{stage_test=stage.stage_test,captains_only=true}),"standalone boss spam")
+            assert(not step({boss},{stage_test=stage.stage_test,dodge_pending=true}),"cast under dodge")
+            assert(not step({boss},{stage_test=stage.stage_test,exit_rush=true}),"cast during exit")
+            assert(not step({rare},{wave_left=2.2}),"shot wouldn't arrive")
+            for _,name in ipairs({"npc_dota_boss_aghanim_spear","npc_dota_boss_cogliacci_box_clown","npc_dota_boss_aghanim_crystal","npc_dota_boss_cogliacci_bounce_ball"}) do
+                boss.name,boss.npc.name=name,name
+                assert(not step({boss},stage),"not a real boss: "..name)
+            end
+            boss.name,boss.npc.name="npc_dota_morphling_automaton","npc_dota_morphling_automaton"
+            assert(step({boss},stage)==r,"boss at end of act")
+            local ac=NPC.GetBarriers
+            NPC.GetBarriers=function() return {all={current=500}} end
+            assert(not step({rare},stage),"R into a barrier")
+            NPC.GetBarriers=ac
+            local oldmr,oldreg=NPC.GetMagicalArmorValue,NPC.GetHealthRegen
+            NPC.GetMagicalArmorValue=function() return 0.9 end
+            assert(not step({rare},stage),"R into high resistance")
+            NPC.GetMagicalArmorValue=oldmr
+            NPC.GetHealthRegen=function() return 180 end
+            assert(not step({rare},stage),"R ignoring regeneration in flight")
+            NPC.GetHealthRegen=oldreg
+            rare.npc.hp=1100
+            assert(not step({rare},stage),"R on stale HP")
+            rare.npc.hp=290
+            rare.track={npc=rare.npc,hp_seen=290,hp_t=world.t,hp_rate=280}
+            assert(not step({rare},stage,0.1),"target already dying to others")
+            rare.track=nil
+            local ctx=f.context(hero,{rare},nil,"dc_sniper",true)
+            ctx.captains_only=true
+            assert(not f.sniper_autocast(hero,ctx,function() return false end),"disabled R")
+            assert(f.sniper_autocast(hero,ctx),"manual captain finish")
+            relic()
+            assert(not f.sniper_autocast(hero,ctx),"manual needs Training Scope too")
+            hb.reset()
+        end
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    do
+        local team=play.TEAM
+        local a,b,c=npc("npc_dota_hero_mars",2,0,3100),npc("npc_dota_hero_lina",2,150,3140),npc("npc_dota_hero_axe",2,150,192)
+        local old=Heroes.GetAll
+        Heroes.GetAll=function() return {hero,a,b,c} end
+        local pos,gate=hero.pos,Vector(0,4150,128)
+        local function rally(p,left) return team.regroup(hero,p,gate,left or 46,"test",world.t) end
+        local point=rally(pos)
+        assert(point and point.y>3000,"regroup with distant pair")
+        assert(rally(Vector(0,2000,128)) and not rally(Vector(0,2600,128)),"regroup hysteresis")
+        assert(not rally(Vector(0,2000,128)) and not rally(pos,10),"no regroup too close or late")
+        Heroes.GetAll=function() return {hero,a,c} end
+        assert(not rally(pos),"no chase of isolated ally")
+        Heroes.GetAll=old
+    end
+    do
+        local save=NPCs.InRadius
+        local fire=npc("npc_dota_dark_carnival_ranged_clown",3,100,0)
+        fire.mods.modifier_dark_carnival_elite_burning=true
+        NPCs.InRadius=function() return {fire} end
+        H.reset()
+        H.tick(hero)
+        fire.pos=Vector(300,0,128)
+        world.t=world.t+0.2
+        H.tick(hero)
+        assert(H.eval_segment(100,-320,100,320,world.t,440).guarded,"flames behind a moving elite")
+        assert(not H.eval_segment(750,-320,750,320,world.t,440).guarded,"safe detour")
+        NPCs.InRadius=function() return {} end
+        world.t=world.t+3.7
+        H.tick(hero)
+        assert(not H.eval_segment(100,-320,100,320,world.t,440).guarded,"expired flame behind elite")
+        H.reset()
+        NPCs.InRadius=save
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.88: Sniper Shrapnel and hazard timing OK\n")
+end
+
 local function regressions3887()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -6353,7 +6544,7 @@ local function regressions3862()
         assert(step({big,weak,mob(1430,0,70)})==ult and who==weak.npc,"Sniper: scope missed finish")
         assert(not step({mob(890,0,50)}),"Sniper: R on lone trash")
         local lead=mob(910,0)
-        assert(step({lead,mob(1170,100),mob(1195,-80)})==ult and who==lead.npc,"Sniper: pierce cone")
+        assert(not step({lead,mob(1170,100),mob(1195,-80)}),"Sniper: nonlethal pierce cone")
         local sh=ability("sniper_shrapnel",{behavior=B_POINT,range=1800,specials={duration=10,radius=400}})
         equip("sniper",sh)
         relic("flak_bombs")
@@ -10892,6 +11083,8 @@ local function regressions3837()
     world.t=world.t+1
     assert(not step("sniper",pack),"overlap A-B-A")
     world.t=world.t+3
+    assert(not step("sniper",pack),"missing duration fell back to early expiry")
+    world.t=world.t+5.1
     assert(step("sniper",pack)==sh,"expired coverage")
     hb.reset()
     assert(not next(hb.zones))
@@ -15784,7 +15977,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3887(); regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3888(); regressions3887(); regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

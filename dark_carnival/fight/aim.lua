@@ -214,6 +214,8 @@ local function active_zones(key,hero,t)
 	return list
 end
 
+hb.active_zones=active_zones
+
 function hb.new_zone(key,ctx,radius,range,delay,spacing,minimum,weight,most_hits)
 	local hx,hy=origin(ctx.hero)
 	local list=active_zones(key,ctx.hero,GameRules.GetGameTime())
@@ -238,7 +240,7 @@ end
 
 -- Cache a placement only after the engine accepts it. A blocked order must not
 -- create a phantom mine, Shrapnel zone or a follow-up at an unused position.
-function hb.place(key,ab,x,y,ctx,duration)
+function hb.place(key,ab,x,y,ctx,duration,radius)
 	local ok,cp,inst = hb.cast_pos(ab,x,y,ctx)
 	if ok then
 		local t=GameRules.GetGameTime()
@@ -246,7 +248,7 @@ function hb.place(key,ab,x,y,ctx,duration)
 		if duration then
 			local list=active_zones(key,ctx.hero,t)
 			if #list>=8 then table.remove(list,1) end
-			list[#list+1]={x=x,y=y,at=t,expires=t+duration}
+			list[#list+1]={x=x,y=y,at=t,expires=t+duration,radius=radius}
 		end
 	end
 	return ok,cp,inst

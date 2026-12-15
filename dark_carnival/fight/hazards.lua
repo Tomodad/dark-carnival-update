@@ -3392,6 +3392,19 @@ function H.tusk_windup(npc,idx,p,t)
 	active[id]=h
 end
 
+-- The visible title is DarkCarnival_EliteTitle_Burning. Ignore damage
+-- debuffs, allied fire and ordinary captains with other elite modifiers.
+H.fire_tracks={}
+function H.elite_fire(npc,idx,p,t)
+    if not NPC.HasModifier(npc,"modifier_dark_carnival_elite_burning")
+        and not NPC.HasModifier(npc,"modifier_dark_carnival_elite_burning_aura") then return end
+    if is_ally_npc(npc) then return end
+    if not H.fire_tracks[idx] and Log and Log.Write then
+        Log.Write("[DC-Dodger] elite_burning "..idx.." "..(safe_uname(npc) or "?"))
+    end
+    H.escape.burning(active,H.fire_tracks,npc,idx,p,t)
+end
+
 local function scan_casts_and_units(hero, t)
 	if not (hero and Entity.IsEntity(hero)) then return end
 	local ok_hp, hpos = pcall(Entity.GetAbsOrigin, hero)
@@ -3415,6 +3428,7 @@ local function scan_casts_and_units(hero, t)
 			if ok_p and np then
 				local cast_hit = false
 				local un_s = safe_uname(npc)
+				H.elite_fire(npc,idx,np,t)
 				local volley
 				if un_s=="npc_dota_tidehunter_automaton" then H.tide_slide(npc,idx,np,t,false)
 				elseif un_s=="npc_dota_dark_carnival_undead_tusk" or un_s=="npc_dota_undead_tusk" then
@@ -3860,6 +3874,7 @@ function H.tick(hero)
 		H.chain_hold,H.gaze_at=nil,nil
 		H.last_ravage,H.hw_launched=nil,nil
 		if next(H.infest.zones) then H.infest.reset() end
+		if next(H.fire_tracks) then H.fire_tracks={} end
 		recent_adaptive,H.last_hammer,H.hammer_marker=nil,nil,nil
 		if next(active) ~= nil then
 			active = {}
@@ -3928,6 +3943,9 @@ function H.tick(hero)
 	if t >= next_scan_t then
 		next_scan_t = t + 0.05
 		scan_casts_and_units(hero, t)
+        for id,trail in pairs(H.fire_tracks) do
+            if t<trail.last or t-trail.last>4 then H.fire_tracks[id]=nil end
+        end
 	end
 
 	-- Include newly discovered moving units in this frame.
@@ -3978,6 +3996,7 @@ end
 function H.safe_zones() return safe_zones end
 
 function H.reset()
+	H.fire_tracks={}
 	H.light_retry,H.light_damage,H.light_note=nil,nil,nil
 	H.chain_hold,H.gaze_at=nil,nil
 	H.last_ravage,H.hw_launched=nil,nil

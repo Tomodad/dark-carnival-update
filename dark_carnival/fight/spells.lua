@@ -344,6 +344,7 @@ function fight.cast_spell(ability, ctx)
 		or ab_nm_chk == "snapfire_mortimer_kisses" or ab_nm_chk == "snapfire_mortimer_kisses_dc"
 		or ab_nm_chk == "mars_gods_rebuke" or ab_nm_chk == "mars_gods_rebuke_dc"
 		or ab_nm_chk == "shredder_whirling_death" or ab_nm_chk == "shredder_whirling_death_dc"
+		or ab_nm_chk == "sniper_shrapnel" or ab_nm_chk == "sniper_shrapnel_dc"
 		or ab_nm_chk == "sniper_assassinate" or ab_nm_chk == "sniper_assassinate_dc"
 		or ab_nm_chk == "crystal_maiden_freezing_field" or ab_nm_chk == "crystal_maiden_freezing_field_dc"
 		or ab_nm_chk == "crystal_maiden_brilliance_aura_dc"

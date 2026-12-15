@@ -931,7 +931,7 @@ end
 -- cluster-dedupe candidates on huge waves (avoiding O(N^3) blowup with 50-100+ creeps), and score
 -- with squared distances.
 ---@return number|nil x, number|nil y, number score, number hits
-function fight.best_circle(hx, hy, units, radius, range, delay, focus, most_hits, lead_cap)
+function fight.best_circle(hx, hy, units, radius, range, delay, focus, most_hits, lead_cap, allowed)
 	local n_all = #units
 	if n_all == 0 then return nil, nil, -1, 0 end
 	local t_lead = math.min(delay or 0, lead_cap or 1.2)
@@ -1057,7 +1057,8 @@ function fight.best_circle(hx, hy, units, radius, range, delay, focus, most_hits
 		end
 		-- a tie goes to the closer spot
 		score = score - d * 0.0001
-		if (most_hits and hits > bhits) or ((not most_hits or hits == bhits) and score > best) then
+		if ((most_hits and hits > bhits) or ((not most_hits or hits == bhits) and score > best))
+            and (not allowed or allowed(cx,cy,hits)) then
 			best, bx, by, bhits = score, cx, cy, hits
 		end
 	end

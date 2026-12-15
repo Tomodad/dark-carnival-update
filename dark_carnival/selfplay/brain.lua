@@ -1387,6 +1387,21 @@ local function stage_step(hero)
 		if is_boss_stage and live_boss and not is_brawl and not run.survive_boss and
 			spot.follow_cog(hero,live_boss,live_boss_inv,raw_units,pos,now()) then return true end
 		local units, has_reach = spot.filter_reachable(pos, raw_units, now())
+        run.team_goal=nil
+        if free_wave and not (push_goal or is_boss_stage or is_brawl or open or run.minigame
+            or run.in_airlock or run.guard_zone or run.survive_boss or fight.lc_duel or carrying_crystal(hero))
+            and wave_exit and wants("Survive") and TEAM.regroup then
+            run.team_goal=TEAM.regroup(hero,pos,wave_exit,hold_left,run.encounter,now())
+            if run.team_goal then
+                set_task("regroup")
+                if #units==0 then
+                    walk_to(run.team_goal,false)
+                    return true
+                end
+                -- Combat can still fire, cast and sidestep on the way.
+                if combat_step(hero,units,waypoint(pos,run.team_goal),2.15,nil,run.team_goal) then return true end
+            end
+        end
 		if #units > 0 and (has_reach or not is_boss_stage) then
 			run.combat_since = run.combat_since or now()
 			-- A stale arrow or a late objective update must not pull the tank

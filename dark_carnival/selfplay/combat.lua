@@ -679,6 +679,10 @@ end
 
 -- True only for actual DefeatBoss stage bosses (Automatons, Cogliacci, Aghanim, Puppet King),
 -- NOT wave minibosses / elite creeps (gaoler, giga_melee_clown/frog, undying_clown, broodmother, primal_beast, sandstinger, smashy/bashy).
+function spot.sniper_boss(npc,name)
+	return spot.is_stage_boss(npc,name) and spot.is_boss_unit(name,npc)
+end
+
 function spot.is_stage_boss(npc, name)
 	local nm = name
 	if (not nm or nm == "") and npc and Entity.IsEntity(npc) then
@@ -3424,7 +3428,9 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	local cur_tk = run.task
 	if exit_rush then
 		set_task("backstage")
-	elseif goal then
+	elseif goal and goal_final and goal_final==run.team_goal then
+        set_task("regroup")
+    elseif goal then
 		if cur_tk ~= "evade" and cur_tk ~= "breakout" and cur_tk ~= "kite" and cur_tk ~= "cornered" then
 			set_task("to_exit")
 		end
@@ -5492,6 +5498,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	end
 	if hkl=="dark_seer" or hkl=="dark_seer_dc" or hkl=="hoodwink" or hkl=="hoodwink_dc" then ctx.exit_rush=opts.exit_rush end
 	if hkl=="gyrocopter" or hkl=="gyrocopter_dc" or hkl=="sniper" or hkl=="sniper_dc" then
+		ctx.stage_test=spot.sniper_boss
 		ctx.exit_rush,ctx.spotlight=opts.exit_rush,spot.active or shared.dc_spotlight_active
 		if ctx.spotlight and run._dodger and run._dodger.recentering then return false end
 		if wants("Survive") and not wants("DefeatBoss") then ctx.wave_left=phase_left() end

@@ -56,85 +56,88 @@ local function grenade(hero,ctx,allow,hx,hy,near,d)
 	return false
 end
 
-local function finish_damage(hero,u,raw)
-	-- Assassinate in the carnival includes a normal attack. Use the minimum
-	-- roll after armour and never assume a proc or a crit.
-	local armor=NPC.GetPhysicalArmorValue and NPC.GetPhysicalArmorValue(u.npc,false)
-	local factor=type(armor)=="number" and 1-0.06*armor/(1+0.06*math.abs(armor)) or 0.65
-	return hb.magic_hit(hero,u,raw)+math.floor(math.max(0,scope.attack_damage(hero))*factor)
+-- Only count guaranteed attack damage. A recent drop in HP can veto a shot
+-- (the target will die in flight), never make a non-lethal shot look lethal.
+local function safe_finish(hero,u,raw,eta)
+    local npc=u.npc
+    local hp=Entity.GetHealth(npc)
+    if not hp or hp<=0 or raw<=0 or fight.expected_health(u,hp,GameRules.GetGameTime(),eta)<=0 then return end
+    local armor=NPC.GetPhysicalArmorValue and NPC.GetPhysicalArmorValue(npc,false)
+    local factor=type(armor)=="number" and 1-0.06*armor/(1+0.06*math.abs(armor))
+        or (NPC.GetArmorDamageMultiplier and NPC.GetArmorDamageMultiplier(npc)) or 0
+    local phys=math.floor(math.max(0,scope.attack_damage(hero))*math.max(0,factor))
+    local magic=hb.magic_hit(hero,u,raw)
+    local scale=1
+    for _,m in ipairs(NPC.GetModifiers(npc) or {}) do
+        local mod=Modifier.GetName(m) or ""
+        if mod:find("bulwark",1,true) then scale=0.25 end
+    end
+    local guard=0
+    if NPC.GetBarriers then
+        local ok,bar=pcall(NPC.GetBarriers,npc)
+        if not ok then return end
+        if type(bar)=="table" then
+            guard=(bar.physical and tonumber(bar.physical.current) or 0)
+                +(bar.magic and tonumber(bar.magic.current) or 0)
+                +(bar.all and tonumber(bar.all.current) or 0)
+        end
+    end
+    local regen=math.max(0,NPC.GetHealthRegen and NPC.GetHealthRegen(npc) or 0)
+    local safe=math.floor((phys+magic)*scale*0.88-guard-regen*(eta+0.2))
+    if math.max(hp,u.hp or 0)<=safe then return safe end
 end
 
-local function shot(hero,ctx,allow,hx,hy,range,burst)
-	local ab=hb.find_ab(hero,{"sniper_assassinate_dc","sniper_assassinate"},allow)
-	if not ab or not hb.ready_ok(hero,ab,ctx) or ctx.exit_rush or ctx.spotlight then return end
-	local cp=Ability.GetCastPoint(ab,false) or 2
-	if fight.has_scepter(hero) then
-		local fast=scope.special(ab,{"scepter_cast_point"})
-		cp=math.min(cp,fast>0 and fast or 0.5)
-	end
-	if not hb.can_channel(ctx,cp>0.72 and 430 or 335) then return end
-	if ctx.wave_left and ctx.wave_left<=cp+0.35 then return end
-	local training=fight.has_relic(hero,"training_scope")
-	local max_d=hb.ab_range(hero,ab,3000)
-	local raw=scope.special(ab,{"damage"})
-	if raw<=0 then raw=200+100*Ability.GetLevel(ab) end
-	local speed=scope.special(ab,{"projectile_speed"})
-	if speed<=0 then speed=2500 end
-	local pick,best,urgent,detail
-	for _,u in ipairs(ctx.units) do
-		local captain=(u.name or ""):find("captain",1,true)~=nil
-		local elite=fight.elite(u)
-		local d=dist(hx,hy,u.x,u.y)
-		if (training or elite) and d<=max_d and fight.volley_target(u) then
-			local eta=cp+d/speed
-			local lead=math.min(1.50,eta)
-			local x,y=u.x+(u.vx or 0)*lead,u.y+(u.vy or 0)*lead
-			local lethal=(u.hp or math.huge)<=finish_damage(hero,u,raw)
-			local stack=training and captain and lethal
-			local score=(elite and 5 or 0)+(lethal and 2 or 0)+(stack and 16 or 0)
-			local pierce=0
-			if training then
-				local dx,dy=x-hx,y-hy
-				local len=math.max(1,math.sqrt(dx*dx+dy*dy))
-				for _,v in ipairs(ctx.units) do
-					if v~=u and fight.volley_target(v) then
-						local rx,ry=v.x+(v.vx or 0)*lead-x,v.y+(v.vy or 0)*lead-y
-						local ahead=(rx*dx+ry*dy)/len
-						if ahead>0 and ahead<=400 and math.abs(rx*dy-ry*dx)<=ahead*len then
-							pierce=pierce+1
-							score=score+(fight.elite(v) and 3.2 or 1)
-						end
-					end
-				end
-			end
-			local in_range=d<=range-8
-			local attack=math.max(1,scope.attack_damage(hero))
-			local spa=math.max(0.17,NPC.GetSecondsPerAttack(hero) or 1)
-			local cheaper=in_range and (u.hp or math.huge)<=attack*0.68
-			local dps=in_range and not lethal and not ctx.kiting and cp>0.6
-				and cp/spa*attack*0.70>=finish_damage(hero,u,raw)
-			score=score+1/math.max(1,u.hp or 1)
-			if (elite or pierce>=2) and (stack or not (burst and in_range or cheaper or (dps and pierce<2)))
-				and (not best or score>best) then
-				pick,best,urgent=u,score,stack or (lethal and elite) or (elite and cp<=0.55 and not burst)
-				detail=string.format("assassinate hp=%.0f lethal=%d pierce=%d cp=%.2f",u.hp or 0,lethal and 1 or 0,pierce,cp)
-			end
-		end
-	end
-	if pick then
-		return function()
-			if not fight.volley_target(pick) then return false end
-			ctx.aim_log=detail
-			local flags=hb.ab_beh(ab)
-			if has(flags,B_POINT) and not has(flags,B_UNIT) then
-				local lead=math.min(1.2,cp)
-				local x,y=pick.x+(pick.vx or 0)*lead,pick.y+(pick.vy or 0)*lead
-				if dist(hx,hy,x,y)<=max_d then return hb.cast_pos(ab,x,y,ctx) end
-				return false
-			end
-			return hb.cast_tgt(ab,pick.npc,ctx)
-		end,urgent
-	end
+local function can_shoot(u)
+    if not fight.volley_target(u) or Entity.IsDormant(u.npc) or NPC.IsWaitingToSpawn(u.npc)
+        or fight.spire_shield(u.npc) then return false end
+    for _,m in ipairs(NPC.GetModifiers(u.npc) or {}) do
+        local mod=Modifier.GetName(m) or ""
+        if mod:find("counterspell",1,true) or mod:find("spell_reflect",1,true)
+            or mod:find("spell_block",1,true) or mod=="modifier_item_sphere_target" then return false end
+    end
+    return true
+end
+
+function fight.sniper_autocast(hero,ctx,allow)
+    if ctx.exit_rush or ctx.spotlight or ctx.dodge_only or ctx.dodge_pending
+        or not fight.has_relic(hero,"training_scope") then return false end
+    local ab=hb.find_ab(hero,{"sniper_assassinate_dc","sniper_assassinate"},allow)
+    if not ab or not hb.ready_ok(hero,ab,ctx) then return false end
+    local cp=Ability.GetCastPoint(ab,false) or 2
+    if fight.has_scepter(hero) then
+        local fast=scope.special(ab,{"scepter_cast_point"})
+        cp=math.min(cp,fast>0 and fast or 0.5)
+    end
+    if not hb.can_channel(ctx,cp>0.72 and 430 or 335) then return false end
+    local hx,hy=origin(hero)
+    local max_d=hb.ab_range(hero,ab,3000)
+    local raw=scope.special(ab,{"damage"})
+    if raw<=0 then raw=200+100*math.min(3,Ability.GetLevel(ab)) end
+    local speed=scope.special(ab,{"projectile_speed"})
+    if speed<=0 then speed=2500 end
+    local pick,best,limit,is_boss
+    for _,u in ipairs(ctx.units) do
+        local d=dist(hx,hy,u.x,u.y)
+        if d<=max_d and (not ctx.wave_left or ctx.wave_left>cp+d/speed+0.35) and can_shoot(u) then
+            local name=u.name or ""
+            local boss=not ctx.captains_only and ctx.stage_test and ctx.stage_test(u.npc,name)
+            local captain=name:find("captain",1,true) or (not u.hero and not u.big and not NPC.IsHero(u.npc)
+                and NPC.IsConsideredHero and NPC.IsConsideredHero(u.npc) and not name:find("boss",1,true)
+                and not name:find("automaton",1,true) and not name:find("roshan",1,true))
+            if boss or captain or (not ctx.captains_only and fight.elite(u)) then
+                local safe=not boss and safe_finish(hero,u,raw,cp+d/speed)
+                if boss or safe then
+                    local score=(boss and 10 or captain and 5 or 1)-d/math.max(1,max_d)
+                    if not best or score>best then pick,best,limit,is_boss=u,score,safe,boss end
+                end
+            end
+        end
+    end
+    if not pick or not can_shoot(pick) then return false end
+    local hp=Entity.GetHealth(pick.npc)
+    if not hp or hp<=0 or (not is_boss and hp>limit) then return false end
+    ctx.aim_log=string.format("assassinate hp=%.0f safe=%.0f boss=%d cp=%.2f",hp,limit or 0,is_boss and 1 or 0,cp)
+    return hb.cast_tgt(ab,pick.npc,ctx)
 end
 
 local function take_aim(hero,ctx,allow,hx,hy,range)
@@ -166,6 +169,74 @@ local function take_aim(hero,ctx,allow,hx,hy,range)
 	return false
 end
 
+-- Only count enemies likely to survive until the first damage tick. Keep
+-- covered enemies out of the cluster search, including during the delay.
+local function shrapnel(hero,ctx,ab,hx,hy)
+    local t=GameRules.GetGameTime()
+    local radius=hb.radius(ab,400)
+    local range=hb.ab_range(hero,ab,1800)
+    local delay=scope.special(ab,{"damage_delay"})
+    delay=(delay>0 and delay or 1.2)+(Ability.GetCastPoint(ab,false) or 0)
+    local duration=scope.special(ab,{"duration"})
+    duration=duration>0 and duration or 10
+    local landing=t+delay
+    if ctx.wave_left and ctx.wave_left<=delay+0.65 then return false end
+    local zones=hb.active_zones("shrap",hero,t)
+    local function clear(x,y,pad)
+        for _,z in ipairs(zones) do
+            if z.expires>landing and (x-z.x)^2+(y-z.y)^2<((z.radius or radius)+pad)^2 then return false end
+        end
+        return true
+    end
+    local flak=fight.has_relic(hero,"flak_bombs")
+    local charges=Ability.GetCurrentCharges and Ability.GetCurrentCharges(ab)
+    local last=charges==1
+    local raw=scope.special(ab,{"shrapnel_damage"})
+    if raw<=0 then raw=15+15*Ability.GetLevel(ab) end
+    local healthy,major,focus={},{}
+    local fragile,covered=0,0
+    local dmg=math.max(1,scope.attack_damage(hero))
+    for _,u in ipairs(ctx.units) do
+        if fight.volley_target(u) and not Entity.IsDormant(u.npc) then
+            local x,y=u.x+(u.vx or 0)*delay,u.y+(u.vy or 0)*delay
+            if not clear(x,y,0) or (#zones==0 and NPC.HasModifier(u.npc,"modifier_sniper_shrapnel_slow")) then
+                covered=covered+1
+            elseif (x-hx)^2+(y-hy)^2<=(range+radius)^2 then
+                local hp=math.min(Entity.GetHealth(u.npc),u.hp or math.huge)
+                local left=fight.expected_health(u,hp,t,delay+0.2)
+                local armor=NPC.GetPhysicalArmorValue and NPC.GetPhysicalArmorValue(u.npc,false)
+                local hit=dmg
+                if type(armor)=="number" then hit=dmg*(1-0.06*armor/(1+0.06*math.abs(armor))) end
+                local tick=hb.magic_hit(hero,u,raw)
+                -- Flak Bombs still needs a living target at impact. Its
+                -- splash is useful if another healthy enemy can be hit.
+                if left>math.max(hit,tick) or (flak and left>tick and left>hit*0.7) then
+                    healthy[#healthy+1]=u
+                    if fight.elite(u) and left>=math.max(hit*2.5,tick*3) then major[#major+1]=u end
+                    if ctx.focus==u then focus=u end
+                else
+                    fragile=fragile+1
+                end
+            end
+        end
+    end
+    local need=last and not ctx.trapped and 3 or 2
+    if #healthy<need and #major==0 then return false end
+    local function accept(x,y,hits)
+        if not clear(x,y,radius) then return false end
+        if hits>=need then return true end
+        for _,u in ipairs(major) do
+            if (u.x+(u.vx or 0)*delay-x)^2+(u.y+(u.vy or 0)*delay-y)^2<=radius^2 then return true end
+        end
+        return false
+    end
+    local x,y,_,hits=fight.best_circle(hx,hy,healthy,radius,range,delay,focus,flak,delay,accept)
+    if not x then return false end
+    ctx.aim_log=string.format(" shrapnel=(%.0f,%.0f) r=%.0f eta=%.2f live=%d weak=%d covered=%d charges=%s%s",
+        x,y,radius,delay,hits,fragile,covered,tostring(charges or "?"),flak and " flak" or "")
+    return hb.place("shrap",ab,x,y,ctx,delay+duration,radius)
+end
+
 function hb.sniper(hero,ctx,allow)
 	if ctx.dodge_pending or ctx.dodge_only or #ctx.units==0 then return false end
 	local hx,hy=origin(hero)
@@ -174,8 +245,8 @@ function hb.sniper(hero,ctx,allow)
 	local ok,cp,inst=grenade(hero,ctx,allow,hx,hy,near,d)
 	if ok then return ok,cp,inst end
 	local burst=shooting(hero) and hb.future_hits(ctx.units,hx,hy,range,0.2)>0
-	local ass,urgent=shot(hero,ctx,allow,hx,hy,range,burst)
-	if urgent then return ass() end
+	ok,cp,inst=fight.sniper_autocast(hero,ctx,allow)
+	if ok then return ok,cp,inst end
 	local hs=hb.find_ab(hero,{"sniper_headshot_dc","sniper_headshot"},allow)
 	if (near or not burst) and hs and hb.ready_ok(hero,hs,ctx) and (has(hb.ab_beh(hs),B_POINT) or fight.has_relic(hero,"sawed_off_barrel")) then
 		local rng=math.min(hb.ab_range(hero,hs,600),600)
@@ -185,24 +256,15 @@ function hb.sniper(hero,ctx,allow)
 			return hb.cast_pos(hs,x,y,ctx)
 		end
 	end
-	local sh=hb.find_ab(hero,{"sniper_shrapnel"},allow)
-	if sh and hb.ready_ok(hero,sh,ctx) and not ctx.exit_rush and not burst then
-		local rng=hb.ab_range(hero,sh,1800)
-		local flak=fight.has_relic(hero,"flak_bombs")
-		local delay=scope.special(sh,{"damage_delay"})+(Ability.GetCastPoint(sh,false) or 0)
-		local duration=scope.special(sh,{"duration"})
-		local radius=hb.radius(sh,400)
-		local x,y=hb.new_zone("shrap",ctx,radius,rng,math.max(0.8,delay),math.max(340,radius*0.95),2,2.2,flak)
-		if x then
-			ctx.aim_log=flak and "shrapnel chain" or "shrapnel zone"
-			return hb.place("shrap",sh,x,y,ctx,duration>0 and duration or 4.5)
-		end
-	end
-	if not near and not burst then
+	local sh=hb.find_ab(hero,{"sniper_shrapnel","sniper_shrapnel_dc"},allow)
+    if sh and hb.ready_ok(hero,sh,ctx) and not ctx.exit_rush and not burst then
+        ok,cp,inst=shrapnel(hero,ctx,sh,hx,hy)
+        if ok then return ok,cp,inst end
+    end
+    if not near and not burst then
 		ok,cp,inst=take_aim(hero,ctx,allow,hx,hy,range)
 		if ok then return ok,cp,inst end
 	end
-	if ass then return ass() end
 	return false
 end
 
