@@ -1565,7 +1565,11 @@ end
 -- Confirmed collisions use a short reaction window. Longer forecasts
 -- influence route preference without declaring the entire arena blocked.
 local function volley_window(q)
-	if q.primary and q.primary.wheel then return math.min(HAZ.WHEEL_LOOK, math.max(1.10, q.min_tti + 0.60)) end
+	if q.primary and q.primary.wheel then
+        -- A distant volley can arrive after the ordinary query horizon.
+        -- Cover the extra flight even if the hero runs down the lane.
+        return math.min(WHEEL_HORIZON,math.max(HAZ.WHEEL_LOOK,(q.min_tti or 0)+0.96))
+    end
 end
 
 -- Scan all active flying & spawning Wheel of Wonder saws once per solve.
@@ -1806,6 +1810,103 @@ function D.primal_gap(hero,p,def,h,filter,blocks,ux,uy)
 	return best
 end
 
+-- Two parallel wheels can leave a real opening narrower than our two
+-- precautionary margins. Hold its centre instead of continually jumping
+-- to the next opening. Check the walk and the rest of the wave as well.
+function D.wheel_gap(hero,p,def,filter,lanes,blocks,lag,pri)
+    if not (pri and pri.wheel and pri.ux and pri.uy) or #lanes<2 then return end
+    local nx,ny=-pri.uy,pri.ux
+    local t,ms,hull=def.gt,def.ms,def.hull
+    local row={}
+    for _,h in ipairs(lanes) do
+        local dot=h.ux*pri.ux+h.uy*pri.uy
+        if dot>0.999 and not h.predicted then
+            local dx,dy=h.x-p.x,h.y-p.y
+            local off=(dy*h.ux-dx*h.uy)/dot
+            local along=(nx*off-dx)*h.ux+(ny*off-dy)*h.uy
+            local eta=h.t0-t+along/h.spd
+            if eta>=-0.18 and eta<=3.55 and along<=h.dist and math.abs(off)<1450 then
+                row[#row+1]={off=off,eta=eta,r=((h.w or 70)+hull)/dot}
+            end
+        end
+    end
+    if #row<2 then return end
+    table.sort(row,function(a,b) return a.off<b.off end)
+    local opts={}
+    for i=2,#row do
+        local a,b=row[i-1],row[i]
+        local lo,hi=a.off+a.r,b.off-b.r
+        local margin=(hi-lo)*0.5
+        local mid=(lo+hi)*0.5
+        if margin>=4 and margin<=HAZ.WHEEL_PAD+24 and math.abs(a.eta-b.eta)<0.56
+            and math.abs(mid)<=math.min(415,ms*1.35) and math.max(a.eta,b.eta)>-0.12 then
+            opts[#opts+1]={off=mid,slack=margin,score=math.abs(mid)-math.min(30,margin)*1.6}
+        end
+    end
+    table.sort(opts,function(a,b) return a.score<b.score end)
+    local opt={lag=lag,other_ms=def.other_ms,look=WHEEL_HORIZON}
+    local function clear(x,y,ft,walk)
+        local s=HAZ.eval_segment(p.x,p.y,x,y,t,ms,filter,ft,opt)
+        local safe=not (s.outside_safe or s.other_hit or s.guarded or s.wheel_now or s.wheel_direct)
+            and (s.wheel_gap or 0)>=4-HAZ.WHEEL_PAD
+        if safe then
+            for _,w in ipairs(lanes) do
+                if w.predicted and (HAZ.forecast_crossing(w,p.x,p.y,x-p.x,y-p.y,t,ft,walk,hull,lag)
+                    or D.wheel_arrival(w,x,y,t,hull)) then safe=false;break end
+            end
+        end
+        return safe
+    end
+    for i=1,math.min(4,#opts) do
+        local choice=opts[i]
+        local hold=math.abs(choice.off)<=math.min(16,choice.slack-4)
+        local d=hold and 0 or choice.off
+        local x,y=p.x+nx*d,p.y+ny*d
+        local ok,line=check_walkable(p.x,p.y,x,y,p.z)
+        if hold or (ok and line and not segment_bodyblocked(p.x,p.y,x,y,hull,blocks)) then
+            local ft=hold and 0 or face_time(hero,x,y,p.z)
+            local safe=clear(x,y,ft,math.abs(d)/ms)
+            if safe then return {x=x,y=y,z=p.z,safe=true,wheel_gap=true,hold=hold,t_reach=ft+math.abs(d)/ms} end
+        end
+    end
+    -- If the whole row overlaps, use a reachable end. Moving slightly
+    -- downstream can buy the time to round the last moving wheel.
+    local anchor
+    for i,w in ipairs(row) do
+        if w.eta>0 and math.abs(w.off)<w.r+HAZ.WHEEL_PAD
+            and (not anchor or math.abs(w.off)<math.abs(row[anchor].off)) then anchor=i end
+    end
+    if not anchor then return end
+    local function packed(a,b)
+        return b.off-a.off<a.r+b.r+8 and math.abs(a.eta-b.eta)<0.38
+    end
+    local left,right=anchor,anchor
+    while left>1 and packed(row[left-1],row[left]) do left=left-1 end
+    while right<#row and packed(row[right],row[right+1]) do right=right+1 end
+    if right-left<2 then return end
+    local a,b=row[left],row[right]
+    local extra=HAZ.WHEEL_PAD+20
+    local lo,hi=a.off-a.r-extra,b.off+b.r+extra
+    if -lo>hi then lo,hi=hi,lo end
+    local ratio=math.min(0.6,ms/pri.spd)
+    for _,d in ipairs({lo,hi}) do
+        if math.abs(d)<=math.min(1150,ms*3.1) then
+            for _,f in ipairs({0,ratio,ratio*0.55}) do
+                local push=math.abs(d)*f/math.sqrt(1-f*f)
+                local x,y=p.x+nx*d+pri.ux*push,p.y+ny*d+pri.uy*push
+                local ok,line=check_walkable(p.x,p.y,x,y,p.z)
+                if ok and line and not segment_bodyblocked(p.x,p.y,x,y,hull,blocks) then
+                    local ft=face_time(hero,x,y,p.z)
+                    local walk=math.sqrt(d*d+push*push)/ms
+                    if clear(x,y,ft,walk) then
+                        return {x=x,y=y,z=p.z,safe=true,hold=math.abs(d)<12,t_reach=ft+walk}
+                    end
+                end
+            end
+        end
+    end
+end
+
 local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	local hx, hy, hz_z = hpos.x, hpos.y, hpos.z or 0
 	local t = def.gt
@@ -1815,7 +1916,11 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	local flying_w, spawn_w, w_ax, w_ay = collect_wheels(t)
 	local has_wheels = (#flying_w > 0) or (#spawn_w > 0)
 	local enemies, blockers, close_m, tether_anchor, pack_info, enraged_boss = collect_enemies(hero, hpos, def.tethered, t,true)
-	local cands = build_candidates(hx, hy, def.hull, q, ctx, spot_sz, t, tether_anchor, flying_w, ms)
+	if has_wheels and not (spot_sz or q.outside_safe or def.tethered or tether_anchor or q.spread) then
+        local slot=D.wheel_gap(hero,hpos,def,filter_fn,flying_w,blockers,w_lag,q.primary)
+        if slot then return slot,slot.t_reach end
+    end
+    local cands = build_candidates(hx, hy, def.hull, q, ctx, spot_sz, t, tether_anchor, flying_w, ms)
 	local tx, ty = ctx and ctx.target_x, ctx and ctx.target_y
 	local is_boss = (ctx and ctx.is_boss) == true
 	local kiting = (ctx and ctx.kiting) == true
@@ -2243,7 +2348,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 				best = {
 					x = cx, y = cy, z = hz_z,
 					safe = strictly_safe and (not seg.pie_slack or seg.pie_slack>=0),
-                    overlap=overlap,
+                    overlap=overlap, direct=seg.wheel_direct, impact=seg.min_tti,
 
 					t_reach = t_reach, sc = sc,
 				}
@@ -2265,7 +2370,25 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 		local turn=D.wheel_turn(hero,hpos,def,filter_fn,flying_w,spawn_w,blockers,w_lag,cur_ux,cur_uy)
 		if turn then return turn,turn.t_reach end
 	end
-	if best_rank < 3 and pri and (pri.sh == "circle" or pri.sh == "zone")
+	-- If even the best route clips the row, don't reverse just to delay
+    -- the same hit. A newly opened gap or another threat always wins.
+    if is_wheel and best and best.direct and best.direct>0 and #flying_w>=3 and D.commit
+        and not (spot_sz or q.outside_safe or def.tethered or tether_anchor or q.spread or best.overlap) then
+        local x,y=D.commit.x,D.commit.y
+        local dist=math.sqrt((x-hx)^2+(y-hy)^2)
+        if dist>56 and dist<950 and D.commit.wheel_row and not D.commit.retried then
+            local ft=face_time(hero,x,y,hz_z)
+            local opt={lag=w_lag,other_ms=def.other_ms,look=WHEEL_HORIZON}
+            local seg=HAZ.eval_segment(hx,hy,x,y,t,ms,filter_fn,ft,opt)
+            if not (seg.other_hit or seg.outside_safe or seg.guarded or seg.wheel_now)
+                and (seg.wheel_direct or 0)<=1 and seg.min_tti>=math.min(0.52,best.impact or 0)
+                and not segment_bodyblocked(hx,hy,x,y,def.hull,blockers) then
+                local ok,line=check_walkable(hx,hy,x,y,hz_z)
+                if ok and line then return {x=x,y=y,z=hz_z,safe=false,t_reach=ft+dist/ms},ft+dist/ms end
+            end
+        end
+    end
+    if best_rank < 3 and pri and (pri.sh == "circle" or pri.sh == "zone")
 		and not (best and (pri.bounce or pri.burn or pri.whip or pri.gaoler or pri.time_field) and best_rank>=2.8)
 		and (not meteor(pri) or not best or (best.x-pri.x)^2+(best.y-pri.y)^2 < ((pri.r or 275)+def.hull+26)^2)
 		and not has_wheels and not spot_sz and not def.tethered and not q.spread
@@ -2626,6 +2749,32 @@ local function try_defensive_escape(hero, hpos, def, q, best_pt, items_allowed)
 	end
 
 	-- Never fire a forward-only jump based on a point behind the hero.
+    -- With no walkable gap, cross the incoming row in a single blink.
+    -- Validate the landing against the other wheels and spotlight too.
+    if items_allowed and not (def.tethered or q.outside_safe or q.tracking_soon)
+        and pri and pri.wheel and pri.ux and pri.uy and not pri.predicted
+        and not (best_pt and best_pt.safe) and tti<=0.35 then
+        for _,name in ipairs({"item_blink","item_arcane_blink","item_swift_blink","item_overwhelming_blink"}) do
+            local ab=NPC.GetItem(hero,name,false)
+            if can_cast_ab(ab,mana,t) then
+                local limit=(Ability.GetCastRange(ab) or 0)-20
+                local lanes,spawns=collect_wheels(def.gt,true)
+                local first=math.max(420,tti*(pri.spd or 865)+def.hull+(pri.w or 70)+175)
+                for _,d in ipairs({first,first+260,first+500}) do
+                    if d>limit then break end
+                    local x,y=hpos.x-pri.ux*d,hpos.y-pri.uy*d
+                    if check_walkable(hpos.x,hpos.y,x,y,hpos.z) then
+                        local s=HAZ.eval_segment(x,y,x,y,def.gt,def.ms,nil,0,{look=WHEEL_HORIZON})
+                        if s.end_danger==0 and not (s.outside_safe or s.imminent_mid or s.other_hit or s.guarded or s.wheel_now or s.wheel_direct)
+                            and wheel_future_risk(x,y,def.gt,def.gt,def.hull,lanes,spawns)<100
+                            and cast(ab,Ability.CastPosition,Vector(x,y,hpos.z)) then
+                            return true,"Blink"
+                        end
+                    end
+                end
+            end
+        end
+    end
 	if best_pt and not q.tracking_soon and tti <= 0.38 then
 		local x,y = best_pt.x,best_pt.y
 		local dist = math.sqrt((x-hpos.x)^2+(y-hpos.y)^2)
@@ -3457,7 +3606,8 @@ function D.tick(hero, ctx)
 			else
 				local cur_wrisk, incoming = wheel_future_risk(hx, hy, def.gt, def.gt, def.hull, flying_w, spawn_w, w_ax, w_ay)
 				local arrival=D.wheel_arrival(incoming,hx,hy,def.gt,def.hull)
-			if cur_wrisk>=460 and arrival and arrival<2.25 then
+			if arrival and ((arrival<2.25 and (cur_wrisk>=460 or (not incoming.predicted and cur_wrisk>=275)))
+                    or (arrival<3.10 and #flying_w>=3 and not incoming.predicted and cur_wrisk>=225)) then
 					local ref_w = flying_w[1] or spawn_w[1]
 					q.primary = incoming or {
 						sh = "wheel_proj", wheel = true,
@@ -3909,7 +4059,8 @@ function D.tick(hero, ctx)
 				continuation=best_pt.continuation,started=def.gt,initial_dist=math.sqrt((best_pt.x-hx)^2+(best_pt.y-hy)^2),
 				escape = (q.escape or HAZ.escape.urgent(q.primary) or (q.primary and (q.primary.charge or q.primary.ranged_shot or q.primary.flame))) and true or nil,
 				radial = q.primary and (q.primary.radial_ray or q.primary.pugna_warning or q.primary.icicle_warning) and q.primary or nil,
-				wheel_until = q.primary and q.primary.wheel and best_pt.safe and def.gt+math.min(1.05,t_reach+0.12) or nil,
+				wheel_row = q.primary and q.primary.wheel and not best_pt.safe,
+            wheel_until = q.primary and q.primary.wheel and best_pt.safe and def.gt+math.min(1.05,t_reach+0.12) or nil,
 				finish_by = def.gt + t_reach + 0.30,
 				set_t = t_now, stall_t = stationary and prev.stall_t or t_now + face_time(hero,best_pt.x,best_pt.y,hz_z) + math.min(0.10, math.max(0, live_lat - 0.06)),
 				remaining = math.sqrt((best_pt.x-hx)^2+(best_pt.y-hy)^2),
@@ -3925,7 +4076,11 @@ function D.tick(hero, ctx)
 			D.state = "step"
 			D.active = true
 			D.last_reason = best_pt.light_route and "spotlight_entry" or spotlight_drift and "spotlight_track" or (q.primary and q.primary.label or "dodge")
-			D.active = issue_dodge_move(hero, best_pt, hx, hy, D.last_reason, false, def, filter_fn, q, ctx)
+			if best_pt.hold then
+                D.last_reason="wheel_gap"
+                if not NPC.IsRunning(hero) then return true end
+            end
+            D.active = issue_dodge_move(hero, best_pt, hx, hy, D.last_reason, best_pt.hold, def, filter_fn, q, ctx)
 			return D.active
 		end
 	end

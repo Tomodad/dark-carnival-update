@@ -408,36 +408,160 @@ end
 -- be underway, but reversing needs a fresh order and a full turn.
 -- Flight between impacts. Use measured horizontal speed and compensate
 -- for gravity over the sampling interval before solving z(t)=floor.
+-- Use a short window of real samples. Do not mix the downward velocity
+-- from the previous bounce, or an airborne heading, into the next roll.
 function E.ball_landing(m,p,base,t,dt,vx,vy)
-	local z=p.z or 0
-	local prev=m.ball_z
-	m.ball_z=z
-	-- Keep the measured impact while the ball crosses the last pixels
-	-- above the ground. The next rolling sample needs its own confirmation.
-	local old=m.airborne
-	if old and t>=old.t0 and t<old.t_exp and math.abs(t-old.eta)<=0.13
-		and z<=base+24 and (old.x-p.x)^2+(old.y-p.y)^2<=135^2 then
-		return old
-	end
-	if not prev or dt<0.035 or dt>0.22 or z<base+22 or z>base+2900 then return end
-	local dz=z-prev
-	if math.abs(dz)<1 and not m.airborne then return end
-	local speed2=vx*vx+vy*vy
-	if speed2>1750^2 or (speed2<80^2 and dz>=0) then return end
-	local g=(z-base>485 or speed2<80^2) and 3000 or 2572
-	local vz=dz/dt-g*dt*0.5
-	if vz>1660 or vz< -4900 then return end
-	local time=(vz+math.sqrt(vz*vz+2*g*(z-base)))/g
-	if time<=0 or time>1.48 then return end
-	local eta=t+time
-	local x,y=p.x+vx*time,p.y+vy*time
-	if old and math.abs(old.eta-eta)<0.12 and (old.x-x)^2+(old.y-y)^2<96^2 then
-		x,y=x*0.72+old.x*0.28,y*0.72+old.y*0.28
-	end
-	return {layer="unit",sh="circle",label="ball_landing",x=x,y=y,z=base,r=232,
+    local z,prev,old=p.z or 0,m.ball_z,m.airborne
+    m.ball_z=z
+    local floor=z-base
+    local raw2=vx*vx+vy*vy
+    local near=old and t>=old.t0 and t<old.t_exp and math.abs(t-old.eta)<=0.13
+        and floor<=24 and (old.x-p.x)^2+(old.y-p.y)^2<=135^2
+    if not prev or dt<0.035 or dt>0.22 or floor< -70 or floor>2900 then
+        m.ball_history,m.ground_since,m.still=nil,nil,nil
+        m.vx,m.vy=0,0
+        return near and old or nil
+    end
+    local dz=z-prev
+    if raw2<12^2 and math.abs(dz)<0.6 then
+        m.still=(m.still or 0)+dt
+        if m.still<0.105 then
+            if old and t<old.t_exp then return old end
+        else
+            m.ball_history,m.ground_since=nil,nil
+            m.vx,m.vy=0,0
+        end
+        return
+    end
+    dt=dt+(m.still or 0)
+    if m.still then
+        local scale=(dt-m.still)/dt
+        vx,vy=vx*scale,vy*scale
+        raw2=vx*vx+vy*vy
+        m.still=nil
+    end
+    local ground=math.abs(floor)<=32 and math.abs(dz)<=12 and math.abs(prev-base)<=38
+    local hist=m.ball_history
+    if dt>0.24 or raw2>1050^2 or math.abs(dz)>5000*dt then
+        m.ball_history,m.ground_since=nil,nil
+        m.vx,m.vy=0,0
+        return near and old or nil
+    end
+    local x0,y0=p.x-vx*dt,p.y-vy*dt
+    -- Map positions arrive on server ticks. For lateral bounces the game
+    -- advances 583 units/s, so travelled distance is a better clock than
+    -- render time. A vertical drop uses its own gravity and measured time.
+    local lateral=not ground and raw2>=270^2 and floor<=485
+    local g=lateral and 2572 or 3000
+    local phase=lateral and math.sqrt(raw2)*dt/583 or dt
+    local vz=dz/phase-g*phase*0.5
+    local turn=hist and hist.vx*vx+hist.vy*vy<0.86*math.sqrt(hist.speed2*raw2)
+    if not hist or ground~=hist.ground or lateral~=hist.lateral or turn or t<=hist.t or t-hist.t>0.24
+        or (not ground and math.abs(vz-hist.vz+g*phase)>440) then
+        hist={ground=ground,lateral=lateral}
+        m.ball_history=hist
+        m.ground_since=nil
+        if turn then old=nil end
+    end
+    local anchor=hist.anchor
+    if not anchor or t-anchor.t>0.22 then
+        anchor=hist.prev or {x=x0,y=y0,z=prev,t=t-dt}
+        hist.anchor=anchor
+    end
+    hist.prev={x=x0,y=y0,z=prev,t=t-dt}
+    hist.vx,hist.vy,hist.speed2,hist.t,hist.vz=vx,vy,raw2,t,vz
+    local span=t-anchor.t
+    if span>dt+0.001 then
+        vx,vy=(p.x-anchor.x)/span,(p.y-anchor.y)/span
+        local elapsed=lateral and math.sqrt(vx*vx+vy*vy)*span/583 or span
+        if elapsed>0.01 then vz=(z-anchor.z)/elapsed-g*elapsed*0.5 end
+    end
+    local speed=math.sqrt(vx*vx+vy*vy)
+    m.vx,m.vy=0,0
+    if ground then
+        if speed>=100 and (speed<=880 or span>=0.105) then
+            local factor=speed>=260 and 500/speed or 1
+            m.vx,m.vy=vx*factor,vy*factor
+            m.ground_since=m.ground_since or t-dt
+        else
+            m.ground_since=nil
+        end
+        return near and old or nil
+    end
+    m.ground_since=nil
+    if near then return old end
+    if floor<22 or vz>1660 or vz< -4900 then return end
+    if speed<80 then
+        if dz>=0 then return end
+        vx,vy=0,0
+    else
+        if turn or not lateral or speed<260 or floor+vz*vz/(2*g)>510 then return end
+        if math.abs(dz)<0.8 then
+            hist.flat=(hist.flat or 0)+dt
+            if hist.flat>0.11 then return end
+        else hist.flat=nil end
+        local factor=583/speed
+        vx,vy=vx*factor,vy*factor
+    end
+    local time=(vz+math.sqrt(vz*vz+2*g*floor))/g
+    if time<=0 or time>1.48 then return end
+    local eta=t+time
+    local x,y=p.x+vx*time,p.y+vy*time
+    if old and math.abs(old.eta-eta)<0.12 and (old.x-x)^2+(old.y-y)^2<96^2 then
+        x,y=x*0.6+old.x*0.4,y*0.6+old.y*0.4
+        eta=eta*0.6+old.eta*0.4
+    end
+    return {layer="unit",sh="circle",label="ball_landing",x=x,y=y,z=base,r=232,
 		t=3,dt="magic",dmax=2500,cc=true,bounce=true,landing="marker",guarded=true,
 		src_ent=m.ent,ability_name=m.spec.ability,exact_tti=false,t0=t,t_hit=eta,eta=eta,
 		t_exp=math.min(t+0.21,eta+0.09)}
+end
+
+-- Match each observed landing to at most one estimate.
+-- The particle supplies the actual position and time.
+function E.merge_landings(list,n)
+    local skip={}
+    for i=1,n do
+        local a=list[i]
+        if a.bounce and a.landing=="marker" and a.layer~="unit" and a.x and a.y and a.eta then
+            local best,cost
+            for j=1,n do
+                local b=list[j]
+                if b.label=="ball_landing" and b.eta and not skip[j] then
+                    local same=a.ball_index and a.ball_index==b.source_idx
+                    local dt=math.abs(a.eta-b.eta)
+                    local d2=(a.x-b.x)^2+(a.y-b.y)^2
+                    if (same and dt<=0.32) or (not a.ball_index and dt<=0.16 and d2<=115^2) then
+                        local score=d2+(dt*550)^2
+                        if not cost or score<cost then best,cost=j,score end
+                    end
+                end
+            end
+            if best then skip[best]=true end
+        end
+    end
+    local count=0
+    for i=1,n do
+        if not skip[i] then count=count+1;list[count]=list[i] end
+    end
+    return count
+end
+
+-- Limit drawing to the part of the arena the hero can reach. Navigation
+-- still gets all distinct live hazards, including ones behind the hero.
+function E.show_ball(h,x,y,t,ms)
+    local dx,dy=h.x-x,h.y-y
+    local ahead=math.min(1.5,math.max(0,(h.eta or t)-t))
+    if h.sh=="moving_unit" then
+        local vx,vy=h.vx or 0,h.vy or 0
+        local elapsed=math.max(0,t-(h.t0 or t))
+        local limit=h.lead or 0.85
+        if elapsed>limit or (h.t_exp and t>=h.t_exp) then return false end
+        local at=math.max(elapsed,math.min(limit,-(vx*dx+vy*dy)/math.max(1,vx*vx+vy*vy)))
+        dx,dy=dx+vx*at,dy+vy*at
+        ahead=at-elapsed
+    end
+    return dx*dx+dy*dy<=((h.r or 210)+210+math.max(330,ms or 0)*ahead)^2
 end
 
 function E.impact_gap(h,x,y,dx,dy,t,turn,walk,hull,lag,dot)

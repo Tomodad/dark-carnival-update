@@ -1281,6 +1281,266 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3894()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local D=play.use("assets.dc_dodger")
+        local prevrot,prevmp=Entity.GetRotation,hero.move_to
+        local hp,maxhp,speed,name,range=hero.hp,hero.max_hp,hero.speed,hero.name,hero.attack_range
+        hero.hp,hero.max_hp,hero.speed,hero.name,hero.attack_range=2708,2708,334,"npc_dota_hero_sniper",715
+        local ctx={diff=5,items=false,encounter="combat_16_cogliacci_transformed",is_boss=true,target_x=-4210,target_y=2135,attack_range=715}
+        local dir=Vector(0,-1,0)
+        Entity.GetRotation=function(e)
+            if e==hero then return {GetForward=function() return dir end} end
+            return prevrot(e)
+        end
+        local function start(x,y,moving)
+            D.reset(); H.reset();world.t=world.t+5
+            hero.pos,hero.move_to=Vector(x,y,128),moving and Vector(x+dir.x*200,y+dir.y*200,128) or nil
+            H.tick(hero)
+            return H.active_list()
+        end
+        local function wheel(x,y,vx,vy)
+            local v=math.sqrt(vx*vx+vy*vy)
+            return {layer="pt",sh="capsule",t=3,dt="pure",wheel=true,w=70,spd=v,dist=v*5,vy=vy,vx=vx,ux=vx/v,uy=vy/v,x=x,y=y,t0=world.t,t_exp=world.t+5,bkb=true,label="cog_wheel_projectile_l"}
+        end
+        local clock,original=os.clock,Player.PrepareUnitOrders
+        os.clock=function() return world.t end
+        local function cross(spacing,stagger,latency,dt,early)
+            dir=Vector(0,-1,0)
+            local p={}
+            local list=start(-4647,1931,true)
+            hero.move_to=nil
+            local t0=world.t
+            for i=-4,4 do list[#list+1]=wheel(-4732+i*spacing,(early and 4352 or 3488)+i*stagger,15,-864) end
+            local n,changed,lastsign=0,0,nil
+            local function order(x,y,at)
+                n=n+1
+                p[#p+1]={aim=Vector(x,y,128),at=at+latency}
+                local sign=math.abs(x-hero.pos.x)>25 and (x>hero.pos.x and 1 or -1)
+                if sign and lastsign and lastsign~=sign then changed=changed+1 end
+                if sign then lastsign=sign end
+            end
+            Player.PrepareUnitOrders=function(pl,k,_,to)
+                if k==Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION then order(to.x,to.y,world.t-t0)
+                elseif k==Enum.UnitOrder.DOTA_UNIT_ORDER_HOLD_POSITION then order(hero.pos.x,hero.pos.y,world.t-t0) end
+                return true
+            end
+            local min=300
+            for frame=0,math.floor((early and 4.25 or 3.1)/dt) do
+                local elapsed=frame*dt
+                world.t=t0+elapsed
+                while p[1] and p[1].at<=elapsed do hero.move_to=table.remove(p,1).aim end
+                local aim=hero.move_to
+                if aim then
+                    local dx,dy=aim.x-hero.pos.x,aim.y-hero.pos.y
+                    local d=math.sqrt(dx*dx+dy*dy)
+                    if d>0.1 then dir=Vector(dx/d,dy/d,0) end
+                    if d<=hero.speed*dt then hero.pos=aim;hero.move_to=nil
+                    else hero.pos=hero.pos+dir*(hero.speed*dt) end
+                end
+                for _,h in ipairs(list) do
+                    local dist=math.sqrt((hero.pos.x-h.x-h.vx*elapsed)^2+(hero.pos.y-h.y-h.vy*elapsed)^2)
+                    min=math.min(min,dist)
+                end
+                local dodged=D.tick(hero,ctx)
+                if not dodged and elapsed<(early and 2.8 or 1.85) and hero.move_to then
+                    hero.move_to=nil
+                end
+            end
+            return min,changed,n
+        end
+        for _,case in ipairs({{200,0.12,0.065},{225,0.18,0.033},{150,0.18,0.065,true},{180,0.12,0.033,true}}) do
+            local gap,turns,n=cross(case[1],45,case[2],case[3],case[4])
+            assert(gap>=94 and turns==0 and n<=6,"clipped the wheel row or kept reversing in a clear lane")
+        end
+        os.clock,Player.PrepareUnitOrders=clock,original
+        local old,cast=hero.items.item_blink,Ability.CastPosition
+        local blink=ability("item_blink",{range=1200,mana_cost=0})
+        hero.items.item_blink=blink
+        local pos
+        Ability.CastPosition=function(ab,p) if ab==blink then pos=p end return true end
+        local function wall(delay,items)
+            local list=start(0,0,false)
+            ctx.items=items
+            for i=-4,4 do list[#list+1]=wheel(i*150,delay*865,0,-865) end
+            pos=nil
+            local handled=D.tick(hero,ctx)
+            return handled,pos
+        end
+        local ok,landing=wall(0.35,true)
+        assert(ok and landing and landing.y>450,"no clear blink behind dense wheel front")
+        local _,forbidden=wall(0.35,false)
+        local _,early=wall(2.8,true)
+        assert(not forbidden and not early,"used blink when disabled or walking was safe")
+        ctx.items=false
+        hero.items.item_blink,Ability.CastPosition=old,cast
+        hero.hp,hero.max_hp,hero.speed,hero.name,hero.attack_range=hp,maxhp,speed,name,range
+        Entity.GetRotation,hero.pos,hero.move_to=prevrot,Vector(0,0,128),prevmp
+        D.reset();H.reset()
+    end
+    do
+        H.reset()
+        local before,stage=NPCs.InRadius,play.shared.run_stage
+        play.shared.run_stage="combat_16_cogliacci_transformed"
+        local ball=npc("npc_dota_cogliacci_bounce_ball",3,-350,0)
+        NPCs.InRadius=function() return {ball} end
+        local function sample(x,z,dt)
+            ball.pos=Vector(x,0,z+128)
+            world.t=world.t+(dt or 0.08)
+            H.tick(hero)
+        end
+        for _,p in ipairs({0.42,0.50,0.58}) do sample(-350+583*p,1286*p*(1-p)) end
+        local estimate=H.query(230,0,world.t).primary
+        assert(estimate and estimate.label=="ball_landing" and math.abs(estimate.x-233)<3)
+        local function marker(id,x,time)
+            H.on_particle_create({index=id,fullName="particles/calldown_marker.vpcf"})
+            H.on_particle_update({index=id,controlPoint=0,position=Vector(x,0,128)})
+            H.on_particle_update({index=id,controlPoint=2,position=Vector(time,0,0)})
+            H.on_particle_update({index=id,controlPoint=1,position=Vector(180,0,0)})
+        end
+        marker(94801,257,0.42)
+        marker(94802,257,1.04)
+        world.t=world.t+0.02;H.tick(hero)
+        local count=0
+        for _,h in ipairs(H.active_list()) do
+            if h.bounce then
+                count=count+1
+                assert(h.layer~="unit" and h.x==257,"retained the predicted duplicate instead of the marker")
+            end
+        end
+        assert(count==2,"merged distinct impacts at the same spot")
+        H.reset()
+        sample(-920,0);sample(-880,0);sample(-840,0)
+        local roll=H.query(-600,0,world.t).primary
+        assert(roll and roll.sh=="moving_unit" and roll.bounce)
+        assert(not H.eval_segment(0,0,0,50,world.t,400).bounce,"roll extrapolated beyond its lead")
+        assert(H.eval_segment(-600,0,-580,0,world.t,400).bounce,"real roll suppressed")
+        assert(not H.escape.show_ball(roll,-1510,0,world.t,400) and H.escape.show_ball(roll,-360,0,world.t,400))
+        sample(-880,0)
+        assert(not H.query(-600,0,world.t).primary,"still projecting the old roll after a reversal")
+        sample(-920,0)
+        assert(H.query(-1200,0,world.t).primary,"new roll not tracked after reversal")
+        sample(-920,0);sample(-920,0)
+        assert(not H.query(-920,0,world.t).primary,"stationary ball treated as rolling")
+        sample(10,250)
+        assert(not H.query(10,0,world.t).primary,"position jump turned into a phantom bounce")
+        H.on_entity_destroy(ball)
+        NPCs.InRadius,play.shared.run_stage=before,stage
+        H.reset()
+    end
+    do
+        for _,dt in ipairs({0.04,0.055,0.08,0.12}) do
+            local moved,missed,late,total,peak=0,0,0,0,0
+            for i=0,9 do
+                local x,y=0,0
+                local function jitter(f) return math.sin(199.2*f +i*2.7)*1.25 end
+                local m={spec={},ball_z=128,vx=0,vy=0}
+                local flight=2*math.sqrt(2*425/2572)
+                for f=1,math.floor(flight/dt) do
+                    local a=math.min(flight,math.floor(f*dt*30+i/10)/30)
+                    local p=Vector(583*a+jitter(f),jitter(f*2),128+1286*a*(flight-a)+jitter(f*3))
+                    local r=H.escape.ball_landing(m,p,128,f*dt,dt,(p.x-x)/dt,(p.y-y)/dt)
+                    x,y=p.x,p.y
+                    m.airborne=r
+                    if a>=0.15 and a<=flight-0.085 then
+                        total=total+1
+                        if not r then missed=missed+1
+                        else
+                            local e=math.sqrt((r.x-583*flight)^2+r.y^2)
+                            if e>90 then moved=moved+1 end
+                            if math.abs(r.eta-flight)>0.12 then late=late+1 end
+                            peak=math.max(peak,e)
+                        end
+                    end
+                end
+            end
+            assert(total>0 and missed==0 and moved==0 and late==0 and peak<35,"ball drift between server ticks")
+        end
+    end
+    do
+        H.reset()
+        local boss,room=play.shared.boss_active_name,play.shared.run_stage
+        local morph=npc("npc_dota_morphling_automaton",3,1500,300)
+        local ally=npc("npc_dota_hero_sniper",2,550,-1400)
+        local name="dark_carnival_morphling_automaton_sniper_shrapnel"
+        local hero_name=hero.name
+        hero.name="npc_dota_hero_sniper"
+        play.shared.boss_active_name,play.shared.run_stage=nil,"combat_10_morphling_automaton"
+        world.t=world.t+5;H.tick(hero)
+        local function marker(id,x)
+            H.on_particle_create({index=id,fullName="particles/calldown_marker.vpcf",entity=morph})
+            H.on_particle_update({index=id,controlPoint=0,position=Vector(x,0,128)})
+            H.on_particle_update({index=id,controlPoint=1,position=Vector(300,0,0)})
+            H.on_particle_update({index=id,controlPoint=2,position=Vector(0.7,0,0)})
+        end
+        local function fx(id,owner,x,suffix)
+            H.on_particle_create({index=id,fullName="particles/sniper_shrapnel"..(suffix or "")..".vpcf",
+                entityForModifiers=owner,position=Vector(x,0,128)})
+        end
+        local at=world.t
+        marker(94901,80)
+        world.t=at+0.07
+        fx(94902,morph,1500,"_launch")
+        H.tick(hero)
+        local hit=H.query(0,0,world.t).primary
+        assert(hit and hit.guarded and math.abs(hit.t_hit-at-1.2)<0.001,"late launch did not confirm the existing warning")
+        world.t=at+1.1;H.on_particle_destroy({index=94901})
+        world.t=at+4;H.tick(hero)
+        local zone=H.query(0,0,world.t).primary
+        assert(zone and zone.ability_name==name and zone.sh=="zone" and zone.guarded,"lost Morph Shrapnel after warning ended")
+        assert(H.eval_segment(-460,0,460,0,world.t,390).guarded,"strolled back through active Shrapnel")
+        fx(94903,morph,80)
+        H.tick(hero)
+        local n=0
+        for _,h in ipairs(H.active_list()) do if h.ability_name==name then n=n+1 end end
+        assert(n==1,"double-counted Shrapnel when the ground effect arrived")
+        H.on_particle_destroy({index=94903})
+        world.t=at+9.3;H.tick(hero)
+        assert(not H.query(0,0,world.t).primary,"expired Shrapnel retained")
+        H.reset();world.t=world.t+0.2;H.tick(hero)
+        fx(94904,ally,-200)
+        fx(94905,nil,180)
+        fx(94906,nil,1200)
+        H.tick(hero)
+        assert(not H.query(0,0,world.t).primary and not H.query(1200,0,world.t).primary,"own Shrapnel forced a dodge")
+        H.on_entity_hurt({target=hero,source=morph,ability=ability(name),damage=272})
+        world.t=world.t+0.05;H.tick(hero)
+        local danger=H.query(0,0,world.t).primary
+        assert(danger and danger.x==180 and danger.guarded and not H.query(1200,0,world.t).primary,"copied damage confirmed the wrong circle")
+        hero.name=hero_name
+        play.shared.boss_active_name,play.shared.run_stage=boss,room
+        H.reset()
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.94: Cogliacci, wheels, balls and Morphling OK\n")
+end
+
 local function regressions3893()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -17368,7 +17628,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3893(); regressions3892(); regressions3891(); regressions3890(); regressions3889(); regressions3888(); regressions3887(); regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3894(); regressions3893(); regressions3892(); regressions3891(); regressions3890(); regressions3889(); regressions3888(); regressions3887(); regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

@@ -851,6 +851,7 @@ end
 
 local function rebuild_dense(t)
 	local n, sn, light_rank = 0, 0, 0
+	local estimates,markers=false,false
 	for id, hz in pairs(active) do
 		-- Advance homing shots towards the real hero, never towards a candidate point.
 		if hz.sh == "tracking" and hz.target_ent == hero_ref then
@@ -876,6 +877,7 @@ local function rebuild_dense(t)
 		end
 		if hz.t_exp and t >= hz.t_exp then
 			active[id] = nil
+		elseif hz.pending_shrapnel or (hz.shrapnel_end and H.shrapnel_ground(hz,t)) then
 		elseif hz.label=="razor_plasmafield" and H.escape.shock_ring(active,hz,t) then
 			-- Keep the source for updates but expose one route and damage estimate.
 		elseif hz.sh == "spotlight_arena" then
@@ -902,8 +904,13 @@ local function rebuild_dense(t)
 		else
 			n = n + 1
 			active_list[n] = hz
+			if hz.morph_mark then hz.marker_seen=true end
+			if hz.bounce and hz.landing=="marker" and hz.eta then
+				if hz.layer=="unit" then estimates=true else markers=true end
+			end
 		end
 	end
+	if estimates and markers then n=H.escape.merge_landings(active_list,n) end
 	for i = n + 1, #active_list do active_list[i] = nil end
 	for i = sn + 1, #safe_zones do safe_zones[i] = nil end
 end
@@ -1621,14 +1628,65 @@ function H.shrapnel_recent(t)
 	return dt and dt>=-0.12 and dt<=2.6
 end
 
+function H.shrapnel_warning(hz)
+    local name=MORPH.."sniper_shrapnel"
+    local kv=KV_ABILITIES[name]
+    hz.ability_name,hz.label,hz.t,hz.guarded=name,"morph_shrapnel",kv.t,true
+    hz.eta=hz.t0+kv.dly
+    hz.t_hit,hz.dmax=hz.eta,kv.dmax
+    hz.shrapnel_end=hz.eta+kv.dur
+    hz.t_exp=hz.shrapnel_end
+end
+
+function H.shrapnel_launch(t)
+    H.last_shrapnel=t
+    -- A radius callback can precede the launch in one update. Never
+    -- repurpose a circle already observed in a previous update.
+    for _,h in pairs(active) do
+        if h.morph_mark and not h.marker_seen and h.landing=="marker" and math.abs((h.r or 0)-300)<=5
+            and h.t0 and t>=h.t0 and t-h.t0<=0.12 then H.shrapnel_warning(h) end
+    end
+end
+
+function H.shrapnel_confirm(t)
+    -- Accept an unowned effect only when the actual copied spell damaged
+    -- our hero in that circle. Do not invent a zone around the hero.
+    local chosen,dist
+    for _,h in pairs(active) do
+        if h.x and h.y and h.t0 and h.t_exp and t<h.t_exp then
+            local d=(hero_x-h.x)^2+(hero_y-h.y)^2
+            if d<=((h.r or 300)+hero_hull)^2 then
+                if h.ability_name==MORPH.."sniper_shrapnel" and not h.pending_shrapnel then return end
+                if h.pending_shrapnel or (h.morph_mark and h.landing=="marker" and math.abs((h.r or 0)-300)<=5
+                    and t-h.t0>=0.65 and t-h.t0<2.1) then
+                    if not dist or d<dist then chosen,dist=h,d end
+                end
+            end
+        end
+    end
+    if not chosen then return end
+    if chosen.pending_shrapnel then chosen.pending_shrapnel=nil
+    else H.shrapnel_warning(chosen) end
+end
+
+function H.shrapnel_ground(h,t)
+    if h.eta and t<h.eta then return false end
+    -- The warning particle can disappear before the persistent thinker
+    -- arrives. Keep the known centre until the last damaging tick.
+    h.sh,h.landing,h.t_hit,h.eta="zone",nil,0,nil
+    h.src_ent,h.follow_ent,h.exact_tti=nil,nil,nil
+    for _,seen in pairs(active) do
+        if seen.ability_name==h.ability_name and not (seen.shrapnel_end or seen.pending_shrapnel)
+            and seen.x and seen.y and h.x and h.y and seen.sh=="zone" and (seen.t_exp or 0)>t
+            and (h.x-seen.x)^2+(h.y-seen.y)^2<=72^2 then return true end
+    end
+    return false
+end
+
 function H.morph_mark(hz,t)
 	if math.abs(hz.r-300)<=5 and H.shrapnel_recent(hz.t0) then
-		local name=MORPH.."sniper_shrapnel"
-		local kv=KV_ABILITIES[name]
-		hz.ability_name,hz.label,hz.t,hz.guarded=name,"morph_shrapnel",kv.t,true
-		hz.eta=hz.t0+kv.dly
-		hz.t_hit,hz.dmax=hz.eta,kv.dmax
-		return
+		H.shrapnel_warning(hz)
+        return
 	end
 	local recent,r=recent_adaptive,hz.r
 	if recent and t>=recent.t and t-recent.t<2.8 and math.abs(r-recent.r)<=12 then
@@ -1720,7 +1778,8 @@ local function update_landing(hz, cp, p)
 	hz.pie_size = is_pie_marker(hz, t)
 	if hz.eta then
 		-- Respect explicit duration/flight ETA (never force a 1.0s boss jump marker to linger 5.8s!)
-		hz.t_exp = hz.eta + LANDING_PAD
+		if hz.shrapnel_end then H.shrapnel_warning(hz)
+		else hz.t_exp = hz.eta + LANDING_PAD end
 	else
 		local timeout = hz.pie_size and MAX_FLIGHT or 2.2
 		hz.t_exp = hz.t0 + timeout + LANDING_PAD
@@ -1728,13 +1787,18 @@ local function update_landing(hz, cp, p)
 end
 
 local function retain_landing(hz, t)
-	if not hz or not hz.landing or not hz.x or not hz.y then return end
+	if not hz or not (hz.landing or hz.shrapnel_end) or not hz.x or not hz.y then return end
 	-- A destroy callback releases the particle ID, not necessarily the landing for slow Pie Catapult arcs.
 	-- For non-pie calldown_markers (boss jumps, Giga Clown, Bashy/Smashy, Ogre Seal, Lich bomb), destroy = landed!
 	landing_seq = landing_seq + 1
 	hz.id = "landing:" .. landing_seq
 	hz.src_ent, hz.pt_idx = nil, nil
 	hz.layer = "landing"
+	if hz.shrapnel_end then
+		hz.t_exp=hz.shrapnel_end
+		if hz.t_exp>t then active[hz.id]=hz end
+		return
+	end
 	if not hz.rock and hz.landing ~= "pie" and not is_pie_marker(hz, t) then
 		local boss_nm = shared.boss_active_name
 		local guard = (boss_nm and boss_nm:find("cogliacci", 1, true)) and 0.26 or 0.15
@@ -1800,17 +1864,22 @@ function H.on_particle_create(data)
 		ent=nil
 	end
 	local shrapnel=rule.pat=="sniper_shrapnel"
+	local pending_shrapnel
 	if shrapnel then
 		local owner=data.entityForModifiers
-		if is_ally_npc(owner) or H.allied_shrapnel_thinker(ent) then return end
+		if is_ally_npc(owner) or H.allied_shrapnel_thinker(owner) or H.allied_shrapnel_thinker(ent) then return end
 		-- Запуск привязан к стрелку. Зона появится в точке от CP0 или от thinker.
 		if low:find("shrapnel_launch",1,true) then
 			if (safe_uname(ent) or ""):find("morphling_automaton",1,true)
-				or (safe_uname(owner) or ""):find("morphling_automaton",1,true) then H.last_shrapnel=gt_now() end
+				or (safe_uname(owner) or ""):find("morphling_automaton",1,true) then H.shrapnel_launch(gt_now()) end
 			return
 		end
 		if low:find("shrapnel_slow",1,true) or low:find("shrapnel_impact",1,true) then return end
-		if not ent and team_has_hero("sniper") and not H.shrapnel_recent(gt_now()) then return end
+		if not ent and team_has_hero("sniper") and not H.shrapnel_recent(gt_now())
+			and not (safe_uname(owner) or ""):find("morphling_automaton",1,true) then
+			if not H.morph_room() then return end
+			pending_shrapnel=true
+		end
 	end
 	if rule.enemy_only then
 		if ent then
@@ -1908,6 +1977,7 @@ function H.on_particle_create(data)
 	if calling or shell or shrapnel then
 		local a=active[id]
 		a.ground_effect=true
+		a.pending_shrapnel=pending_shrapnel
 		a.revenant=calling and not center
 		a.follow_ent=a.revenant or safe_uname(ent)=="npc_dota_thinker"
 		if shrapnel and not a.follow_ent then
@@ -2251,6 +2321,9 @@ function H.on_particle_update_ent(data)
 	if not hz then return end
 	if data.entity and Entity.IsEntity(data.entity) then
 		if hz.wheel then return end
+		if hz.landing=="marker" and safe_uname(data.entity)=="npc_dota_cogliacci_bounce_ball" then
+			hz.ball_index=Entity.GetIndex(data.entity)
+		end
 		if hz.morph_mark or hz.bounce or hz.ability_name == "dark_carnival_cogliacci_bounce_attack"
 			or (hz.landing == "marker" and (in_cogliacci() or safe_uname(data.entity)=="npc_dota_cogliacci_bounce_ball")) then
 			-- CP0 wins. Only a ground thinker may supply a missing position.
@@ -2277,6 +2350,9 @@ function H.on_particle_update_ent(data)
 		end
 		hz.src_ent = data.entity
 		local is_th = (safe_uname(data.entity) == "npc_dota_thinker")
+		if hz.pending_shrapnel and (is_th or (safe_uname(data.entity) or ""):find("morphling_automaton",1,true)) then
+			hz.pending_shrapnel=nil
+		end
 		if hz.ground_effect and not is_th and not (hz.revenant and (safe_uname(data.entity) or ""):find("revenant",1,true)) then
 			hz.src_ent=nil
 			return
@@ -2922,7 +2998,7 @@ end
 
 local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 	if anm==MORPH.."sniper_shrapnel" then
-		H.last_shrapnel=t
+		H.shrapnel_launch(t)
 		return true
 	end
 	if anm=="dark_carnival_lich_automaton_impending_gaze" then
@@ -3751,8 +3827,9 @@ local function update_moving_units(t)
 				if dt >= 0.04 then
 					local vx = (p.x - m.px) / dt
 					local vy = (p.y - m.py) / dt
-					if m.spec.ground_only then m.airborne=H.escape.ball_landing(m,p,hero_z,t,dt,vx,vy) end
-					if vx * vx + vy * vy < 3000 * 3000 then
+					if m.spec.ground_only then
+						m.airborne=H.escape.ball_landing(m,p,hero_z,t,dt,vx,vy)
+					elseif vx * vx + vy * vy < 3000 * 3000 then
 						m.vx = m.vx * 0.35 + vx * 0.65
 						m.vy = m.vy * 0.35 + vy * 0.65
 					else
@@ -3765,15 +3842,9 @@ local function update_moving_units(t)
 				local suppress = ((sp.spire or sp.frost_aura) and not H.lich_shield(ent))
 				or (sp.unicycle and not NPC.HasModifier(ent,"modifier_dark_carnival_cogliacci_unicycle_move"))
 				if sp.ground_only then
-					-- Airborne balls only damage at the particle's ground target.
-					-- Require sustained level travel before treating a ball as rolling.
-					local z = p.z or 0
-					if math.abs(z-hero_z) > 70 or spd2 < 100^2 then
-						m.ground_since = nil
-					elseif not m.ground_since or math.abs(z-m.ground_z) > 12 then
-						m.ground_since, m.ground_z = t,z
-					end
-					suppress = not m.ground_since or t-m.ground_since < (spd2>=300^2 and 0.085 or 0.22)
+					-- The ball estimator resets the rolling clock on each bounce.
+					suppress = not m.ground_since or spd2<100^2 or math.abs((p.z or 0)-hero_z)>38
+						or t-m.ground_since < (spd2>=300^2 and 0.085 or 0.22)
 				end
 				-- Stationary wall boxes (The Box Summons) only threaten when chasing!
 				if sp.move_min and spd2 < (sp.move_min * sp.move_min) then
@@ -4271,6 +4342,10 @@ local function eval_one(hz, px, py, t_eval, hull)
 		local vx, vy = hz.vx or 0, hz.vy or 0
 		local lead = hz.lead or 0.4
 		local elapsed = math.max(0, t_eval - (hz.t0 or t_eval))
+		if hz.bounce then
+			lead=lead-elapsed
+			if lead<=0 then return false,99,0 end
+		end
 		hx, hy = hx + vx * elapsed, hy + vy * elapsed
 		if hz.rolling then
 			local life=math.min(lead,(hz.t_exp or t_eval+lead)-t_eval)
@@ -4498,7 +4573,9 @@ local function moving_contact(h, x, y, dx, dy, t, turn, walk, hull, lag)
 		settle=life
 	end
 	if h.bounce and not linear then
-		life,settle = math.max(life,turn+walk+1.15),1.15
+		-- Keep the same prediction window for the overlay, query and walk.
+		life=math.max(0,(h.lead or 0.85)-age)
+		settle=life
 	end
 	if h.hook then
 		-- A short return to the light centre must stay clear until the hook has passed.
@@ -4521,7 +4598,7 @@ local function moving_contact(h, x, y, dx, dy, t, turn, walk, hull, lag)
 		return nil
 	end
 	local hit = moving_contact_at(h, x, y, dx, dy, vx, vy, age, radius, life, turn, walk, settle)
-	if (h.radial_ray or h.depth or h.ew or h.hook or h.rolling) and lag and lag > 0 then
+	if (h.radial_ray or h.depth or h.ew or h.hook or h.rolling or h.bounce) and lag and lag > 0 then
 		local late = moving_contact_at(h,x,y,dx,dy,vx,vy,age,radius,life,turn+lag,walk,settle)
 		if late and (not hit or late<hit) then hit = late end
 	end
@@ -5106,6 +5183,7 @@ function H.on_entity_hurt(data)
 		if ok_a and type(nm) == "string" and nm ~= "" then ab_n = nm end
 	end
 	if not ab_n then return end
+	if ab_n==MORPH.."sniper_shrapnel" then H.shrapnel_confirm(gt_now()) end
 	if ab_n=="dark_carnival_cogliacci_spotlight" then
 		H.check_light(hero_ref,gt_now(),data.damage)
 	end
@@ -5266,6 +5344,7 @@ function H.draw(show_overlay)
 	if not show_overlay or shared.in_airlock then return end
 	local t = gt_now()
 	local n_act = #active_list
+	local ball_ms
 	local n_sz = #safe_zones
 
 	-- Draw safe zones first (Spotlight)
@@ -5283,7 +5362,10 @@ function H.draw(show_overlay)
 	-- Draw active hazards
 	for i = 1, n_act do
 		local hz = active_list[i]
-		if hz.x and hz.y then
+		if hz.bounce and not ball_ms then
+			ball_ms=hero_ref and Entity.IsEntity(hero_ref) and NPC.GetMoveSpeed and NPC.GetMoveSpeed(hero_ref) or 400
+		end
+		if hz.x and hz.y and (not hz.bounce or H.escape.show_ball(hz,hero_x,hero_y,t,ball_ms)) then
 			local col = tier_color(hz)
 			local z = hz.z or 0
 			if hz.sh == "circle" or hz.sh == "zone" or hz.sh == "moving_unit" or hz.sh == "wheel_proj" then
