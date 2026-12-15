@@ -72,7 +72,7 @@ function B.inv_signature()
 	local parts = {}
 	for slot = 0, 8 do
 		local it = NPC.GetItemByIndex(hero, slot)
-		parts[#parts + 1] = it and (slot .. ":" .. Ability.GetName(it)) or ""
+		parts[#parts + 1] = it and (slot .. ":" .. Entity.GetIndex(it) .. ":" .. (Ability.GetName(it) or "")) or ""
 	end
 	return table.concat(parts, "|")
 end
@@ -177,10 +177,10 @@ function B.next_unowned_part(offer, skip_idx, max_price)
 	local bought_at = (buyer and buyer.bought_at) or nil
 	for _, part in ipairs(offer.parts or {}) do
 		local bought_recently = bought_at and part.item and bought_at[part.item] and (os.clock() - bought_at[part.item]) < 2.6
+		if not part.owned and not part.recipe then any_non_recipe=true end
 		if not bought_recently and not part.owned and part.index ~= nil then
 			local can_buy = (part.item and ITEM_IDS[part.item]) or B.part_panel_valid(part)
 			if not part.recipe then
-				any_non_recipe = true
 				local p = part.price or 0
 				if can_buy and part.index ~= skip_idx and not part.disabled and (not max_price or (p > 0 and p <= max_price)) then
 					local sc = B.part_priority(part)
@@ -193,7 +193,7 @@ function B.next_unowned_part(offer, skip_idx, max_price)
 	-- Only allow buying the recipe once ALL non-recipe components are owned
 	if any_non_recipe then return nil end
 	for _, part in ipairs(offer.parts or {}) do
-		if not part.owned and part.index ~= nil and part.index ~= skip_idx and not part.disabled then
+		if part.recipe and not part.owned and part.index ~= nil and part.index ~= skip_idx and not part.disabled then
 			local can_buy = (part.item and ITEM_IDS[part.item]) or B.part_panel_valid(part)
 			local p = part.price or 0
 			if can_buy and (not max_price or (p > 0 and p <= max_price)) then
@@ -1408,6 +1408,17 @@ function B.reserve_paid_part(t,money,final_s)
 	return true
 end
 
+-- The scroll header is a toggle just like item cards. Keep only a value
+-- signature, never Panorama objects. Unknown pins belong to the user.
+local function scroll_pin_key(sp)
+	local keys={}
+	for i,sc in ipairs(sp.scrolls or {}) do
+		local aug=sc.aug or {}
+		keys[i]=table.concat({sc.index or i,sc.price or 0,aug.ability or "",aug.title or "",aug.rarity or 0},":")
+	end
+	if #keys>0 then return table.concat(keys,"|") end
+end
+
 function B.manage_pins(money,reserve)
 	if not (ui.auto_pin and ui.auto_pin:Get()) then return false end
 	local t = os.clock()
@@ -1611,6 +1622,17 @@ function B.manage_pins(money,reserve)
 	-- (never pin unaffordable scrolls in the final shop — unpin so rerolls refresh scrolls too!)
 	local sp = shop.specials
 	if sp and sp.aug_pin_panel then
+		local key=scroll_pin_key(sp)
+		local pending=B.aug_pin_pending
+		if pending and pending.key==key and t<pending.until_t and (not not sp.aug_pinned)~=pending.want then
+			return false
+		end
+		if pending then
+			B.aug_pin_key=(pending.want and pending.key==key and sp.aug_pinned) and key or nil
+			B.aug_pin_pending=nil
+		end
+		if not sp.aug_pinned or B.aug_pin_key~=key then B.aug_pin_key=nil end
+		if sp.aug_pinned and ui.manual_pin:Get() and not B.aug_pin_key then return false end
 		local emp = st and (st.empty_sockets or 0) or 1
 		local want_aug_pin, all_weak_or_curse = false, true
 		if not final_s then
@@ -1632,7 +1654,8 @@ function B.manage_pins(money,reserve)
 			if tries < 2 then
 				buyer.pin_tries[apk] = tries + 1
 				if B.toggle_pin_panel(sp.aug_pin_panel) then
-					shop.next = 0
+					B.aug_pin_pending={key=key,want=want_aug_pin,until_t=t+1.4}
+					shop.next,shop.batch = 0,nil
 					buyer.pin_next = t + 0.45
 					Log.Write(string.format("[Build] %s слот примочек", want_aug_pin and "Закреплён" or "Откреплён"))
 					return true
@@ -1853,7 +1876,7 @@ function B.try_swap_weak_slot(money, final_s, t)
 	--    extract valuable augments with Extract Tool before selling when available!)
 	local filled_by_slot, max_rar_by_slot, occupied = {}, {}, {}
 	local aug_lib=B.AUG or use("assets.dc_augments")
-	local _,_,counts,ids=aug_lib.read_affix_manager(B._gm)
+	local _,_,counts,ids=aug_lib.read_affix_manager(B.game_mode())
 	local function confirmed_other_item(job)
 		if not job then return true end
 		for other=0,8 do
@@ -1949,7 +1972,7 @@ function B.try_swap_weak_slot(money, final_s, t)
 		local dest=B.extract_destination(hero,item_idx,gview,counts,ids)
 		if not dest then return false end
 		for _, lto in ipairs(shop.specials.offers) do
-			if lto.item == "item_dark_carnival_socket_tool_extract" and lto.price and money >= lto.price + (best_card.cost or 0) * 0.5 then
+			if lto.item == "item_dark_carnival_socket_tool_extract" and lto.price and money >= lto.price + math.max(best_card.cost or 0,best_card.parts_sum or 0) then
 				if ui.auto_pin and ui.auto_pin:Get() and not best_card.pinned and best_card.slot ~= nil then
 					if B.send_lock_item(best_card.slot, best_card.item, true) then best_card.pinned = true end
 				end
@@ -1981,8 +2004,8 @@ function B.try_swap_weak_slot(money, final_s, t)
 	end
 	local sell_ord = Enum.UnitOrder and Enum.UnitOrder.DOTA_UNIT_ORDER_SELL_ITEM or 17
 	local issuer = Enum.PlayerOrderIssuer and Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY or 3
-	local ok_sell = pcall(Player.PrepareUnitOrders, player, sell_ord, nil, Vector(0, 0, 0), victim, issuer, hero, false, false, false, true, "dc_build")
-	if ok_sell then
+	local ok_sell,sent = pcall(Player.PrepareUnitOrders, player, sell_ord, nil, Vector(0, 0, 0), victim, issuer, hero, false, false, false, true, "dc_build")
+	if ok_sell and sent~=false then
 		buyer.swaps = (buyer.swaps or 0) + 1
 		buyer.next_swap_t = t + 3.0
 		buyer.skip[(best_card.item or "?") .. ":" .. tostring(best_card.slot or 0)] = nil
@@ -2468,8 +2491,7 @@ local function socket_step()
 	local aug_hint = job.aug or view.placing
 	local aug_lib = B.AUG or use("assets.dc_augments")
 	B.AUG = aug_lib
-	if not (B._gm and Entities.Contains(B._gm)) and B.current_round then B.current_round() end
-	local by_item, _, sock_counts = aug_lib.read_affix_manager((B._gm and Entities.Contains(B._gm)) and B._gm or nil)
+	local by_item, _, sock_counts = aug_lib.read_affix_manager(B.game_mode())
 	local state = inventory_state(prof, v)
 	local adv = aug_lib.best_socket(view, aug_hint, cur_aff[new], hero, {
 		affix_by_item = by_item,
@@ -2584,8 +2606,7 @@ function B.try_auto_socket_loose(sync_only)
 				or nm:find("^item_dark_carnival_affix_support_") ~= nil
 				or nm:find("^item_dark_carnival_affix_event_npc_") ~= nil
 				or nm:find("^item_dark_carnival_affix_relic_") ~= nil
-			if (is_hero_aff or is_gen_aff)
-				and not nm:find("eldritch", 1, true) then
+			if is_hero_aff or is_gen_aff then
 				B.loose_queue[#B.loose_queue + 1] = idx
 			end
 		end
@@ -2736,8 +2757,7 @@ function B.try_auto_socket_loose(sync_only)
 	-- BEFORE scanning InventoryAugmentGrid so stale closed-grid child indices (e.g. phantom socket 4/5) are filtered out!
 	local aug_lib = B.AUG or use("assets.dc_augments")
 	B.AUG = aug_lib
-	if not (B._gm and Entities.Contains(B._gm)) then B.current_round() end
-	local gm_ent = (B._gm and Entities.Contains(B._gm)) and B._gm or nil
+	local gm_ent = B.game_mode()
 	local affix_by_item, mgr_slotted, mgr_sock_counts, mgr_ids = aug_lib.read_affix_manager(gm_ent)
 
 	-- Read current socket state from InventoryAugmentGrid (works even when closed)
@@ -3006,8 +3026,7 @@ function B.try_auto_socket_loose(sync_only)
 	local hero_affs, generic_affs = {}, {}
 	local total_hero_cur = 0
 	for idx, nm in pairs(cur) do
-		if not nm:find("eldritch", 1, true)
-			and not nm:find("^item_dark_carnival_affix_relic_") then
+		if not nm:find("^item_dark_carnival_affix_relic_") then
 			local is_my_hero_aff = hero_pref and nm:sub(1, #hero_pref) == hero_pref
 			if is_my_hero_aff then total_hero_cur = total_hero_cur + 1 end
 			if idx and not mgr_slotted[idx] and not (B.perm_bad_affixes and B.perm_bad_affixes[idx]) then
@@ -3094,7 +3113,8 @@ function B.try_auto_socket_loose(sync_only)
 		-- to the geometrically & mechanically optimal item + socket!
 		local chosen = best_sock
 		local chosen_kind = aug_lib.classify(nil, target_aff.name)
-		if guessed_sock and chosen_kind=="extra_charge" then
+		local needs_active=chosen_kind=="extra_charge" or chosen_kind=="active_bonus"
+		if guessed_sock and needs_active then
 			gview=aug_lib.charge_grid(hero,mgr_sock_counts,affix_by_item,mgr_ids)
 			if #gview.cells==0 then
 				B.loose_open_next=t+0.65
@@ -3118,7 +3138,7 @@ function B.try_auto_socket_loose(sync_only)
 			})
 			if adv_l and adv_l.kind == "place" and adv_l.target then
 				chosen = adv_l.target
-			elseif chosen_kind == "extra_charge" or (adv_l and adv_l.kind == "keep" and chosen_kind == "active_bonus") then
+			elseif needs_active then
 				-- Don't waste +1 Item Charge / Active Bonus on passive-only items! Defer until an active item enters inventory.
 				B.deferred_loose = B.deferred_loose or {}
 				B.deferred_loose[target_aff.idx] = true
@@ -3356,7 +3376,7 @@ local function send_purchase(pick, way, forced_part)
         if pick.needs_active then
             -- A craft, swap or manual socket change can invalidate the plan.
             local aug=B.AUG or use("assets.dc_augments")
-            local by,_,counts,ids=aug.read_affix_manager(B._gm)
+            local by,_,counts,ids=aug.read_affix_manager(B.game_mode())
             local _,free=aug.free_sockets(Heroes.GetLocal(),B.read_grid(true),counts,by,ids,ITEM_DATA)
             if free==0 then return false,"нет свободного гнезда в активном предмете" end
         end
@@ -3946,9 +3966,10 @@ local function auto_buy()
 		end
 	end
 	if not pick then
-		for _, p in ipairs(shop.picked or {}) do
+		for _, projected in ipairs(shop.picked or {}) do
+			local p=projected.live or projected
 			local k = pick_key(p)
-			if p.kind~="life" and (p.kind~="part" or B.can_reserve_part(p,shop.offers,final_s)) and not p.defer and not B.purchase_block(p.item) and not buyer.skip[k] and not (final_s and p.kind == "scroll") then
+			if (not projected.live or (p.gain or 0)>0) and p.kind~="life" and (p.kind~="part" or B.can_reserve_part(p,shop.offers,final_s)) and not p.defer and not B.purchase_block(p.item) and not buyer.skip[k] and not (final_s and p.kind == "scroll") then
 				if p.kind == "craft" and (p.cost or 0) <= money then
 					if buyer.craft_disabled then
 						buyer.skip[k] = true

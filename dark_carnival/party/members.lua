@@ -662,6 +662,7 @@ local function apply_auto_queue_difficulty(diff_1based)
 			if not pcall(w.Set, w, idx0) then return false end
 			local ok_read, selected = pcall(w.Get, w)
 			if not ok_read or selected ~= idx0 then return false end
+			scope.routines.notice("difficulty","Umbrella · сложность автопоиска "..idx1,"Umbrella · auto queue difficulty "..idx1)
 			aq_state.last_diff = idx1
 			Log.Write(string.format("[DC-Party] Auto Queue Difficulties -> %s (D%d)", tostring(target_name), idx1))
 		end
@@ -684,14 +685,15 @@ local function apply_auto_queue_difficulty(diff_1based)
 				pcall(w.Update, w, items, {target_name})
 			end
 		end
-		if changed or aq_state.last_diff ~= idx1 then
-			aq_state.last_diff = idx1
-			Log.Write(string.format("[DC-Party] Auto Queue Difficulties -> %s (D%d)", tostring(target_name), idx1))
-		end
 		for i, name in ipairs(items) do
 			local ok, on = pcall(w.Get, w, name)
 			if not ok or on ~= (i == idx1) then return false end
 		end
+		if changed then
+			scope.routines.notice("difficulty","Umbrella · сложность автопоиска "..idx1,"Umbrella · auto queue difficulty "..idx1)
+			Log.Write(string.format("[DC-Party] Auto Queue Difficulties -> %s (D%d)", tostring(target_name), idx1))
+		end
+		aq_state.last_diff=idx1
 		return true
 	end
 	return false
@@ -723,6 +725,8 @@ local function apply_auto_queue(want_on, target_diff, reason)
 			return
 		end
 		aq_state.last_set = want_on
+		scope.routines.notice("queue",want_on and "Umbrella · автопоиск включён" or "Umbrella · автопоиск отключён",
+			want_on and "Umbrella · auto queue enabled" or "Umbrella · auto queue disabled")
 		local why = reason or (want_on and "пати собрана, вы лидер" or "добор пати")
 		Log.Write(string.format("[DC-Party] Auto Queue -> %s (%s)", want_on and "ON" or "OFF", why))
 	end

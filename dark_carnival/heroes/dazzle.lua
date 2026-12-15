@@ -8,7 +8,7 @@ local dist=scope.dist
 local function dazzle_aid(hero,ctx,allow_fn)
 	local sg=hb.find_ab(hero,{"dazzle_shallow_grave","dazzle_shallow_grave_dc"},allow_fn)
 	if sg and hb.ready_ok(hero,sg,ctx) then
-		local target=hb.urgent_save(hero,ctx,hb.ab_range(hero,sg,900),fight.has_relic(hero,"gravediggers_cloak"))
+		local target=hb.urgent_save(hero,ctx,hb.ab_range(hero,sg,900),fight.has_relic(hero,"gravediggers_cloak"),sg)
 		if target then return hb.cast_tgt(sg,target,ctx) end
 	end
 	local sw=hb.find_ab(hero,{"dazzle_shadow_wave_dc","dazzle_shadow_wave"},allow_fn)

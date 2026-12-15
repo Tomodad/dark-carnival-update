@@ -153,6 +153,33 @@ local TUBBY_TANK_HEROES = {
 M.ACTIVE_CHARGE_SCORE = ACTIVE_CHARGE_SCORE
 M.ACTIVE_BONUS_SCORE = ACTIVE_BONUS_SCORE
 
+-- Avoid byte-wise locale conversion of UTF-8 in the Russian shop.
+function M.upper(s)
+	if not s:find("[\128-\255]") then return s:upper() end
+	s=s:gsub("[a-z]",string.upper)
+	if not s:find("[\xD0\xD1]") then return s end
+	s=s:gsub("\xD0([\xB0-\xBF])",function(c) return "\xD0"..string.char(c:byte()-32) end)
+	s=s:gsub("\xD1([\x80-\x8F])",function(c) return "\xD0"..string.char(c:byte()+32) end)
+	return (s:gsub("\xD1\x91","\xD0\x81"))
+end
+
+local function lower(s)
+	if not s:find("[\xD0\xD1]") then return s:lower() end
+	s=s:gsub("[A-Z]",string.lower)
+	s=s:gsub("\xD0([\x90-\x9F])",function(c) return "\xD0"..string.char(c:byte()+32) end)
+	s=s:gsub("\xD0([\xA0-\xAF])",function(c) return "\xD1"..string.char(c:byte()-32) end)
+	return (s:gsub("\xD0\x81","\xD1\x91"))
+end
+
+-- The names of Bex's Eldritch Grasp and Curse Whistle are not penalties.
+function M.curse_id(id)
+	if type(id)~="string" or id=="" then return false end
+	local key=id:lower():gsub("^item_dark_carnival_affix_","")
+	return key=="eldritch" or key=="curse" or key=="cursed"
+		or (key:find("^eldritch_")~=nil and not key:find("^eldritch_grasp"))
+		or (key:find("^cursed?_")~=nil and not key:find("^curse_whistle"))
+end
+
 -- Classify any augment (UI `aug` table and/or internal entity `raw_name`) into exact mechanical role.
 function M.classify(aug, raw_name)
 	local rar = (type(aug) == "table" and tonumber(aug.rarity)) or 1
@@ -160,11 +187,12 @@ function M.classify(aug, raw_name)
 	local title = (type(aug) == "table" and tostring(aug.title or "")) or ""
 	local icon = (type(aug) == "table" and tostring(aug.icon or "")) or ""
 	local lines = (type(aug) == "table" and aug.lines) or {}
-	local blob = (tostring(raw_name or "") .. " " .. ab .. " " .. title .. " " .. icon .. " " .. table.concat(lines, " ")):lower()
+	local blob = lower(tostring(raw_name or "") .. " " .. ab .. " " .. title .. " " .. icon .. " " .. table.concat(lines, " "))
 
 	if rar < 0 or (type(aug) == "table" and aug.eldritch)
-		or blob:find("eldritch", 1, true) or blob:find("curse", 1, true)
-		or blob:find("жутк", 1, true) or blob:find("проклят", 1, true) or blob:find("weakens you", 1, true) then
+		or M.curse_id(raw_name) or M.curse_id(ab) or M.curse_id(title)
+		or icon:lower():find("/eldritch[._]") or blob:find("weakens you", 1, true)
+		or blob:find("жуткая примочка",1,true) or lower(title):find("^проклят") or lower(title):find("^жутк") then
 		return "curse"
 	end
 	if blob:find("extra_charge", 1, true) or blob:find("second charge", 1, true)
@@ -297,7 +325,12 @@ function M.free_sockets(hero,view,counts,by_item,ids,item_data)
     if not (view and view.cells and #view.cells>0) then
         view=M.charge_grid(hero,counts,by_item,ids)
     end
-    local empty,active=0,0
+    local empty,active,known=0,0,true
+    -- Zero sockets and a missing snapshot have different meanings.
+    for slot=0,5 do
+        local it=NPC.GetItemByIndex(hero,slot)
+        if it and not (counts and counts[Entity.GetIndex(it)]~=nil) then known=false;break end
+    end
     for _,cell in ipairs(view.cells or {}) do
         local slot=cell.slot
         local it=slot and slot>=0 and slot<=5 and NPC.GetItemByIndex(hero,slot)
@@ -314,7 +347,7 @@ function M.free_sockets(hero,view,counts,by_item,ids,item_data)
             end
         end
     end
-    return empty,active
+    return empty,active,known
 end
 
 local function socket_kind(sock, raw_aff)
@@ -517,7 +550,7 @@ function M.best_socket(view, aug, raw_name, hero, ctx)
 				else
 					if not equipped then cell.inactive = true end
 					if equipped and item and iname and new_w and new_w > 0 and aug_kind ~= "curse"
-						and aug_kind~="extra_charge" then
+						and aug_kind~="extra_charge" and (aug_kind~="active_bonus" or is_active_item(iname,ctx.item_data)) then
 						local raw_a = cell_affs and cell_affs[sidx] or nil
 						local old_kind = socket_kind(sock, raw_a)
 						local old_rar = sock.rarity or 1
@@ -555,7 +588,7 @@ function M.best_socket(view, aug, raw_name, hero, ctx)
 	end
 	if best_place then return {kind = "place", target = best_place, aug_kind = aug_kind} end
 	if best_swap then return {kind = "swap", target = best_swap, aug_kind = aug_kind} end
-	if aug_kind=="extra_charge" and best_park_sc<=-10000 then return {kind="keep",aug_kind=aug_kind} end
+	if (aug_kind=="extra_charge" or aug_kind=="active_bonus") and best_park_sc<=-10000 then return {kind="keep",aug_kind=aug_kind} end
 	if best_park then return {kind = "park", target = best_park, aug_kind = aug_kind} end
 	return {kind = "keep", aug_kind = aug_kind}
 end

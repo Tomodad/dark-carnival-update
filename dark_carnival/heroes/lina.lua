@@ -88,6 +88,32 @@ function hb.lina(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
 	local units = ctx.units
 
+	-- Take a likely lethal hit on an elite before starting a slower sequence.
+	-- Do not infer kill damage from a percentage of maximum health.
+	local damage=math.max(1,attack_damage(hero))
+	local reach=(NPC.GetAttackRange(hero) or 600)+(NPC.GetAttackRangeBonus(hero) or 0)
+	local lag=hb.find_ab(hero,{"lina_laguna_blade_dc","lina_laguna_blade"},allow_fn)
+	local ready_lag=lag and not ctx.dodge_pending and not ctx.dodge_only and hb.ready_ok(hero,lag,ctx)
+	if ready_lag and not ctx.kiting and not ctx.exit_rush then
+		local raw=scope.special(lag,{"damage"})
+		if raw>0 then
+			local range=hb.ab_range(hero,lag,750)
+			local delay=scope.special(lag,{"damage_delay"})
+			local eta=(Ability.GetCastPoint(lag,false) or 0.3)+(delay>0 and delay or 0.25)
+			local pick,weight
+			for _,u in ipairs(units) do
+				local d=scope.dist(hx,hy,u.x,u.y)
+				if u.hp and d<=range and (d>reach or u.hp>damage) and fight.elite(u) and fight.volley_target(u) then
+					local score=(u.weight or 1)+(u==ctx.focus and 0.6 or 0)
+					if (not pick or score>weight) and hb.magic_finish(hero,u,raw,eta) then
+						pick,weight=u,score
+					end
+				end
+			end
+			if pick then return hb.cast_tgt(lag,pick.npc,ctx) end
+		end
+	end
+
 	-- 1) Flame Cloak (Scepter spell amp + flying + magic resist)
 	local fc = hb.find_ab(hero, {"lina_flame_cloak"}, allow_fn)
 	if fc and hb.ready_ok(hero, fc, ctx) and (ctx.big or #units >= 3 or ctx.hp < 0.65) then
@@ -97,8 +123,6 @@ function hb.lina(hero, ctx, allow_fn)
 	-- 2) Light Strike Array (Brightest Core launches fireballs toward nearest enemies!)
 	local lsa=hb.find_ab(hero,{"lina_light_strike_array_dc","lina_light_strike_array"},allow_fn)
 	local scorch=fight.has_relic(hero,"smoldering_soul")
-	local damage=math.max(1,attack_damage(hero))
-	local reach=(NPC.GetAttackRange(hero) or 600)+(NPC.GetAttackRangeBonus(hero) or 0)
 	if lsa and hb.ready_ok(hero,lsa,ctx) then
 		local rng=hb.ab_range(hero,lsa,700)
 		local radius=scope.special(lsa,{"light_strike_array_aoe"})
@@ -136,12 +160,13 @@ function hb.lina(hero, ctx, allow_fn)
 		end
 	end
 
-	local lag=hb.find_ab(hero,{"lina_laguna_blade"},allow_fn)
-	if lag and hb.ready_ok(hero,lag,ctx) then
+	if ready_lag then
 		local split=fight.has_relic(hero,"splintered_bolt")
 		if precious_ok(ctx) or split then
 			local u=laguna_target(ctx,hx,hy,hb.ab_range(hero,lag,750),damage,split)
-			if u then return hb.cast_tgt(lag,u.npc,ctx) end
+			if fight.volley_target(u) and not (#units==1 and u.hp and u.hp<=damage and scope.dist(hx,hy,u.x,u.y)<=reach) then
+				return hb.cast_tgt(lag,u.npc,ctx)
+			end
 		end
 	end
 	return false

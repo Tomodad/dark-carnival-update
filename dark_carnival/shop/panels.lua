@@ -102,13 +102,8 @@ local function image_src(panel)
 	end
 end
 
--- string.upper leaves Cyrillic alone; the RU shop may print names in either case
-local function upper(text)
-	text = text:upper()
-	text = text:gsub("\xD0([\xB0-\xBF])", function(c) return "\xD0" .. string.char(c:byte() - 0x20) end)
-	text = text:gsub("\xD1([\x80-\x8F])", function(c) return "\xD0" .. string.char(c:byte() + 0x20) end)
-	return (text:gsub("\xD1\x91", "\xD0\x81"))
-end
+local augments=use("assets.dc_augments")
+local upper=augments.upper
 
 local ITEM_IDS = use("assets.dc_item_ids")
 
@@ -259,10 +254,11 @@ local function read_augment(details)
 	each_child(details, function(q)
 		if not q:IsVisible() then return false end
 		local id = q:GetID() or ""
-		if id == "AugmentDetailsEldritch" or id:lower():find("eldritch", 1, true) or id:lower():find("curse", 1, true) then
+		if id:find("^AugmentDetailsEldritch") or id:find("^AugmentDetailsCurse") or augments.curse_id(id) then
 			-- eldritch / negative stage-3 augments list their penalties in their own block
 			aug.rarity = -3
 			each_child(q, function(r)
+				if not r:IsVisible() then return false end
 				local t = text_of(r)
 				if t and t ~= "" then aug.lines[#aug.lines + 1] = t end
 			end)
@@ -276,7 +272,7 @@ local function read_augment(details)
 		if id == "AugmentAbilityImage" and not aug.icon then aug.icon = image_src(q) end
 		if id == "AugmentDetailsRarityLabel" then
 			local word = q:GetText() or ""
-			local trimmed = word:match("^%s*(.-)%s*$") or word
+			local trimmed = word:match("^[ \r\n\t]*(.-)[ \r\n\t]*$") or word
 			local rval = RARITY[trimmed] or RARITY[upper(trimmed)]
 			if not rval then
 				local uw = upper(trimmed)
@@ -318,6 +314,7 @@ local function read_augment(details)
 	if (aug.rarity or 1) > 0 and #aug.lines > 0 then
 		local neg_lines, pos_lines = 0, 0
 		for _, ln in ipairs(aug.lines) do
+			ln=ln:gsub("<[^>]+>"," "):gsub("−","-"):gsub("–","-"):gsub("—","-"):gsub(" "," ")
 			local ul = upper(ln)
 			local is_cd = ul:find("COOLDOWN", 1, true) or ul:find("ПЕРЕЗАР", 1, true)
 				or ul:find("MANA COST", 1, true) or ul:find("РАСХОД МАН", 1, true)
@@ -326,10 +323,13 @@ local function read_augment(details)
 			local is_dmg_taken = ul:find("DAMAGE TAKEN", 1, true) or ul:find("INCOMING DAMAGE", 1, true)
 				or ul:find("ПОЛУЧАЕМ", 1, true) or ul:find("SHOP COST", 1, true) or ul:find("GOLD COST", 1, true)
 				or ul:find("СТОИМОСТ", 1, true)
-			if ln:find("^%s*%-") or ln:find("%s%-%d") then
+			if ul:find("REDUCTION",1,true) or ul:find("СОКРАЩЕН",1,true) or ul:find("УМЕНЬШЕН",1,true) then
+				is_cd,is_dmg_taken=false,false
+			end
+			if ln:find("^%s*%-%s*%d") or ln:find("[%s:]%-%s*%d") then
 				if is_cd or is_dmg_taken then pos_lines = pos_lines + 1 else neg_lines = neg_lines + 1 end
-			elseif ln:find("^%s*%+") or ln:find("%s%+%d") then
-				if is_dmg_taken or ul:find("COOLDOWN", 1, true) or ul:find("ПЕРЕЗАР", 1, true) then
+			elseif ln:find("^%s*%+%s*%d") or ln:find("[%s:]%+%s*%d") then
+				if is_dmg_taken or is_cd then
 					neg_lines = neg_lines + 1
 				else
 					pos_lines = pos_lines + 1
@@ -522,7 +522,10 @@ local function read_offer(card, need_plan)
 				local pt = p:GetPanelType()
 				if pt == "DOTADarkCarnivalAugmentDetails" then
 					local aug = read_augment(p)
-					if aug then part.augments[#part.augments + 1] = aug end
+					if aug then
+						aug.row=i
+						part.augments[#part.augments + 1] = aug
+					end
 					return false
 				end
 				if not part.item and pt == "Image" then
@@ -1086,7 +1089,9 @@ local function read_scrolls(need_plan)
 				local kind = p:GetPanelType()
 				if kind == "DOTADarkCarnivalAugmentDetails" then entry.aug = read_augment(p) return false end
 				local t = kind == "Label" and p:GetText()
-				if t and is_number(t) then entry.price = number_of(t) end
+				if t and is_number(t) then
+					entry.price,entry.price_label,entry.price_text=number_of(t),p,t
+				end
 			end)
 			if entry.aug and entry.price then
 				entry.aug.scroll_price = entry.price
@@ -1124,8 +1129,10 @@ local function read_limited(specials)
 							entry.discount = math.max(entry.discount, number_of(t) or 0)
 						elseif is_number(t) then
 							numbers[#numbers + 1] = number_of(t)
+							entry.price_label,entry.price_text=p,t
 						elseif not entry.item then
 							entry.item = item_by_title(t)
+							if entry.item then entry.title_label,entry.title_text=p,t end
 						end
 					end
 				end

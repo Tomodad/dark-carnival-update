@@ -9,7 +9,7 @@ scope.final_shop = F
 -- placement only. Closing the inventory grid here can dismiss the whole shop.
 local function board(hero, lib)
 	local view = scope.read_grid(true)
-	local by_item, slotted, counts, ids = lib.read_affix_manager(B._gm and Entities.Contains(B._gm) and B._gm or nil)
+	local by_item, slotted, counts, ids = lib.read_affix_manager(B.game_mode())
 	local cells, free, occupied = {}, 0, {}
 	for slot = 0, 5 do
 		local item = NPC.GetItemByIndex(hero, slot)

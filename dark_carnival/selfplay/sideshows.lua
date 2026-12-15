@@ -4497,15 +4497,14 @@ end
 
 -- Active sideshow auto-detector: catches Act 2 minigames even if the HUD class name omits `bonus_`
 -- (e.g. `sideshow_*`, `minigame_*`, or delayed HUD class update right after teleport).
-function side.detect_kind(hero)
-	local enc = (run.encounter or ""):lower()
+local function detect_kind(hero,enc)
 	if enc:find("cannon", 1, true) then return "cannon" end
 	if enc:find("unicycle", 1, true) or enc:find("motorcycle", 1, true) or enc:find("motorbike", 1, true)
 		or enc:find("bike", 1, true) or enc:find("race", 1, true) or enc:find("derby", 1, true) then
 		return "unicycle"
 	end
 	if enc:find("globe", 1, true) or enc:find("balloon", 1, true)
-		or (enc:find("ball", 1, true) and not enc:find("cannon", 1, true)) then
+		or (enc:find("ball",1,true) and not enc:find("cannon",1,true) and not enc:find("ball_park",1,true)) then
 		return "globe"
 	end
 	if enc:find("tight_rope", 1, true) or enc:find("rope", 1, true) then return "rope" end
@@ -4514,9 +4513,16 @@ function side.detect_kind(hero)
 		return "brawl"
 	end
 	-- Ability / modifier fingerprint fallback (zero false positives on normal combat waves!)
-	if NPC.GetAbility(hero, "dark_carnival_hero_cannonball_fire")
-		or side.find_ability_matching(hero, {"cannonball_fire", "cannon_fire"}) then
-		return "cannon"
+	if NPC.GetAbility(hero,"dark_carnival_hero_cannonball_fire") then return "cannon" end
+	local race=false
+	for i=0,23 do
+		local ab=NPC.GetAbilityByIndex(hero,i)
+		if ab and not Ability.IsHidden(ab) and Ability.IsActivated(ab) then
+			local key=(Ability.GetName(ab) or ""):lower()
+			if key:find("cannonball_fire",1,true) or key:find("cannon_fire",1,true) then return "cannon" end
+			if key:find("unicycle_race",1,true) or key:find("motorcycle_race",1,true)
+				or key:find("bike_boost",1,true) then race=true end
+		end
 	end
 	if NPC.GetAbility(hero, "dark_carnival_mystery_box_open")
 		or NPC.HasModifier(hero, "modifier_dark_carnival_mystery_box_in_box") then
@@ -4527,7 +4533,7 @@ function side.detect_kind(hero)
 	end
 	if NPC.GetAbility(hero, "unicycle_race_speed_boost") or NPC.GetAbility(hero, "unicycle_race_slow_down")
 		or NPC.GetAbility(hero, "unicycle_race_bananas") or NPC.GetAbility(hero, "unicycle_race_summon_unicycle")
-		or side.find_ability_matching(hero, {"unicycle_race", "motorcycle_race", "bike_boost"}) then
+		or race then
 		return "unicycle"
 	end
 	local hmods = side.all_mods_str(hero)
@@ -4540,6 +4546,17 @@ function side.detect_kind(hero)
 		return "other"
 	end
 	return nil
+end
+
+function side.detect_kind(hero)
+	local tick=scope.routines
+	local cached=tick.side_check
+	if cached and cached.hero==hero and cached.enc==run.encounter and cached.stage==run.stage_start_at then
+		return cached.kind
+	end
+	local kind=detect_kind(hero,(run.encounter or ""):lower())
+	if tick.frame then tick.side_check={hero=hero,enc=run.encounter,stage=run.stage_start_at,kind=kind} end
+	return kind
 end
 
 -- Debug survey while inside a minigame (gated by the "Debug" UI toggle, once per stage):

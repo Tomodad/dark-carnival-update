@@ -22,7 +22,7 @@ function hb.mars(hero, ctx, allow_fn)
 		local want_on = has_std and (not ctx.kiting) and ctx.hp >= 0.36 and near_n >= 1
 		if want_on and not is_on and ready(hero, bul) then
 			if has(bbeh, B_TOGGLE) and not has(bbeh, B_POINT) then
-				Ability.Toggle(bul, false, ctx.push == true, true, ctx.tag)
+				if Ability.Toggle(bul, false, ctx.push == true, true, ctx.tag)==false then return false end
 				mark(bul)
 				return true, 0, true
 			elseif has(bbeh, B_POINT) then
@@ -35,7 +35,7 @@ function hb.mars(hero, ctx, allow_fn)
 			end
 		elseif (not want_on) and is_on and ready(hero, bul) then
 			if has(bbeh, B_TOGGLE) and not has(bbeh, B_POINT) then
-				Ability.Toggle(bul, false, ctx.push == true, true, ctx.tag)
+				if Ability.Toggle(bul, false, ctx.push == true, true, ctx.tag)==false then return false end
 				mark(bul)
 				return true, 0, true
 			elseif has(bbeh, B_POINT) then

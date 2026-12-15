@@ -11,7 +11,7 @@ local function oracle_support(hero,ctx,allow_fn)
 	local team=hb.support_rows(hero,ctx)
 	local fp=hb.find_ab(hero,{"oracle_false_promise_dc","oracle_false_promise"},allow_fn)
 	if fp and hb.ready_ok(hero,fp,ctx) then
-		local target=hb.urgent_save(hero,ctx,hb.ab_range(hero,fp,800))
+		local target=hb.urgent_save(hero,ctx,hb.ab_range(hero,fp,800),false,fp)
 		if target then return hb.cast_tgt(fp,target,ctx) end
 		-- The reward from Manuscripts is delayed. Keep the rescue for real pressure.
 		if fight.has_relic(hero,"false_prophets_manuscripts") and ctx.hp<0.49
@@ -98,7 +98,10 @@ function hb.oracle(hero,ctx,allow_fn)
 		local u=fight.best_unit(hx,hy,units,rng,0,ctx.focus,true)
 		local damage=special(pf,{"damage"})
 		-- Flames also heals enemies. Use alone only as a finisher.
-		if fight.volley_target(u) and damage>0 and u.hp<=damage*0.65 then return hb.cast_tgt(pf,u.npc,ctx) end
+		if fight.volley_target(u) and damage>0 and u.hp and u.hp<=damage*0.65
+			and hb.magic_finish(hero,u,damage,Ability.GetCastPoint(pf,false) or 0.1) then
+			return hb.cast_tgt(pf,u.npc,ctx)
+		end
 	end
 	return false
 end

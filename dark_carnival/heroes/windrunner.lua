@@ -107,22 +107,31 @@ function hb.windrunner(hero, ctx, allow_fn)
 	local ps = hb.find_ab(hero, {"windrunner_powershot_dc", "windrunner_powershot"}, allow_fn)
 	if ps and hb.ready_ok(hero, ps, ctx) and ctx.hp >= 0.48 and hb.can_channel(ctx,320) then
 		local sinew = fight.has_relic(hero,"behemoths_sinew")
-		if sinew then
-			local best_b, best_hp = nil, math.huge
-			for i = 1, #units do
-				local u = units[i]
-				if (u.big or u.hero) and dist(hx, hy, u.x, u.y) <= 2100 and (u.hp or 0) < best_hp then
-					local mhp = math.max(1, Entity.GetMaxHealth(u.npc))
-					if (u.hp or mhp) / mhp <= 0.55 then
-						best_hp, best_b = u.hp or mhp, u
+		local speed=special(ps,{"arrow_speed"})
+		if speed<=0 then speed=3000 end
+		local range=special(ps,{"arrow_range"})
+		if range<=0 then range=3000 end
+		local radius=special(ps,{"arrow_width"})
+		if radius<=0 then radius=125 end
+		-- Powershot DC has a one-second channel in the mode KV.
+		local prep=(Ability.GetCastPoint(ps,false) or 0)+1.0
+		local targets,preferred={},nil
+		local best_hp=math.huge
+		for _,u in ipairs(units) do
+			if fight.volley_target(u) then
+				local dx,dy=hb.intercept(u,hx,hy,prep,speed,range)
+				if dx then
+					local p={x=hx+dx,y=hy+dy,npc=u.npc,vx=0,vy=0,hull=u.hull or 24,weight=u.weight or 1}
+					targets[#targets+1]=p
+					if sinew and fight.elite(u) and u.hp and u.hp<best_hp
+						and u.hp<=math.max(1,Entity.GetMaxHealth(u.npc))*0.55 then
+						preferred,best_hp=p,u.hp
 					end
 				end
 			end
-			if best_b then
-				return hb.cast_pos(ps, best_b.x, best_b.y, ctx)
-			end
 		end
-		local x, y, sc, hits = fight.best_line(hx, hy, units, 160, 2200, 3000, 0.5, ctx.focus)
+		if preferred then return hb.cast_pos(ps,preferred.x,preferred.y,ctx) end
+		local x,y,sc,hits=fight.best_line(hx,hy,targets,radius*2,range,0,0,ctx.focus)
 		if x and (hits >= 2 or sc >= 2.2 or (sinew and sc >= 1.5)) then
 			return hb.cast_pos(ps, x, y, ctx)
 		end

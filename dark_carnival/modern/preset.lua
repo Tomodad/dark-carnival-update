@@ -25,6 +25,32 @@ apply:ToolTip(ru and "Включить автонастройку и наш до
     or "Enable automatic setup and our dodger. Outside a match, apply when autoplay starts. Leaves autoplay, queue and match acceptance unchanged.")
 local status=settings:Find("Setup status") or settings:Label("Setup status")
 local last_status,next_setup,stopped=nil,0,false
+local notices,notice=scope.routines.notices,scope.routines.notice
+local notice_font
+function M.OnDraw()
+    if #notices==0 then return end
+    local now=os.clock()
+    for i=#notices,1,-1 do
+        if now>=notices[i].expires then table.remove(notices,i) end
+    end
+    if #notices==0 or not Render or not Render.LoadFont then return end
+    notice_font=notice_font or Render.LoadFont("Inter",Enum.FontCreate.FONTFLAG_ANTIALIAS,600)
+    if not notice_font then return end
+    local screen=Render.ScreenSize()
+    if not screen or screen.x<1 or screen.y<1 then return end
+    local size=math.max(13,math.min(18,math.floor(screen.y/72)))
+    local y=math.floor(screen.y*0.32)
+    for _,entry in ipairs(notices) do
+        if entry.width~=screen.x or entry.size~=size then
+            local line=ru and entry.ru or entry.en
+            local w=Render.TextSize(notice_font,size,line).x
+            entry.size,entry.width,entry.line,entry.w=size,screen.x,line,w
+        end
+        Render.FilledRect(Vec2(16,y),Vec2(40+entry.w,y+size+14),Color(14,22,34,244),6,Enum.DrawFlags.RoundCornersAll)
+        Render.Text(notice_font,size,entry.line,Vec2(28,y+5),Color(255,215,132,255))
+        y=y+size+18
+    end
+end
 local function report(text)
     if text==last_status then return end
     status:ForceLocalization(text)
@@ -61,7 +87,9 @@ local function hero_setup(name)
         if old~=name then
             local w=hero_widget(old,id)
             local state=switch_value(w)
-            if state or (state==false and write_switch(w,true)) then changed[old]=nil
+            if state or (state==false and write_switch(w,true)) then
+                changed[old]=nil
+                notice("combo","Umbrella · профиль "..old.." восстановлен","Umbrella · restored "..old.." profile")
             else clean=false end
         end
     end
@@ -80,6 +108,9 @@ local function hero_setup(name)
         if not pcall(w.Set,w,false) then return false end
         changed[name]=id
         if switch_value(w)~=false then return false end
+        local label=id=="Enable" and (ru and "профиль" or "profile") or (ru and "автокомбо" or "auto combo")
+        notice("combo","Umbrella · "..name.." · временно отключено управление ("..label.."). Возврат через автонастройку",
+            "Umbrella · paused "..name.." "..label..". Turn off Automatic setup to restore")
     end
     return clean
 end
@@ -172,47 +203,87 @@ local function find_umb(group, widget)
 	return nil
 end
 
-local done_base = (Config and Config.ReadInt and Config.ReadInt("dc_first_run", "applied_v2", 0) == 1) or false
-local done = done_base
+local done = Config.ReadInt("dc_first_run","applied_v2",0)==1
 local tries, next_t = 0, 0
 
-local function apply_once()
-	if done then return end
-	if not done_base then
-		local main_w = find_umb("General", "Enable Dark Carnival")
-		if not main_w then return end
-		local touched = 0
-		for _, entry in ipairs(GLOBAL_SETTINGS) do
-			local w = find_path(entry.path)
-			if w and w.Get and w.Set then
-				local ok_g, cur = pcall(w.Get, w)
-				if ok_g and cur ~= entry.val then
-					pcall(w.Set, w, entry.val)
-					touched = touched + 1
-				end
-			end
-		end
-		for _, row in ipairs(UMB_BOOLS) do
-			local w = find_umb(row[1], row[2])
-			if w and w.Get and w.Set then
-				local ok_g, cur = pcall(w.Get, w)
-				if ok_g and cur ~= row[3] then
-					pcall(w.Set, w, row[3])
-					touched = touched + 1
-				end
-			end
-		end
-		done_base = true
-		if Config and Config.WriteInt then
-			pcall(Config.WriteInt, "dc_first_run", "applied_v2", 1)
-		end
-		if Log and Log.Write then
-			Log.Write(string.format("[DarkCarnival] First-run Umbrella defaults applied (%d updated).", touched))
-		end
-	end
-	done = done_base
+-- Only opt-in changes with a saved prior value can be undone. Never guess
+-- the state of a profile that was applied by an older version.
+local section="dc_first_run"
+local undo=settings:Find("Undo extra preset") or settings:Button("Undo extra preset",function() end)
+undo:ForceLocalization(ru and "Вернуть дополнительные настройки" or "Undo extra settings")
+local function each_setting(fn)
+    for _,e in ipairs(GLOBAL_SETTINGS) do fn(e.label,e.val,find_path(e.path)) end
+    for _,row in ipairs(UMB_BOOLS) do fn(row[2],row[3],find_umb(row[1],row[2])) end
 end
+local function snapshot_key(key)
+    return "prior_"..key:gsub("[^a-zA-Z0-9]","_")
+end
+local function read_saved(key)
+    local ok,str=pcall(Config.ReadString,section,snapshot_key(key),"")
+    if ok and str~="" then return str end
+end
+local function store(key,value)
+    return pcall(Config.WriteString,section,snapshot_key(key),value)
+        and read_saved(key)==(value~="" and value or nil)
+end
+local function restore_extra()
+    local pending=false
+    each_setting(function(key,expected,w)
+        local old=read_saved(key)
+        if not old then return end
+        if not w or not w.Get or not w.Set then pending=true return end
+        local ok,cur=pcall(w.Get,w)
+        if not ok or type(cur)~=type(expected) then pending=true return end
+        if cur==expected then
+            local value
+            if type(expected)=="boolean" then value=old=="true" else value=tonumber(old) end
+            if value==nil or not pcall(w.Set,w,value) then pending=true return end
+            ok,cur=pcall(w.Get,w)
+            if not ok or cur~=value then pending=true return end
+        end
+        if not store(key,"") then pending=true end
+    end)
+    undo:Visible(pending)
+    if pending then
+        notice("extra","Umbrella · часть настроек недоступна, повторите возврат","Umbrella · some settings unavailable, try undo again")
+    else
+        preset_switch:Set(false)
+        done,tries,next_t=false,0,0
+        pcall(Config.WriteInt,section,"applied_v2",0)
+        notice("extra","Umbrella · дополнительные настройки возвращены","Umbrella · restored extra settings")
+    end
+end
+undo:SetCallback(restore_extra)
+undo:Visible(false)
+for _,e in ipairs(GLOBAL_SETTINGS) do if read_saved(e.label) then undo:Visible(true) end end
+for _,e in ipairs(UMB_BOOLS) do if read_saved(e[2]) then undo:Visible(true) end end
 
+local function apply_once()
+    if done or not find_umb("General","Enable Dark Carnival") then return end
+    local touched,failed=0,false
+    each_setting(function(key,want,w)
+        if not w or not w.Get or not w.Set then return end
+        local ok,cur=pcall(w.Get,w)
+        if not ok or type(cur)~=type(want) or cur==want then return end
+        if not read_saved(key) and not store(key,tostring(cur)) then failed=true return end
+        undo:Visible(true)
+        if not pcall(w.Set,w,want) then failed=true return end
+        local read,value=pcall(w.Get,w)
+        if not read or value~=want then failed=true return end
+        touched=touched+1
+    end)
+    if touched>0 then
+        notice("extra","Umbrella · изменено настроек "..touched..". Отмена в разделе «Система»",
+            "Umbrella · changed "..touched.." settings. Undo in System")
+    end
+    if failed then
+        notice("retry","Umbrella · не удалось подтвердить часть настроек","Umbrella · some changes could not be verified")
+        return
+    end
+    done=true
+    pcall(Config.WriteInt,section,"applied_v2",1)
+    Log.Write(string.format("[DarkCarnival] First-run Umbrella defaults applied (%d updated).",touched))
+end
 
 local function tick()
 	if not preset_switch:Get() then return end

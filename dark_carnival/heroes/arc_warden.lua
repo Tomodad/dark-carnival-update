@@ -264,6 +264,7 @@ function hb.aw_best_field_pos(caster, hero, hero_alive, partner, units, rng, rad
 end
 
 function hb.aw_clone_order(player, clone, ord, target, pos, ab, ctx)
+	if ord==Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET and fight.reflecting(clone,target) then return false end
 	local push = ctx.push == true
 	local ok,accepted = pcall(Player.PrepareUnitOrders, player, ord, target, pos or Vector(0, 0, 0), ab,
 		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, clone, false, false, push, true, ctx.tag)
@@ -995,7 +996,7 @@ function fight.arc_warden_burst_items(hero,ctx,allowed_item)
 			local rng=hb.ab_range(hero,it,850)
 			local u=hb.aw_pick_debuff_target(hx,hy,units,rng,focus,hb.AW_DEBUFF_MODS[name],t)
 			if u and (u.big or u.hero or #units>=2)
-				and Ability.CastTarget(it,u.npc,false,ctx.push==true,true,ctx.tag)~=false then
+				and fight.target_order(ctx,it,u.npc)~=false then
 				note(it)
 				hb.aw_debuff_sent(name,u.npc,t)
 			end

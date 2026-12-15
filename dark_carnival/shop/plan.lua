@@ -17,7 +17,7 @@ end
 -- option: cost, worth(state) in gold, apply(state) after buying
 local function card_option(offer, prof, v, init_state)
 	local consumed, parts_sum, unowned_all_priced, inv_matched_any = {}, 0, true, false
-	local rem_inv = {}
+	local rem_inv,owned_rows = {},{}
 	if init_state and init_state.counts then
 		for k, cnt in pairs(init_state.counts) do if cnt > 0 then rem_inv[k] = cnt end end
 	end
@@ -50,6 +50,7 @@ local function card_option(offer, prof, v, init_state)
 				unowned_all_priced = false
 			end
 		end
+		if part.owned and part.index~=nil then owned_rows[part.index]=true end
 	end
 	-- the card's TOTAL is what the shop charges; guard against under-read TOTAL vs sum of missing rows,
 	-- BUT when we matched owned backpack/socketed parts that Panorama didn't deduct, trust parts_sum!
@@ -67,16 +68,22 @@ local function card_option(offer, prof, v, init_state)
 	local aug_pos, aug_neg, has_great_aug, best_fit = 0, 0, false, nil
 	local fit_rank = {curse = 4, great = 3, good = 2, weak = 1, bad = 0}
 	for _, aug in ipairs(offer.augments) do
-		local aw, _, is_great = augment_worth(aug, offer.item, prof, v, init_state)
-		aug.worth = aw
-		if aw >= 0 then
-			aug_pos = aug_pos + aw
-			if is_great or aug.fit == "great" then has_great_aug = true end
+		-- An item matched in the backpack can still appear as for sale in
+		-- Panorama. Its attached bonus was already paid for.
+		if owned_rows[aug.row] then
+			aug.worth,aug.fit=0,nil
 		else
-			aug_neg = aug_neg + aw
-		end
-		if aug.fit and (not best_fit or (fit_rank[aug.fit] or 0) > (fit_rank[best_fit] or 0)) then
-			best_fit = aug.fit
+			local aw, _, is_great = augment_worth(aug, offer.item, prof, v, init_state)
+			aug.worth = aw
+			if aw >= 0 then
+				aug_pos = aug_pos + aw
+				if is_great or aug.fit == "great" then has_great_aug = true end
+			else
+				aug_neg = aug_neg + aw
+			end
+			if aug.fit and (not best_fit or (fit_rank[aug.fit] or 0) > (fit_rank[best_fit] or 0)) then
+				best_fit = aug.fit
+			end
 		end
 	end
 	offer.cost, offer.aug_total, offer.aug_fit = cost, aug_pos + aug_neg, best_fit
@@ -169,17 +176,19 @@ end
 
 function B.scroll_option(entry, prof, v, init_state)
 	entry.cost = entry.price
-	local charge=(B.AUG or use("assets.dc_augments")).classify(entry.aug)=="extra_charge"
-	local is_curse = entry.aug and (entry.aug.rarity or 1) < 0
+	local kind=(B.AUG or use("assets.dc_augments")).classify(entry.aug)
+	local active=kind=="extra_charge" or kind=="active_bonus"
+	local is_curse = kind=="curse" or B.block_auto_card(entry.aug)
 	local w, _, top_scroll = augment_worth(entry.aug, nil, prof, v, init_state)
 	if is_curse then w = math.min(w or -1500, -1500); top_scroll = false end
 	entry.aug.worth = w
 	entry.top_scroll = top_scroll
-	entry.needs_active=charge
+	entry.needs_active=active
 	entry.is_curse = is_curse
 	entry.tag = is_curse and "curse_scroll" or (top_scroll and "top_scroll" or "scroll")
 	entry.worth = function(state)
-		if is_curse or (charge and (not state or (state.charge_sockets or 0)<1)) then return -9999 end
+		if is_curse or (active and (not state or (state.charge_sockets or 0)<1)) then return -9999 end
+		if state and state.sockets_known and (state.empty_sockets or 0)==0 then return 0 end
 		if state and #state.equipped == 0 then return 0 end
 		local emp = state and (state.empty_sockets or 0) or 0
 		local phase = B.build_phase(state, v)
@@ -233,17 +242,19 @@ function B.scroll_option(entry, prof, v, init_state)
 		return w * (top_scroll and 0.85 or 0.62)
 	end
 	-- augments only work in equipped items; pick the highest keep-score item
-	entry.apply = function(state)
-		if charge and state then state.charge_sockets=math.max(0,(state.charge_sockets or 0)-1) end
+	entry.apply = function(state,trial)
+		if active and state then state.charge_sockets=math.max(0,(state.charge_sockets or 0)-1) end
 		if state and (state.empty_sockets or 0) > 0 then
 			state.empty_sockets = state.empty_sockets - 1
+			if state.charge_sockets then state.charge_sockets=math.min(state.empty_sockets,state.charge_sockets) end
 		end
 		local best, best_k
 		for _, e in ipairs(state.equipped) do
 			local k = B.keep_score(e.name, prof, v, entry.aug)
 			if not best or k > best_k then best, best_k = e, k end
 		end
-		entry.host = best and best.name
+		local chosen=trial or entry
+		chosen.host = best and best.name
 	end
 	return entry
 end
@@ -313,7 +324,8 @@ local function lto_option(entry, prof, v, is_bot)
 				aug_neg = aug_neg + aw
 			end
 		end
-		entry.worth = function(state)
+		entry.worth = function(state,trial)
+			local entry=trial or entry
 			local gain, _, replaced, _, _, _, mult, tag, is_core = slot_change(item, {}, state, prof, v, entry.price)
 			local lto_ach_r = B.target_relic(item) and B.count_owned(item) == 0 and aug_neg >= 0
 			local lto_ach_p, lto_ach_sib = nil, 0
@@ -451,7 +463,8 @@ function B.craft_option(entry, prof, v, init_state)
 		return entry
 	end
 	local is_banned = B.NEVER_BUY[item] == true or B.EARLY_JUNK[item] == true
-	entry.worth = function(state)
+	entry.worth = function(state,trial)
+		local entry=trial or entry
 		if is_banned then return -9999 end
 		local gain, _, replaced, _, _, _, mult, tag, is_core, used_n = slot_change(item, consumed, state, prof, v, entry.price)
 		entry.tag = "craft:" .. (tag or "upg")
@@ -640,6 +653,22 @@ function B.plan_shop(options, money, state, prof, job)
 	job.save_target = save_target
 
 	local picked = {}
+	-- After the first choice, prices and role gaps refer to a hypothetical
+	-- inventory. Protect the live cards used by pins, sales and fallback.
+	local projected=false
+	local function project()
+		if projected or #picked==0 then return end
+		projected=true
+		local remaining={}
+		for _,live in ipairs(options) do
+			if not live.order and not live.defer and live.cost and live.cost<=money then
+				local trial={live=live}
+				for k,v in pairs(live) do trial[k]=v end
+				remaining[#remaining+1]=trial
+			end
+		end
+		options=remaining
+	end
 	local check_scroll=job.specials and job.specials.scrolls and #job.specials.scrolls>0
 	local function choose()
 		local finish,finish_value
@@ -683,7 +712,7 @@ function B.plan_shop(options, money, state, prof, job)
 					if #picked==0 and o.gain~=nil then
 						gain,replaced=o.gain,o.replaced
 					else
-						gain,replaced=B.shop_gain(o,state,ctx)
+						gain,replaced=B.shop_gain(o,state,ctx,projected)
 					end
 					-- Guard low late-game lambda: slot replacements still require strong items
 					local quality_ok = (not replaced) or o.kind == "craft" or o.is_core or (o.mult or 0) >= 0.92 or B.target_relic(o.item)
@@ -708,11 +737,12 @@ function B.plan_shop(options, money, state, prof, job)
 		picked[#picked + 1] = best
 		money = money - best.cost
 		state.money = money
-		best.apply(state)
+		best.apply(state,best)
 		return true
 	end
 	local complete,extras=false,0
 	return function()
+		project()
 		if not complete and #picked<10 and choose() then return false end
 		complete=true
 
@@ -749,7 +779,7 @@ function B.plan_shop(options, money, state, prof, job)
 							local f = o.filled or 0
 							if B.want_life_priority(o) then g = (f <= 1 and 9000) or (f == 2 and 5200) or 3000 end
 						else
-							local wg = o.worth and B.shop_gain(o,state,ctx)
+							local wg = o.worth and B.shop_gain(o,state,ctx,projected)
 							g = tonumber(wg) or o.gain or 0
 							if o.is_upgrade and g > 0 then g = g + 900 end
 						end
@@ -768,7 +798,7 @@ function B.plan_shop(options, money, state, prof, job)
 				picked[#picked + 1] = best_left
 				money = money - best_left.cost
 				state.money = money
-				if best_left.apply then best_left.apply(state) end
+				if best_left.apply then best_left.apply(state,best_left) end
 				extras=extras+1
 				return false
 			end
@@ -926,6 +956,14 @@ local function valid_batch(job,final)
 	for _,group in ipairs({job.specials.scrolls,job.specials.offers,job.specials.crafts}) do
 		for _,entry in ipairs(group) do
 			if entry.panel and (not entry.panel:IsValid() or not entry.panel:IsVisible()) then return false end
+			if entry.panel and (entry.kind=="scroll" or entry.kind=="offer") then
+				local p=entry.panel
+				if p:HasClass("Purchased") or p:HasClass("SoldOut") or p:HasClass("Disabled")
+					or (entry.kind=="offer" and p:HasClass("Owned")) then return false end
+				local label,title=entry.price_label,entry.title_label
+				if label and (not label:IsValid() or not label:IsVisible() or label:GetText()~=entry.price_text) then return false end
+				if title and (not title:IsValid() or not title:IsVisible() or title:GetText()~=entry.title_text) then return false end
+			end
 		end
 	end
 	return true
@@ -1616,8 +1654,7 @@ function socket_advice(view, prof)
 	local state = inventory_state(prof, v)
 	local aug_lib = B.AUG or use("assets.dc_augments")
 	B.AUG = aug_lib
-	if not (B._gm and Entities.Contains(B._gm)) and B.current_round then B.current_round() end
-	local by_item, _, sock_counts = aug_lib.read_affix_manager((B._gm and Entities.Contains(B._gm)) and B._gm or nil)
+	local by_item, _, sock_counts = aug_lib.read_affix_manager(B.game_mode())
 	return aug_lib.best_socket(view, view.placing, nil, hero, {
 		affix_by_item = by_item,
 		sock_counts = sock_counts,

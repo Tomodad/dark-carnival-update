@@ -5,6 +5,18 @@ local TEAM_ENEMY_BIT, B_NO_TARGET, B_POINT, log = scope.TEAM_ENEMY_BIT, scope.B_
 local B_TOGGLE, MAGIC_IMMUNE, TEAM_FRIENDLY_BIT, circle_score = scope.B_TOGGLE, scope.MAGIC_IMMUNE, scope.TEAM_FRIENDLY_BIT, scope.circle_score
 local B_PASSIVE, B_HIDDEN, B_AOE = scope.B_PASSIVE, scope.B_HIDDEN, scope.B_AOE
 
+-- The passive Shell barrier is not the 1.2 s reflection window.
+-- Guard only directed orders, including items, immediately before sending.
+function fight.reflecting(hero,target)
+	return target and target~=hero and NPC.HasModifier(target,"modifier_dark_carnival_elite_shell_counterspell")
+		and hero and Entity.GetTeamNum(hero)~=Entity.GetTeamNum(target)
+end
+
+function fight.target_order(ctx,ab,target)
+	if fight.reflecting(ctx.hero,target) then return false end
+	return Ability.CastTarget(ab,target,false,ctx.push==true,true,ctx.tag)
+end
+
 --#region Casting
 -- One fight snapshot, built once per tick by the caller.
 ---@class CarnivalFightCtx
@@ -166,10 +178,10 @@ local function cast_vector(ability, sx, sy, ex, ey, ctx)
 	if not cast_route_ok(ctx.tag, ability, sp) then return false end
 	local push = ctx.push == true
 	local v_ord = (Enum and Enum.UnitOrder and Enum.UnitOrder.DOTA_UNIT_ORDER_VECTOR_TARGET_POSITION) or 30
-	Player.PrepareUnitOrders(player, v_ord, nil, ep, ability,
-		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, ctx.hero, false, false, push, true, ctx.tag)
-	Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION, nil, sp, ability,
-		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, ctx.hero, false, false, push, true, ctx.tag)
+	if Player.PrepareUnitOrders(player, v_ord, nil, ep, ability,
+		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, ctx.hero, false, false, push, true, ctx.tag)==false then return false end
+	if Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION, nil, sp, ability,
+		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, ctx.hero, false, false, push, true, ctx.tag)==false then return false end
 	mark(ability)
 	return true
 end
@@ -330,6 +342,7 @@ function fight.contact_targets(ab, units, hx, hy, fallback)
 end
 
 function fight.cast_spell(ability, ctx)
+	if ctx.rejected and ctx.rejected[ability] then return false end
 	local hero = ctx.hero
 	if not ready(hero, ability) or NPC.HasState(hero, SILENCED) or #ctx.units == 0 then return false end
 	-- Timbersaw Chakrams are owned strictly by hb.timber (never bypassed by generic caster or dodge_cast)
@@ -392,11 +405,11 @@ function fight.cast_spell(ability, ctx)
 		if has(beh, B_TOGGLE) then
 			local is_on = Ability.GetToggleState(ability)
 			if not is_on and ctx.mana >= 0.12 and (ctx.hp < 0.72 or (au and ahp < 0.72)) then
-				Ability.Toggle(ability, false, ctx.push == true, true, ctx.tag)
+				if Ability.Toggle(ability, false, ctx.push == true, true, ctx.tag)==false then return false end
 				mark(ability)
 				return true
 			elseif is_on and ((ctx.hp > 0.92 and ahp > 0.90) or ctx.mana < 0.08) then
-				Ability.Toggle(ability, false, ctx.push == true, true, ctx.tag)
+				if Ability.Toggle(ability, false, ctx.push == true, true, ctx.tag)==false then return false end
 				mark(ability)
 				return true
 			end
@@ -418,7 +431,7 @@ function fight.cast_spell(ability, ctx)
 				ok_cast = near_d <= 950 and (ctx.hp <= 0.48 or (ctx.big and near_d <= 650))
 			end
 			if ok_cast then
-				Ability.CastNoTarget(ability, false, ctx.push == true, true, ctx.tag)
+				if Ability.CastNoTarget(ability, false, ctx.push == true, true, ctx.tag)==false then return false end
 				mark(ability)
 				return true
 			end
@@ -450,20 +463,20 @@ function fight.cast_spell(ability, ctx)
 				local ap = Entity.GetAbsOrigin(au)
 				if (range <= 0 or dist(hx, hy, ap.x, ap.y) <= range + 60) and (ahp <= 0.78 or ctx.big) then
 					if not cast_route_ok(ctx.tag, ability, Entity.GetAbsOrigin(au)) then return false end
-					Ability.CastTarget(ability, au, false, ctx.push == true, true, ctx.tag)
+					if fight.target_order(ctx,ability,au)==false then return false end
 					mark(ability)
 					return true
 				end
 			end
 			if ctx.hp <= self_thr and near_d <= 950 then
-				Ability.CastTarget(ability, hero, false, ctx.push == true, true, ctx.tag)
+				if fight.target_order(ctx,ability,hero)==false then return false end
 				mark(ability)
 				return true
 			end
 			return false
 		end
 		if (ctx.hp <= self_thr or (is_surge and ctx.kiting)) and near_d <= 950 then
-			Ability.CastTarget(ability, hero, false, ctx.push == true, true, ctx.tag)
+			if fight.target_order(ctx,ability,hero)==false then return false end
 			mark(ability)
 			return true
 		end
@@ -471,7 +484,7 @@ function fight.cast_spell(ability, ctx)
 			local ap = Entity.GetAbsOrigin(au)
 			if range <= 0 or dist(hx, hy, ap.x, ap.y) <= range + 80 then
 				if not cast_route_ok(ctx.tag, ability, Entity.GetAbsOrigin(au)) then return false end
-				Ability.CastTarget(ability, au, false, ctx.push == true, true, ctx.tag)
+				if fight.target_order(ctx,ability,au)==false then return false end
 				mark(ability)
 				return true
 			end
@@ -508,7 +521,7 @@ function fight.cast_spell(ability, ctx)
 		end
 		if not tgt then return false end
 		if not cast_route_ok(ctx.tag, ability, Entity.GetAbsOrigin(tgt)) then return false end
-		Ability.CastTarget(ability, tgt, false, ctx.push == true, true, ctx.tag)
+		if fight.target_order(ctx,ability,tgt)==false then return false end
 		mark(ability)
 		return true
 	elseif info.kind == "edict" then
@@ -528,7 +541,7 @@ function fight.cast_spell(ability, ctx)
 			end
 			if not tgt then return false end
 			if not cast_route_ok(ctx.tag, ability, Entity.GetAbsOrigin(tgt)) then return false end
-			Ability.CastTarget(ability, tgt, false, ctx.push == true, true, ctx.tag)
+			if fight.target_order(ctx,ability,tgt)==false then return false end
 			mark(ability)
 			return true
 		end
@@ -536,7 +549,7 @@ function fight.cast_spell(ability, ctx)
 		local u = fight.best_unit(hx, hy, units, math.max(range, 850), 0, ctx.focus, true)
 		if not u or not (u.big or u.hero or u.hp > 600) then return false end
 		if not cast_route_ok(ctx.tag, ability, Entity.GetAbsOrigin(u.npc)) then return false end
-		Ability.CastTarget(ability, u.npc, false, ctx.push == true, true, ctx.tag)
+		if fight.target_order(ctx,ability,u.npc)==false then return false end
 		mark(ability)
 		return true
 	elseif info.kind == "self_point" then
@@ -575,7 +588,7 @@ function fight.cast_spell(ability, ctx)
 		if can_whirl and #units >= 3 and not (ctx.focus and ctx.focus.big and #units <= 2) then
 			local near = fight.nearest(hx, hy, units)
 			if near and dist(hx, hy, near.x, near.y) <= fighting_range(ctx) + 120 then
-				Ability.CastTarget(ability, hero, false, ctx.push == true, true, ctx.tag)
+				if fight.target_order(ctx,ability,hero)==false then return false end
 				mark(ability)
 				return true
 			end
@@ -583,7 +596,7 @@ function fight.cast_spell(ability, ctx)
 		local u = fight.best_unit(hx, hy, units, math.max(range, 600), 0, ctx.focus, false)
 		if not u or (not u.big and not u.hero and (u.hp or 0) < attack_damage(hero) * 3.0) then return false end
 		if not cast_route_ok(ctx.tag, ability, Entity.GetAbsOrigin(u.npc)) then return false end
-		Ability.CastTarget(ability, u.npc, false, ctx.push == true, true, ctx.tag)
+		if fight.target_order(ctx,ability,u.npc)==false then return false end
 		mark(ability)
 		return true
 	elseif info.kind == "vector" then
@@ -629,14 +642,14 @@ function fight.cast_spell(ability, ctx)
 		end
 		if heal_t then
 			if not cast_route_ok(ctx.tag, ability, Entity.GetAbsOrigin(heal_t)) then return false end
-			Ability.CastTarget(ability, heal_t, false, ctx.push == true, true, ctx.tag)
+			if fight.target_order(ctx,ability,heal_t)==false then return false end
 			mark(ability)
 			return true
 		end
 		local u = fight.best_unit(hx, hy, units, math.max(range, 850), 0, ctx.focus, true)
 		if not u then return false end
 		if not cast_route_ok(ctx.tag, ability, Entity.GetAbsOrigin(u.npc)) then return false end
-		Ability.CastTarget(ability, u.npc, false, ctx.push == true, true, ctx.tag)
+		if fight.target_order(ctx,ability,u.npc)==false then return false end
 		mark(ability)
 		return true
 	elseif info.kind == "shell" then
@@ -672,7 +685,7 @@ function fight.cast_spell(ability, ctx)
 		end
 		if not best or (shell_cd <= 10 and best_n <= 0 and not ctx.big) then return false end
 		if not cast_route_ok(ctx.tag, ability, Entity.GetAbsOrigin(best)) then return false end
-		Ability.CastTarget(ability, best, false, ctx.push == true, true, ctx.tag)
+		if fight.target_order(ctx,ability,best)==false then return false end
 		mark(ability)
 		if best == hero then
 			shell_mem.self_at = t
@@ -683,7 +696,7 @@ function fight.cast_spell(ability, ctx)
 		return true
 	elseif info.kind == "toggle" then
 		if Ability.GetToggleState(ability) then return false end
-		Ability.Toggle(ability, false, ctx.push == true, true, ctx.tag)
+		if Ability.Toggle(ability, false, ctx.push == true, true, ctx.tag)==false then return false end
 		mark(ability)
 		return true
 	elseif info.kind == "buff" or info.kind == "self" then
@@ -705,10 +718,10 @@ function fight.cast_spell(ability, ctx)
 				if ahp < 0.60 and ctx.hp > ahp + 0.25 and (range <= 0 or d <= range + 80) then tgt = au end
 			end
 			if not cast_route_ok(ctx.tag, ability, Entity.GetAbsOrigin(tgt)) then return false end
-			Ability.CastTarget(ability, tgt, false, ctx.push == true, true, ctx.tag)
+			if fight.target_order(ctx,ability,tgt)==false then return false end
 			mark(ability)
 		else
-			Ability.CastNoTarget(ability, false, ctx.push == true, true, ctx.tag)
+			if Ability.CastNoTarget(ability, false, ctx.push == true, true, ctx.tag)==false then return false end
 			mark(ability)
 		end
 		return true
@@ -723,7 +736,7 @@ function fight.cast_spell(ability, ctx)
 		local score, hits = circle_score(units, hx, hy, info.radius, info.delay)
 		local burn = hp_in(units, function(u) return dist(hx, hy, u.x, u.y) <= info.radius end, hero)
 		if not worth(score, hits, ctx, ability) or not spell_worth(ability, ctx, score, burn) then return false end
-		Ability.CastNoTarget(ability, false, ctx.push == true, true, ctx.tag)
+		if Ability.CastNoTarget(ability, false, ctx.push == true, true, ctx.tag)==false then return false end
 		mark(ability)
 		return true
 	elseif info.kind == "unit" then
@@ -740,7 +753,7 @@ function fight.cast_spell(ability, ctx)
 		end
 		if not spell_worth(ability, ctx, score, burn) then return false end
 		if not cast_route_ok(ctx.tag, ability, Entity.GetAbsOrigin(u.npc)) then return false end
-		Ability.CastTarget(ability, u.npc, false, ctx.push == true, true, ctx.tag)
+		if fight.target_order(ctx,ability,u.npc)==false then return false end
 		mark(ability)
 		return true
 	elseif info.kind == "ground" then
@@ -1024,7 +1037,7 @@ local function cast_friendly_item(item, beh, ctx, prefer_ally)
 			end
 		end
 		if fight.item_buff_active(tgt,item) or not cast_route_ok(ctx.tag, item, Entity.GetAbsOrigin(tgt)) then return false end
-		Ability.CastTarget(item, tgt, false, ctx.push == true, true, ctx.tag)
+		if fight.target_order(ctx,item,tgt)==false then return false end
 		mark(item)
 		return true
 	elseif has(beh, B_POINT) then

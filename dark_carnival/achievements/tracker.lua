@@ -130,17 +130,7 @@ M.DIFF5_HERO_ORDER = {
 local CACHE_DIR = Engine.GetCheatDirectory():gsub("[\\/]$", "") .. "\\assets\\data\\"
 local CACHE_FILE = CACHE_DIR .. "dc_ach_cache.json"
 
-local CYR_UP_TO_LO = {
-	["А"]="а",["Б"]="б",["В"]="в",["Г"]="г",["Д"]="д",["Е"]="е",["Ё"]="ё",["Ж"]="ж",["З"]="з",["И"]="и",["Й"]="й",
-	["К"]="к",["Л"]="л",["М"]="м",["Н"]="н",["О"]="о",["П"]="п",["Р"]="р",["С"]="с",["Т"]="т",["У"]="у",["Ф"]="ф",
-	["Х"]="х",["Ц"]="ц",["Ч"]="ч",["Ш"]="ш",["Щ"]="щ",["Ъ"]="ъ",["Ы"]="ы",["Ь"]="ь",["Э"]="э",["Ю"]="ю",["Я"]="я",
-}
-local function utf8_lower(s)
-	if type(s) ~= "string" or s == "" then return "" end
-	local out = s:lower()
-	out = out:gsub("[\xD0\xD1][\x80-\xBF]", function(ch) return CYR_UP_TO_LO[ch] or ch end)
-	return out
-end
+local utf8_lower = scope.utf8_lower
 M.utf8_lower = utf8_lower
 
 -- Exact 26 Dark Carnival Antiques (Relics) recognized by Valve GC `collected_antique_ids` (9144).

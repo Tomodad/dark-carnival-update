@@ -282,31 +282,29 @@ function B.plan_index(name)
 	return by_name[base_item(name)]
 end
 
-function B.path_step(v, name)
-	if not (v and v.path and name) then return nil end
-	if v.path[name] then return v.path[name] end
-	for k, step in pairs(v.path) do
-		if B.same_item(k, name) then return step end
+-- Identical equivalence relation to same_item. An exact match wins over
+-- its alias even when a replay contains both forms of the same item.
+local function lookup(rows,name)
+	if not (rows and name) then return nil end
+	if rows[name] then return rows[name] end
+	local alias=aliases[name]
+	if not alias and type(name)=="string" then
+		local base=base_item(name)
+		alias=base==name and name:gsub("^item_","item_dc_") or base
 	end
-	return nil
+	return rows[alias]
+end
+
+function B.path_step(v, name)
+	return lookup(v and v.path,name)
 end
 
 function B.smart_step(v, name)
-	if not (v and v.smart_core and name) then return nil end
-	if v.smart_core[name] then return v.smart_core[name] end
-	for k, st in pairs(v.smart_core) do
-		if B.same_item(k, name) then return st end
-	end
-	return nil
+	return lookup(v and v.smart_core,name)
 end
 
 function B.item_stat(v, name)
-	if not (v and v.items and name) then return nil end
-	if v.items[name] then return v.items[name] end
-	for k, it in pairs(v.items) do
-		if B.same_item(k, name) then return it end
-	end
-	return nil
+	return lookup(v and v.items,name)
 end
 
 function B.best_t3_boot_wr(v)
@@ -368,13 +366,15 @@ function B.core_part_of(name, v, counts)
 	local has_brain = v and v.data and (v.data.games or 0) >= 20
 	local bwr = (v and v.data and v.data.wr) or 0.5
 	if v and v.path then
-		for cname, step in pairs(v.path) do
-			consider(cname, step.share or 0.35)
+		for cname in pairs(parents) do
+			local step=v.path[cname]
+			if step then consider(cname, step.share or 0.35) end
 		end
 	end
 	if v and v.smart_core then
-		for cname, sc in pairs(v.smart_core) do
-			if (sc.rank or 99) <= 9 and (sc.rate or 0) >= 0.08 and B.item_cost(cname, 0) >= 2200 then
+		for cname in pairs(parents) do
+			local sc=v.smart_core[cname]
+			if sc and (sc.rank or 99) <= 9 and (sc.rate or 0) >= 0.08 and B.item_cost(cname, 0) >= 2200 then
 				local supp_skip = B.SUPPORT_AURA[cname]
 					and not (v.path and B.path_step(v, cname))
 					and not ((sc.rank or 99) <= 3 and (sc.rate or 0) >= 0.16 and (sc.delta or 0) >= 0.07)
@@ -389,17 +389,14 @@ function B.core_part_of(name, v, counts)
 	if v and v.items then
 		local games_v = (v.data and v.data.games) or 0
 		local min_inum = math.max(22, math.floor(games_v * 0.05))
-		for cname, it in pairs(v.items) do
-			local irate = it.rate or 0
-			local inum = it.n or 0
-			local iwr = it.wr
-			local delta = iwr and ((iwr - bwr) * (inum / (inum + 80.0))) or 0
-			-- Ignore low-WR trap items & tiny-sample / low-pickrate outliers
-			local supp_skip = B.SUPPORT_AURA[cname] and not (v.path and B.path_step(v, cname))
-			if not supp_skip and B.item_cost(cname, 0) >= 2200 and inum >= min_inum
-				and irate >= 0.10 and delta >= 0.015 then
-				local eff_sh = irate + B.clamp(delta * 0.95, 0, 0.22)
-				consider(cname, eff_sh)
+		for cname in pairs(parents) do
+			local it=v.items[cname]
+			if it and (it.n or 0)>=min_inum and (it.rate or 0)>=0.10 and it.wr then
+				local delta=(it.wr-bwr)*it.n/(it.n+80.0)
+				local supp_skip=B.SUPPORT_AURA[cname] and not B.path_step(v,cname)
+				if not supp_skip and delta>=0.015 and B.item_cost(cname,0)>=2200 then
+					consider(cname,it.rate+B.clamp(delta*0.95,0,0.22))
+				end
 			end
 		end
 	end
@@ -407,7 +404,7 @@ function B.core_part_of(name, v, counts)
 	-- When offline / thin sample, HERO_PLAN carries full weight.
 	for i, cname in ipairs(plan().items or {}) do
 		local supp_skip = has_brain and B.SUPPORT_AURA[cname] and not (v and v.path and B.path_step(v, cname))
-		if not supp_skip then
+		if parents[cname] and not supp_skip then
 			local sh = has_brain
 				and math.max(0.14, 0.28 - (i - 1) * 0.025)
 				or math.max(0.28, 0.52 - (i - 1) * 0.04)
@@ -598,29 +595,30 @@ local function pair_info(name, counts, v)
 			best_p, best_auto, best_sib, best_miss, best_rank = cname, auto_comb == true, sib, miss, rk
 		end
 	end
-	if v and v.path then
-		for cname in pairs(v.path) do consider(cname, 3000) end
-	end
-	if v and v.smart_core then
-		for cname, sc in pairs(v.smart_core) do
-			local supp_skip = B.SUPPORT_AURA[cname] and not (v.path and B.path_step(v, cname))
-			if not supp_skip and (sc.rank or 99) <= 10 then
-				consider(cname, 2600 - (sc.rank or 1) * 40)
-			end
-		end
-	end
-	if v and v.items then
-		for cname, it in pairs(v.items) do
-			local supp_skip = B.SUPPORT_AURA[cname] and not (v.path and B.path_step(v, cname))
-			local delta = it.wr and (it.wr - bwr) * ((it.n or 0) / ((it.n or 0) + 30)) or 0
-			if not supp_skip and (it.n or 0) >= 8 and (it.rate or 0) >= 0.05 and delta >= -0.04 then
-				consider(cname, 2000 + (it.rate or 0) * 400)
+	-- A sibling can only complete a direct parent recipe. Intersect the
+	-- reverse recipe index with replay maps, rather than scanning every row.
+	if v then
+		for cname,depth in pairs(parents) do
+			if depth==1 then
+				local step=v.path and v.path[cname]
+				if step then consider(cname,3000)
+				elseif not B.SUPPORT_AURA[cname] or B.path_step(v,cname) then
+					local sc=v.smart_core and v.smart_core[cname]
+					if sc and (sc.rank or 99)<=10 then
+						consider(cname,2600-(sc.rank or 1)*40)
+					end
+					local it=v.items and v.items[cname]
+					if it and (it.n or 0)>=8 and (it.rate or 0)>=0.05 then
+						local delta=it.wr and (it.wr-bwr)*(it.n/(it.n+30)) or 0
+						if delta>=-0.04 then consider(cname,2000+it.rate*400) end
+					end
+				end
 			end
 		end
 	end
 	for _, cname in ipairs(plan().items or {}) do
 		local supp_skip = has_brain and B.SUPPORT_AURA[cname] and not (v and v.path and B.path_step(v, cname))
-		if not supp_skip then consider(cname, 1800) end
+		if parents[cname]==1 and not supp_skip then consider(cname, 1800) end
 	end
 	-- Universal Patch 7.42 recipe fallback: if we ALREADY bought a mid-tier item (e.g. Veil of Discord 1700g),
 	-- recognize its real endgame upgrade ONLY when:
@@ -1502,20 +1500,34 @@ B.CAP_EXEMPT = {
 	item_halloween_candy_corn = true,
 }
 
+-- Self-play can publish the round before the shop ever sees GameMode.
+-- Socket reads need the entity even if the round is already known.
+function B.game_mode()
+	if not (Entities and Entities.Contains) then return end
+	if B._gm and Entities.Contains(B._gm) then return B._gm end
+	if B._gm then
+		B._gm,B._gm_scan,B._run_vec_c,B._npc_board_c,B._emp_sock_sig=nil,nil,nil,nil,nil
+	end
+	local t = os.clock()
+	if t >= (B._gm_scan or 0) then
+		B._gm_scan = t + 4
+		for _, e in pairs(use("assets.dc_fight").entities()) do
+			if Entity.GetClassName(e) == "CDOTA_DarkCarnival_GameMode" and Entities.Contains(e) then
+				B._gm,B._run_vec_c,B._npc_board_c,B._emp_sock_sig=e,nil,nil,nil
+				return e
+			end
+		end
+	end
+	return nil
+end
+
 function B.current_round()
 	local sh = use("assets.dc_shared")
 	if sh and type(sh.round_num) == "number" and sh.round_num > 0 then
 		return sh.round_num
 	end
-	local t = os.clock()
-	if not (B._gm and Entities.Contains(B._gm)) and t >= (B._gm_scan or 0) then
-		B._gm_scan = t + 4
-		B._gm, B._plan_pref_hk, B._plan_prefs = nil, nil, nil
-		for _, e in pairs(use("assets.dc_fight").entities()) do
-			if Entity.GetClassName(e) == "CDOTA_DarkCarnival_GameMode" then B._gm = e break end
-		end
-	end
-	local r = (B._gm and Entities.Contains(B._gm)) and Entity.GetField(B._gm, "m_nCurrentRoundNumber") or nil
+	local gm=B.game_mode()
+	local r = gm and Entity.GetField(gm, "m_nCurrentRoundNumber") or nil
 	if type(r)=="number" and r>0 then return r end
 	return tonumber(((sh and sh.run_stage) or ""):match("^combat_(%d+)")) or 0
 end
@@ -1811,18 +1823,22 @@ local function inventory_state(prof, v, need_sockets)
 	-- Count free augment sockets on active equipped items (slots 0..5), cached by (inv_sig, socket_changed_at)
 	-- so read_shop() never hammers 9x FindChildTraverse("CellSockets") every second!
 	if need_sockets ~= false and B.read_grid then
+		local gm=B.game_mode()
 		local esig = (B.inv_signature and B.inv_signature() or "") .. "@" .. tostring(B.socket_changed_at or 0)
-		if B._emp_sock_sig == esig and B._emp_sock_val ~= nil and B._emp_charge~=nil then
+		if B._emp_sock_sig == esig and B._emp_sock_val ~= nil and B._emp_charge~=nil and os.clock()<(B._emp_until or 0) then
 			state.empty_sockets,state.charge_sockets=B._emp_sock_val,B._emp_charge
+			state.sockets_known=B._emp_known
 		else
 			local gview=B.read_grid(true)
 			local aug=B.AUG or use("assets.dc_augments")
-			local by,_,counts,ids=aug.read_affix_manager(B._gm)
-			local emp,charge=aug.free_sockets(hero,gview,counts,by,ids,ITEM_DATA)
+			local by,_,counts,ids=aug.read_affix_manager(gm)
+			local emp,charge,known=aug.free_sockets(hero,gview,counts,by,ids,ITEM_DATA)
+			B.run_vector(by)
 			-- Never memoize a missing panel while Panorama is still opening.
-			B._emp_sock_sig=(gview and gview.cells and #gview.cells>0) and esig or nil
+			B._emp_sock_sig=known and esig or nil
+			B._emp_until,B._emp_known=os.clock()+1.5,known
 			B._emp_sock_val,B._emp_charge=emp,charge
-			state.empty_sockets,state.charge_sockets=emp,charge
+			state.empty_sockets,state.charge_sockets,state.sockets_known=emp,charge,known
 		end
 	end
 	-- Pass 2: compute worth on the same scale as shop offers

@@ -70,7 +70,8 @@ function B.observe_combat(hero,t)
 	r.n=r.n+1
 	if #enemies>=5 then r.crowd=r.crowd+1 end
 	if NPC.IsAttacking(hero) then r.attacks=r.attacks+1 end
-	if Entity.GetHealth(hero)<Entity.GetMaxHealth(hero)*0.32 then r.low=r.low+1 end
+	r.max_hp=Entity.GetMaxHealth(hero)
+	if Entity.GetHealth(hero)<r.max_hp*0.32 then r.low=r.low+1 end
 	local mp=NPC.GetMaxMana and NPC.GetMaxMana(hero) or 0
 	if mp>0 and NPC.GetMana(hero)<mp*0.18 then r.dry=r.dry+1 end
 end
@@ -79,7 +80,8 @@ function build.OnEntityHurt(data)
 	local r=B.room
 	if not r or pve_shared.in_airlock or pve_shared.run_stage~=r.stage or not data or data.target~=r.hero then return end
 	local amount=tonumber(data.damage) or 0
-	if amount<=0 or data.source==r.hero then return end
+	if not (amount>0 and amount<math.huge) or data.source==r.hero then return end
+	if (r.max_hp or 0)>0 then r.peak=math.max(r.peak or 0,amount/r.max_hp) end
 	r.incoming=r.incoming+amount
 	if data.ability then r.spells=r.spells+amount end
 end
@@ -95,7 +97,7 @@ function B.shop_context(prof,v)
 	if r and (r.hero~=hero or (round_n>0 and round_n-(tonumber(r.stage:match("^combat_(%d+)")) or round_n)>2)) then r=nil end
 	local samples=r and r.n or 0
 	local enough=samples>=8
-	local hurt=r and (r.deaths>0 or (enough and r.low/r.n>=0.15)) or false
+	local hurt=r and (r.deaths>0 or (r.peak or 0)>=1 or (enough and r.low/r.n>=0.15)) or false
 	local aps=hero and NPC.GetAttacksPerSecond and NPC.GetAttacksPerSecond(hero,false) or 0
 	local dmg=hero and NPC.GetMinDamage and (NPC.GetMinDamage(hero) or 0)+(NPC.GetBonusDamage(hero) or 0) or 0
 	local plan_set,preferred={},{}
@@ -529,7 +531,7 @@ function build.OnGameEnd()
 	shop.visit, shop.plan_visit, shop.plan_tick, shop.next, buyer.visit = nil, nil, nil, 0, nil
 	B._gs_val, B._gs_next = nil, nil
 	scope.sizes, scope.sizes_n = {}, 0
-	B.room,B.sample_at,shop.strategy,B._gm_scan=nil,nil,nil,nil
+	B.room,B.sample_at,shop.strategy,B._gm_scan,B._npc_board_c=nil,nil,nil,nil,nil
 	buyer.final = nil
 	scope.dialog, shop.offers, shop.picked, shop.save_target, shop.state, shop.view = nil, {}, nil, nil, nil, nil
 	buyer.active, buyer.socket, buyer.tool_job, buyer.done, buyer.gold, buyer.plan_logged = nil, nil, nil, false, nil, false
@@ -558,6 +560,7 @@ function build.OnGameEnd()
 	B.slotted_affixes, B.bad_affixes, B.shop_new_affixes, B.pending_loose_move, B.last_filled_total, B.socket_changed_at, B.no_grid_sock_try = {}, {}, {}, nil, nil, nil, nil
 	B.locked_slots = {}
 	B.lock_pending = {}
+	B.aug_pin_pending,B.aug_pin_key=nil,nil
 	buyer.crafted_items,buyer.part_pin = {},nil
 	B.crafted_items = {}
 	B.extract_locks=nil

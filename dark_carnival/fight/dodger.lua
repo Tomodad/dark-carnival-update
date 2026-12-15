@@ -139,7 +139,20 @@ function D.impact_shield(def,tti)
 	return def.bar_all or 0
 end
 
-local function hero_defenses(hero)
+local function collision_hull(hero)
+	local hull = 24
+	if NPC.GetProjectileCollisionSize then
+		local ok_h, hv = pcall(NPC.GetProjectileCollisionSize, hero)
+		if ok_h and type(hv) == "number" and hv > 8 and hv <= 64 then hull = hv end
+	end
+	if hull == 24 and NPC.GetHullRadius then
+		local ok_h, hv = pcall(NPC.GetHullRadius, hero)
+		if ok_h and type(hv) == "number" and hv > 8 then hull = hv end
+	end
+	return hull
+end
+
+local function hero_defenses(hero,forecast,known_hull)
 	local f = GlobalVars and GlobalVars.GetFrameCount and GlobalVars.GetFrameCount()
 	if f and def_cache.f == f and def_cache.hero == hero and def_cache.d then
 		return def_cache.d
@@ -165,16 +178,11 @@ local function hero_defenses(hero)
 	for i = 1, #SUSTAIN_MODS do
 		if NPC.HasModifier(hero, SUSTAIN_MODS[i]) then sustain_up = true; break end
 	end
-	local ms,phased,other_ms=D.motion(hero,gt,math.max(1,(NPC.GetMoveSpeed and NPC.GetMoveSpeed(hero)) or 350))
-	local hull = 24
-	if NPC.GetProjectileCollisionSize then
-		local ok_h, hv = pcall(NPC.GetProjectileCollisionSize, hero)
-		if ok_h and type(hv) == "number" and hv > 8 and hv <= 64 then hull = hv end
+	local ms,phased,other_ms
+	if not forecast then
+		ms,phased,other_ms=D.motion(hero,gt,math.max(1,(NPC.GetMoveSpeed and NPC.GetMoveSpeed(hero)) or 350))
 	end
-	if hull == 24 and NPC.GetHullRadius then
-		local ok_h, hv = pcall(NPC.GetHullRadius, hero)
-		if ok_h and type(hv) == "number" and hv > 8 then hull = hv end
-	end
+	local hull=known_hull or collision_hull(hero)
 	local bar_phys, bar_magic, bar_all = 0, 0, 0
 	if NPC.GetBarriers then
 		local ok_b, bar = pcall(NPC.GetBarriers, hero)
@@ -198,8 +206,46 @@ local function hero_defenses(hero)
 		mass_time = bar_all>0 and D.mass_time(hero,gt) or nil,
 		ms = ms, hull = hull, tethered = tethered, phased=phased, other_ms=other_ms,
 	}
-	def_cache.f, def_cache.hero, def_cache.d = f, hero, d
+	if not forecast then def_cache.f, def_cache.hero, def_cache.d = f, hero, d end
 	return d
+end
+
+-- Evaluate threats at the recipient, without changing the local movement
+-- sample. A projectile and its wind-up are not two independent hits.
+function D.lethal_impact(unit,diff)
+	if #HAZ.active_list()==0 or shared.in_airlock or not unit or not Entity.IsEntity(unit)
+		or not Entity.IsAlive(unit) or Entity.IsDormant(unit) then return end
+	local p=Entity.GetAbsOrigin(unit)
+	if not p then return end
+	local hull=collision_hull(unit)
+	local hits=HAZ.imminent_hits(unit,p.x,p.y,gt_now(),hull)
+	if not hits then return end
+	local def=hero_defenses(unit,true,hull)
+	local scale=0.55+0.10*math.max(1,math.min(5,tonumber(diff) or D.difficulty or 3))
+	local magic,phys,all=0,0,0
+	local sources
+	for _,event in ipairs(hits) do
+		local h,dt=event.h,event.tti
+		if def.grave_rem<=dt and not ((h.dt=="magic" or h.blocked_by_immunity) and not h.bkb and def.bkb_rem>dt)
+			and not (h.dt=="phys" and def.eth_rem>dt) then
+			local raw=h.hp_pct and def.max_hp*h.hp_pct/100 or event.damage*scale
+			local kind=h.dt
+			local post=raw*(kind=="magic" and (1-def.magic_res) or kind=="phys" and (1-def.phys_red) or 1)
+			local single=kind=="magic" and def.bar_magic or kind=="phys" and def.bar_phys or 0
+			local threshold=def.cur_hp+D.impact_shield(def,dt)
+			if post>=threshold+single then return dt end
+			-- Sum only launched shots from different known casters. Spend
+			-- each damage-type barrier and the universal pool once.
+			if h.layer=="lin" and h.source_idx and not (sources and sources[h.source_idx]) then
+				sources=sources or {}
+				sources[h.source_idx]=true
+				if kind=="magic" then magic=magic+post
+				elseif kind=="phys" then phys=phys+post
+				else all=all+post end
+				if all+math.max(0,magic-def.bar_magic)+math.max(0,phys-def.bar_phys)>=threshold then return dt end
+			end
+		end
+	end
 end
 
 -- Hard Context Gates: returns can_run (bool), can_walk (bool), reason (string)
@@ -391,7 +437,7 @@ local WHEEL_ORDER = {lag=WHEEL_DELAY}
 local lat_cache = {t = -1, v = 0.05}
 local function auto_latency()
 	local now_c = os.clock()
-	if now_c - lat_cache.t < 0.50 then return lat_cache.v end
+	if now_c >= lat_cache.t and now_c - lat_cache.t < 0.50 then return lat_cache.v end
 	lat_cache.t = now_c
 	local lat = 0.05
 	if NetChannel and NetChannel.GetAvgLatency then
@@ -666,7 +712,7 @@ local function collect_enemies(hero, hpos, want_anchor, gt, reuse)
 				-- Predictive skill readiness: detect bosses/elites whose fast lethal cone/smash has CD <= 0.65s!
 				if is_heavy and NPC.GetAbilityByIndex and Ability and Ability.GetCooldown then
 					for slot = 0, 5 do
-						local ok_a, ab = pcall(NPC.GetAbilityByIndex, e, slot)
+						local ok_a, ab = scope.read_slot(e, slot)
 						if ok_a and ab and Entity.IsAbility(ab) and not (Ability.IsPassive and Ability.IsPassive(ab)) then
 							local ok_an, anm = pcall(Ability.GetName, ab)
 							local cr = ok_an and anm and PREDICT_CONES[anm] or nil
@@ -1907,6 +1953,84 @@ function D.wheel_gap(hero,p,def,filter,lanes,blocks,lag,pri)
     end
 end
 
+-- Only when no direct stop survives overlapping Decrepify waves at
+-- a wall. The search uses observed rays instead of assuming ten shots.
+-- Check an arc of at most nine positions over eight time intervals,
+-- then commit only its first leg. Other attacks force the general solver.
+function D.pugna_path(hero,p,def,pri,blocks,lag)
+	if not pri.ox or not pri.oy or not pri.launch or def.ms<120 then return end
+	local dx,dy=p.x-pri.ox,p.y-pri.oy
+	local radius=math.sqrt(dx*dx+dy*dy)
+	if radius<3*(pri.w+def.hull) then return end
+	local z=p.z or 0
+	local ok,line=check_walkable(p.x,p.y,p.x+80*dx/radius,p.y+80*dy/radius,z)
+	if ok and line then return end
+	local nearby=false
+	for _,h in ipairs(HAZ.active_list()) do
+		if h.radial_ray and h.ability_name==pri.ability_name and h.launch and h.ox and h.oy then
+			if (h.ox-pri.ox)^2+(h.oy-pri.oy)^2>48^2 then return end
+			local dt=math.abs(pri.launch-h.launch)
+			if dt>0.20 and dt<1.90 then nearby=true end
+		elseif h.sh~="tracking" and not (h.pugna_warning and h.x and h.y
+			and (h.x-pri.ox)^2+(h.y-pri.oy)^2<24^2 and radius>(h.r or 680)+def.hull+64) then return end
+	end
+	if not nearby then return end
+	local angle=math.atan(dy,dx)
+	local step=math.min(76,def.ms*0.205)
+	local points={[0]=p}
+	for _,dir in ipairs({-1,1}) do
+		for i=1,4 do
+			local a=angle+i*dir*step/radius
+			local from=points[(i-1)*dir]
+			local x,y=pri.ox+radius*math.cos(a),pri.oy+radius*math.sin(a)
+			local valid,clear=check_walkable(from.x,from.y,x,y,z)
+			if not valid or not clear or segment_bodyblocked(from.x,from.y,x,y,def.hull,blocks) then break end
+			points[i*dir]={x=x,y=y}
+		end
+	end
+	if not (points[1] or points[-1]) then return end
+	local prev={[0]={gap=1000,cost=0,dir=0}}
+	local best
+	local at=def.gt
+	for i=1,8 do
+		local slots={}
+		local duration=i==1 and 0.42 or 0.30
+		best=nil
+		for from=-4,4 do
+			local last=prev[from]
+			if last then
+				local a=points[from]
+				for dir=-1,1 do
+					local dest=from+dir
+					local b=points[dest]
+					-- No instantaneous 180-degree reversal between samples.
+					if b and dir*last.dir>=0 then
+						local ft=dir==0 and 0 or i==1 and face_time(hero,b.x,b.y,z) or last.dir==0 and 0.09 or 0
+						local walk=dir==0 and 0 or step/def.ms
+						if ft+walk<=duration then
+							local g=HAZ.radial_step_gap(a.x,a.y,b.x-a.x,b.y-a.y,at,ft,walk,def.hull,lag,duration)
+							local gap=math.min(g,last.gap)
+							local cost=last.cost+(dir==0 and 0 or 0.5)+(last.dir~=dir and 0.4 or 0)
+							local score=math.min(35,gap)-cost
+							if gap>=0 and (not slots[dest] or score>slots[dest].score) then
+								local path={gap=gap,cost=cost,score=score,dir=dir,first=last.first or dir,
+									travel=last.travel or ft+walk}
+								slots[dest]=path
+								if not best or score>best.score then best=path end
+							end
+						end
+					end
+				end
+			end
+		end
+		if not best then return end
+		prev,at=slots,at+duration
+	end
+	local first=points[best.first]
+	-- A temporary waypoint must never authorize a long channel.
+	return {x=first.x,y=first.y,z=z,hold=best.first==0,safe=false,pugna_path=true,t_reach=best.travel}
+end
+
 local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	local hx, hy, hz_z = hpos.x, hpos.y, hpos.z or 0
 	local t = def.gt
@@ -2360,6 +2484,12 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	-- around a corner, then verify the entire second leg. Never give the
 	-- engine a distant destination through an obstacle.
 	local pri = q.primary
+	if best_rank<3 and pri and pri.radial_ray and pri.ability_name=="dark_carnival_pugna_automaton_decrepify"
+		and not (spot_sz or has_wheels or q.outside_safe or q.spread or def.tethered or tether_anchor or def.other_ms)
+		and #stall_dirs==0 then
+		local arc=D.pugna_path(hero,hpos,def,pri,blockers,w_lag)
+		if arc then return arc,arc.t_reach end
+	end
 	if pri and pri.trample and best_rank<1.6 and not (spot_sz or has_wheels or q.spread or def.tethered or tether_anchor) then
 		local gap=D.primal_gap(hero,hpos,def,pri,filter_fn,blockers,cur_ux,cur_uy)
 		if gap then return gap,gap.t_reach end
@@ -3019,7 +3149,7 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, for
 				(h.y or 0)+(h.vy or 0)*elapsed,h.vx or 0,h.vy or 0)
 		end
 		Log.Write(string.format("[DC-Dodger] STEP (%.0f,%.0f)->(%.0f,%.0f) d=%.0f run=%s why=%s t=%.2f eta=%.0fms%s",
-			hx or 0, hy or 0, pt.x, pt.y, d, running and "1" or "0", tostring(why or ""), gt_now(), forecast and forecast.min_tti*1000 or -1,extra))
+			hx or 0, hy or 0, pt.x, pt.y, d, running and "1" or "0", tostring(why or ""), gt_now(), forecast and forecast.min_tti and forecast.min_tti<99 and forecast.min_tti*1000 or -1,extra))
 	end
 	return true
 end
@@ -3170,6 +3300,8 @@ function D.filter_order(hero, kind, target, pos, diff, context, active)
 		return "allow", pos
 	end
 
+	if (kind==ORDER_ATK or kind==ORDER_AMOVE) and HAZ.ball_ahead(hx,hy,dest_x,dest_y,def.gt,def.ms,
+		def.hull,face_time(hero,dest_x,dest_y,hz_z),WHEEL_ORDER.lag) then return "block",nil end
 	local light = nearest_spotlight(hx,hy)
 	if light then
 		-- An attack order will keep chasing a moving target indefinitely.
@@ -3379,6 +3511,7 @@ function D.tick(hero, ctx)
 	local hx, hy, hz_z = hpos.x, hpos.y, hpos.z or 0
 	local def = hero_defenses(hero)
 	local diff = (ctx and ctx.diff) or 3
+	D.difficulty=tonumber(diff)
 	local rush_door = ctx and ctx.rush_door == true
 	local live_lat = auto_latency()
 	local margin_s = math.max(0.13, math.min(0.26, live_lat + 0.08))
@@ -3469,7 +3602,7 @@ function D.tick(hero, ctx)
 			if padded.escape or (padded.primary and (padded.primary.charge or padded.primary.ranged_shot or padded.primary.flame)) then
 				q,finishing_commit=padded,true
 			end
-		elseif D.commit.radial and D.commit.radial.t_exp and cd>16 and cd<350 and D.commit.radial.t_exp>def.gt
+		elseif HAZ.is_active(D.commit.radial) and D.commit.radial.t_exp and cd>16 and cd<350 and D.commit.radial.t_exp>def.gt
 			and def.gt<D.commit.finish_by and filter_fn(D.commit.radial,0) then
 			local endseg=HAZ.eval_segment(hx,hy,D.commit.x,D.commit.y,def.gt,def.ms,filter_fn,
 				face_time(hero,D.commit.x,D.commit.y,hz_z),WHEEL_ORDER)
@@ -4075,9 +4208,9 @@ function D.tick(hero, ctx)
 		do
 			D.state = "step"
 			D.active = true
-			D.last_reason = best_pt.light_route and "spotlight_entry" or spotlight_drift and "spotlight_track" or (q.primary and q.primary.label or "dodge")
+			D.last_reason = best_pt.pugna_path and "pugna_arc" or best_pt.light_route and "spotlight_entry" or spotlight_drift and "spotlight_track" or (q.primary and q.primary.label or "dodge")
 			if best_pt.hold then
-                D.last_reason="wheel_gap"
+                D.last_reason=best_pt.pugna_path and "pugna_gap" or "wheel_gap"
                 if not NPC.IsRunning(hero) then return true end
             end
             D.active = issue_dodge_move(hero, best_pt, hx, hy, D.last_reason, best_pt.hold, def, filter_fn, q, ctx)
@@ -4109,6 +4242,7 @@ function D.draw_preview()
 end
 
 function D.reset()
+	D.difficulty,WHEEL_ORDER.lag,lat_cache.t=nil,WHEEL_DELAY,-1
 	D.motion_sample,WHEEL_ORDER.other_ms,D.turn_checked=nil,nil,nil
 	D.trample_clear,D.volley_path=nil,nil
 	D.force_next,D.field_walk=nil,nil

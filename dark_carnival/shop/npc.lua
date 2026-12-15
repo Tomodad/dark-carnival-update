@@ -21,8 +21,7 @@ function B.npc_board_summary()
 	local v = stats_view()
 	local prof = hero_profile(v)
 	local view = B.read_grid and B.read_grid(true) or B._last_grid_snap
-	if not (B._gm and Entities.Contains(B._gm)) and B.current_round then B.current_round() end
-	local by_item = aug_lib.read_affix_manager((B._gm and Entities.Contains(B._gm)) and B._gm or nil)
+	local by_item = aug_lib.read_affix_manager(B.game_mode())
 	local board = aug_lib.board_summary(hero, view, {
 		affix_by_item = by_item,
 		keep_score = B.keep_score,
@@ -83,12 +82,14 @@ end
 
 function B.block_auto_affix(name)
 	local n = tostring(name or ""):lower()
-	return n:find("glass_cannon",1,true) ~= nil or n:find("tiny_shrink",1,true) ~= nil
+	return (B.AUG or use("assets.dc_augments")).curse_id(n)
+		or n:find("glass_cannon",1,true) ~= nil or n:find("tiny_shrink",1,true) ~= nil
 		or n:match("splashy_plunge_%a+_str$") ~= nil or n:match("splashy_splash_%a+_str$") ~= nil
 end
 
 function B.block_auto_card(aug)
 	if not aug then return false end
+	if (B.AUG or use("assets.dc_augments")).classify(aug)=="curse" then return true end
 	local ab = tostring(aug.ability or "")
 	if B.block_auto_affix(ab) then return true end
 	local swap,_,loss = B.splashy_trade((aug.title or "") .. " " .. table.concat(aug.lines or {}, " "))
@@ -185,7 +186,7 @@ local function card_souvenir(card)
 		local item = not relic and item_by_title(text)
 		if item and item:find("^item_dark_carnival_relic_") then relic = item:gsub("^item_dark_carnival_relic_", "") end
 	end)
-	if B.skip_souvenir(src_relic) or B.skip_souvenir(relic) then return "unicycle" end
+	if B.skip_souvenir(src_relic) then return src_relic end
     return has_picture and (relic or src_relic) or nil
 end
 

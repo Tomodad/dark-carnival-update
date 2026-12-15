@@ -92,8 +92,9 @@ function hb.kez(hero, ctx, allow_fn)
 	-- Smart weapon swap: if current stance spells are all on CD and >= 2.2s since last swap, flip to the other stance!
 	local sw = hb.find_ab(hero, {"kez_switch_weapons"}, allow_fn)
 	if sw and not ctx.dodge_pending and not hb.has_mod(hero,"modifier_kez_falcon_rush_buff") and hb.ready_ok(hero, sw, ctx) and (t - (hb.stance_t or -99)) >= 2.2 and hb.enemies_in(units, hx, hy, 750) >= 1 then
-		hb.stance_t = t
-		return hb.cast_nt(sw, ctx)
+		local ok,cp,instant=hb.cast_nt(sw,ctx)
+		if ok then hb.stance_t=t end
+		return ok,cp,instant
 	end
 	return false
 end

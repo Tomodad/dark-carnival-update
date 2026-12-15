@@ -77,7 +77,10 @@ end
 function hb.find_ab(hero, names, allow_fn)
 	for i = 1, #names do
 		local ab = NPC.GetAbility(hero, names[i])
-		if hb.valid_ab(ab) then
+		-- The base button and the event replacement may coexist in the same slot.
+		-- A user veto on the first live button must not fall through to its alias.
+		if hb.valid_ab(ab) and (Ability.GetLevel(ab) or 0)>0 and not Ability.IsHidden(ab)
+			and (i==#names or not Ability.IsActivated or Ability.IsActivated(ab)~=false) then
 			if allow_fn and allow_fn(ab) == false then return nil end
 			return ab
 		end
@@ -121,10 +124,30 @@ function hb.enemies_in(units, px, py, r)
 end
 
 -- Rank both the caster and allies. Do not spend two emergency saves on the same unit.
-function hb.urgent_save(hero,ctx,rng,cloak)
+function hb.urgent_save(hero,ctx,rng,cloak,spell)
 	local pick,best
+	local dodge=spell and not scope.fight.brawl and scope.use("assets.dc_dodger")
+	local deadline
+	local function can_land(tti)
+		if not deadline then
+			local lag=0.045
+			if NetChannel and NetChannel.GetAvgLatency then
+				local ok,value=pcall(NetChannel.GetAvgLatency,0)
+				if ok and type(value)=="number" and value>=0 then lag=value end
+			end
+			deadline=(Ability.GetCastPoint(spell,false) or 0.30)+lag
+		end
+		return tti>=deadline
+	end
 	for _,a in ipairs(hb.support_rows(hero,ctx)) do
 		if a.d<=rng and not hb.graved(a.unit) and not hb.promised(a.unit) then
+			-- Escalate only a forecast we can beat. With no usable forecast,
+			-- retain the health / recent damage policy, including emergencies.
+			local tti=dodge and dodge.lethal_impact and dodge.lethal_impact(a.unit,ctx.diff)
+			if tti and can_land(tti) then
+				local sc=4-tti
+				if not best or sc>best then pick,best=a.unit,sc end
+			end
 			local stunned=NPC.IsStunned(a.unit)
 			local danger=a.near>0 or a.drop>=0.02 or (#ctx.units>0 and stunned)
 			local risk=a.hp-math.min(0.19,a.drop*0.70)
@@ -184,10 +207,18 @@ function hb.hero_forward(hero)
 	return fwd.x / fl, fwd.y / fl
 end
 
+-- Keep rejected actions local to this decision. Never consume a cooldown
+-- or run the same rejected order through the generic fallback.
+local function rejected(ab,ctx)
+	ctx.rejected=ctx.rejected or {}
+	ctx.rejected[ab]=true
+	return false
+end
+
 function hb.cast_nt(ab, ctx)
 	local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
 	local flags = hb.ab_beh(ab)
-	if Ability.CastNoTarget(ab, false, ctx.push == true, true, ctx.tag) == false then return false end
+	if Ability.CastNoTarget(ab, false, ctx.push == true, true, ctx.tag) == false then return rejected(ab,ctx) end
 	mark(ab)
 	ctx.cast_name = Ability.GetName(ab)
 	return true, cp, (cp <= 0.03 and has(flags, B_NO_TARGET) and not has(flags, 128))
@@ -195,8 +226,9 @@ end
 
 function hb.cast_tgt(ab, tgt, ctx)
 	local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
-	if not cast_route_ok(ctx.tag, ab, Entity.GetAbsOrigin(tgt)) then return false end
-	if Ability.CastTarget(ab, tgt, false, ctx.push == true, true, ctx.tag) == false then return false end
+	if not tgt or not Entity.IsEntity(tgt) or not Entity.IsAlive(tgt)
+		or fight.reflecting(ctx.hero,tgt) or not cast_route_ok(ctx.tag, ab, Entity.GetAbsOrigin(tgt)) then return rejected(ab,ctx) end
+	if Ability.CastTarget(ab, tgt, false, ctx.push == true, true, ctx.tag) == false then return rejected(ab,ctx) end
 	mark(ab)
 	ctx.cast_name = Ability.GetName(ab)
 	return true, cp, false
@@ -204,7 +236,7 @@ end
 
 function hb.cast_pos(ab, x, y, ctx)
 	local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
-	if not cast_point(ab, x, y, ctx) then return false end
+	if not cast_point(ab, x, y, ctx) then return rejected(ab,ctx) end
 	ctx.cast_name = Ability.GetName(ab)
 	return true, cp, false
 end
@@ -215,24 +247,24 @@ function hb.cast_vec(ab, sx, sy, ex, ey, ctx)
 		ctx.cast_name = Ability.GetName(ab)
 		return true, cp, false
 	end
-	return false
+	return rejected(ab,ctx)
 end
 
 -- Vector-targeted UNIT spell (e.g. Marci Rebound / marci_companion_run):
 -- sends VECTOR_TARGET_POSITION to landing point (ex, ey), then CAST_TARGET on anchor unit `tgt`.
 function hb.cast_vec_tgt(ab, tgt, ex, ey, ctx)
 	local player = ctx.player or Players.GetLocal()
-	if not (player and tgt) or not cast_route_ok(ctx.tag, ab, Entity.GetAbsOrigin(tgt)) then return false end
+	if not player or not tgt or not Entity.IsEntity(tgt) or not Entity.IsAlive(tgt)
+		or fight.reflecting(ctx.hero,tgt) or not cast_route_ok(ctx.tag, ab, Entity.GetAbsOrigin(tgt)) then return rejected(ab,ctx) end
 	local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
 	local hz = Entity.GetAbsOrigin(ctx.hero).z
 	local ep = Vector(ex, ey, hz)
 	local push = ctx.push == true
 	local v_ord = (Enum and Enum.UnitOrder and Enum.UnitOrder.DOTA_UNIT_ORDER_VECTOR_TARGET_POSITION) or 30
-	if not Entity.IsEntity(tgt) or not Entity.IsAlive(tgt) then return false end
 	if Player.PrepareUnitOrders(player, v_ord, nil, ep, ab,
-		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, ctx.hero, false, false, push, true, ctx.tag)==false then return false end
+		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, ctx.hero, false, false, push, true, ctx.tag)==false then return rejected(ab,ctx) end
 	if Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET, tgt, Vector(0, 0, 0), ab,
-		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, ctx.hero, false, false, push, true, ctx.tag)==false then return false end
+		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, ctx.hero, false, false, push, true, ctx.tag)==false then return rejected(ab,ctx) end
 	mark(ab)
 	ctx.cast_name = Ability.GetName(ab)
 	return true, cp, false
@@ -246,7 +278,8 @@ hb.SKIP_AUTOCAST = {
 	"timber_chain", "celestial_hammer", "rebound", "companion_run", "blast_off", "suicide",
 }
 
-function fight.ensure_autocasts(hero, ctx)
+function fight.ensure_autocasts(hero, ctx, allow_fn)
+	if ctx and (ctx.dodge_only or ctx.dodge_pending) then return false end
 	if not hero or not Entity.IsAlive(hero) or NPC.HasState(hero, SILENCED) then return false end
 	local t = GameRules.GetGameTime()
 	if t < hb.last_ac_t then hb.last_ac_t = -99 end
@@ -258,7 +291,9 @@ function fight.ensure_autocasts(hero, ctx)
 		local ab = NPC.GetAbilityByIndex(hero, i)
 		if ab and hb.valid_ab(ab) and (Ability.GetLevel(ab) or 0) > 0 and not Ability.IsHidden(ab) then
 			local beh = hb.ab_beh(ab)
-			if type(B_AUTOCAST) == "number" and B_AUTOCAST > 0 and has(beh, B_AUTOCAST) then
+			if type(B_AUTOCAST) == "number" and B_AUTOCAST > 0 and has(beh, B_AUTOCAST)
+				and (not Ability.IsActivated or Ability.IsActivated(ab)~=false)
+				and (not allow_fn or allow_fn(ab)~=false) then
 				local ok_n, an = pcall(Ability.GetName, ab)
 				local anl = (ok_n and type(an) == "string") and an:lower() or ""
 				local skip_ac = false
@@ -269,14 +304,14 @@ function fight.ensure_autocasts(hero, ctx)
 					-- Ensure dangerous dive alt-cast (e.g. Lina Dragon Wings) stays OFF!
 					local ok_s, st = pcall(Ability.GetAutoCastState, ab)
 					if ok_s and st and anl:find("dragon_slave", 1, true) then
-						pcall(Ability.ToggleMod, ab, false, ctx and ctx.push == true or false, true, (ctx and ctx.tag) or "dc_ac")
-						return true
+						local ok,result=pcall(Ability.ToggleMod, ab, false, ctx and ctx.push == true or false, true, (ctx and ctx.tag) or "dc_ac")
+						return ok and result~=false
 					end
 				else
 					local ok_s, st = pcall(Ability.GetAutoCastState, ab)
 					if ok_s and not st then
-						pcall(Ability.ToggleMod, ab, false, ctx and ctx.push == true or false, true, (ctx and ctx.tag) or "dc_ac")
-						return true
+						local ok,result=pcall(Ability.ToggleMod, ab, false, ctx and ctx.push == true or false, true, (ctx and ctx.tag) or "dc_ac")
+						return ok and result~=false
 					end
 				end
 			end
@@ -319,8 +354,8 @@ function fight.check_channel_stop(hero, tag, push, danger_fn)
 		if in_hazard or (hp < 0.30 and not magic_imm) or (#units > 0 and hp < 0.50) then
 			local player = Players.GetLocal()
 			if player then
-				Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_STOP, nil, Vector(0, 0, 0), nil,
-					Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, hero, false, false, push == true, true, tag or "dc_chan")
+				if Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_STOP, nil, Vector(0, 0, 0), nil,
+					Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, hero, false, false, push == true, true, tag or "dc_chan")==false then return false end
 				hb.chan_stop_t = t
 				log("chan_stop:", hname)
 				if rd and rd.shared and rd.shared.think_log then
@@ -349,7 +384,8 @@ function fight.hero_brain_step(hero, ctx, allow_fn)
 	if not hero or not Entity.IsAlive(hero) or NPC.HasState(hero, SILENCED) or #ctx.units == 0 then
 		return false, 0, false
 	end
-	fight.ensure_autocasts(hero, ctx)
+	ctx.rejected=nil
+	fight.ensure_autocasts(hero, ctx, allow_fn)
 	local hname = (NPC.GetUnitName(hero) or ""):lower()
 	local key = hname:gsub("^npc_dota_hero_", ""):gsub("_dc$", "")
 	local fn = hb.DISPATCH[key]

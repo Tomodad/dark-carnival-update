@@ -298,7 +298,7 @@ end
 
 local key_pattern = "DC%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x"
 local function normalize_tg_key(raw)
-	local s=trim(raw or ""):upper()
+	local s=trim(raw or ""):gsub("[a-z]",string.upper)
 	-- Telegram copies may include non-breaking hyphens, invisible spaces and Markdown.
 	local clean=s:gsub("\226\128[\144-\148]","-"):gsub("\226\136\146","-")
 	clean=clean:gsub("\226\128\139",""):gsub("\239\187\191",""):gsub("\194\160"," "):gsub("%s*%-%s*","-")

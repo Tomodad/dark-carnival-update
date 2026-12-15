@@ -55,7 +55,7 @@ end
 
 -- Cached spatial index of active map trees & temp trees (bucketed once per match into 2048u chunks).
 function M.get_tree_cache()
-	local f = GlobalVars.GetFrameCount()
+	local f = scope.routines.frame or GlobalVars.GetFrameCount()
 	local tc = run.tree_cache
 	if tc and tc.last_f == f then return tc end
 	local t = now_fn()
@@ -172,7 +172,7 @@ end
 -- Short-TTL 64u-cell cache over GridNav.IsTraversable
 function M.grid_ok(x, y, z)
 	local gc = run.gnav_fast
-	local f = GlobalVars.GetFrameCount()
+	local f = scope.routines.frame or GlobalVars.GetFrameCount()
 	if not gc or gc.n > 10000 then
 		gc = {map = {}, n = 0, last_f = f, until_t = now_fn() + 3.0}
 		run.gnav_fast = gc
@@ -374,7 +374,7 @@ function M.find_path(from, goal, ignore_learned, loose_diag, max_budget, max_pad
 		local turn = not c or (cx_of[b] - cx_of[a] ~= cx_of[c] - cx_of[b]) or (cy_of[b] - cy_of[a] ~= cy_of[c] - cy_of[b])
 		if turn then points[#points + 1] = Vector(cx_of[b] * GRID + 32, cy_of[b] * GRID + 32, z) end
 	end
-	local final_pt = (snapped_goal and not raw_free(ogx, ogy)) and Vector(gx * GRID + 32, gy * GRID + 32, z) or goal
+	local final_pt = (snapped_goal and not free(ogx, ogy)) and Vector(gx * GRID + 32, gy * GRID + 32, z) or goal
 	if #points == 0 then return {final_pt}, (final_pt - from):Length2D(), false end
 	points[#points] = final_pt
 	return points, (g[target] or 0) * GRID, false
@@ -464,23 +464,31 @@ function M.simplify_path(pos, raw_path)
 	return out, total
 end
 
-function M.path_hits_walls(raw_path, t)
+-- BuildPath may contain only the destination. Check the first leg too,
+-- including the sides of the hull. No probes when the map has no overlays.
+function M.path_hits_walls(raw_path, t, from)
 	if not raw_path then return false end
 	local cells = run.wall_cells
-	local has_walls = cells and next(cells) ~= nil
-	local has_temp_trees = TempTrees and TempTrees.Count and (TempTrees.Count() or 0) > 0
-	if not has_walls and not has_temp_trees then return false end
-	local now_t = t or now_fn()
-	local n = #raw_path
-	for i = 1, n do
-		local pt = raw_path[i]
+	local walls = cells and next(cells)
+	local trees = TempTrees and TempTrees.Count and (TempTrees.Count() or 0)>0
+	if not walls and not trees then return false end
+	t = t or now_fn()
+	for i=1,#raw_path do
+		local pt=raw_path[i]
 		if pt then
-			if has_walls and wall_cell_blocked(cells, grid_key(cell_of(pt.x), cell_of(pt.y)), now_t) then
-				return true
+			local a=from or pt
+			local dx,dy=pt.x-a.x,pt.y-a.y
+			local length=math.sqrt(dx*dx+dy*dy)
+			local n=math.max(1,math.ceil(length/24))
+			local side=18/math.max(1,length)
+			local sx,sy=-dy*side,dx*side
+			for j=1,n do
+				local x,y=a.x+dx*j/n,a.y+dy*j/n
+				if walls and (M.wall_blocked_xy(x,y,t) or M.wall_blocked_xy(x+sx,y+sy,t)
+					or M.wall_blocked_xy(x-sx,y-sy,t)) then return true end
+				if trees and M.tree_blocked_pt(x,y,64) then return true end
 			end
-			if has_temp_trees and M.tree_blocked_pt(pt.x, pt.y, 64) then
-				return true
-			end
+			from=pt
 		end
 	end
 	return false
@@ -508,12 +516,16 @@ function M.snap_goal_traversable(pos, goal, max_r)
 	return goal
 end
 
-function M.ensure_path(pos, goal, force)
+function M.ensure_path(pos, goal, force, estimate)
 	local t = now_fn()
 	local c = run.path
+	if estimate then c=run.path_estimate end
 	local d_goal = (goal - pos):Length2D()
 	local goal_tol = math.min(180, math.max(55, d_goal * 0.14))
-	if not force and c and t < c.until_t and (c.goal - goal):Length2D() < goal_tol and c.walls == (run.wall_version or 0) then
+	if not force and c and t>=c.built_at and t<c.until_t and (c.goal-goal):Length2D() < (estimate and 40 or goal_tol)
+		and c.walls==(run.wall_version or 0) and c.encounter==run.encounter
+		and c.stage==run.stage_start_at and c.exit==run.backstage_since
+		and (not estimate or (c.from-pos):Length2D()<180) then
 		return c
 	end
 	local points, plen, exhausted = nil, nil, false
@@ -538,12 +550,14 @@ function M.ensure_path(pos, goal, force)
 	local native_last = native_path and #native_path > 0 and native_path[#native_path] or nil
 	local native_progress = native_last and ((native_last - goal):Length2D() < d_goal - prog_need and (native_last - pos):Length2D() > step_need) or false
 	local native_ok = native_last ~= nil and ((native_last - goal):Length2D() < (run.backstage_since and 740 or 540) or native_progress)
-	local native_hits_wall = native_ok and M.path_hits_walls(native_path, t) or false
+	local native_hits_wall = native_ok and M.path_hits_walls(native_path,t,pos) or false
+	local used_native=false
 	if native_ok then
 		-- When our pathfinder already learned a dynamic wall/counter along the straight BuildPath line
 		-- (`native_hits_wall`), let A* (`find_path`) route AROUND it instead of letting `native_progress`
 		-- override the learned wall and walk straight into the same obstacle again!
-		if (not native_hits_wall) or (far_goal and not run.in_airlock) then
+		if not native_hits_wall then
+			used_native=true
 			points, plen = M.simplify_path(pos, native_path)
 			if far_goal and now_fn() - (run.nav_far_log or 0) > 3 then
 				log_fn("nav: engine route for far goal")
@@ -552,15 +566,12 @@ function M.ensure_path(pos, goal, force)
 		end
 	end
 	if not points then
-		points, plen, exhausted = M.find_path(pos, goal, run.backstage_since ~= nil, false, 1600, 36, 0.004)
+		points, plen, exhausted = M.find_path(pos, goal, run.backstage_since ~= nil and not native_hits_wall, false, 1600, 36, 0.004)
 	end
-	if not points and not native_ok then
-		points, plen = M.find_path(pos, goal, run.backstage_since ~= nil, true, 1000, 30, 0.0025)
+	if not points and (not native_ok or native_hits_wall) then
+		points, plen = M.find_path(pos, goal, run.backstage_since ~= nil and not native_hits_wall, true, 1000, 30, 0.0025)
 	end
-	if not points and native_ok then
-		points, plen = M.simplify_path(pos, native_path)
-	end
-	if not points and run.wall_cells and next(run.wall_cells) and t >= (run.wall_reset_at or 0) then
+	if not estimate and not points and not native_hits_wall and run.wall_cells and next(run.wall_cells) and t >= (run.wall_reset_at or 0) then
 		local raw_pts, raw_len = M.find_path(pos, goal, true, true, 1000, 30, 0.0025)
 		if raw_pts then
 			run.wall_cells, run.walls = nil, nil
@@ -572,9 +583,15 @@ function M.ensure_path(pos, goal, force)
 			run.wall_reset_at = t + 4
 		end
 	end
-	local ttl = points and 2.2 or 2.0
-	c = {goal = goal, until_t = t + ttl, built_at = t, points = points, idx = 1, len = plen, walls = run.wall_version or 0, native = native_ok, engine = native_ok and native_path or nil}
-	run.path = c
+	local ttl = points and 2.2 or 0.45
+	c = {goal = goal, until_t = t + ttl, built_at = t, points = points, idx = 1, len = plen, walls = run.wall_version or 0, native = used_native, engine = used_native and native_path or nil}
+	c.stage,c.encounter,c.exit=run.stage_start_at,run.encounter,run.backstage_since
+	if estimate then
+		c.from=pos
+		run.path_estimate=c
+	else
+		run.path=c
+	end
 	return c
 end
 
@@ -639,7 +656,7 @@ function M.exit_bend(owner,pos,goal,t)
 end
 
 function M.path_length(pos, goal)
-	local c = M.ensure_path(pos, goal, false)
+	local c = M.ensure_path(pos, goal, false, true)
 	local points = c and c.points
 	if not points or #points == 0 then return (goal - pos):Length2D() end
 	local idx = math.max(1, math.min(#points, c.idx or 1))
@@ -647,7 +664,7 @@ function M.path_length(pos, goal)
 	for i = idx + 1, #points do
 		sum = sum + (points[i] - points[i - 1]):Length2D()
 	end
-	return sum
+	return math.max((goal-pos):Length2D(),sum+(goal-points[#points]):Length2D())
 end
 
 function M.bind(state_run, fn_now, fn_log, shared_tbl, plates_tbl)

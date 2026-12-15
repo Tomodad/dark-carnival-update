@@ -2858,12 +2858,15 @@ local function selfplay_on_update_body()
 		and not NPC.HasModifier(hero, ROPE_WALKING) and not NPC.HasModifier(hero, ROPE_READY)
 		and run.task ~= "hold" and run.task ~= "spotlight_in" and run.task ~= "dodge_manual" then
 		local hpos = Entity.GetAbsOrigin(hero)
-		local moving = NPC.IsRunning(hero) or fight.busy(hero)
+		-- Running into a wall is not progress. A real swing, cast or a
+		-- displacement beyond the radius below resets the watchdog.
+		local moving = NPC.IsAttacking(hero) or fight.busy(hero)
 		local wd = run.wd
-		if moving or not wd or (hpos - wd.pos):Length2D() > 55 then
-			run.wd = {pos = hpos, since = t, nudged = 0}
+		if moving or not wd or t<wd.since or wd.stage~=run.stage_start_at or (hpos - wd.pos):Length2D() > 55 then
+			run.wd = {pos = hpos, since = t, nudged = 0, stage=run.stage_start_at}
 		elseif t - wd.since > 6.5 and t - (wd.last_reset or 0) > 6.0 then
 			wd.last_reset = t
+			run.nav_stick,run.path_estimate,run.walk_detour=nil,nil,nil
 			wd.nudged = (wd.nudged or 0) + 1
 			run.last_move, run.path, run.mv, run.progress = nil, nil, nil, nil
 			run.plate_spot, run.plate_arrived = nil, nil
@@ -2896,6 +2899,7 @@ local function selfplay_on_update_body()
 end
 
 function selfplay.OnUpdate()
+	side.retry_globe()
 	local ok, err = pcall(selfplay_on_update_body)
 	if side.globe.pilot then
 		local hero=Heroes.GetLocal()
@@ -3015,6 +3019,13 @@ function selfplay.OnParticleUpdateEntity(data)
 	if next(side.rewards) or next(side.hazards)
 		or (side.globe and side.globe.fx_spots and next(side.globe.fx_spots)) then
 		side.on_particle_update_ent(data)
+	end
+end
+
+function selfplay.OnProjectile(data)
+	if data and data.isAttack and run.on and run._ui_en and run._in_mode_v
+		and not (run.in_airlock or run.minigame or fight.brawl) then
+		TEAM.ally_shot(Heroes.GetLocal(),data,now())
 	end
 end
 

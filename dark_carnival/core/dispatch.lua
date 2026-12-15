@@ -1,5 +1,5 @@
 return function(scope)
-local modules = scope.modules
+local modules, tick = scope.modules, scope.routines
 
 -- One handler per callback name, calling each module's in turn.
 -- The answer goes back to Umbrella as the modules gave it: `false` from any module wins (it cancels the
@@ -27,6 +27,13 @@ for name in pairs(__names) do
 	end
 	suite[name] = function(...)
 		local result
+		if name == "OnUpdate" then
+			tick.frame = GlobalVars.GetFrameCount()
+			tick.empty_slots = {}
+		elseif name == "OnEntityCreate" or name == "OnEntityDestroy" then
+			-- A callback can be nested inside an order or an API read.
+			tick.empty_slots, tick.side_check = nil, nil
+		end
 		for i = 1, count do
 			local pair = handlers[i]
 			local t0 = os.clock()
@@ -60,6 +67,9 @@ for name in pairs(__names) do
 			elseif r == true and result == nil then
 				result = true
 			end
+		end
+		if name == "OnUpdate" then
+			tick.frame, tick.empty_slots, tick.side_check = nil, nil, nil
 		end
 		return result
 	end

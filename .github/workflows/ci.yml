@@ -40,7 +40,11 @@ jobs:
         env:
           DC_BUNDLE: dist/dark_carnival.lua
         run: |
+          find dark_carnival tests types -name '*.lua' -print0 | xargs -0 -n1 luac5.4 -p
+          luac5.4 -p dark_carnival.lua
+          luac5.4 -p dist/dark_carnival.lua
           lua5.4 tests/dark_carnival_smoke.lua
+          DC_NUMERIC_FRAMES=1 DC_TEST=game lua5.4 tests/dark_carnival_smoke.lua
           DC_SCRIPT="$DC_BUNDLE" DC_MODULE_ROOT=./ lua5.4 tests/dark_carnival_smoke.lua
       - name: Package the installation and verify release tags
         id: package

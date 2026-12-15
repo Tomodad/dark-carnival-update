@@ -1765,7 +1765,7 @@ function spot.elite_finish(hero,units,pos,range)
 	return best
 end
 
-local function target_in_range(hero, units, hx, hy, range, z)
+local function target_in_range(hero, units, hx, hy, range, z, team_prio, shot_time)
 	local dmg = math.max(1, (NPC.GetMinDamage(hero) or 0) + (NPC.GetBonusDamage(hero) or 0))
 	local ranged = NPC.IsRanged(hero)
 	local origin = z and Vector(hx, hy, z) or nil
@@ -1776,7 +1776,7 @@ local function target_in_range(hero, units, hx, hy, range, z)
 	local spear_lock = fight.spear_focus(hero,now())
     local flak=run._is_sniper and not (fight.brawl or run.guard_zone or want_boss or run.minigame)
         and fight.sniper_flak_target(hero,units,hx,hy,range,attack_point(hero))
-	local team_prio = (not fight.brawl) and TEAM.priority_target(units) or nil
+	if team_prio==nil and not fight.brawl then team_prio=TEAM.priority_target(units) end
 	local prio_npc = team_prio and team_prio.npc or nil
 	local cone=run.cleave and fight.tide_cone(hero,attack_point(hero))
 	local has_real = false
@@ -1795,6 +1795,9 @@ local function target_in_range(hero, units, hx, hy, range, z)
 				local d = math.sqrt(d2)
 				-- Optimistic score (assuming clear LOS): skip expensive clear_line raycast if it can't beat best!
 				local score = math.min(5, u.hp / dmg) + d / 300
+				if shot_time and #units>1 and TEAM.covered(u,shot_time) and TEAM.target_score(u)<550 then
+					score=score+2.5
+				end
 				if u.prio_destroy then
 					-- Boss wards/summons (Ice Spire, Nether Ward, Homing Missile, Anchor, Tonic Vessel, Tombstone, Crystal, Eggs)
 					-- ALWAYS outrank the boss so the hero deletes them immediately!
@@ -3516,14 +3519,13 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		goal, pull = run.guard_zone.center, 1.3
 	end
 	run.cleave = hero_key(hero):find("kunkka", 1, true) and not exit_rush and not fight.brawl
-	local target = target_in_range(hero, units, hx, hy, range, pos.z)
-	local finish
-	if not (exit_rush or door_left or run.guard_zone or (goal and (pull or 0)>=1.4) or run.minigame or fight.brawl
-		or wants("DefeatBoss") or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending) then
-		finish=spot.elite_finish(hero,units,pos,range)
-		if finish then target=finish end
-	end
-	local team_focus = finish or ((not fight.brawl) and TEAM.priority_target(units) or nil)
+	local wave=not (exit_rush or door_left or run.guard_zone or (goal and (pull or 0)>=1.4) or run.minigame or fight.brawl
+		or wants("DefeatBoss") or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending)
+	local finish=wave and spot.elite_finish(hero,units,pos,range)
+	local shot_time=wave and not (run.swing or run._is_bex or run.cleave or run.snap_physical or run._is_sniper
+		or run.priority or run.survive_boss) and t or nil
+	local team_focus=finish or (not fight.brawl and TEAM.priority_target(units,shot_time))
+	local target=finish or target_in_range(hero,units,hx,hy,range,pos.z,team_focus or false,shot_time)
 	if team_focus and team_focus.npc then
 		local my_role = TEAM.roles(hero) or "?"
 		local ok_fn, fnm = pcall(NPC.GetUnitName, team_focus.npc)

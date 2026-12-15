@@ -307,15 +307,7 @@ function M.load_hero(npc, force)
 	end,M.heroes[npc])
 end
 
-local DIFF_CYR_LO = {
-	["А"]="а",["Б"]="б",["В"]="в",["Г"]="г",["Д"]="д",["Е"]="е",["Ё"]="ё",["Ж"]="ж",["З"]="з",["И"]="и",["Й"]="й",
-	["К"]="к",["Л"]="л",["М"]="м",["Н"]="н",["О"]="о",["П"]="п",["Р"]="р",["С"]="с",["Т"]="т",["У"]="у",["Ф"]="ф",
-	["Х"]="х",["Ц"]="ц",["Ч"]="ч",["Ш"]="ш",["Щ"]="щ",["Ъ"]="ъ",["Ы"]="ы",["Ь"]="ь",["Э"]="э",["Ю"]="ю",["Я"]="я",
-}
-local function diff_lower(s)
-	if type(s) ~= "string" or s == "" then return "" end
-	return s:lower():gsub("[\xD0\xD1][\x80-\xBF]", function(c) return DIFF_CYR_LO[c] or c end)
-end
+local diff_lower = scope.utf8_lower
 
 local function read_hud_difficulty(quick)
 	if not (Panorama and Panorama.GetPanelByName) then return nil end

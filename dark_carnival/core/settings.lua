@@ -40,7 +40,7 @@ end
 
 local settings = Menu.Create("Miscellaneous", "Other", "Dark Carnival", "Dark Carnival", "Version")
 local preset_switch = settings:Find("Apply Umbrella preset") or settings:Switch("Apply Umbrella preset", false)
-local DC_VERSION = "3.8.94"
+local DC_VERSION = "3.8.95"
 local UPDATE_REPO = "int3re/dark-carnival-update"
 local UPDATE_CONFIG = "dc_int3re"
 local releases = settings:Find("Use int3re releases") or settings:Switch("Use int3re releases", true)
@@ -56,7 +56,40 @@ local function release_name(version)
 	if vnum(version) <= vnum(DC_VERSION) then return nil end
 	return "dc_int3re_" .. version:gsub("%.", "_")
 end
-local routines = {}
+local CYR_UP_TO_LO = {
+	["А"]="а",["Б"]="б",["В"]="в",["Г"]="г",["Д"]="д",["Е"]="е",["Ё"]="ё",["Ж"]="ж",["З"]="з",["И"]="и",["Й"]="й",
+	["К"]="к",["Л"]="л",["М"]="м",["Н"]="н",["О"]="о",["П"]="п",["Р"]="р",["С"]="с",["Т"]="т",["У"]="у",["Ф"]="ф",
+	["Х"]="х",["Ц"]="ц",["Ч"]="ч",["Ш"]="ш",["Щ"]="щ",["Ъ"]="ъ",["Ы"]="ы",["Ь"]="ь",["Э"]="э",["Ю"]="ю",["Я"]="я",
+}
+local function utf8_lower(s)
+	if type(s) ~= "string" or s == "" then return "" end
+	-- A Windows LC_CTYPE can lowercase individual bytes inside a UTF-8 character.
+	local out = s:gsub("[A-Z]", string.lower)
+	out = out:gsub("[\xD0\xD1][\x80-\xBF]", function(ch) return CYR_UP_TO_LO[ch] or ch end)
+	return out
+end
+local routines = {notices={}}
+function routines.notice(key,ru,en)
+	local list=routines.notices
+	local now=os.clock()
+	for i=#list,1,-1 do
+		if list[i].key==key or now>=list[i].expires then table.remove(list,i) end
+	end
+	if #list>=6 then table.remove(list,1) end
+	list[#list+1]={key=key,ru=ru,en=en,expires=now+9}
+end
+-- Within one synchronous update the two enemy scans share only known empty
+-- slots. Never keep an ability handle or cache failed API calls.
+local function read_slot(npc,slot)
+	local empty=routines.empty_slots
+	if not empty or slot>5 then return pcall(NPC.GetAbilityByIndex,npc,slot) end
+	local mask=empty[npc] or 0
+	local bit=1 << slot
+	if mask & bit ~= 0 then return true,nil end
+	local ok,ab=pcall(NPC.GetAbilityByIndex,npc,slot)
+	if ok and ab==nil then empty[npc]=mask | bit end
+	return ok,ab
+end
 local function stats_enabled()
 	return Engine.GetLevelNameShort() == "camp"
 		and ((routines.play_switch and routines.play_switch:Get()) or (routines.build_switch and routines.build_switch:Get()))
@@ -82,6 +115,8 @@ return {
 	vnum = vnum,
 	release_name = release_name,
 	routines = routines,
+	read_slot = read_slot,
+	utf8_lower = utf8_lower,
 	stats_enabled = stats_enabled,
 	find_widget = find_widget,
 }

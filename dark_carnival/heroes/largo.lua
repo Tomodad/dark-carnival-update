@@ -823,7 +823,7 @@ function fight.largo_step(hero, ctx)
 					if not cast_point(ab,x,y,ctx) then return end
 				elseif has(flags,B_UNIT) and target then
 					if not cast_route_ok(ctx.tag,ab,Entity.GetAbsOrigin(target)) then return end
-					if Ability.CastTarget(ab,target,false,ctx.push==true,true,ctx.tag)==false then return end
+					if fight.target_order(ctx,ab,target)==false then return end
 					mark(ab)
 				else return end
 				largo_mem.basic={hero=hero,at=t,ab=ab,hits=hits,resume=t+math.max(0.14,cp+0.07)}

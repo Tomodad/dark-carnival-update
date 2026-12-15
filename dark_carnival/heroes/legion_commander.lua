@@ -46,7 +46,7 @@ function fight.legion_burst_items(hero, ctx, allow_fn, spell_enabled)
 		if fired >= 3 then return false end
 		local it = can_use(iname, panic)
 		if not it then return false end
-		Ability.CastNoTarget(it, false, ctx.push == true, true, ctx.tag)
+		if Ability.CastNoTarget(it, false, ctx.push == true, true, ctx.tag)==false then return false end
 		mark(it)
 		fired = fired + 1
 		if not first_nm then first_nm = iname end
@@ -57,7 +57,7 @@ function fight.legion_burst_items(hero, ctx, allow_fn, spell_enabled)
 		if fight.ext_armlet_active and fight.ext_armlet_active(iname) then return false end
 		local it = can_use(iname)
 		if not it or (Ability.GetToggleState and Ability.GetToggleState(it)) then return false end
-		Ability.Toggle(it, false, ctx.push == true, true, ctx.tag)
+		if Ability.Toggle(it, false, ctx.push == true, true, ctx.tag)==false then return false end
 		mark(it)
 		fired = fired + 1
 		if not first_nm then first_nm = iname end
@@ -110,8 +110,8 @@ function fight.legion_burst_items(hero, ctx, allow_fn, spell_enabled)
 	if fired < 3 and not ctx.kiting and (ctx.hp or 1) >= 0.40 and focus and not focus.immune
 		and d_foc >= 270 and d_foc <= 720 then
 		local harp = can_use("item_harpoon")
-		if harp and focus.npc and cast_route_ok(ctx.tag, harp, Entity.GetAbsOrigin(focus.npc)) then
-			Ability.CastTarget(harp, focus.npc, false, ctx.push == true, true, ctx.tag)
+		if harp and focus.npc and cast_route_ok(ctx.tag, harp, Entity.GetAbsOrigin(focus.npc))
+			and fight.target_order(ctx,harp,focus.npc)~=false then
 			mark(harp)
 			fired = fired + 1
 			if not first_nm then first_nm = "item_harpoon" end

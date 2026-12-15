@@ -160,9 +160,24 @@ function B.allow_partial_aura(o,money)
 	return n<2 or (total>0 and (money or 0)>=total)
 end
 
--- Keep the collectible and manual choices visible. Only automated picks are excluded.
+-- RelicRestriction in npc_items_relics.txt, independent of RelicHero.
+local restriction={side_gunner=true,admirals_cutlass=false,nishai_totem=false,dark_rift_scythe=false}
+local conflicts={berserkers_blood="gorgons_gem",gorgons_gem="berserkers_blood"}
+local restricted={}
+for _,name in ipairs({"unicycle","side_gunner","admirals_cutlass","nishai_totem","dark_rift_scythe","berserkers_blood","gorgons_gem"}) do
+	restricted[name]=name
+	restricted["item_dark_carnival_relic_"..name]=name
+	restricted["item_dc_relic_"..name]=name
+end
 function B.skip_souvenir(name)
-    return name=="unicycle" or name=="item_dark_carnival_relic_unicycle" or name=="item_dc_relic_unicycle"
+	local key=restricted[name]
+	if not key then return false end
+	if key=="unicycle" then return true end
+	local hero=Heroes.GetLocal()
+	if not hero then return false end
+	if conflicts[key] then return use("assets.dc_fight").has_relic(hero,conflicts[key]) end
+	local ranged=NPC.IsRanged(hero)
+	return ranged~=nil and ranged~=restriction[key]
 end
 
 function B.purchase_block(name,refresh)
@@ -292,25 +307,47 @@ function B.team_aura_adjust(name, mult, tag, is_core, parent, prof, counts)
 	return mult, tag, is_core, false
 end
 
--- Dynamic run vector from collected souvenirs (hero modifiers) + inserted augments (cached 1.5s).
-function B.run_vector()
+local relic_role={
+	side_gunner="phys",admirals_cutlass="phys",dark_rift_scythe="phys",berserkers_blood="phys",
+	gorgons_gem="spell",aviators_radio="spell",wingmans_badge="spell",nishai_totem="spell",
+	supernova="tank",veil_of_avernus="tank",holy_persuasion="summon",death_ward="summon",
+	chaotic_sacrifice="summon",juxtapose="summon",deploy_turrets="summon",
+}
+
+-- A freshly read socket snapshot supersedes the timed cache. Never infer
+-- ownership from Abilities.GetAll(), which also lists loose and ally affixes.
+function B.run_vector(by_item)
 	local t = os.clock()
 	local c = B._run_vec_c
-	if c and t < c.until_t then return c.vec end
-	local vec = {spell = 0, phys = 0, tank = 0, summon = 0}
 	local hero = Heroes.GetLocal()
+	if not by_item and c and c.hero==hero and c.changed==B.socket_changed_at and t < c.until_t then return c.vec end
+	local vec = {spell = 0, phys = 0, tank = 0, summon = 0}
 	if hero and Entity.IsEntity(hero) then
+		local held={}
 		local function classify_text(s)
 			if not s or s == "" then return end
-			local ls = s:lower()
+			local ls = s:lower():gsub("^item_dark_carnival_affix_","")
+			if ls:match("^eldritch_") or ls:match("^event_npc_") then return end
+			local key=ls:match("^modifier_item_dark_carnival_relic_(.+)$") or ls:match("^modifier_dark_carnival_relic_(.+)$")
+			if key then
+				if not scope.ITEM_IDS["item_dark_carnival_relic_"..key] or held[key] then return end
+				held[key]=true
+				if relic_role[key] then
+					local role=relic_role[key]
+					vec[role]=vec[role]+1
+					return
+				end
+			end
+			local spell_life=ls:find("spell_lifesteal",1,true)
 			if ls:find("spell", 1, true) or ls:find("magic", 1, true) or ls:find("cooldown", 1, true)
 				or ls:find("cdr", 1, true) or ls:find("cast_range", 1, true) or ls:find("aoe", 1, true)
 				or ls:find("mana", 1, true) or ls:find("arcane", 1, true) or ls:find("octarine", 1, true)
-				or ls:find("kaya", 1, true) or ls:find("int", 1, true) then
+				or ls:find("kaya", 1, true) or ls:find("%f[%a]int%f[%A]") or ls:find("intellect",1,true)
+				or ls:find("bex_eldritch_grasp",1,true) or ls:find("rocket_barrage",1,true) then
 				vec.spell = vec.spell + 1
 			end
 			if ls:find("attack", 1, true) or ls:find("crit", 1, true) or ls:find("cleave", 1, true)
-				or ls:find("damage", 1, true) or ls:find("lifesteal", 1, true) or ls:find("agi", 1, true)
+				or (ls:find("lifesteal",1,true) and not spell_life) or ls:find("%f[%a]agi%f[%A]") or ls:find("agility",1,true)
 				or ls:find("physical", 1, true) or ls:find("flak", 1, true) or ls:find("marksman", 1, true) then
 				vec.phys = vec.phys + 1
 			end
@@ -320,7 +357,7 @@ function B.run_vector()
 				or ls:find("counter_helix", 1, true) or ls:find("berserkers_call", 1, true) then
 				vec.tank = vec.tank + 1
 			end
-			if ls:find("ward", 1, true) or ls:find("summon", 1, true) or ls:find("totem", 1, true)
+			if ls:find("%f[%a]ward%f[%A]") or ls:find("summon", 1, true) or ls:find("totem", 1, true)
 				or ls:find("illusion", 1, true) or ls:find("clone", 1, true) or ls:find("golem", 1, true)
 				or ls:find("forge_spirit", 1, true) or ls:find("plague_ward", 1, true) or ls:find("eidolon", 1, true) then
 				vec.summon = vec.summon + 1
@@ -333,16 +370,21 @@ function B.run_vector()
 				classify_text(mn)
 			end
 		end
-		-- 2) Owned hero/generic affixes
-		local hk = hero_key():lower()
-		local hp_pref = hk ~= "" and ("item_dark_carnival_affix_" .. hk .. "_") or nil
-		for _, nm in pairs(affix_set()) do
-			if (hp_pref and nm:sub(1, #hp_pref) == hp_pref) or nm:find("^item_dark_carnival_affix_item_") then
-				classify_text(nm)
+		if not by_item then
+			local gm=B.game_mode()
+			if gm then by_item=(B.AUG or use("assets.dc_augments")).read_affix_manager(gm) end
+		end
+		if by_item and next(by_item) then
+			for slot=0,5 do
+				local item=NPC.GetItemByIndex(hero,slot)
+				local row=item and by_item[Entity.GetIndex(item)]
+				if row then
+					for _,nm in pairs(row) do classify_text(nm) end
+				end
 			end
 		end
 	end
-	B._run_vec_c = {until_t = t + 1.5, vec = vec}
+	B._run_vec_c = {until_t = t + 1.5, vec = vec,hero=hero,changed=B.socket_changed_at}
 	return vec
 end
 
@@ -350,13 +392,11 @@ end
 function B.run_synergy_mult(name, mult)
 	if not name or mult < 0.90 then return mult end
 	local vec = B.run_vector()
-	local best_k, best_v = nil, 1
+	local best_v = 1
 	for k, v in pairs(vec) do
-		if v > best_v then best_k, best_v = k, v end
+		if v>best_v and B.SYNERGY_ITEMS[k] and B.SYNERGY_ITEMS[k][name] then best_v=v end
 	end
-	if not best_k or best_v < 2 then return mult end
-	local tbl = B.SYNERGY_ITEMS[best_k]
-	if tbl and tbl[name] then
+	if best_v>=2 then
 		local bonus = math.min(0.14, 0.04 + (best_v - 2) * 0.025)
 		return mult * (1 + bonus)
 	end
@@ -398,8 +438,7 @@ function B.best_tool_target(tool_name, prof, v, state, extract_slot)
 
 	local aug_lib = B.AUG or use("assets.dc_augments")
 	B.AUG = aug_lib
-	if not (B._gm and Entities.Contains(B._gm)) and B.current_round then B.current_round() end
-	local by_item = aug_lib.read_affix_manager((B._gm and Entities.Contains(B._gm)) and B._gm or nil)
+	local by_item = aug_lib.read_affix_manager(B.game_mode())
 
 	local empty_eq = 0
 	local best, best_sc = nil, -1
@@ -495,7 +534,7 @@ function B.extract_step(job,t)
 	local item=hero and NPC.GetItemByIndex(hero,job.extract_slot)
 	if not item or Entity.GetIndex(item)~=job.item_idx then return false end
 	local lib=B.AUG or use("assets.dc_augments")
-	local _,slotted,counts,ids=lib.read_affix_manager(B._gm)
+	local _,slotted,counts,ids=lib.read_affix_manager(B.game_mode())
 	local src=ids[job.item_idx] or {}
 	if not job.clicked then return src[job.socket_idx]==job.aff_idx end
 	if not counts[job.item_idx] or src[job.socket_idx] then return true end

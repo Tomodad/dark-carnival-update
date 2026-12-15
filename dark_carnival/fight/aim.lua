@@ -116,6 +116,24 @@ function hb.future_hits(units,x,y,radius,delay)
 	return n,score
 end
 
+-- Hit time at constant velocity after a fixed wind-up. Solve
+-- |relative_position_at_release + velocity*t| = projectile_speed*t.
+-- The rationalized root also handles an approaching target as fast as the shot.
+function hb.intercept(u,hx,hy,prep,speed,range)
+	if speed<=0 or range<=0 then return end
+	local vx,vy=u.vx or 0,u.vy or 0
+	local dx,dy=u.x-hx+vx*prep,u.y-hy+vy*prep
+	local r2=dx*dx+dy*dy
+	local dot=dx*vx+dy*vy
+	local disc=dot*dot+(speed*speed-vx*vx-vy*vy)*r2
+	if disc<0 then return end
+	local div=math.sqrt(disc)-dot
+	if div<=0 then return end
+	local flight=r2/div
+	if flight*speed>range then return end
+	return dx+vx*flight,dy+vy*flight,prep+flight
+end
+
 -- Read the live special after upgrades, with a fallback for hidden values.
 function hb.magic_hit(hero,u,raw)
 	local mr=NPC.GetMagicalArmorValue and NPC.GetMagicalArmorValue(u.npc)
@@ -123,6 +141,24 @@ function hb.magic_hit(hero,u,raw)
 	local amp=NPC.GetBaseSpellAmp and NPC.GetBaseSpellAmp(hero) or 0
 	if math.abs(amp)>1 then amp=amp/100 end
 	return math.floor(raw*math.max(0,1+amp)*(1-mr))
+end
+
+-- Do not credit another player's projected damage toward a guaranteed kill.
+-- Use the health trend only to avoid targeting an already doomed enemy.
+function hb.magic_finish(hero,u,raw,eta)
+	local hp=Entity.GetHealth(u.npc)
+	if not hp or hp<=0 or raw<=0 or scope.fight.expected_health(u,hp,GameRules.GetGameTime(),eta)<=0 then return false end
+	local need=math.max(hp,u.hp or 0)+math.max(0,NPC.GetHealthRegen and NPC.GetHealthRegen(u.npc) or 0)*eta
+	local dealt=hb.magic_hit(hero,u,raw)
+	if need>dealt then return false end
+	if NPC.GetBarriers then
+		local ok,bar=pcall(NPC.GetBarriers,u.npc)
+		if not ok then return false end
+		if type(bar)=="table" then
+			need=need+(bar.magic and tonumber(bar.magic.current) or 0)+(bar.all and tonumber(bar.all.current) or 0)
+		end
+	end
+	return need<=dealt
 end
 
 -- Test the center and both angular edges. Between any two boundaries

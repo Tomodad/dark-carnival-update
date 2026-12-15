@@ -94,33 +94,27 @@ local function inv_ab_name(ab)
 end
 
 -- Safe cast wrapper: tries Ability.Cast* first, falls back to Player.PrepareUnitOrders if _dc handle fails C++ Ability check
-local function inv_safe_cast_pos(hero, ab, pos, push, tag)
-	if not cast_route_ok(tag, ab, pos) then return false end
-	local ok = pcall(Ability.CastPosition, ab, pos, false, push, true, tag)
-	if ok then return true end
-	local player = Players.GetLocal()
+local function inv_fallback(hero,order,ab,target,pos,push,tag)
+	local player=Players.GetLocal()
 	if not player then return false end
-	return pcall(Player.PrepareUnitOrders, player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION, nil, pos, ab,
-		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, hero, false, false, push, true, tag)
+	local ok,accepted=pcall(Player.PrepareUnitOrders,player,order,target,pos,ab,
+		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY,hero,false,false,push,true,tag)
+	return ok and accepted~=false
 end
 
-local function inv_safe_cast_target(hero, ab, target, push, tag)
-	if not cast_route_ok(tag, ab, Entity.GetAbsOrigin(target)) then return false end
-	local ok = pcall(Ability.CastTarget, ab, target, false, push, true, tag)
-	if ok then return true end
-	local player = Players.GetLocal()
-	if not player then return false end
-	return pcall(Player.PrepareUnitOrders, player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET, target, Vector(0, 0, 0), ab,
-		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, hero, false, false, push, true, tag)
+local function inv_safe_cast_pos(hero,ab,pos,push,tag)
+	if not cast_route_ok(tag,ab,pos) then return false end
+	local ok,accepted=pcall(Ability.CastPosition,ab,pos,false,push,true,tag)
+	if ok then return accepted~=false end
+	return inv_fallback(hero,Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION,ab,nil,pos,push,tag)
 end
 
-local function inv_safe_cast_nt(hero, ab, push, tag)
-	local ok = pcall(Ability.CastNoTarget, ab, false, push, true, tag)
-	if ok then return true end
-	local player = Players.GetLocal()
-	if not player then return false end
-	return pcall(Player.PrepareUnitOrders, player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET, nil, Vector(0, 0, 0), ab,
-		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, hero, false, false, push, true, tag)
+local function inv_safe_cast_target(hero,ab,target,push,tag)
+	if fight.reflecting(hero,target) then return false end
+	if not cast_route_ok(tag,ab,Entity.GetAbsOrigin(target)) then return false end
+	local ok,accepted=pcall(Ability.CastTarget,ab,target,false,push,true,tag)
+	if ok then return accepted~=false end
+	return inv_fallback(hero,Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET,ab,target,Vector(0,0,0),push,tag)
 end
 
 local function inv_dump_slots_once(hero)
@@ -319,8 +313,9 @@ local function inv_slots(hero)
 	return d_c, f_c, d_ab, f_ab
 end
 
-local function inv_find_ability(hero, canon)
-	local d_c, f_c, d_ab, f_ab = inv_slots(hero)
+-- D/F is immutable during a scoring pass. Do the fallback slot scan just
+-- once per pass and refresh on the next tick, including after Invoke.
+local function inv_find_ability(hero, canon, d_c, f_c, d_ab, f_ab)
 	if d_c == canon and d_ab then return d_ab, true, 3 end
 	if f_c == canon and f_ab then return f_ab, true, 4 end
 	local ab = NPC.GetAbility(hero, canon) or NPC.GetAbility(hero, canon .. "_dc")
@@ -477,7 +472,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		local near = fight.nearest(hx, hy, units)
 		if (ctx.hp or 1) > 0.30 or not near or dist(hx, hy, near.x, near.y) > 580 then return false, 0 end
 		if do_cast and ab then
-			Ability.CastNoTarget(ab, false, push, true, ctx.tag)
+			if Ability.CastNoTarget(ab, false, push, true, ctx.tag)==false then return false,0 end
 			mark(ab)
 			inv_record_cast(canon, ab, t)
 			invoker_mem.wex_burst_until = t + 0.95
@@ -497,7 +492,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		local cap = (lv.Q >= 4 and lv.E >= 4) and 2 or 1
 		if #forges >= cap then return false, 0 end
 		if do_cast and ab then
-			Ability.CastNoTarget(ab, false, push, true, ctx.tag)
+			if Ability.CastNoTarget(ab, false, push, true, ctx.tag)==false then return false,0 end
 			mark(ab)
 			inv_record_cast(canon, ab, t)
 			return true, 0.05
@@ -524,7 +519,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		if not tgt then return false, 0 end
 		if do_cast and ab then
 			if not cast_route_ok(ctx.tag, ab, Entity.GetAbsOrigin(tgt)) then return false, 0 end
-			Ability.CastTarget(ab, tgt, false, push, true, ctx.tag)
+			if fight.reflecting(hero,tgt) or Ability.CastTarget(ab, tgt, false, push, true, ctx.tag)==false then return false,0 end
 			mark(ab)
 			inv_record_cast(canon, ab, t)
 			return true, 0.05
@@ -541,7 +536,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		if do_cast and ab then
 			local cp = inv_clamp_pos(hx, hy, x, y, math.max(300, range - 25), hz)
 			if not cast_route_ok(ctx.tag, ab, cp) then return false, 0 end
-			Ability.CastPosition(ab, cp, false, push, true, ctx.tag)
+			if Ability.CastPosition(ab, cp, false, push, true, ctx.tag)==false then return false,0 end
 			mark(ab)
 			inv_record_cast(canon, ab, t)
 			invoker_mem.meteor_at = t
@@ -563,7 +558,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		if do_cast and ab then
 			local cp = inv_clamp_pos(hx, hy, x, y, math.max(300, range - 25), hz)
 			if not cast_route_ok(ctx.tag, ab, cp) then return false, 0 end
-			Ability.CastPosition(ab, cp, false, push, true, ctx.tag)
+			if Ability.CastPosition(ab, cp, false, push, true, ctx.tag)==false then return false,0 end
 			mark(ab)
 			inv_record_cast(canon, ab, t)
 			return true, 0.05
@@ -595,7 +590,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 				inv_record_cast(canon, ab, t)
 				return true, 0.05
 			end
-			invoker_mem.cast_broken[canon] = true
+			invoker_mem.fail_until[canon] = t+0.15
 			return false, 0
 		end
 		local prio = post_torn and 98 or (74 + math.min(16, hits * 2) + ((ctx.mana or 1) < 0.55 and 12 or 0))
@@ -618,7 +613,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 				invoker_mem.tornado_at = t
 				return true, 0.05
 			end
-			invoker_mem.cast_broken[canon] = true
+			invoker_mem.fail_until[canon] = t+0.15
 			return false, 0
 		end
 		local prio = ((ctx.hp or 1) < 0.45 and near_d < 420) and 92 or (72 + math.min(14, hits * 2))
@@ -627,7 +622,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 		local is_cata = ab and inv_has_cataclysm(hero, ab) and ((ctx.heroes or 0) >= 1 or ctx.big)
 		if is_cata then
 			if do_cast and ab then
-				Ability.CastTarget(ab, hero, false, push, true, ctx.tag)
+				if Ability.CastTarget(ab, hero, false, push, true, ctx.tag)==false then return false,0 end
 				mark(ab)
 				inv_record_cast(canon, ab, t)
 				return true, 0.05
@@ -664,7 +659,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 				inv_record_cast(canon, ab, t)
 				return true, 0.05
 			end
-			invoker_mem.cast_broken[canon] = true
+			invoker_mem.fail_until[canon] = t+0.15
 			return false, 0
 		end
 		local post_torn = (t - (invoker_mem.tornado_at or -99)) <= 2.3
@@ -681,13 +676,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 				local dx, dy = sp.x - hx, sp.y - hy
 				local dl = math.sqrt(dx * dx + dy * dy)
 				if dl < 1 then dx, dy, dl = 1, 0, 1 end
-				local ep = Vector(sp.x + dx / dl * 550, sp.y + dy / dl * 550, hz)
-				if not cast_route_ok(ctx.tag, ab, sp) then return false, 0 end
-				Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_VECTOR_TARGET_POSITION, nil, ep, ab,
-					Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, hero, false, false, push, true, ctx.tag)
-				Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION, nil, sp, ab,
-					Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, hero, false, false, push, true, ctx.tag)
-				mark(ab)
+				if not scope.cast_vector(ab,sp.x,sp.y,sp.x+dx/dl*550,sp.y+dy/dl*550,ctx) then return false,0 end
 				inv_record_cast(canon, ab, t)
 				return true, 0.05
 			end
@@ -724,13 +713,13 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 				local step_p = Vector(hx + dx / dl * 55, hy + dy / dl * 55, hz)
 				if ctx.tag == "dc_selfplay" and use("assets.dc_dodger").filter_order(hero,
 					Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,step_p,ctx.diff,ctx) ~= "allow" then return false, 0 end
-				Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, step_p, nil,
-					Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, hero, false, false, push, true, ctx.tag)
+				if Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, step_p, nil,
+					Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, hero, false, false, push, true, ctx.tag)==false then return false,0 end
 				invoker_mem.wall_turn_until = t + 0.16
 				return true, 0.09
 			end
 		end
-		Ability.CastNoTarget(ab, false, push, true, ctx.tag)
+		if Ability.CastNoTarget(ab, false, push, true, ctx.tag)==false then return false,0 end
 		mark(ab)
 		inv_record_cast(canon, ab, t)
 		return true, 0.05
@@ -746,7 +735,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 				inv_record_cast(canon, ab, t)
 				return true, 0.05
 			end
-			invoker_mem.cast_broken[canon] = true
+			invoker_mem.fail_until[canon] = t+0.15
 			return false, 0
 		end
 		return true, ((u.big or u.hero) and 90 or 76)
@@ -755,7 +744,7 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 end
 
 -- Auto-Orbs: triple Exort on attack, triple Quas on low HP, triple Wex when running or after Ghost Walk
-function fight.invoker_auto_orbs(hero, tag, push)
+function fight.invoker_auto_orbs(hero, tag, push, allow_fn)
 	if not hero or not Entity.IsAlive(hero) then return false end
 	local hname = (NPC.GetUnitName(hero) or ""):lower()
 	if not hname:find("invoker", 1, true) then return false end
@@ -776,11 +765,11 @@ function fight.invoker_auto_orbs(hero, tag, push)
 				local PRE_ORDER = { "invoker_chaos_meteor", "invoker_deafening_blast", "invoker_alacrity", "invoker_forge_spirit", "invoker_ice_wall", "invoker_cold_snap", "invoker_tornado", "invoker_emp", "invoker_sun_strike" }
 				for i = 1, #PRE_ORDER do
 					local cand = PRE_ORDER[i]
-					local cand_ab = inv_find_ability(hero, cand)
+					local cand_ab = inv_find_ability(hero,cand,d_c,f_c,d_ab,f_ab)
 					if cand ~= d_c and cand ~= f_c and cand_ab and not invoker_mem.cast_broken[cand]
 						and inv_spell_cd(cand, cand_ab, t) <= 0.15
 						and t >= (invoker_mem.fail_until[cand] or 0)
-						and inv_recipe_learned(INVOKER_SPELLS[cand], lv) and inv_spell_allowed(cand, nil) then
+						and inv_recipe_learned(INVOKER_SPELLS[cand], lv) and inv_spell_allowed(cand, allow_fn) then
 						local cur = invoker_bar(hero)
 						invoker_mem.want = cand
 						invoker_mem.presses = invoker_minimal_orbs(cur, INVOKER_SPELLS[cand])
@@ -823,7 +812,7 @@ function fight.invoker_auto_orbs(hero, tag, push)
 	for i = 1, #cur do if cur[i] == desired then same = same + 1 end end
 	if same >= 3 then return false end
 	if Ability.IsCastable(orbs[desired], NPC.GetMana(hero)) then
-		Ability.CastNoTarget(orbs[desired], false, false, true, tag or "dc_inv_orb")
+		if Ability.CastNoTarget(orbs[desired], false, false, true, tag or "dc_inv_orb")==false then return false end
 		invoker_mem.last_orb_at = t
 		return true
 	end
@@ -897,7 +886,10 @@ function fight.invoker_fast_tick(hero, tag, push)
 			local orb = orbs[letter]
 			if orb and Ability.IsCastable(orb, NPC.GetMana(hero)) then
 				-- Orbs ALWAYS use push=false (like invoker_pro.txt) so Dodger / built-in scripts never block them
-				Ability.CastNoTarget(orb, false, false, true, tag or "dc_inv_orb")
+				if Ability.CastNoTarget(orb,false,false,true,tag or "dc_inv_orb")==false then
+					invoker_mem.next_at=t+0.04
+					return true
+				end
 				invoker_mem.last_orb_at = t
 				local is_last = (invoker_mem.idx == #invoker_mem.presses)
 				local same_next = (not is_last) and (invoker_mem.presses[invoker_mem.idx + 1] == letter)
@@ -936,7 +928,10 @@ function fight.invoker_fast_tick(hero, tag, push)
 			return fail_want("inv_uncastable")
 		end
 		-- Invoke ALWAYS uses push=false (like invoker_pro.txt) so Dodger / built-in scripts never block it
-		Ability.CastNoTarget(invoke_ab, false, false, true, tag or "dc_inv")
+		if Ability.CastNoTarget(invoke_ab,false,false,true,tag or "dc_inv")==false then
+			invoker_mem.next_at=t+0.04
+			return true
+		end
 		mark(invoke_ab)
 		invoker_mem.invoked_at = t
 		invoker_mem.next_at = t + math.max(0.08, lat + 0.05)
@@ -989,6 +984,7 @@ function fight.invoker_step(hero, ctx, allow_fn)
 		inv_mana = (ok_mc and imc) or 0
 	end
 
+	local d_c,f_c,d_ab,f_ab=inv_slots(hero)
 	local candidates = ctx.dodge_only and { "invoker_ghost_walk" } or fight.INVOKER_ALL_SPELLS
 	local best_canon, best_ab, best_in_slot, best_score = nil, nil, false, -1
 
@@ -996,8 +992,8 @@ function fight.invoker_step(hero, ctx, allow_fn)
 		local canon = candidates[i]
 		local recipe = INVOKER_SPELLS[canon]
 		if recipe and not invoker_mem.cast_broken[canon] and inv_recipe_learned(recipe, lv) and inv_spell_allowed(canon, allow_fn) then
-			if t - (invoker_mem.cast_at[canon] or -99) >= 0.45 then
-				local ab, in_slot = inv_find_ability(hero, canon)
+			if t >= (invoker_mem.fail_until[canon] or 0) and t - (invoker_mem.cast_at[canon] or -99) >= 0.45 then
+				local ab, in_slot = inv_find_ability(hero,canon,d_c,f_c,d_ab,f_ab)
 				local can_use = false
 				if in_slot and ab then
 					local ok_r, rdy = pcall(ready, hero, ab)
@@ -1006,7 +1002,7 @@ function fight.invoker_step(hero, ctx, allow_fn)
 					else
 						can_use = t >= (invoker_mem.cd_until[canon] or 0) and mana >= 100
 					end
-				elseif inv_ready and t >= (invoker_mem.fail_until[canon] or 0) then
+				elseif inv_ready then
 					if ab then
 						local cd = inv_spell_cd(canon, ab, t)
 						local ok_mc, mc = pcall(Ability.GetManaCost, ab)
@@ -1032,7 +1028,7 @@ function fight.invoker_step(hero, ctx, allow_fn)
 
 	if not best_canon then
 		if not ctx.dodge_only then
-			fight.invoker_auto_orbs(hero, ctx.tag, ctx.push)
+			fight.invoker_auto_orbs(hero, ctx.tag, ctx.push, allow_fn)
 		end
 		return false
 	end

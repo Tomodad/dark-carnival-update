@@ -153,34 +153,43 @@ function gc_party.check_lobby_mode(tbl)
 	return false, nil
 end
 
+local function accept_widget()
+	local ok,w=pcall(Menu.Find,"Miscellaneous","Other","Match Accept","Main","Auto Accept","Enable")
+	if ok and w then return w end
+end
+
 function gc_party.pause_auto_accept(reason)
-	local w = aq_state.accept_widget
-	if not w then
-		local ok, found = pcall(Menu.Find, "Miscellaneous", "Other", "Match Accept", "Main", "Auto Accept", "Enable")
-		if ok and found then
-			w = found
-			aq_state.accept_widget = w
-		end
-	end
+	local w=accept_widget()
 	if not w then return end
-	local ok_g, cur = pcall(w.Get, w)
-	if ok_g and cur == true then
-		pcall(w.Set, w, false)
-		aq_state.restore_accept_at = os.clock() + 15.0
-		Log.Write(string.format("[DC-Party] Auto Accept на паузе 15с (выход из %s)", tostring(reason or "не-ивента")))
+	local ok,cur=pcall(w.Get,w)
+	if ok and cur==true and pcall(w.Set,w,false) then
+		aq_state.restore_accept_at=os.clock()+15
+		local check,v=pcall(w.Get,w)
+		if check and v==false then
+			scope.routines.notice("accept","Umbrella · автопринятие на паузе 15 с, выбран другой режим",
+				"Umbrella · auto accept paused for 15 s, wrong mode")
+			Log.Write("[DC-Party] Auto Accept paused, "..tostring(reason))
+		end
 	elseif aq_state.restore_accept_at then
-		aq_state.restore_accept_at = os.clock() + 15.0
+		aq_state.restore_accept_at=os.clock()+15
 	end
 end
 
 function gc_party.tick_auto_accept_restore(t)
-	if not aq_state.restore_accept_at or t < aq_state.restore_accept_at then return end
-	aq_state.restore_accept_at = nil
-	local w = aq_state.accept_widget
-	if w then
-		pcall(w.Set, w, true)
-		Log.Write("[DC-Party] Auto Accept восстановлен (ON)")
-	end
+	if not aq_state.restore_accept_at or t<aq_state.restore_accept_at then return end
+	local w=accept_widget()
+	aq_state.restore_accept_at=os.clock()+1
+	if not w then return end
+	local ok,v=pcall(w.Get,w)
+	if ok and v==false and pcall(w.Set,w,true) then ok,v=pcall(w.Get,w) end
+	if not ok or v~=true then return end
+	aq_state.restore_accept_at=nil
+	scope.routines.notice("accept","Umbrella · автопринятие восстановлено","Umbrella · auto accept restored")
+	Log.Write("[DC-Party] Auto Accept restored")
+end
+
+function tg.OnPreReload()
+	gc_party.tick_auto_accept_restore(math.huge)
 end
 
 function gc_party.handle_wrong_queue(mode_desc, leader_sid, from_lobby)

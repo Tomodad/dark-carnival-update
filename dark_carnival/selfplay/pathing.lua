@@ -699,6 +699,11 @@ local function creep_toward(pos, goal, max_dist)
 	return best
 end
 
+local function keep_waypoint(goal,pos,t,native)
+	run.nav_stick={goal=goal,pos=pos,until_t=t+1.8,native=native,walls=run.wall_version or 0,
+		stage=run.stage_start_at,encounter=run.encounter,exit=run.backstage_since}
+end
+
 local pick_skirt_detour
 
 local function waypoint(pos, goal)
@@ -712,6 +717,10 @@ local function waypoint(pos, goal)
 	-- re-picking every frame (route flip-flops made the hero spin around gates / alternate orders).
 	-- Accept clear_line (not only wide) so narrow island bridges never discard a valid sticky waypoint!
 	local stick = run.nav_stick
+	if stick and (stick.walls~=(run.wall_version or 0) or stick.stage~=run.stage_start_at
+		or stick.encounter~=run.encounter or stick.exit~=run.backstage_since) then
+		stick,run.nav_stick=nil,nil
+	end
 	if stick and t < stick.until_t and (stick.goal - goal):Length2D() < 120
 		and (stick.pos - pos):Length2D() > 60
 		and (plates.clear_line_wide(pos, stick.pos, 20) or clear_line(pos, stick.pos) or stick.native) then
@@ -732,7 +741,7 @@ local function waypoint(pos, goal)
 		-- alternating creep_toward <-> backward pick_skirt_detour in a circle!
 		if run.backstage_since then
 			local snapped = NAV.snap_goal_traversable(pos, goal, 480)
-			run.nav_stick = {goal = goal, pos = snapped, until_t = t + 1.8, native = true}
+			keep_waypoint(goal,snapped,t,true)
 			return snapped
 		end
 		local creep = creep_toward(pos, goal, 1500)
@@ -742,7 +751,7 @@ local function waypoint(pos, goal)
 			local sk = pick_skirt_detour(pos, goal, run.detour_side or 1)
 			if sk and (sk - pos):Length2D() > 70 then
 				sk = plates.nudge_center(sk)
-				run.nav_stick = {goal = goal, pos = sk, until_t = t + 1.8}
+				keep_waypoint(goal,sk,t,false)
 				return sk
 			end
 		end
@@ -785,7 +794,7 @@ local function waypoint(pos, goal)
 		if not points or #points == 0 then
 			if run.backstage_since then
 				local snapped = NAV.snap_goal_traversable(pos, goal, 480)
-				run.nav_stick = {goal = goal, pos = snapped, until_t = t + 1.8, native = true}
+				keep_waypoint(goal,snapped,t,true)
 				return snapped
 			end
 			local creep = creep_toward(pos, goal, 1500)
@@ -795,7 +804,7 @@ local function waypoint(pos, goal)
 				local sk = pick_skirt_detour(pos, goal, run.detour_side or 1)
 				if sk and (sk - pos):Length2D() > 70 then
 					sk = plates.nudge_center(sk)
-					run.nav_stick = {goal = goal, pos = sk, until_t = t + 1.8}
+					keep_waypoint(goal,sk,t,false)
 					return sk
 				end
 			end
@@ -839,7 +848,7 @@ local function waypoint(pos, goal)
 		c.idx = use_idx
 		chosen = (use_idx == #points) and points[use_idx] or plates.nudge_center(points[use_idx])
 	end
-	run.nav_stick = {goal = goal, pos = chosen, until_t = t + 1.8, native = c.native == true}
+	keep_waypoint(goal,chosen,t,c.native==true)
 	return chosen
 end
 
@@ -1059,7 +1068,7 @@ walk_to = function(goal, attack_move)
 		local osc = run.walk_osc
 		if not osc or (osc.goal - goal):Length2D() > 260 or d_goal_now < (osc.best_d - 220) then
 			run.walk_osc = {goal = goal, x = pos.x, y = pos.y, best_d = d_goal_now, t = t}
-		elseif t - osc.t >= 2.2 and math.sqrt((pos.x - osc.x) ^ 2 + (pos.y - osc.y) ^ 2) < 540 then
+		elseif t - osc.t >= 2.2 and not (run.walk and (run.walk.stalls or 0)>0 and t-run.walk.t<1.6) and math.sqrt((pos.x - osc.x) ^ 2 + (pos.y - osc.y) ^ 2) < 540 then
 			run.walk_osc = {goal = goal, x = pos.x, y = pos.y, best_d = d_goal_now, t = t + 1.0}
 			run.wall_cells, run.nav_stick, run.walk_detour, run.path = nil, nil, nil, nil
 			run.wall_version = (run.wall_version or 0) + 1
@@ -1088,7 +1097,16 @@ walk_to = function(goal, attack_move)
 	elseif t - w.t > 1.05 then
 		local moved = math.sqrt((pos.x - w.x) ^ 2 + (pos.y - w.y) ^ 2)
 		local holding = t < (run.hazard_hold or 0) + 1 or t < (shared.dodge_until or 0) + 1
-		if moved < 26 and not holding and not NPC.IsStunned(hero) and (goal - pos):Length2D() > 140 then
+		-- A diagonal click against a closed fence slides along it. Distance
+		-- travelled may exceed 26 while the actual waypoint hardly gets closer.
+		-- Compare with the commanded waypoint, not the exit beyond a bridge bend.
+		local slide=false
+		if run.task=="to_exit" and not run.backstage_since and w.next and moved>=26 and moved<165 then
+			local previous=math.sqrt((w.next.x-w.x)^2+(w.next.y-w.y)^2)
+			local remaining=(w.next-pos):Length2D()
+			slide=remaining>180 and previous-remaining<math.min(40,moved*0.35)
+		end
+		if (moved < 26 or slide) and not holding and not NPC.IsStunned(hero) and (goal - pos):Length2D() > 140 then
 			w.stalls = (w.stalls or 0) + 1
 			run.nav_stick = nil
 			local ahead = w.next or goal

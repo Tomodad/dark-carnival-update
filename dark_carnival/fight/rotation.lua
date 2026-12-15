@@ -394,7 +394,7 @@ local function static_charge(item,beh,ctx)
     local row=receipt(item,pick,duration>0 and duration or 12)
     if ctx.double_order then
         if not ctx.double_order(item,pick) then return false end
-    elseif Ability.CastTarget(item,pick,false,ctx.push==true,true,ctx.tag)==false then return false end
+    elseif fight.target_order(ctx,item,pick)==false then return false end
     receipts[receipt_id(item,pick)]=row
     ctx.static_target=NPC.GetUnitName(pick)
     mark(item)
@@ -462,7 +462,7 @@ function fight.use_item(item, ctx)
 		elseif iname == "item_revenants_brooch" then
 			if (ctx.mana or 1) < 0.22 then return false end
 		end
-		Ability.Toggle(item, false, ctx.push == true, true, ctx.tag)
+		if Ability.Toggle(item, false, ctx.push == true, true, ctx.tag)==false then return false end
 		mark(item)
 		return true
 	elseif spec.when == "necronomicon" then
@@ -481,7 +481,7 @@ function fight.use_item(item, ctx)
 			local x, y = fight.best_circle(hx, hy, ctx.units, math.max(radius, 180), math.max(range, 250), 0, ctx.focus)
 			return x ~= nil and cast_point(item, x, y, ctx)
 		end
-		Ability.CastNoTarget(item, false, ctx.push == true, true, ctx.tag)
+		if Ability.CastNoTarget(item, false, ctx.push == true, true, ctx.tag)==false then return false end
 		mark(item)
 		return true
 	elseif role == "ground" then
@@ -500,14 +500,14 @@ function fight.use_item(item, ctx)
 		end
 		if not best_u then return false end
 		if not cast_route_ok(ctx.tag, item, Entity.GetAbsOrigin(best_u.npc)) then return false end
-		Ability.CastTarget(item, best_u.npc, false, ctx.push == true, true, ctx.tag)
+		if fight.target_order(ctx,item,best_u.npc)==false then return false end
 		mark(item)
 		return true
 	elseif role == "disable" or role == "nuke" or role == "pull" then
 		-- Mode-reworked items like item_dc_minotaur_horn may be NO_TARGET self-buffs instead of unit disables
 		if has(beh, B_NO_TARGET) and not has(beh, B_UNIT) then
 			if not target or dist(hx, hy, target.x, target.y) > math.max(fighting_range(ctx), 950) then return false end
-			Ability.CastNoTarget(item, false, ctx.push == true, true, ctx.tag)
+			if Ability.CastNoTarget(item, false, ctx.push == true, true, ctx.tag)==false then return false end
 			mark(item)
 			return true
 		end
@@ -526,12 +526,12 @@ function fight.use_item(item, ctx)
 		if role == "nuke" and not u.big and u.hp <= attack_damage(hero) * 1.2 then return false end
 		if role == "pull" and dist(hx, hy, u.x, u.y) <= fighting_range(ctx) then return false end
 		if not cast_route_ok(ctx.tag, item, Entity.GetAbsOrigin(u.npc)) then return false end
-		Ability.CastTarget(item, u.npc, false, ctx.push == true, true, ctx.tag)
+		if fight.target_order(ctx,item,u.npc)==false then return false end
 		mark(item)
 		return true
 	elseif role == "refresh" then
 		if not ctx.big or not refresh_worth(hero) then return false end
-		Ability.CastNoTarget(item, false, ctx.push == true, true, ctx.tag)
+		if Ability.CastNoTarget(item, false, ctx.push == true, true, ctx.tag)==false then return false end
 		mark(item)
 		return true
 	end

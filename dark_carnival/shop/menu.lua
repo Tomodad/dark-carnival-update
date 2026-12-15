@@ -542,6 +542,10 @@ do
 		if widget and on~=desired and (changed or desired or waiting) then
 			pcall(widget.Set,widget,desired)
 			widget,on=native_widget()
+			if on==desired then
+				routines.notice("swap",desired and "Umbrella · автосвап финала включён" or "Umbrella · автосвап финала выключен",
+					desired and "Umbrella · final boss swap enabled" or "Umbrella · final boss swap disabled")
+			end
 		end
 		last_native=on
 		initialized=true

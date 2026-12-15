@@ -2,6 +2,7 @@ return function(scope)
 local __pchan = {sig = nil, since = 0, cf = nil, ch = nil, cv = false}
 
 local function __reset_pchan()
+	__pchan.off_until = nil
 	__pchan.sig, __pchan.since = nil, 0
 	__pchan.cf, __pchan.ch, __pchan.cv = nil, nil, false
 end

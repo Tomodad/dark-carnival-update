@@ -748,11 +748,8 @@ function hb.cm(hero, ctx, allow_fn)
 	local cane = hb.find_ab(hero, {"dark_carnival_chilling_cane"}, allow_fn)
 	if cane and (Ability.GetLevel(cane) or 0) > 0 and not Ability.IsHidden(cane) and (t - hb.last_cane_t) >= 0.8 then
 		local is_on = Ability.GetToggleState(cane)
-		if not is_on and ctx.mana >= 0.30 then
-			Ability.Toggle(cane, false, ctx.push == true, true, ctx.tag)
-			hb.last_cane_t = t
-		elseif is_on and ctx.mana < 0.14 then
-			Ability.Toggle(cane, false, ctx.push == true, true, ctx.tag)
+		if ((not is_on and ctx.mana >= 0.30) or (is_on and ctx.mana < 0.14))
+			and Ability.Toggle(cane, false, ctx.push == true, true, ctx.tag)~=false then
 			hb.last_cane_t = t
 		end
 	end

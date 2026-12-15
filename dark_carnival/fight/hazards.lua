@@ -664,6 +664,8 @@ local THINKER_MOD_RULES = {
 	-- Only register ground effects at the thinker, never at the casting boss.
 	{pat = "faceless_void_time_zone", time_field=true, sh = "zone", t = TIER_LETHAL, dt = "none", bkb = true, r = 375, dly = 5, ability = "dark_carnival_faceless_void_time_zone_bolt"},
 	{pat = "str_adaptive_strike", sh = "circle", t = TIER_LETHAL, dt = "magic", cc = true, r = 450, dly = 1.4, ability = "dark_carnival_morphling_automaton_str_adaptive_strike"},
+	{pat="spirit_breaker_nether_strike",sh="circle",t=TIER_LETHAL,dt="magic",cc=true,r=350,dly=1.2,dmax=2100,
+		guarded=true,enemy_only=true,ally_hero="spirit_breaker",ability="dark_carnival_morphling_automaton_spirit_breaker_nether_strike"},
 	{pat = "windrunner_focus_fire", sh = "circle", t = TIER_HEAVY, dt = "phys", bkb = true, r = 100, dly = 0.4, dmax = 420, enemy_only = true, ally_hero = "windrunner", ability = "dark_carnival_morphling_automaton_windrunner_focus_fire"},
 	{pat = "marci_dispose", sh = "circle", t = TIER_HEAVY, dt = "magic", cc = true, r = 400, dly = 0.8, dmax = 840, enemy_only = true, ally_hero = "marci", ability = "dark_carnival_morphling_automaton_marci_dispose"},
 	{pat = "techies_suicide", sh = "circle", t = TIER_LETHAL, dt = "magic", cc = true, r = 480, dly = 1.2, dmax = 1540, enemy_only = true, ally_hero = "techies", ability = "dark_carnival_morphling_automaton_techies_suicide"},
@@ -732,6 +734,10 @@ local CAST_SKIP = {
 	-- Impale uses a 0.4s windup until the real spike path is visible.
 	dark_carnival_pugna_automaton_decrepify        = true, -- emits 7/10 Layer A linear projectiles with dodgeable gaps (+ 5.8s warning zone)
 	dark_carnival_life_stealer_automaton_open_wounds = true, -- ground-targeted leap telegraphed by pink calldown_marker circle (NOT a 1000x550 rectangle!)
+	-- The channel has no chosen axis. The projectile and each remnant
+	-- supply their own origin and bearing once visible.
+	dark_carnival_morphling_automaton_oracle_fortunes_end = true,
+	dark_carnival_morphling_automaton_void_spirit_aether_remnant = true,
 	dark_carnival_morphling_automaton_tidal_wave   = true, -- 13 radial waves caught by Layer A (not 1 forward beam!)
 	dark_carnival_aghanim_shard_attack             = true, -- spiral projectiles caught by Layer A
 	dark_carnival_aghanim_staff_beams              = true, -- beams caught by particles/projectiles
@@ -854,8 +860,15 @@ local function rebuild_dense(t)
 	local estimates,markers=false,false
 	for id, hz in pairs(active) do
 		-- Advance homing shots towards the real hero, never towards a candidate point.
-		if hz.sh == "tracking" and hz.target_ent == hero_ref then
-			local dx, dy = hero_x - hz.x, hero_y - hz.y
+		if hz.sh == "tracking" and hz.target_ent then
+			local target=hz.target_ent
+			local tx,ty=hero_x,hero_y
+			if target~=hero_ref then
+				local p=Entity.IsEntity(target) and Entity.IsAlive(target) and not Entity.IsDormant(target)
+					and Entity.GetAbsOrigin(target)
+				if p then tx,ty=p.x,p.y else hz.t_exp=t end
+			end
+			local dx, dy = tx - hz.x, ty - hz.y
 			local d = math.sqrt(dx * dx + dy * dy)
 			local step = math.max(0, t - (hz.updated or hz.t0)) * hz.spd
 			if step >= d then
@@ -948,13 +961,37 @@ end
 -- Creation and recovery must agree on geometry, exceptions and damage. Do
 -- not let the vision radius override known collision radii. A shot recovered
 -- mid-flight has a separate launch clock and position sample clock.
-local recent_adaptive
+local recent_area
 local MORPH = "dark_carnival_morphling_automaton_"
 local function is_morph_spell(name)
 	return name and name:sub(1,#MORPH)==MORPH
 end
--- Zero cast point, no guaranteed active ability slot. The boss-specific
--- song starts a bounded mobile zone. Never use an allied Largo's VFX.
+-- The same marker sizes occur on several forms. A recent spell can
+-- identify the attack, but its caster does not identify the landing.
+local morph_points={
+	[MORPH.."spirit_breaker_nether_strike"]={delay=1.2,window=1.45,label="morph_nether_strike"},
+	[MORPH.."ursa_earthshock"]={delay=1.5,window=1.75,label="morph_earthshock"},
+	[MORPH.."techies_suicide"]={delay=1.2,window=2.3,label="morph_suicide"},
+}
+-- KV Raptor Dance has four strikes spaced 0.25 s apart. Starbreaker
+-- travels 537.5 units and finishes with a smash 120 units ahead.
+local morph_series={
+	[MORPH.."kez_raptor_dance"]=3*0.25,
+	[MORPH.."dawnbreaker_starbreaker"]=1.1,
+}
+function H.release_form(npc)
+	if safe_uname(npc)~="npc_dota_morphling_automaton" then return end
+	local idx=Entity.GetIndex(npc)
+	active["song:"..idx],active["hw_aim:"..idx]=nil,nil
+	if recent_area and recent_area.idx==idx then recent_area=nil end
+	for id,h in pairs(active) do
+		-- Once released, projectiles and ground markers can outlive a form.
+		if h.src_ent==npc and is_morph_spell(h.ability_name) and (h.layer=="cast"
+			or (h.follow_ent and h.sh=="zone" and h.ability_name==MORPH.."crystal_maiden_freezing_field")) then
+			active[id]=nil
+		end
+	end
+end
 -- The copied shot has zero cast point. The boss exposes its aim and
 -- wind-up modifiers well before the projectile appears.
 H.hw_aim="modifier_"..MORPH.."morph_hoodwink_sharpshooter_aim"
@@ -1014,8 +1051,8 @@ function H.on_start_sound(data)
 	if not data or shared.in_airlock or not data.source then return end
 	if data.name==H.SONG_SOUND then
 		morph_song(data.source,gt_now())
-	elseif data.name=="Hero_Morphling.ReplicateEnd" and safe_uname(data.source)=="npc_dota_morphling_automaton" then
-		active["song:"..tostring(Entity.GetIndex(data.source))]=nil
+	elseif data.name=="Hero_Morphling.ReplicateEnd" then
+		H.release_form(data.source)
 	end
 end
 
@@ -1176,6 +1213,11 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 		and (source:find("morphling_automaton",1,true) or (not data.source and length and math.abs(length-2000)<50
 			and tostring(shared.boss_active_name or ""):find("morphling",1,true))) then
 		rule=match_rule(LINEAR_RULES,"tidal_wave")
+	end
+	-- This stationary ward has one ability and no ordinary projectile.
+	if not rule and source=="npc_dota_dark_carnival_morphling_venomancer_plague_ward"
+		and math.abs(spd-1200)<=15 then
+		rule=match_rule(LINEAR_RULES,"venomous_gale")
 	end
 	local pending_wave
 	if rule and rule.pat=="dragon_slave" and not data.source and not low:find("morphling",1,true)
@@ -1688,8 +1730,17 @@ function H.morph_mark(hz,t)
 		H.shrapnel_warning(hz)
         return
 	end
-	local recent,r=recent_adaptive,hz.r
-	if recent and t>=recent.t and t-recent.t<2.8 and math.abs(r-recent.r)<=12 then
+	local recent,r=recent_area,hz.r
+	local point=recent and morph_points[recent.name]
+	if point and hz.t0>=recent.t-0.10 and t>=recent.t and t-recent.t<point.window and math.abs(r-recent.r)<=2 then
+		local kv=KV_ABILITIES[recent.name]
+		hz.ability_name,hz.source_idx,hz.label=recent.name,recent.idx,point.label
+		hz.t,hz.guarded,hz.cc,hz.dmax=kv.t,true,kv.cc,kv.dmax
+		hz.morph_delay=point.delay
+		return
+	end
+	if hz.morph_delay then return end
+	if recent and not point and hz.t0>=recent.t-0.10 and t>=recent.t and t-recent.t<2.8 and math.abs(r-recent.r)<=3 then
 		hz.ability_name,hz.source_idx=recent.name,recent.idx
 	elseif math.abs(r-350)<=5 or math.abs(r-450)<=5 then
 		hz.ability_name=MORPH..(r<400 and "agi_adaptive_strike" or "str_adaptive_strike")
@@ -1762,7 +1813,8 @@ local function update_landing(hz, cp, p)
 		-- CP2 is an observed marker duration; use it to bound the marker cleanly instead of stretching to 5.8s!
 		local d = p.x or 0
 		if d >= 0.1 and d <= 6 and math.abs(p.y or 0) <= 2 and math.abs(p.z or 0) <= 2 then
-			hz.eta = math.max(hz.eta or 0, hz.t0 + d)
+			hz.marker_eta=hz.t0+d
+			hz.eta = math.max(hz.eta or 0, hz.marker_eta)
 		end
 	end
 	if hz.landing=="marker" and cp==1 then H.sven_mark(hz,t) end
@@ -1774,7 +1826,12 @@ local function update_landing(hz, cp, p)
 			hz.ability_name,hz.label,hz.dmax=ability,"open_wounds",kv.dmax
 		end
 	end
-	if hz.landing=="marker" and cp==1 and (hz.morph_mark or H.morph_room()) then H.morph_mark(hz,t) end
+	if hz.landing=="marker" and cp==1 and hz.measured_radius and (hz.morph_mark or H.morph_room()) then H.morph_mark(hz,t) end
+	if hz.morph_delay then
+		hz.eta=hz.marker_eta or hz.t0+hz.morph_delay
+		hz.t_hit,hz.t_exp=hz.eta,hz.eta+0.18
+		return
+	end
 	hz.pie_size = is_pie_marker(hz, t)
 	if hz.eta then
 		-- Respect explicit duration/flight ETA (never force a 1.0s boss jump marker to linger 5.8s!)
@@ -2274,6 +2331,7 @@ local function on_pt_cp(data)
 			elseif hz.label and hz.label:find("icicle_bomb", 1, true) then
 				nr = math.max(nr, hz.icicle_burst and 275 or 655)
 			end
+			hz.measured_radius=true
 			hz.r = H.ice_mark(hz,nr)
 			if hz.landing then update_landing(hz, cp, p) end
 		end
@@ -2785,6 +2843,7 @@ function H.on_entity_destroy(ent)
 	if not (ent and Entity.IsEntity(ent)) then return end
 	local ok_i, idx = pcall(Entity.GetIndex, ent)
 	if not ok_i or not idx then return end
+	if H.carriers[idx] and H.carriers[idx].unit==ent then H.carriers[idx]=nil end
 	if moving_ents[idx] then
 		moving_ents[idx] = nil
 		active["unit:" .. tostring(idx)] = nil
@@ -2809,7 +2868,11 @@ function H.barrel_radius(ab)
 	if ok and type(r)=="number" and r>0 and r<=3000 then return r,"aoe" end
 end
 
-local function cast_spec(anm, ab)
+local function cast_spec(anm, ab, npc)
+	if anm and anm:find(MORPH.."morph_",1,true)==1 then
+		H.release_form(npc)
+		return
+	end
 	if anm=="aghsfort_explosive_barrel" then
 		local radius = H.barrel_radius(ab)
 		if radius then
@@ -3024,6 +3087,7 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 	local cast_id = "cast:"..tostring(idx)
 	if kv.sh=="donut" then cast_id=cast_id..":"..anm end
 	local last = active[cast_id]
+	if last and last.series_until and last.ability_name==anm and t>=last.t_hit and t<last.series_until then return true end
 	if not last or last.ability_name~=anm or (last.t_exp and t>=last.t_exp) then t0=nil end
 	if not t0 or (t - t0) > math.max(3.0, (kv.cp or 0) + (kv.ch or 0) + 1.2) then
 		t0 = t
@@ -3036,8 +3100,11 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 	local r = kv.r or 0
 	local id = cast_id
 
-	if anm==MORPH.."agi_adaptive_strike" or anm==MORPH.."str_adaptive_strike" then
-		recent_adaptive={t=t,name=anm,idx=idx,r=r}
+	if morph_points[anm] or anm==MORPH.."agi_adaptive_strike" or anm==MORPH.."str_adaptive_strike" then
+		if not recent_area or anm~=recent_area.name or idx~=recent_area.idx or t<recent_area.t or t-recent_area.t>2.8 then
+			recent_area={t=t,name=anm,idx=idx,r=r}
+		end
+		if morph_points[anm] then return true end
 	end
 	if anm==SONG then morph_song(npc,t) return true end
 	if anm==MORPH.."axe_culling_blade" then
@@ -3161,6 +3228,7 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 			ux = fx, uy = fy,
 			dist = dist, w = bomb and math.max(275,r) or chain and math.max(75,r)+32 or (kv.w and kv.w > 0) and kv.w or 140, ew = kv.ew,
 			ice_aim=ice,chain_frost=chain,guarded=ice or anm==GUSH,gush=anm==GUSH,
+			series_until=morph_series[anm] and t0+cp+morph_series[anm]+0.08,
 			ice_direct=direct,windup=direct,launch=direct and t0+cp or nil,
 			ox=direct and np.x or nil,oy=direct and np.y or nil,
 			spd = kv.spd or 1200,
@@ -3215,6 +3283,7 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 			exact_tti = (not is_zone) and not kv.no_lazy and (hit_delay >= 1.15),
 			t0 = t0,
 			t_hit = is_zone and 0 or (t0 + hit_delay),
+			series_until=morph_series[anm] and t0+hit_delay+morph_series[anm]+0.08,
 			t_exp = t + 0.45,
 			label = short_label(anm), ability_name = anm, source_idx = idx,
 		}
@@ -3249,7 +3318,7 @@ function H.on_unit_animation(data)
 					local hero=Heroes.GetLocal()
 					if hero then H.escape.finale(active,hero,npc,idx,np,t,anm) end
 				end
-				local kv = ok_an and cast_spec(anm, ab)
+				local kv = ok_an and cast_spec(anm, ab, npc)
 				if kv and register_cast_hazard(npc, idx, np, anm, kv, ok_ch and in_ch, t) then
 					return
 				end
@@ -3298,17 +3367,61 @@ function H.on_unit_animation_end(data)
 					end
 				end
 			end
-			if not still_busy and hz.ice_direct then release_ice=true
+			if not still_busy and hz.series_until and gt_now()>=hz.t_hit-0.06 then
+				hz.t_exp=hz.series_until
+			elseif not still_busy and hz.ice_direct then release_ice=true
 			elseif not still_busy and not ((hz.sh=="donut" or hz.ability_name==RAVAGE) and gt_now()>=hz.t0-0.05) then active[id] = nil end
 		end
 	end
 	if release_ice then H.release_icicle(idx,gt_now()) end
 end
 
+-- Only a death fires these effects. Keep a short record in case the game
+-- removes the carrier modifiers before OnNpcDying. Never key by index alone.
+H.carriers={}
+function H.observe_carrier(npc,idx,t)
+	local old=H.carriers[idx]
+	if old and old.unit==npc and t>=old.at and t-old.at<0.35 then return end
+	local entry=old or {}
+	entry.unit,entry.at=npc,t
+	entry.blast=NPC.HasModifier(npc,"modifier_dark_carnival_elite_explosive")
+	entry.shock=NPC.HasModifier(npc,"modifier_dark_carnival_elite_shock")
+	H.carriers[idx]=entry
+end
+
+function H.carrier_death(npc,idx)
+	local seen=H.carriers[idx]
+	H.carriers[idx]=nil
+	if shared.in_airlock or not hero_ref or not hero_team or is_ally_npc(npc) then return end
+	local t=gt_now()
+	if not seen or seen.unit~=npc or t<seen.at or t-seen.at>0.70 then seen=nil end
+	local ok1,a=pcall(NPC.HasModifier,npc,"modifier_dark_carnival_elite_explosive")
+	local ok2,b=pcall(NPC.HasModifier,npc,"modifier_dark_carnival_elite_shock")
+	local blast=(ok1 and a) or (seen and seen.blast)
+	local shock=(ok2 and b) or (seen and seen.shock)
+	if not (blast or shock) then return end
+	local ok,p=pcall(Entity.GetAbsOrigin,npc)
+	if not ok or not p then return end
+	-- Game mode modifiers 115 and 25. A duplicate callback must not delay impact.
+	if blast then
+		local id="blast:"..idx
+		active[id]=active[id] or {id=id,layer="think",label="elite_explosive_death",sh="circle",
+			t=TIER_HEAVY,dt="none",x=p.x,y=p.y,z=p.z or 0,r=400,hp_pct=40,t0=t,t_hit=t+1.5,t_exp=t+1.6}
+	end
+	if shock then
+		local id="shock:"..idx
+		active[id]=active[id] or {id=id,layer="think",label="elite_shock_death",sh="donut",
+			t=TIER_HEAVY,dt="none",x=p.x,y=p.y,z=p.z or 0,r=550,spd=467,band=0,cc=true,dmax=34,
+			t0=t+1,t_hit=0,t_exp=t+1+550/467+0.1}
+	end
+end
+
 function H.on_npc_dying(npc)
 	if not npc then return end
 	local ok_i, idx = pcall(Entity.GetIndex, npc)
 	if not (ok_i and idx) then return end
+	H.carrier_death(npc,idx)
+	if recent_area and recent_area.idx==idx then recent_area=nil end
 	if safe_uname(npc)=="npc_dota_dark_carnival_cosmic_jelly" and not is_ally_npc(npc) then
 		local ok,p=pcall(Entity.GetAbsOrigin,npc)
 		if ok and p then H.escape.jelly(active,idx,p,gt_now()) end
@@ -3558,6 +3671,7 @@ local function scan_casts_and_units(hero, t)
 			if ok_p and np then
 				local cast_hit = false
 				local un_s = safe_uname(npc)
+				H.observe_carrier(npc,idx,t)
 				H.elite_fire(npc,idx,np,t)
 				local volley
 				if un_s=="npc_dota_tidehunter_automaton" then H.tide_slide(npc,idx,np,t,false)
@@ -3579,7 +3693,7 @@ local function scan_casts_and_units(hero, t)
 					H.escape.siphon_reach(active,hero,npc,idx,np,hpos,t)
 				end
 				for slot = 0, H.EXTRA_SLOTS[un_s] or 9 do
-					local ok_a, ab = pcall(NPC.GetAbilityByIndex, npc, slot)
+					local ok_a, ab = scope.read_slot(npc, slot)
 					if ok_a and ab and Entity.IsAbility(ab) and not Ability.IsPassive(ab) then
 						local ok_ph, in_ph = pcall(Ability.IsInAbilityPhase, ab)
 						local ok_ch, in_ch = pcall(Ability.IsChannelling, ab)
@@ -3588,7 +3702,7 @@ local function scan_casts_and_units(hero, t)
 							if ok_an and (anm=="dark_carnival_cogliacci_wheel_of_wonder" or anm=="dark_carnival_cogliacci_bounce_attack") then
 								volley=anm
 							end
-							local kv = ok_an and cast_spec(anm, ab)
+							local kv = ok_an and cast_spec(anm, ab, npc)
 							if kv and register_cast_hazard(npc, idx, np, anm, kv, ok_ch and in_ch, t) then
 								cast_hit = true
 								break
@@ -4000,25 +4114,22 @@ function H.tick(hero)
 		H.last_ravage,H.hw_launched=nil,nil
 		if next(H.infest.zones) then H.infest.reset() end
 		if next(H.fire_tracks) then H.fire_tracks={} end
-		recent_adaptive,H.last_hammer,H.hammer_marker,H.last_shrapnel=nil,nil,nil,nil
-		if next(active) ~= nil then
-			active = {}
-			for i = 1, #active_list do active_list[i] = nil end
-			for i = 1, #safe_zones do safe_zones[i] = nil end
-		end
+		if next(H.carriers) then H.carriers={} end
+		recent_area,H.last_hammer,H.hammer_marker,H.last_shrapnel=nil,nil,nil,nil
+		-- The last destroy callback can empty the index before this tick.
+		-- Clear frame snapshots and moving sources independently.
+		if next(active) then active={} end
+		if next(moving_ents) then moving_ents={} end
+		if next(cast_seen) then cast_seen={} end
+		if next(ignored_linear) then ignored_linear={} end
+		for i=1,#active_list do active_list[i]=nil end
+		for i=1,#safe_zones do safe_zones[i]=nil end
+		whip_start,wheel_batch,next_scan_t,next_sp_scan_t=nil,nil,0,0
 		return
 	end
 
 	-- Live engine linear projectile reconciliation (exact position, velocity, acceleration & instant stale cleanup)
 	sync_linear_projectiles(t)
-	local burning
-	for _,wave in pairs(active) do
-		if wave.layer=="lin" and wave.ability_name==MORPH.."lina_dragon_slave" then
-			burning=burning or {}
-			burning[#burning+1]=wave
-		end
-	end
-	if burning then for _,wave in ipairs(burning) do H.burn_lane(wave,t) end end
 
 	-- Spotlight thinker discovery fallback (survives hot-reload mid-spotlight & tracks live thinker velocity!)
 	if #safe_zones == 0 or safe_zones[1].layer == "think" or (H.light_retry and t<H.light_retry.expires) then
@@ -4026,8 +4137,26 @@ function H.tick(hero)
 	end
 
 	-- Only genuinely entity-attached effects follow their owner (never drag static ground zones like Whoopee Cloud onto the boss!).
+	local burning
 	for id, hz in pairs(active) do
-		if hz.siphon or hz.kidnap then
+		if hz.layer=="lin" and hz.ability_name==MORPH.."lina_dragon_slave" then
+			burning=burning or {}
+			burning[#burning+1]=hz
+		elseif hz.series_until and t>=hz.t_hit-0.06 and t<hz.t_exp then
+			local npc=hz.src_ent
+			if not (Entity.IsEntity(npc) and Entity.IsAlive(npc)) then active[id]=nil
+			else
+				hz.t_exp=hz.series_until
+				local p=t>=hz.t_hit and not Entity.IsDormant(npc) and Entity.GetAbsOrigin(npc)
+				if p then
+					if hz.sh=="capsule" then
+						local along=(p.x-hz.x)*hz.ux+(p.y-hz.y)*hz.uy
+						hz.dist=math.max(120,hz.dist-math.max(0,along))
+					end
+					hz.x,hz.y,hz.z=p.x,p.y,p.z or hz.z
+				end
+			end
+		elseif hz.siphon or hz.kidnap then
 			local src=hz.src_ent
 			local p=Entity.IsEntity(src) and Entity.IsAlive(src) and not is_ally_npc(src) and Entity.GetAbsOrigin(src)
 			if not p or (hz.siphon and (not Entity.IsAlive(hero) or (p.x-hero_x)^2+(p.y-hero_y)^2>680^2)) then
@@ -4064,10 +4193,16 @@ function H.tick(hero)
 		if hz.rolling then roll_ball(hz,t) end
 	end
 
+	-- Append ground patches after iteration, before rebuilding the frame.
+	if burning then for _,wave in ipairs(burning) do H.burn_lane(wave,t) end end
+
 	-- 20 Hz boss/elite cast windup + moving-unit discovery scan
 	if t >= next_scan_t then
 		next_scan_t = t + 0.05
 		scan_casts_and_units(hero, t)
+        for idx,entry in pairs(H.carriers) do
+            if t<entry.at or t-entry.at>0.70 then H.carriers[idx]=nil end
+        end
         for id,trail in pairs(H.fire_tracks) do
             if t<trail.last or t-trail.last>4 then H.fire_tracks[id]=nil end
         end
@@ -4080,6 +4215,7 @@ function H.tick(hero)
 end
 
 function H.active_list() return active_list end
+function H.is_active(h) return h and h.id and active[h.id]==h end
 
 -- Several shots follow the first cast. The lane may rotate between
 -- shots, and control prevents a new channel from being useful.
@@ -4121,12 +4257,13 @@ end
 function H.safe_zones() return safe_zones end
 
 function H.reset()
+	H.carriers={}
 	H.fire_tracks={}
 	H.light_retry,H.light_damage,H.light_note=nil,nil,nil
 	H.chain_hold,H.gaze_at=nil,nil
 	H.last_ravage,H.hw_launched=nil,nil
 	H.infest.reset()
-	recent_adaptive,H.last_hammer,H.hammer_marker,H.last_shrapnel=nil,nil,nil,nil
+	recent_area,H.last_hammer,H.hammer_marker,H.last_shrapnel=nil,nil,nil,nil
 	wheel_batch = nil
 	linear_seq = 0
 	ignored_linear = {}
@@ -4186,6 +4323,35 @@ local function contact(rx,ry,vx,vy,radius,duration,growth)
 	if disc<0 then return nil end
 	local denom=math.sqrt(disc)-b
 	if denom>0 and c/denom<=duration then return c/denom end
+end
+
+-- A first ground sample can veto a new chase before it is reliable
+-- enough to issue a dodge. Test relative motion only along the proposed
+-- approach. A lateral escape and an in-range attack remain available.
+function H.ball_ahead(x,y,tx,ty,t,ms,hull,turn,lag)
+	if not in_cogliacci() then return false end
+	local dx,dy=tx-x,ty-y
+	local walk=math.sqrt(dx*dx+dy*dy)/math.max(1,ms)
+	if walk<0.01 then return false end
+	for _,m in pairs(moving_ents) do
+		if m.spec.ground_only and m.ground_since and t>=m.pt and t-m.pt<0.12 then
+			local vx,vy=m.vx,m.vy
+			local age=t-m.ground_since
+			local rx,ry=m.px-x,m.py-y
+			local v2=vx*vx+vy*vy
+			if age>=0 and age<(v2>=300^2 and 0.085 or 0.22) and v2>=100^2
+				and rx*dx+ry*dy>0 and rx*vx+ry*vy<0 then
+				local radius=(m.spec.r or 210)+hull
+				for i=0,1 do
+					local start=t-m.pt+turn+i*lag
+					if contact(rx+vx*start,ry+vy*start,vx-dx/walk,vy-dy/walk,radius,math.min(walk,0.85)) then
+						return true
+					end
+				end
+			end
+		end
+	end
+	return false
 end
 
 -- Polling rebases the origin at the live projectile position. The traveled
@@ -4392,6 +4558,38 @@ local function eval_one(hz, px, py, t_eval, hull)
 		return false, 99, 0
 	end
 	return false, 99, 0
+end
+
+-- Only timed, attributed impacts can spend a long-cooldown ally save.
+-- Use the unit's own hull and target identity. Unknown damage fallbacks,
+-- lingering zones and warning-only particles never enter this estimate.
+function H.imminent_hits(unit,x,y,t,hull)
+	local hits
+	for i=1,#active_list do
+		local h=active_list[i]
+		local kv=h.ability_name and KV_ABILITIES[h.ability_name]
+		local damage=kv and kv.dmax and math.min(h.dmax or kv.dmax,kv.dmax)
+		if (damage or h.hp_pct) and (h.dt=="phys" or h.dt=="magic" or h.dt=="pure")
+			and not (h.precaution or h.sh=="zone" or h.wheel_warning or h.predicted)
+			and (not h.target_ent or h.target_ent==unit)
+			and (not h.t_exp or t<h.t_exp) then
+			local dt
+			if h.sh=="tracking" and h.target_ent==unit and h.impact then dt=h.impact-t
+			elseif h.exact_tti and (h.layer=="lin" or h.sh=="circle") then
+				-- The navigation margin is not part of a projectile's damage radius.
+				local pad=h.layer=="lin" and (h.wheel and H.WHEEL_PAD or 18) or 0
+				local hit,eta=eval_one(h,x,y,t,hull-pad)
+				if hit then dt=eta end
+			end
+			if dt and dt>0 and dt<=0.55 then
+				hits=hits or {}
+				local k=#hits+1
+				while k>1 and hits[k-1].tti>dt do hits[k]=hits[k-1];k=k-1 end
+				hits[k]={h=h,tti=dt,damage=damage}
+			end
+		end
+	end
+	return hits
 end
 
 -- Query combined threat field at (px, py) at time t_eval.
@@ -4646,7 +4844,8 @@ end
 
 -- Compare the first part of a step when staggered waves leave no
 -- permanent safe stop. Include both late input and the server-side tail.
-function H.radial_step_gap(x,y,dx,dy,t,turn,walk,hull,lag)
+function H.radial_step_gap(x,y,dx,dy,t,turn,walk,hull,lag,horizon)
+	horizon=horizon or 0.90
 	local best=1000
 	for _,h in ipairs(active_list) do
 		if h.radial_ray then
@@ -4655,11 +4854,17 @@ function H.radial_step_gap(x,y,dx,dy,t,turn,walk,hull,lag)
 			local side=rx*h.uy-ry*h.ux
 			local last=side+dx*h.uy-dy*h.ux
 			local reach=r+35
-			if math.min(side,last)<reach and math.max(side,last)>-reach then
+			-- Cull only when the entire leg is outside the swept range,
+			-- allowing the same server-side tail as the contact test.
+			local along=rx*h.ux+ry*h.uy-(t-h.t0)*h.spd
+			local finish=along+dx*h.ux+dy*h.uy
+			if math.min(side,last)<reach and math.max(side,last)>-reach
+				and math.min(along,finish)<reach+horizon*h.spd
+				and math.max(along,finish)>-reach-0.16*h.spd then
 				for i=1,3 do
 					local age=t-h.t0
-					if i==3 then age=math.max(h.launch-h.t0,age-0.16) end
-					local life=math.min(0.9,h.dist/h.spd-age)
+					if i==3 then age=math.max((h.launch or h.t0)-h.t0,age-0.16) end
+					local life=math.min(horizon,h.dist/h.spd-age)
 					if life>0 then
 						local d2=wheel_path(x-h.x-h.vx*age,y-h.y-h.vy*age,h.vx,h.vy,dx,dy,r,
 							life,turn+(i==2 and lag or 0),walk,life)
@@ -4718,7 +4923,8 @@ end
 -- exposure time, but does not count as a fresh collision.
 local function area_contact(h,x,y,dx,dy,t,turn,walk,hull,lag)
 	local rx,ry = x-h.x,y-h.y
-	local radius = (h.r or 200)+hull+(h.wheel and H.WHEEL_PAD or 0)
+	local meteor=h.label=="elite_meteoric_target" or h.label=="elite_meteoric"
+	local radius = (h.r or 200)+hull+(h.wheel and H.WHEEL_PAD or 0)+(meteor and 26 or 0)
 	local a,b,c = dx*dx+dy*dy,rx*dx+ry*dy,rx*rx+ry*ry-radius*radius
 	local enter,leave = 0,1
 	if a < 0.001 then
@@ -4743,6 +4949,13 @@ local function area_contact(h,x,y,dx,dy,t,turn,walk,hull,lag)
 	-- A pathing delay or slow can change the arrival time. Do not send a
 	-- return order into a live landing area based on predicted expiry.
 	if h.landing and t < h.t_exp then expires = math.huge end
+	-- A nominal exit one frame before a crack is not a safe path.
+	-- The latest actual exit and earliest entry bound the danger interval.
+	if delay>0 and (meteor or h.whip) and leave<1 and start<=delay and delay<expires then
+		local budget=lag+(meteor and 0.09 or 0.03)
+		if delay<=finish+budget then return math.min(finish,delay),false end
+		return
+	end
 	if h.nether_pre then
 		-- A blast is a single strike. Account for a delayed start when
 		-- leaving a disk, but use the earliest possible entry after it.
@@ -4865,20 +5078,6 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 			else
 				local delay = math.max(0,(h.t_hit or 0)-t0)
 				local initial = eval_one(h,x0,y0,t0,hull) and delay == 0
-			if h.label == "elite_meteoric_target" or h.label == "elite_meteoric" then
-				local f = math.max(0,math.min(1,(delay-turn-lag-0.09)/math.max(0.001,walk)))
-				local r = (h.r or 275) + hull + 26
-				local function inside(k)
-					return (x0+dx*k-h.x)^2 + (y0+dy*k-h.y)^2 < r*r
-				end
-				if delay > 0 and inside(f) then
-					impact = delay
-					seg.meteor_late = true
-				end
-				if inside(1) and t0+arrive <= (h.t_exp or t0+delay)+0.1 then
-					at_end,impact = true,delay
-				end
-			end
 				local escaping = initial
 				-- Always test the actual impact instant, including the turn phase.
 				if delay > 0 and delay <= arrive then
@@ -4974,6 +5173,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 				end
 			end
 			if impact and relevant then
+				if h.label=="elite_meteoric_target" or h.label=="elite_meteoric" then seg.meteor_late=true end
 				if h.landing then seg.landing = true end
 				if h.nether_pre then seg.blast_hit = true end
 				if h.bounce then seg.bounce = true end

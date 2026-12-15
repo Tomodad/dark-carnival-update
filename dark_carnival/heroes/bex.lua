@@ -401,7 +401,7 @@ local function grasp_cast(hero,ctx,grasp,horrors,t)
 	consider(hero)
 	for _,a in ipairs(fight.heroes()) do if ally(hero,a) then consider(a) end end
 	if not best or not cast_route_ok(ctx.tag,grasp,Entity.GetAbsOrigin(best)) then return false end
-	if Ability.CastTarget(grasp,best,false,ctx.push==true,true,ctx.tag)==false then return false end
+	if fight.target_order(ctx,grasp,best)==false then return false end
 	local captured,p={},Entity.GetAbsOrigin(best)
 	for _,u in ipairs(ctx.units) do
 		if dist(u.x,u.y,p.x,p.y)<=radius then captured[u.npc]=true end
@@ -492,7 +492,7 @@ local function tendril_cast(hero,ctx,ab)
 		accepted=Ability.CastPosition(ab,p,false,ctx.push==true,true,ctx.tag)
 	elseif has(flags,B_UNIT) and not has(flags,B_NO_TARGET) then
 		if dist(x,y,u.x,u.y)>range or not cast_route_ok(ctx.tag,ab,Entity.GetAbsOrigin(u.npc)) then return false end
-		accepted=Ability.CastTarget(ab,u.npc,false,ctx.push==true,true,ctx.tag)
+		accepted=fight.target_order(ctx,ab,u.npc)
 	else
 		if dist(x,y,u.x,u.y)>r then return false end
 		accepted=Ability.CastNoTarget(ab,false,ctx.push==true,true,ctx.tag)

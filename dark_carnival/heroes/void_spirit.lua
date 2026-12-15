@@ -34,7 +34,17 @@ function hb.void_spirit(hero, ctx, allow_fn)
 	local dis = hb.find_ab(hero, {"void_spirit_dissimilate"}, allow_fn)
 	if dis and hb.ready_ok(hero, dis, ctx) then
 		local n_d = hb.enemies_in(units, hx, hy, 450)
-		local count,elite=hb.contact(ctx,380,0.55)
+		-- Damage is applied on exit. Use the center portal for offensive
+		-- planning and keep the emergency escape independent of the forecast.
+		local phase=scope.special(dis,{"phase_duration"})
+		if phase<=0 then phase=1.1 end
+		if phase<=1.1 and fight.has_relic(hero,"rift_aid_kit") then
+			-- The souvenir adds 1.5 s. A live upgraded value already includes it.
+			phase=phase+1.5
+		end
+		local radius=scope.special(dis,{"damage_radius"})
+		local delay=(Ability.GetCastPoint(dis,false) or 0.3)+phase
+		local count,elite=hb.contact(ctx,radius>0 and radius or 275,delay)
 		if (ctx.hp < 0.48 and n_d >= 1) or count>=3 or elite then
 			return hb.cast_nt(dis, ctx)
 		end

@@ -39,17 +39,9 @@ function hb.mirana(hero, ctx, allow_fn)
 		for _,u in ipairs(units) do
 			if u.visible~=false and not (u.decoy or u.immune or u.attack_only or u.prio_destroy)
 				and (u.hp or 0)>0 and u.npc and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) then
-				local dx,dy=u.x-hx,u.y-hy
-				local t=prep+math.sqrt(dx*dx+dy*dy)/speed
-				-- Iterate the intercept twice. Invalid/out-of-range points
-				-- are discarded instead of aiming at their old coordinates.
-				for i=1,2 do
-					local px,py=dx+u.vx*t,dy+u.vy*t
-					t=prep+math.sqrt(px*px+py*py)/speed
-				end
-				local px,py=dx+u.vx*t,dy+u.vy*t
-				local d=math.sqrt(px*px+py*py)
-				if d>=1 and d<=length then
+				local px,py,t=hb.intercept(u,hx,hy,prep,speed,length)
+				local d=px and math.sqrt(px*px+py*py)
+				if d and d>=1 then
 					local major=fight.elite(u)
 					local lethal=tipped and (u.big or (u.name or ""):find("captain",1,true)) and
 						u.hp<=hb.magic_hit(hero,u,raw+bonus*math.min(1,d/1500))

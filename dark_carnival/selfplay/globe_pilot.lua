@@ -6,28 +6,48 @@ local function dot(x,y,u,v) return x*u+y*v end
 -- Keep ownership local to a mounted round. Restore the user's setting on
 -- pause, death, dismount, reload and exit, including when a tick fails.
 local helper
+local function globe_widget()
+	if not Menu or not Menu.Find then return end
+	for _,tab in ipairs({"Main",""}) do
+		local ok,w=pcall(Menu.Find,"Miscellaneous","Other","Dark Carnival",tab,"Minigames Helpers","Rolling Globe Helper")
+		if ok and w and w.Get and w.Set then return w end
+	end
+end
+
+function side.retry_globe()
+	if helper and not (side.globe and side.globe.pilot) and os.clock()>=helper.retry then
+		side.release_globe()
+	end
+end
+
 function side.release_globe()
 	if helper then
-		local w=helper
-		helper=nil
-		pcall(w.Set,w,true)
+		local w=globe_widget() or helper.widget
+		helper.retry=os.clock()+1
+		local ok,value=pcall(w.Get,w)
+		if ok and value==false and pcall(w.Set,w,true) then ok,value=pcall(w.Get,w) end
+		if ok and value==true then
+			helper=nil
+			scope.routines.notice("globe","Umbrella · помощник шара восстановлен","Umbrella · Rolling Globe Helper restored")
+		end
 	end
 	local g=side.globe
 	if g then g.pilot=nil end
 end
 
 local function take_control()
-	if helper or not Menu or not Menu.Find then return true end
-	for _,tab in ipairs({"Main",""}) do
-		local ok,w=pcall(Menu.Find,"Miscellaneous","Other","Dark Carnival",tab,"Minigames Helpers","Rolling Globe Helper")
-		if ok and w and w.Get and w.Set then
-			if w:Get() then
-				w:Set(false)
-				if w:Get() then return false end
-				helper=w
-			end
-			break
-		end
+	if helper and side.globe and side.globe.pilot then return true end
+	local w=globe_widget()
+	if not w then return helper==nil end
+	local ok,on=pcall(w.Get,w)
+	if not ok or type(on)~="boolean" then return false end
+	if on then
+		if not pcall(w.Set,w,false) then return false end
+		helper={widget=w,retry=os.clock()+1}
+		local read,after=pcall(w.Get,w)
+		if not read or after~=false then return false end
+		scope.routines.notice("globe","Umbrella · помощник шара на паузе до спешивания",
+			"Umbrella · Rolling Globe Helper paused until dismount")
 	end
 	return true
 end

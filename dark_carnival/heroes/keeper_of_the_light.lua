@@ -141,7 +141,7 @@ function fight.kotl_check_release(hero, units, tag, push, danger_fn)
 		end
 	end
 	if in_hazard or swarmed then
-		Ability.CastNoTarget(rel, false, push == true, true, tag or "dc_kotl")
+		if Ability.CastNoTarget(rel, false, push == true, true, tag or "dc_kotl")==false then return false end
 		mark(rel)
 		return true
 	end
