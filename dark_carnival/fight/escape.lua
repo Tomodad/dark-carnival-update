@@ -110,7 +110,12 @@ function E.finale(active,hero,npc,idx,p,t,spell,hit)
 			exact_tti=false,t0=t,t_hit=0,label="cog_clearance"}
 		active[key]=h
 	end
-	if volley then h.t_exp=math.max(h.t_exp or 0,t+(hit and 1.15 or 0.26)) end
+	-- Bounce has six half-second waves. A hero hit by the first ball
+	-- can spend a full second stunned before a walk order takes effect.
+	if volley then
+		local tail=hit and (spell==ball and 3.2 or 1.15) or 0.26
+		h.t_exp=math.max(h.t_exp or 0,t+tail)
+	end
 	h.r=NPC.IsRanged(hero) and math.min(390,math.max(235,(NPC.GetAttackRange(hero) or 400)-125)) or 196
 	h.x,h.y,h.z=p.x,p.y,p.z or 0
 end

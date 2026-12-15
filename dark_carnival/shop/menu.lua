@@ -153,10 +153,17 @@ do
 	ui.swap_only:ForceLocalization(ru and "Прятать только выбранные" or "Hide priority items only")
 	ui.swap_only:ToolTip(ru and "От Кольяччи скрываются только предметы с пометкой «Прятать первым». Без отметок ничего не прячется."
 		or "Only hide items marked Hide first against Cogliacci. With no priority items, nothing is hidden.")
+	ui.swap_health=inventory:Find("Keep HP Bonuses") or inventory:Switch("Keep HP Bonuses",false,"\u{f004}")
+	ui.swap_health:ForceLocalization(ru and "Оставлять бонусы HP" or "Keep HP bonuses")
+	ui.swap_health:ToolTip(ru and "В режиме «Авто» оставляет в основе вещи с известным бонусом к здоровью, силе или всем атрибутам. Ящик всё ещё может их украсть. «Прятать первым» важнее этой настройки."
+		or "In Auto, keep items with a known health, strength or all attributes bonus equipped. The box can still steal them. Hide first overrides this.")
 	ui.swap_rules=PAGES.group(PAGES.shop,"Swap rules")
 	ui.swap_rules:ForceLocalization(ru and "Что свапать" or "What to swap")
 	ui.swap_hint=ui.swap_rules:Find("Swap Rules Hint") or ui.swap_rules:Label("Swap Rules Hint")
 	ui.swap_plan=ui.swap_rules:Find("Swap Preview") or ui.swap_rules:Label("Swap Preview")
+	ui.swap_risk=ui.swap_rules:Find("HP at Risk") or ui.swap_rules:Label("HP at Risk")
+	ui.swap_risk:ToolTip(ru and "Если спрятать эти слоты, максимальное HP может снизиться. Бонусы могут вернуться примерно через 6 с после возврата предмета. Учитываются известные бонусы вещи без примочек."
+		or "Hiding these slots can lower maximum HP. Bonuses may take about 6 s after the item returns. Based on recognized item bonuses, excluding augments.")
 	ui.swap_result=ui.swap_rules:Find("Last Box Pass") or ui.swap_rules:Label("Last Box Pass")
 	ui.swap_lock=ui.swap_rules:Find("Swap Delay") or ui.swap_rules:Label("Swap Delay")
 	ui.swap_lock:ToolTip(ru and "Часть времени возврата, когда герой был оглушён или поддерживал способность. Входит в общее время возврата."
@@ -324,6 +331,7 @@ do
 	local custom,native,disabled=0,1,2
 	local rows,choices={},ru and {"Авто","Не трогать","Прятать первым","В основу","Подмена"} or {"Auto","Never move","Hide first","Equip","Substitute"}
 	local last_native,initialized,busy,waiting
+	local previous_risk
 	local next_read,next_rows,previous_status,previous_hint,previous_plan,previous_result,previous_lock=0,0
 	local titles={item_ultimate_scepter="Aghanim's Scepter",item_ultimate_scepter_2="Aghanim's Blessing",
 		item_greater_crit="Daedalus",item_lesser_crit="Crystalys",item_travel_boots="Boots of Travel",
@@ -393,14 +401,20 @@ do
 			elseif ui.auto_swap:Get() and ui.equip_only:Get() and equipped==0 then hint=ru and "Выберите вещи «В основу»" or "Mark items as Equip"
 			else hint=ru and "1–6 · слоты, Р · рюкзак" or "1–6 · slots, B · backpack" end
 		end
-		local plan
+		local plan,risk
 		if hero and show and ui.box_swap:Get() and B.box_plan then
 			if B.box_layout then
 				plan=(ru and "В рюкзаке · " or "Sheltered · ")..B.box_layout.current
 			elseif capacity>0 then
 				local list=B.box_plan(hero)
 				local slots={}
-				for i=1,math.min(capacity,#list) do slots[i]=tostring(list[i].slot+1) end
+				local important={}
+				for i=1,math.min(capacity,#list) do
+					local row=list[i]
+					slots[i]=tostring(row.slot+1)
+					if B.swap_hp_bonus(row.slot,row.item,row.name) then important[#important+1]=slots[i] end
+				end
+				if #important>0 then risk=(ru and "Риск снижения HP · " or "HP at risk · ")..table.concat(important,", ") end
 				if #slots>0 then
 					plan=(ru and "Спрячет слоты · " or "Will hide · ")..table.concat(slots,", ")
 				else
@@ -447,6 +461,11 @@ do
 			if result then ui.swap_result:ForceLocalization(result) end
 			ui.swap_result:Visible(result~=nil)
 			previous_result=result or false
+		end
+		if previous_risk~=(risk or false) then
+			if risk then ui.swap_risk:ForceLocalization(risk) end
+			ui.swap_risk:Visible(risk~=nil)
+			previous_risk=risk or false
 		end
 		if previous_plan~=(plan or false) then
 			if plan then ui.swap_plan:ForceLocalization(plan) end
@@ -506,6 +525,7 @@ do
 			ui.box_swap:Visible(ours)
 			ui.swap_limit:Visible(ours and ui.box_swap:Get())
 			ui.swap_only:Visible(ours and ui.box_swap:Get())
+		ui.swap_health:Visible(ours and ui.box_swap:Get())
 			previous_status=text
 			invalidate()
 		end
@@ -526,6 +546,7 @@ do
 	local function visibility()
 		ui.swap_limit:Visible(B.swap_custom and ui.box_swap:Get())
 		ui.swap_only:Visible(B.swap_custom and ui.box_swap:Get())
+		ui.swap_health:Visible(B.swap_custom and ui.box_swap:Get())
 		ui.equip_only:Visible(B.swap_custom and ui.auto_swap:Get())
 		invalidate()
 	end
@@ -533,6 +554,7 @@ do
 	ui.auto_swap:SetCallback(visibility)
 	ui.swap_limit:SetCallback(invalidate)
 	ui.swap_only:SetCallback(invalidate)
+	ui.swap_health:SetCallback(invalidate)
 	ui.equip_only:SetCallback(invalidate)
 	sync_mode(false)
 end

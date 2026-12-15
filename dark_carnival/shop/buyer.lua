@@ -330,6 +330,27 @@ end
 
 -- Both the menu preview and the command use the same order. Equal
 -- prices retain the actual slot order, even after a manual rearrangement.
+-- Cache by active slot only. The preview and the actual move use the
+-- same result without retaining past items or game objects.
+local hp_slots={}
+local hp_keys={"bonus_health","bonus_hp","bonus_strength","bonus_all_stats","bonus_str"}
+local health_gear={item_octarine_core=true,item_bloodstone=true,item_heart=true,
+	item_ultimate_scepter=true,item_skadi=true,item_satanic=true,item_black_king_bar=true}
+function B.swap_hp_bonus(slot,item,name)
+	if health_gear[name] then return true end
+	local idx=Entity.GetIndex(item)
+	local entry=hp_slots[slot]
+	local level=math.max(0,(Ability.GetLevel(item) or 1)-1)
+	if entry and entry.id==idx and entry.name==name and entry.level==level then return entry.hp end
+	local hp=false
+	for _,key in ipairs(hp_keys) do
+		local ok,v=pcall(Ability.GetLevelSpecialValueFor,item,key,level)
+		if ok and type(v)=="number" and v>0 then hp=true;break end
+	end
+	hp_slots[slot]={id=idx,name=name,hp=hp,level=level}
+	return hp
+end
+
 function B.box_plan(hero,layout,t)
 	local list={}
 	local slots=math.min(3,math.max(1,ui.swap_limit:Get()))-(layout and layout.current or 0)
@@ -343,7 +364,8 @@ function B.box_plan(hero,layout,t)
 			local rule=B.swap_rule(name)
 			local allowed=rule==2 or (rule==0 and not ui.swap_only:Get() and not (data and data.boots)
 				and not name:find("boots",1,true) and not name:find("satanic",1,true)
-				and not name:find("armlet",1,true) and not B.keep_for_fight(hero,name))
+				and not name:find("armlet",1,true) and not B.keep_for_fight(hero,name)
+				and not (ui.swap_health:Get() and B.swap_hp_bonus(i,item,name)))
 			if allowed and (not layout or (layout[i] and layout[i].idx==Entity.GetIndex(item)))
 				and B.is_cap_item(name,item) and (not retry or t>=retry.after) then
 				local ok,cost=pcall(Item.GetCost,item)

@@ -123,6 +123,7 @@ local managed = {
 	ursa_enrage=true, ursa_overpower=true, troll_warlord_battle_trance=true,
 	sniper_take_aim=true, gyrocopter_flak_cannon=true, windrunner_focusfire=true,
 	venomancer_noxious_plague=true, dawnbreaker_solar_guardian=true,
+	dawnbreaker_celestial_hammer=true, dawnbreaker_fire_wreath=true, dawnbreaker_luminosity=true,
 	shredder_timber_chain=true, shredder_reactive_armor=true, shredder_flamethrower=true,
 	void_spirit_astral_step=true, spirit_breaker_charge_of_darkness=true,
 	mirana_leap=true, techies_suicide=true,

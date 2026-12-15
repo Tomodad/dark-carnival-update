@@ -34,6 +34,10 @@ local function bex_in_mass(hero)
 	return false
 end
 
+function fight.bex_mass_active(hero)
+	return (NPC.GetUnitName(hero) or ""):find("bex",1,true) and bex_in_mass(hero)
+end
+
 local function bex_is_mad(npc)
 	return NPC.HasModifier(npc, "modifier_bex_madness_mad")
 		or NPC.HasModifier(npc, "modifier_bex_mad")
@@ -328,7 +332,10 @@ local function grasp_cast(hero,ctx,grasp,horrors,t)
 		end
 		if n==0 or (n<2 and not valuable and s<2.5 and k==0) then return end
 		-- An anchor draws survivors inward at the end of the tether.
-		if a~=hero and Entity.GetHealth(a)<Entity.GetMaxHealth(a)*0.35 then s=s*0.56 end
+		local hp=Entity.GetHealth(a)/math.max(1,Entity.GetMaxHealth(a))
+		if a==hero then hp=math.min(hp,ctx.hp or 1) end
+		if hp<0.35 or (a==hero and (ctx.kiting or ctx.exit_rush)) then return end
+		if hp<0.56 then s=s*0.56 end
 		if not score or s>score then best,score,hits,spawns=a,s,n,k end
 	end
 	consider(hero)
@@ -484,17 +491,20 @@ function fight.bex_step(hero,ctx,allow_fn)
 	if not mass then
 		local ult=can_use(hero,c,"bex_howling_mass",allow_fn)
 		if ult then
-			local near,strong,kills,major=0,0,0,false
+			local near,strong,kills,major,finale=0,0,0,false,false
 			for _,u in ipairs(units) do
 				local px,py=forecast(u,Ability.GetCastPoint(ult,false) or 0.3)
 				if dist(x,y,px,py)<=(orb and 600 or 570) then
 					near=near+1
 					if u.big or bex_is_boss(u) then major=true end
+					if u.name=="npc_dota_boss_cogliacci" or u.name=="npc_dota_practice_cogliacci" then finale=true end
 					if (u.hits_to_kill or 99)>2 then strong=strong+1 else kills=kills+1 end
 				end
 			end
 			local worthwhile=major or (near>=3 and strong>=2 and precious_ok(c))
 				or (orb and near>=3 and (kills>=2 or strong>=3))
+			-- A solo juggler repeatedly pulls the mass into point-blank volleys.
+			if finale and near<3 and not orb then worthwhile=false end
 			if worthwhile and (c.hp or 1)>0.32 and Ability.CastNoTarget(ult,false,c.push==true,true,c.tag)~=false then
 				return forward(issued(c,ult,(orb and " orb" or " mass").." nearby="..near,0.28))
 			end

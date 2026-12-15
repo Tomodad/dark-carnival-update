@@ -3927,7 +3927,8 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	if boss_tgt and not exit_rush and not evade and hp >= 0.30 and not is_tethered
 		and not (target and target.prio_destroy)
 		and not (run.flee_lock and t < run.flee_lock.t)
-		and (t - (run.last_orbit_t or 0)) >= 0.25 then
+		and not is_rooted and not shared.dc_spotlight_active
+		and (spot.finale(boss_tgt) or (t - (run.last_orbit_t or 0)) >= 0.25) then
 		local hull_h = NPC.GetHullRadius(hero) or 24
 		local pixel_r
 		if shared.dc_dodger_native_active == true then
@@ -3942,7 +3943,30 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 				or ((boss_tgt.hull or 48) + hull_h + 22)
 		end
 		local d_boss = fight.dist(hx, hy, boss_tgt.x, boss_tgt.y)
+		local finale=spot.finale(boss_tgt) and not spot.active and not shared.dc_dodger_pending
+		local escape_radius
+		if finale then
+			local mass=fight.bex_mass_active(hero)
+			if ranged or mass then
+				-- The closest bounce lands within 300 of the boss. Keep some
+				-- attack range in reserve and avoid restarting a swing mid-step.
+				escape_radius=mass and 420 or math.min(420,math.max(130,range-50))
+				local trigger=math.min(315,escape_radius-55)
+				local gap=run.finale_gap
+				if d_boss<trigger then
+					run.finale_gap={at=t,npc=boss_tgt.npc}
+				elseif gap and gap.npc==boss_tgt.npc and t>=gap.at and t-gap.at<1.10
+					and d_boss<escape_radius-25 then
+					trigger=escape_radius-25
+				else
+					run.finale_gap=nil
+				end
+				pixel_r=math.max(pixel_r,trigger)
+			end
+		end
 		if d_boss < pixel_r then
+			if escape_radius and t-(run.last_orbit_t or 0)<0.24 and run.last_move
+				and run.last_move.attack==false and NPC.IsRunning(hero) then return true end
 			local use_sp = spot.active and spot.best and ui.spotlight and ui.spotlight:Get()
 			local base_a
 			if d_boss >= 18 then
@@ -3959,7 +3983,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 				end
 			end
 			local dir_s = run.orbit_dir or 1
-			local target_r = ranged and math.min(range * 0.80, pixel_r + 170) or math.max(pixel_r + 32, math.min(range + (boss_tgt.hull or 48) - 20, 165))
+			local target_r = escape_radius or ranged and math.min(range * 0.80, pixel_r + 170) or math.max(pixel_r + 32, math.min(range + (boss_tgt.hull or 48) - 20, 165))
 			local strafe_offs = {dir_s * 0.65, -dir_s * 0.65, dir_s * 1.15, -dir_s * 1.15, 0, dir_s * 1.65, -dir_s * 1.65, math.pi}
 			local sx, sy, best_sc, best_d = nil, nil, math.huge, dir_s
 			for _, off in ipairs(strafe_offs) do
@@ -3976,7 +4000,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 					and (not use_sp or spot.point_inside(cx, cy, 35)) then
 					local sc = spot_cost(cx, cy, units, (buffer or 0) * 0.5, nil, 0, 0, t)
 						+ stuck_cost(hx, hy, cx, cy, t)
-						+ ((off * dir_s > 0) and -0.25 or 0.10)
+						+ (escape_radius and (math.abs(off)*0.45) or ((off * dir_s > 0) and -0.25 or 0.10))
 					if sc < best_sc then
 						sx, sy, best_sc = cx, cy, sc
 						best_d = off >= 0 and 1 or -1
@@ -3987,7 +4011,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 				run.orbit_dir = best_d
 				run.last_orbit_t = t
 				think_log("MOVE", "boss_pixel_strafe",
-					string.format("В пикселе босса (d=%.0f < %.0f) — стрейфуюсь в (%.0f,%.0f) для работы Доджера!",
+					string.format("Дистанция до босса %.0f < %.0f, отхожу к (%.0f,%.0f)",
 						d_boss, pixel_r, sx, sy), 1.5)
 				return move(sx, sy, "boss")
 			end

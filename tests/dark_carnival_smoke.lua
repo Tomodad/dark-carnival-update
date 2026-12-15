@@ -1281,6 +1281,234 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3868()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        H.reset()
+        local D=play.use("assets.dc_dodger")
+        D.reset()
+        local boss=unit("npc_dota_boss_cogliacci",41,130704)
+        boss.big,boss.npc.max_hp=true,150000
+        local ball=ability("dark_carnival_cogliacci_bounce_attack",{cast_point=2,phase=false})
+        boss.npc.abilities={[0]=ball,[ball.name]=ball}
+        NPCs.InRadius=function() return {boss.npc} end
+        world.t=world.t+0.12;H.tick(hero)
+        H.on_entity_hurt({target=hero,source=boss.npc,ability=ball,damage=1406})
+        world.t=world.t+1.5;H.tick(hero)
+        local q=H.query(0,0,world.t)
+        assert(q.primary and q.primary.finale_center,"bounce stun used up clearance window")
+        world.t=world.t+1.8;H.tick(hero)
+        assert(not H.query(0,0,world.t).primary,"bounce clearance did not expire")
+        H.reset();D.reset()
+        run._dodger,run._dctx,run.encounter=D,{diff=5,encounter="combat_15_cogliacci"},"combat_15_cogliacci"
+        run.objectives,run.next_order,run.next_think={DefeatBoss=false},0,0
+        hero.move_to,hero.attack,run.last_move,run.swing=nil,nil,nil,nil
+        hero.attack_range=550
+        play.combat_step(hero,{boss},nil,nil,nil,nil,false)
+        assert(hero.move_to and hero.move_to.x<-160 and not hero.attack,"ranged at bounce origin")
+        local function retest(x,dt)
+            hero.pos=Vector(x,0,128)
+            world.t=world.t+dt
+            hero.attack,hero.move_to,run.next_order,run.next_think=nil,nil,0,0
+            play.combat_step(hero,{boss},nil,nil,nil,nil,false)
+        end
+        retest(-70,0.11)
+        assert(not hero.attack,"attack cancels first escape order")
+        retest(-294,0.48)
+        assert(not hero.attack,"ranged quit escape too early")
+        retest(-371,0.34)
+        assert(not hero.move_to and hero.attack==boss.npc,"resume shooting once in band")
+        hero.pos,hero.attack_range,hero.move_to,hero.attack=Vector(0,0,128),365,nil,nil
+        run.swing,run.last_move,run._dodger,run._dctx,run.next_order=nil,nil,nil,nil,0
+        NPCs.InRadius=function() return {} end
+        H.reset();D.reset()
+    end
+    do
+        local ui=s.ui
+        local a,b,c,d=ability("item_octarine_core"),ability("item_bloodstone"),
+            ability("item_vladmir"),ability("item_dc_keepsake",{specials={bonus_str=12}})
+        hero.items={[0]=a,[1]=b,[2]=c,[3]=d}
+        local function refresh()
+            world.t=world.t+0.62
+            B.update_swap_ui(hero,world.t)
+        end
+        refresh()
+        assert(ui.swap_health:Visible() and not ui.swap_health:Get())
+        assert(ui.swap_risk:Visible() and ui.swap_risk.text:find("HP at risk",1,true))
+        ui.swap_health:Set(true)
+        refresh()
+        local plan=B.box_plan(hero)
+        assert(#plan==1 and plan[1].item==c and not ui.swap_risk:Visible(),"HP guard ignored str or HP")
+        B.swap_rows[b.name].w:Set(2)
+        refresh()
+        assert(B.box_plan(hero)[1].item==b and ui.swap_risk.text=="HP at risk · 2","explicit priority wins")
+        B.swap_rows[b.name].w:Set(1)
+        hero.items[3]=ability("item_dc_keepsake")
+        refresh()
+        assert(#B.box_plan(hero)==2 and not ui.swap_risk:Visible(),"stale HP flag on replacement item")
+        ui.box_swap:Set(false)
+        refresh()
+        assert(not ui.swap_health:Visible() and not ui.swap_risk:Visible(),"hidden HP guard still visible")
+        ui.box_swap:Set(true)
+        ui.swap_health:Set(false)
+        B.swap_rows[b.name].w:Set(0)
+        hero.items={}
+        refresh()
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            hb.DISPATCH[key](hero,ctx)
+            return which
+        end
+        hero.attack_range=150
+        local sg=ability("dawnbreaker_solar_guardian",{behavior=B_POINT,range=2500})
+        local hammer=ability("dawnbreaker_celestial_hammer",{behavior=B_POINT,range=1100})
+        local lum=ability("dawnbreaker_luminosity_dc",{behavior=B_NO_TARGET})
+        local q=ability("dawnbreaker_fire_wreath",{behavior=B_POINT,range=370})
+        equip("dawnbreaker",hammer)
+        relic("gleaming_hammer")
+        assert(step({mob(470,0),mob(510,15)})==hammer,"DB: W disabled before learning R")
+        local a,b=mob(530,-90),mob(590,75)
+        equip("dawnbreaker",sg,hammer,q,lum)
+        relic("gleaming_hammer")
+        ally.hp=236
+        assert(step({a,b})==sg,'DB: rescue still first')
+        ally.hp=425
+        assert(step({a,b})==hammer and math.abs(where.x-550)<220 and math.abs(where.y)<166,"DB: healing hammer overshot ally")
+        ally.hp=700
+        equip("dawnbreaker",lum,q)
+        relic("solar_battery")
+        assert(not step({mob(510,0,3500,true)}),"DB: battery before contact")
+        assert(not step({mob(122,0,46)}),"DB: battery wasted on dying creep")
+        assert(step({mob(144,0),mob(205,-44)})==lum,"DB: empower before starbreaker")
+        assert(not step({mob(133,0),mob(190,0)},{dodge_pending=true}),"DB: dodge has priority")
+        lum.cd=world.t+12
+        assert(step({mob(160,-40),mob(210,40)})==q,"DB: follow attack with starbreaker")
+        assert(not step({mob(160,-40),mob(210,40)},{danger_fn=function() return 1 end}),"DB: dash into danger")
+        equip("dawnbreaker",sg)
+        relic("pulsar_explosion")
+        assert(not step({a,b}),"DB: pulsar must not weaken R conditions")
+        assert(step({a,b,mob(510,-20),mob(525,-77),mob(640,88),mob(566,0)})==sg,"DB: dense landing")
+        assert(f.managed_spell("dawnbreaker_luminosity_dc") and f.managed_spell("dawnbreaker_celestial_hammer"))
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            f.bex_step(hero,ctx)
+            return which
+        end
+        local w=ability("bex_eldritch_grasp",{behavior=B_UNIT,range=700,cast_point=0})
+        equip("bex",w)
+        local a,b=mob(-122,0),mob(-229,-12)
+        ally.pos=Vector(0,1200,128)
+        hero.hp=51
+        assert(not step({a,b}),"Bex: pull onto dying hero")
+        hero.hp=951
+        assert(not step({a,b},{kiting=true}),"Bex: pull during escape")
+        assert(step({a,b})==w and who==hero,"Bex: healthy pull still works")
+        local r=ability("bex_howling_mass",{behavior=B_NO_TARGET})
+        equip("bex",r)
+        local boss=unit("npc_dota_boss_cogliacci",460,130100)
+        boss.big=true
+        assert(not step({boss},nil,4.1),"Bex: contact form against isolated juggler")
+        assert(step({boss,a,b})==r,"Bex: retain mass for pack")
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.68: Dawnbreaker combos and safe spacing on Cogliacci OK\n")
+end
+
 local function regressions3867()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -11761,7 +11989,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end
