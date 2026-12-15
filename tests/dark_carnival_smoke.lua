@@ -1281,6 +1281,172 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3884()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            hb.DISPATCH[key](hero,ctx)
+            return which
+        end
+        local pack={mob(580,0,500),mob(590,-20,500),mob(615,20,500)}
+        local function idle(block,allow)
+            where,which,who=nil,nil,nil
+            world.t=world.t+0.35
+            local ctx=f.context(hero,{},nil,"dc_selfplay",false)
+            if block then ctx[block]=true end
+            f.support_idle(hero,key,ctx,allow)
+            return which
+        end
+        local w=ability("oracle_fates_edict_dc",{behavior=B_UNIT,range=700,cast_point=0.3})
+        local e=ability("oracle_purifying_flames_dc",{behavior=B_UNIT,range=850,specials={damage=270}})
+        local r=ability("oracle_false_promise_dc",{behavior=B_UNIT,range=800})
+        equip("oracle",w,e,r)
+        relic("false_prophets_manuscripts")
+        assert(not step({pack[1]}),"Oracle spent False Promise for a bonus at full health")
+        ally.hp=450
+        assert(idle()==w and who==ally,"missed idle edict")
+        assert(not idle() and not idle(),"second charge or Flames before confirmed protection")
+        ally.mods.modifier_oracle_fates_edict_dc=true
+        assert(idle()==e and who==ally,"missing confirmed E after W")
+        ally.hp=120
+        ally.mods.modifier_oracle_fates_edict_dc=nil
+        ally.mods.modifier_oracle_false_promise_timer_dc=true
+        assert(step(pack)==e and who==ally,"repeated save despite custom Promise timer")
+        ally.mods.modifier_oracle_false_promise_timer_dc=nil
+        assert(step(pack)==r and who==ally,"did not save under pressure")
+        assert(idle()==w and who==ally,"burnt Promise on stable idle target")
+        hb.reset()
+        ally.hp=700
+        relic("fatespinners_threads")
+        equip("oracle",w)
+        assert(step(pack)==w and who==ally,"Edict reflection not on front line")
+        ally.mods.modifier_oracle_fates_edict_dc=true
+        assert(not step(pack),"wasted next Edict")
+        ally.mods.modifier_oracle_fates_edict_dc=nil
+        hb.reset()
+        local grave=ability("dazzle_shallow_grave",{behavior=B_UNIT,range=900})
+        local wave=ability("dazzle_shadow_wave_dc",{behavior=B_UNIT,range=800,specials={damage=160}})
+        equip("dazzle",grave,wave)
+        relic(nil)
+        ally.hp=450
+        assert(not idle("dodge_pending") and not idle("exit_rush") and not idle(nil,function() return false end))
+        assert(idle()==wave and who==ally,"missed idle Shadow Wave")
+        ally.hp=293
+        assert(step(pack,nil,0.2)==grave and who==ally,"missed rapid HP drop")
+        ally.hp=700
+        relic("dezun_charm")
+        assert(step(pack)==wave and who==ally,"did not protect the front line")
+        local has=NPC.HasScepter
+        NPC.HasScepter=function() return true end
+        relic("hexbloom_orchid")
+        pack[3].npc.mods.modifier_dazzle_poison_touch=true
+        assert(step(pack)==wave and who==pack[3].npc,"Scepter enemy bounce with Hexbloom")
+        ally.hp=198
+        equip("dazzle",wave)
+        assert(step(pack)==wave and who==ally,"enemy bounce took priority over saving ally")
+        NPC.HasScepter=has
+        hb.reset()
+        ally.hp,ally.mana,ally.max_mana=700,60,650
+        local ch=ability("keeper_of_the_light_chakra_magic",{behavior=B_UNIT,range=900,specials={mana_restore=350}})
+        equip("keeper_of_the_light",ch)
+        relic("prayer_beads")
+        assert(idle()==ch and who==ally,"missing mana recovery between waves")
+        ally.mana=650
+        assert(not idle(),"wasted Chakra at full mana")
+        local base=ability("keeper_of_the_light_illuminate",{behavior=B_POINT,range=1550})
+        equip("keeper_of_the_light",base,ability("keeper_of_the_light_spirit_form_illuminate",{hidden=true}))
+        assert(step(pack)==base,"hidden ability masked Illuminate")
+        local channel=NPC.IsChannellingAbility
+        NPC.IsChannellingAbility=function() return true end
+        local rel=ability("keeper_of_the_light_spirit_form_illuminate_end")
+        equip("keeper_of_the_light",ability("keeper_of_the_light_illuminate_end",{hidden=true}),rel)
+        assert(f.kotl_check_release(hero,pack,"dc_selfplay",false,function() return 1 end) and which==rel,"hidden release")
+        NPC.IsChannellingAbility=channel
+        for _,id in ipairs({"oracle_fates_edict_dc","dazzle_shadow_wave_dc","keeper_of_the_light_chakra_magic"}) do
+            assert(f.managed_spell(id),"generic fallback "..id)
+        end
+        local oldhud=world.hud
+        world.hud=panel("DotaHud",{},{panel("DarkCarnivalGameHUD",{"combat_12_cosmic_voids"})})
+        play.ui.fight:Set(true)
+        ally.hp=330
+        equip("dazzle",wave)
+        run._is_largo_idx,run.manual_until,run.on=nil,nil,true
+        run.task,run.next_order,run.next_think="fight",0,0
+        where,which,who=nil,nil,nil
+        world.t=world.t+3
+        play.selfplay.OnUpdate()
+        assert(which==wave and who==ally,"support dispatch did not heal "..tostring(run.task).." "..tostring(run._support_key))
+        assert(run.next_order>world.t,"support cast lost its animation")
+        which,who=nil,nil
+        run.manual_until=world.t+2
+        world.t=world.t+1
+        play.selfplay.OnUpdate()
+        assert(not which,"ignored manual click")
+        world.hud=oldhud
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.84: Dazzle, Oracle and Keeper team support OK\n")
+end
+
 local function regressions3883()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -15062,7 +15228,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

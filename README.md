@@ -1,6 +1,6 @@
 # Dark Carnival
 
-**Актуальная версия — [3.8.83](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v3.8.83)** · [Версия автообновления](latest.txt)
+**Актуальная версия — [3.8.84](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v3.8.84)** · [Версия автообновления](latest.txt)
 
 [![Проверка сборки](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml) [![Проверка оригинала](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml)
 
@@ -28,7 +28,7 @@ scripts/
     └── … остальные папки из архива
 ```
 
-**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 3.8.83 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
+**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 3.8.84 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
 
 <details>
 <summary>Переход со старых версий 3.7.0 и 3.7.1</summary>
@@ -79,6 +79,13 @@ scripts/
 В **Лавка → Автозакупка → Покупки для достижений** можно включить приоритет недостающих реликвий. По умолчанию он выключен. Предметы, которые полезны для обычной сборки, по-прежнему доступны. После получения реликвии приоритет снимается, в том числе пока прогресс ждёт подтверждения после босса.
 
 На Snapfire и Venomancer лавка рассматривает маску для Slippers, когда уже есть Phase Boots, два основных предмета стоимостью от 1500 каждый и нет Armlet. Для самой маски нужны свободное место и достаточно золота. Если в предыдущем бою герой погибал или часто оставался с малым запасом здоровья, покупка маски откладывается. Ветка Phase Boots с Armlet ведёт к Berserker’s Sabatons.
+
+## Что изменилось в 3.8.84
+
+- Oracle ждёт подтверждения Fate’s Edict перед лечением через Purifying Flames и не тратит второй заряд на ту же защиту. Учитывает таймер False Promise в Dark Carnival и сохраняет ульту для спасения даже с False Prophet’s Manuscripts.
+- Dazzle оценивает недавнюю потерю здоровья команды. Сначала спасает союзника, затем выбирает цель для отскоков Shadow Wave с учётом Аганима, яда и сувениров. Проверяет безопасность тела перед Nothl Projection.
+- Keeper of the Light выбирает получателя Chakra Magic по нехватке маны и перезарядкам. Скрытый вариант Illuminate больше не мешает применить или досрочно выпустить доступный вариант.
+- Между волнами эти три героя проверяют, кому нужна помощь. Ручное управление, уклонение и переход за кулисы сохраняют приоритет.
 
 ## Что изменилось в 3.8.83
 

@@ -29,6 +29,7 @@ local hb = {
 }
 
 function hb.reset()
+	hb.support_samples,hb.oracle_edict=nil,nil
 	hb.axe_drum,hb.axe_rotor,hb.marci_lift=nil,nil,nil
 	hb.ship=nil
 	hb.zones={}
@@ -118,24 +119,20 @@ function hb.enemies_in(units, px, py, r)
 end
 
 -- Rank both the caster and allies. Do not spend two emergency saves on the same unit.
-function hb.urgent_save(hero, ctx, rng)
-	local hx,hy = origin(hero)
-	local pick, best
-	local function consider(a)
-		if not Entity.IsAlive(a) or Entity.IsDormant(a) or NPC.IsIllusion(a)
-			or Entity.GetTeamNum(a) ~= Entity.GetTeamNum(hero)
-			or NPC.HasState(a, Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then return end
-		local hp = Entity.GetHealth(a) / math.max(1,Entity.GetMaxHealth(a))
-		if hp >= 0.34 or hb.has_mod(a,"modifier_dazzle_shallow_grave")
-			or hb.has_mod(a,"modifier_oracle_false_promise") or hb.has_mod(a,"modifier_oracle_false_promise_timer") then return end
-		local x,y = origin(a)
-		if dist(hx,hy,x,y) > rng then return end
-		local pressure = hb.enemies_in(ctx.units,x,y,480)
-		local score = 1-hp + math.min(3,pressure)*0.04 + (NPC.IsStunned(a) and 0.10 or 0)
-		if not best or score > best then best,pick = score,a end
+function hb.urgent_save(hero,ctx,rng,cloak)
+	local pick,best
+	for _,a in ipairs(hb.support_rows(hero,ctx)) do
+		if a.d<=rng and not hb.graved(a.unit) and not hb.promised(a.unit) then
+			local stunned=NPC.IsStunned(a.unit)
+			local danger=a.near>0 or a.drop>=0.02 or (#ctx.units>0 and stunned)
+			local risk=a.hp-math.min(0.19,a.drop*0.70)
+			-- A low but stable ally between waves needs healing, not a long cooldown.
+			if (danger or #ctx.units>0) and (a.hp<0.34 or risk<0.27 or (cloak and a.near>=3 and a.hp<0.39)) then
+				local sc=1-risk+math.min(3,a.near)*0.04+(stunned and 0.1 or 0)
+				if not best or sc>best then pick,best=a.unit,sc end
+			end
+		end
 	end
-	consider(hero)
-	for _,a in ipairs(fight.heroes()) do if a ~= hero then consider(a) end end
 	return pick
 end
 
@@ -336,6 +333,16 @@ end
 
 --- Main dedicated hero combat brain entry point.
 --- Returns: fired (boolean), cast_point (number), instant_nt (boolean)
+-- Only support spells may claim idle frames. Combat still owns all offensive actions.
+hb.SUPPORT={}
+function fight.support_idle(hero,key,ctx,allow_fn)
+	local fn=hb.SUPPORT[key]
+	if not fn or #ctx.units>0 or ctx.dodge_pending or ctx.dodge_only or ctx.exit_rush
+		or fight.brawl or not Entity.IsAlive(hero) or NPC.HasState(hero,SILENCED) then return false end
+	ctx.idle_support=true
+	return fn(hero,ctx,allow_fn)
+end
+
 function fight.hero_brain_step(hero, ctx, allow_fn)
 	if not hero or not Entity.IsAlive(hero) or NPC.HasState(hero, SILENCED) or #ctx.units == 0 then
 		return false, 0, false

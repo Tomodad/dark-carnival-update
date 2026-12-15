@@ -1,6 +1,78 @@
 return function(scope)
 local hb, dist, origin = scope.hb, scope.dist, scope.origin
 
+-- Unit handles are not carried across matches or kept for dead teammates.
+function hb.observe_team(hero,t,key)
+	local state=hb[key]
+	if not state or state.owner~=hero or t<state.t then
+		state={owner=hero,t=t,rows={}}
+		hb[key]=state
+	elseif t-state.t<0.09 then return state.rows end
+	local rows=state.rows
+	local team=Entity.GetTeamNum(hero)
+	state.t=t
+	local function observe(u)
+		if not Entity.IsAlive(u) or Entity.IsDormant(u) or Entity.GetTeamNum(u)~=team or NPC.IsIllusion(u)
+			or NPC.HasState(u,Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then return end
+		local x,y=origin(u)
+		local hp,maxhp=Entity.GetHealth(u),math.max(1,Entity.GetMaxHealth(u))
+		local id=Entity.GetIndex(u)
+		local a=rows[id]
+		if not a or a.unit~=u or t-a.t>0.85 then
+			a={unit=u,vx=0,vy=0,shield=a and a.unit==u and a.shield or nil}
+			rows[id]=a
+		elseif t>a.t then
+			local dt=t-a.t
+			local dx,dy=(x-a.x)/dt,(y-a.y)/dt
+			if dx*dx+dy*dy>800^2 then dx,dy=0,0 end
+			a.vx,a.vy=dx*0.68+a.vx*0.32,dy*0.68+a.vy*0.32
+			local loss=a.hp/a.cap-hp/maxhp
+			if loss>=0.008 and a.cap==maxhp then
+				a.damage=math.min(0.65,loss+((a.hit and t-a.hit<0.50) and a.damage*0.75 or 0))
+				a.hit=t
+			end
+		end
+		a.x,a.y,a.t,a.hp,a.cap=x,y,t,hp,maxhp
+	end
+	observe(hero)
+	if not scope.fight.brawl then
+		for _,u in ipairs(scope.fight.heroes()) do if u~=hero then observe(u) end end
+	end
+	for id,a in pairs(rows) do if a.t~=t then rows[id]=nil end end
+	return rows
+end
+
+function hb.support_rows(hero,ctx)
+	if ctx.support_rows then return ctx.support_rows end
+	local t=GameRules.GetGameTime()
+	local hx,hy=origin(hero)
+	local rows={}
+	for _,a in pairs(hb.observe_team(hero,t,"support_samples")) do
+		local u=a.unit
+		if Entity.IsEntity(u) and Entity.IsAlive(u) and not Entity.IsDormant(u) and not NPC.IsIllusion(u)
+			and Entity.GetTeamNum(u)==Entity.GetTeamNum(hero)
+			and not NPC.HasState(u,Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then
+			local x,y=origin(u)
+			local hp,cap=Entity.GetHealth(u),math.max(1,Entity.GetMaxHealth(u))
+			local drop=a.hit and t-a.hit<=0.48 and cap==a.cap and a.damage or 0
+			rows[#rows+1]={unit=u,x=x,y=y,d=dist(hx,hy,x,y),hp=hp/cap,missing=cap-hp,drop=drop,
+				near=hb.enemies_in(ctx.units,x,y,480),id=Entity.GetIndex(u)}
+		end
+	end
+	ctx.support_rows=rows
+	return rows
+end
+
+function hb.promised(a)
+	return hb.has_mod(a,"modifier_oracle_false_promise_timer_dc")
+		or hb.has_mod(a,"modifier_oracle_false_promise_timer")
+		or hb.has_mod(a,"modifier_oracle_false_promise_dc") or hb.has_mod(a,"modifier_oracle_false_promise")
+end
+
+function hb.graved(a)
+	return hb.has_mod(a,"modifier_dazzle_shallow_grave") or hb.has_mod(a,"modifier_dazzle_shallow_grave_dc")
+end
+
 -- Prefer a target that still needs a heal when the spell lands.
 -- A strong dispel is worth using at full health if the upgrade is actually learned.
 function hb.aid_target(hero,ctx,range,limit,dispel)

@@ -261,45 +261,8 @@ local function watch_clone(hero,ab,p,dest,delay,defensive)
 end
 
 -- Frosty Locket is global. Observe allies even between local engagements.
--- Unit handles are not carried across matches or kept for dead teammates.
 local function watch_team(hero,t)
-	local state=hb.cm_team
-	if not state or state.owner~=hero or t<state.t then
-		state={owner=hero,t=t,rows={}}
-		hb.cm_team=state
-	elseif t-state.t<0.09 then return state.rows end
-	local rows=state.rows
-	local team=Entity.GetTeamNum(hero)
-	state.t=t
-	local function observe(u)
-		if not Entity.IsAlive(u) or Entity.IsDormant(u) or Entity.GetTeamNum(u)~=team or NPC.IsIllusion(u)
-			or NPC.HasState(u,Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME) then return end
-		local x,y=origin(u)
-		local hp,maxhp=Entity.GetHealth(u),math.max(1,Entity.GetMaxHealth(u))
-		local id=Entity.GetIndex(u)
-		local a=rows[id]
-		if not a or a.unit~=u or t-a.t>0.85 then
-			a={unit=u,vx=0,vy=0,shield=a and a.unit==u and a.shield or nil}
-			rows[id]=a
-		elseif t>a.t then
-			local dt=t-a.t
-			local dx,dy=(x-a.x)/dt,(y-a.y)/dt
-			if dx*dx+dy*dy>800^2 then dx,dy=0,0 end
-			a.vx,a.vy=dx*0.68+a.vx*0.32,dy*0.68+a.vy*0.32
-			local loss=a.hp/a.cap-hp/maxhp
-			if loss>=0.008 and a.cap==maxhp then
-				a.damage=math.min(0.65,loss+((a.hit and t-a.hit<0.50) and a.damage*0.75 or 0))
-				a.hit=t
-			end
-		end
-		a.x,a.y,a.t,a.hp,a.cap=x,y,t,hp,maxhp
-	end
-	observe(hero)
-	if not fight.brawl then
-		for _,u in ipairs(fight.heroes()) do if u~=hero then observe(u) end end
-	end
-	for id,a in pairs(rows) do if a.t~=t then rows[id]=nil end end
-	return rows
+	return hb.observe_team(hero,t,"cm_team")
 end
 
 function fight.cm_rescue(hero,ctx,allow_fn)

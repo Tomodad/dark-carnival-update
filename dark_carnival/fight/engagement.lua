@@ -145,6 +145,9 @@ end
 
 -- Keep generic casts from bypassing a hero-specific safety check.
 local managed = {
+	oracle_fates_edict=true, oracle_rain_of_destiny=true, dazzle_shadow_wave=true,
+	keeper_of_the_light_chakra_magic=true, keeper_of_the_light_spirit_form_illuminate=true,
+	keeper_of_the_light_blinding_light=true,
 	-- A declined hero combo must not be re-issued by the generic autocaster.
 	lina_light_strike_array=true, lina_dragon_slave=true, gyrocopter_call_down=true,
 	mars_arena_of_blood=true, legion_commander_gladiators_unite=true, legion_commander_overwhelming_odds=true,

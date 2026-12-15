@@ -3,31 +3,58 @@ local hb, origin, precious_ok, fight = scope.hb, scope.origin, scope.precious_ok
 local dist, has, B_UNIT, B_POINT = scope.dist, scope.has, scope.B_UNIT, scope.B_POINT
 local ready, mark = scope.ready, scope.mark
 
--- =============================================================================
--- KEEPER OF THE LIGHT: Spirit Form (+ Wizard's Staff) -> Chakra Magic (+ Prayer Beads) ->
---                      Radiant Bind (magic amp FIRST!) -> Blinding Light -> Illuminate -> Will-o-Wisp
--- =============================================================================
+-- Spend Chakra on useful mana and basic cooldowns, including on allies between waves.
+local function chakra(hero,ctx,allow_fn)
+	local ch=hb.find_ab(hero,{"keeper_of_the_light_chakra_magic","keeper_of_the_light_chakra_magic_dc"},allow_fn)
+	if not ch or not hb.ready_ok(hero,ch,ctx) or not has(hb.ab_beh(ch),B_UNIT) then return false end
+	local range=hb.ab_range(hero,ch,900)
+	local amount=scope.special(ch,{"mana_restore"})
+	if amount<=0 then amount=125 end
+	local reduction=scope.special(ch,{"cooldown_reduction"})
+	if reduction<=0 then reduction=2.5 end
+	local best,rank,targets=nil,nil,0
+	local beads=fight.has_relic(hero,"prayer_beads")
+	for _,a in ipairs(hb.support_rows(hero,ctx)) do
+		local u=a.unit
+		local mana,cap=NPC.GetMana(u) or 0,NPC.GetMaxMana(u) or 0
+		if a.d<=range and cap>0 then
+			local restored=math.max(0,math.min(1,(cap-mana)/amount))
+			local missing=1-mana/cap
+			local cdr=0
+			if #ctx.units>0 then
+				for slot=0,2 do
+					local spell=NPC.GetAbilityByIndex(u,slot)
+					if spell and spell~=ch and Ability.GetLevel(spell)>0 and not Ability.IsHidden(spell) then
+						cdr=cdr+math.min(1,math.max(0,Ability.GetCooldown(spell) or 0)/reduction)
+					end
+				end
+			end
+			if restored>=0.35 or missing>0.60 or cdr>=1.5 then
+				targets=targets+1
+				local sc=restored*0.52+missing+math.min(2,cdr)*0.20+(mana/cap<=0.2 and 0.45 or 0)
+				if not rank or sc>rank then best,rank=u,sc end
+			end
+		end
+	end
+	if best and rank>=((beads and targets>=2) and 0.25 or 0.53) then return hb.cast_tgt(ch,best,ctx) end
+	return false
+end
+
+hb.SUPPORT.keeper_of_the_light=chakra
+
 function hb.kotl(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
 	local units = ctx.units
 
 	-- 1) Spirit Form FIRST (makes Illuminate instant/unchanneled; Wizard's Staff deals AoE aura damage!)
 	local sf = hb.find_ab(hero, {"keeper_of_the_light_spirit_form"}, allow_fn)
-	local wstaff = hb.has_mod(hero, "modifier_item_dark_carnival_relic_wizards_staff")
-	if sf and hb.ready_ok(hero, sf, ctx) and (precious_ok(ctx) or #units >= (wstaff and 2 or 3)) then
+	local wstaff = fight.has_relic(hero,"wizards_staff")
+	if sf and not hb.has_mod(hero,"modifier_keeper_of_the_light_spirit_form") and hb.ready_ok(hero, sf, ctx) and (precious_ok(ctx) or #units >= (wstaff and 2 or 3)) then
 		return hb.cast_nt(sf, ctx)
 	end
 
-	-- 2) Chakra Magic (self CDR + mana battery, or mana-starved ally; Prayer Beads hits extra heroes!)
-	local ch = hb.find_ab(hero, {"keeper_of_the_light_chakra_magic"}, allow_fn)
-	if ch and hb.ready_ok(hero, ch, ctx) then
-		local ally=not fight.brawl and hb.best_ally(hero,hb.ab_range(hero,ch,900),"mana",units)
-		if ally and has(hb.ab_beh(ch),B_UNIT) and ctx.mana>=0.35
-			and (NPC.GetMana(ally) or 0)<(NPC.GetMaxMana(ally) or 0)*0.22 then
-			return hb.cast_tgt(ch,ally,ctx)
-		end
-		if fight.cast_spell(ch, ctx) then return true, 0.25, false end
-	end
+	local sent,cp,inst=chakra(hero,ctx,allow_fn)
+	if sent then return sent,cp,inst end
 
 	-- 3) Radiant Bind (Dark Carnival: POINT | AOE magic-resistance reduction debuff FIRST!)
 	local rb = hb.find_ab(hero, {"keeper_of_the_light_radiant_bind_dc", "keeper_of_the_light_radiant_bind"}, allow_fn)
@@ -59,7 +86,7 @@ function hb.kotl(hero, ctx, allow_fn)
 	local bl = hb.find_ab(hero, {"keeper_of_the_light_blinding_light"}, allow_fn)
 	if bl and hb.ready_ok(hero, bl, ctx) then
 		local rng = hb.ab_range(hero, bl, 600)
-		local shroud = hb.has_mod(hero, "modifier_item_dark_carnival_relic_sanctified_shroud")
+		local shroud = fight.has_relic(hero,"sanctified_shroud")
 		if shroud then
 			local ally = hb.aid_target(hero,ctx,rng,0.65,false)
 			if ally then
@@ -77,12 +104,14 @@ function hb.kotl(hero, ctx, allow_fn)
 
 	-- 6) Illuminate (prefer Spirit Form instant Illuminate; regular Illuminate only when safe!)
 	local ill_sf = hb.find_ab(hero, {"keeper_of_the_light_spirit_form_illuminate"}, allow_fn)
-	local ill = ill_sf or hb.find_ab(hero, {"keeper_of_the_light_illuminate"}, allow_fn)
+	local ill = (ill_sf and not Ability.IsHidden(ill_sf) and ill_sf) or hb.find_ab(hero, {"keeper_of_the_light_illuminate"}, allow_fn)
 	if ill and hb.ready_ok(hero, ill, ctx) then
 		local is_sf = (ill == ill_sf) or hb.has_mod(hero, "modifier_keeper_of_the_light_spirit_form")
 		if is_sf or (ctx.hp >= 0.48 and hb.can_channel(ctx,320)) then
-			local x, y, sc, hits = fight.best_line(hx, hy, units, 375, 1550, 900, 0.65, ctx.focus)
-			if x and (hits >= 2 or sc >= 2.0) then
+			local saddle=fight.has_relic(hero,"celestial_saddle")
+			local width=hb.radius(ill,400)
+			local x,y,sc,hits=fight.best_line(hx,hy,units,width,1550,900,0.65,ctx.focus)
+			if x and (hits>=2 or sc>=2.0 or (saddle and is_sf and ctx.focus and fight.elite(ctx.focus))) then
 				return hb.cast_pos(ill, x, y, ctx)
 			end
 		end
@@ -98,7 +127,9 @@ function fight.kotl_check_release(hero, units, tag, push, danger_fn)
 	if not hname:find("keeper_of_the_light", 1, true) then return false end
 	if not NPC.IsChannellingAbility(hero) then return false end
 	local rel = NPC.GetAbility(hero, "keeper_of_the_light_illuminate_end")
-		or NPC.GetAbility(hero, "keeper_of_the_light_spirit_form_illuminate_end")
+	if not rel or Ability.IsHidden(rel) then
+		rel=NPC.GetAbility(hero,"keeper_of_the_light_spirit_form_illuminate_end")
+	end
 	if not rel or Ability.IsHidden(rel) or not ready(hero, rel) then return false end
 	local hx, hy = origin(hero)
 	local hp = Entity.GetHealth(hero) / math.max(1, Entity.GetMaxHealth(hero))

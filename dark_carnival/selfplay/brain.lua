@@ -2410,6 +2410,9 @@ local function selfplay_on_update_body()
 		local hkl = hero_key(hero):lower()
 		run._is_hoodwink = hkl:gsub("_dc$","")=="hoodwink"
 		run._is_cm = hkl:gsub("_dc$","")=="crystal_maiden"
+		local support=hkl:gsub("_dc$","")
+		run._support_key=(support=="oracle" or support=="dazzle" or support=="keeper_of_the_light") and support or nil
+		run.support_next=nil
 		run._is_sb = hkl:gsub("_dc$","")=="spirit_breaker"
 		run._is_snapfire = hkl:gsub("_dc$","")=="snapfire"
 		run._is_legion = hkl:find("legion_commander", 1, true) ~= nil
@@ -2706,6 +2709,22 @@ local function selfplay_on_update_body()
 		return
 	end
 	if ext.marci_follow(hero,t) then return end
+	if run._support_key and not in_combat_tick and run._ui_fight and t>=(run.support_next or 0)
+		and not (run.in_airlock or run.minigame or run.dialog or run.interaction or run.swing or spot.active
+			or shared.dc_dodger_pending or shared.dc_spotlight_active or run.backstage_since)
+		and run.task~="to_exit" and run.task~="backstage" and not backstage_open() and not sready.has_ready_mod(hero)
+		and Entity.IsAlive(hero) and not hero_restricted(hero) and not fight.busy(hero)
+		and not __hero_channel_like(hero) and not NPC.IsStunned(hero) then
+		run.support_next=t+0.22
+		local ctx=fight.context(hero,{},nil,TAG,false)
+		local fired,cp=fight.support_idle(hero,run._support_key,ctx,scope.spell_user_enabled)
+		if fired then
+			think_log("BRAIN","support:"..ctx.cast_name,"Помощь между волнами · "..ctx.cast_name,0.3)
+			ext.pt_on_cast(hero,cp or 0)
+			run.next_order,run.last_move=t+(cp or 0)+0.1,nil
+			return
+		end
+	end
 	if run._is_cm and fight.cm_clone_pending(t) and ui.fight:Get() and not run.in_airlock and not run.minigame
 		and not run.dialog and not run.interaction and not spot.active and not backstage_open() and not shared.dc_dodger_pending
 		and Entity.IsAlive(hero) and not hero_restricted(hero) and not fight.busy(hero)
