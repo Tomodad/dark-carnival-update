@@ -332,7 +332,7 @@ function E.cleave_gap(h,px,py,hull)
 end
 
 function E.cleave(h)
-	return h and h.sh=="cone" and (h.label=="cleave_warning"
+	return h and h.sh=="cone" and (h.label=="cleave_warning" or h.cleave_ready
 		or h.ability_name=="dark_carnival_sven_automaton_cleaving_strike"
 		or h.ability_name=="dark_carnival_life_stealer_automaton_swipe"
 		or h.ability_name=="dark_carnival_frog_shaman_swing")
@@ -402,34 +402,68 @@ end
 
 -- Find the edge of overlapping landings and burns in one step. A small
 -- gap at the edge of a single marker can be inside the next marker.
-function E.field_edges(list,hx,hy,hull,t,cosines,sines,add)
-	local nearby={}
+-- The expanding rings also arrive as short-lived Plasma Field particles.
+-- Fold a matching ring into its caster, but keep independent fields and
+-- other wardens. The cast owns the time model even after a particle fades.
+function E.shock_ring(active,ring,t)
+	if not (ring.x and ring.y) then return false end
+	local closest,dist=nil,96*96
+	for _,h in pairs(active) do
+		if h.gaoler and h.started and t<h.t_exp and t<h.ends and h.x then
+			local d=(h.x-ring.x)^2+(h.y-ring.y)^2
+			if d<dist and t>=h.started-0.1 and ring.t0>=h.t0-0.2
+				and (not ring.src_ent or ring.src_ent==h.src_ent or d<=32*32) then
+				closest,dist=h,d
+			end
+		end
+	end
+	if not closest then return false end
+	if ring.r and ring.r>=280 and ring.r<=950 then
+		closest.r=math.max(closest.r,ring.r+math.sqrt(dist)+18)
+	end
+	closest.ring_t=t
+	return true
+end
+
+function E.field_edges(list,hx,hy,hull,t,cosines,sines,add,ms)
+	local nearby,shock={},false
 	for i=1,#list do
 		local h=list[i]
 		if (h.burn or h.whip or h.gaoler or (h.bounce and h.landing)) and h.r and h.x and h.y
 			and (not h.t_exp or t<h.t_exp) then
 			local x,y,r=h.x-hx,h.y-hy,h.r+hull+62
-			if x*x+y*y<(r+630)^2 then nearby[#nearby+1]={x=x,y=y,c=x*x+y*y-r*r} end
+			if x*x+y*y<(r+630)^2 then
+				nearby[#nearby+1]={x=x,y=y,c=x*x+y*y-r*r,shock=h.gaoler and h}
+				shock=shock or h.gaoler
+			end
 		end
 	end
-	if #nearby<2 then return end
+	if #nearby<2 and not shock then return end
+	local limit=shock and 1240 or 680
 	for i=1,#cosines,2 do
 		local ux,uy=cosines[i],sines[i]
 		local edge=0
-		for pass=1,3 do
+		for pass=1,(shock and 6 or 3) do
 			local old=edge
 			for j=1,#nearby do
 				local n=nearby[j]
 				local along=n.x*ux+n.y*uy
-				if edge*edge-2*edge*along+n.c<=0 then
-					edge=math.max(edge,along+math.sqrt(math.max(0,along*along-n.c)))
+				local c=n.c
+				if n.shock then
+					-- Include growth before we get there and a short margin to turn.
+					local when=t+0.38+edge/math.max(100,ms or 325)
+					local r=E.shock_radius(n.shock,when)+hull+78
+					c=n.x*n.x+n.y*n.y-r*r
+				end
+				if edge*edge-2*edge*along+c<=1 then
+					edge=math.max(edge,along+math.sqrt(math.max(0,along*along-c)))
 				end
 			end
-			if edge==old or edge>680 then break end
+			if edge==old or edge>limit then break end
 		end
-		if edge>0 and edge<=680 then
+		if edge>0 and edge<=limit then
 			edge=math.max(86,edge+4)
-			add(hx+edge*ux,hy+edge*uy,750)
+			add(hx+edge*ux,hy+edge*uy,shock and 880 or 750)
 		end
 	end
 end

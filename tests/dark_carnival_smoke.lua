@@ -1281,6 +1281,158 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3859()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    local D=play.use("assets.dc_dodger")
+    do
+        local sr=play.shared
+        local boss=npc("npc_dota_sven_automaton",3,-900,0)
+        local hammer=ability("dark_carnival_sven_automaton_storm_hammer",{phase=true})
+        boss.abilities={[0]=hammer,[hammer.name]=hammer}
+        local rotation=Entity.GetRotation
+        Entity.GetRotation=function() return {GetForward=function() return Vector(1,0,0) end} end
+        NPCs.InRadius=function() return {boss} end
+        local name,stage=sr.boss_active_name,sr.run_stage
+        sr.boss_active_name,sr.run_stage=boss.name,"combat_9_sven_automaton"
+        local function tick(dt)
+            world.t=world.t+(dt or 0.10)
+            H.tick(hero)
+            return H.query(hero.pos.x,hero.pos.y,world.t)
+        end
+        local function mark(id,x,y,reverse)
+            H.on_particle_create({index=id,fullName="particles/calldown_marker.vpcf",entity=boss})
+            local cp0={index=id,controlPoint=0,position=Vector(x,y,128)}
+            local cp1={index=id,controlPoint=1,position=Vector(275,-275,-275)}
+            H.on_particle_update(reverse and cp1 or cp0)
+            H.on_particle_update(reverse and cp0 or cp1)
+        end
+        for i=1,2 do
+            hero.pos=Vector(0,0,128)
+            H.reset();D.reset()
+            hammer.phase=true
+            local q=tick()
+            assert(q.precaution_only and q.primary and q.primary.label=="hammer_aim" and not q.tracking_soon,"ground hammer windup")
+            assert(math.abs(q.min_tti-1.4)<0.01,"hammer timing")
+            hero.pos=Vector(0,432,128)
+            assert(not tick().primary,"hammer follows a moving hero")
+            mark(9730+i,0,432,i==2)
+            q=tick()
+            assert(q.count==1 and q.primary.hammer and q.has_cc and q.primary.guarded and not q.precaution_only,"marker replaces aim")
+            assert(q.primary.r==275 and q.primary.source_idx==boss.idx and math.abs(q.min_tti-(math.sqrt(900^2+432^2)/900+0.2))<0.01,"marker travel")
+            assert(not H.query(0,0,world.t).primary,"aim survives real marker")
+            H.on_particle_destroy({index=9730+i})
+            hammer.phase=false
+            assert(tick(0.61).primary.hammer and not tick(1.11).primary,"marker persistence")
+        end
+        sr.boss_active_name=nil
+        H.reset();D.reset()
+        tick()
+        mark(9740,0,432,false)
+        assert(not tick().primary.hammer,"foreign marker")
+        hero.pos=Vector(0,0,128)
+        H.reset();D.reset()
+        local ab=ability("dark_carnival_sven_automaton_cleaving_strike",{level=1})
+        boss.pos=Vector(-415,0,128)
+        boss.abilities={[0]=ab,[ab.name]=ab}
+        ab.cd=world.t+0.52
+        assert(not tick().primary,"cleave not ready")
+        local pre=tick(0.20)
+        assert(pre.precaution_only and pre.primary.cleave_ready,"no prep for axe arc")
+        assert(not H.query(-550,0,world.t).primary,"rear should remain attackable")
+        ab.phase=true
+        local c=tick(0.25)
+        assert(c.primary.guarded and not c.precaution_only and c.count==1 and not c.primary.cleave_ready,"overlapping cleave prep")
+        ab.phase=false;ab.cd=world.t+3
+        assert(not tick(0.63).primary,"stale cleave")
+        local wave=ability("dark_carnival_sven_automaton_cleave_wave",{phase=true})
+        boss.abilities[0]=wave
+        boss.abilities[wave.name]=wave
+        boss.pos=Vector(-770,0,128)
+        local w=tick()
+        assert(w.primary and w.primary.sven_wave and w.primary.guarded and w.min_tti>0.96 and w.min_tti<1.09,"wave travel")
+        assert(not H.query(0,250,world.t).primary,"outside wave")
+        tick(0.35)
+        wave.phase=false
+        world.t=world.t+0.15
+        H.on_linear_create({handle=9760,origin=boss.pos,velocity=Vector(1200,0,0),source=boss,
+            fullName="particles/magnataur_shockanvil.vpcf",distance=5000})
+        H.tick(hero)
+        local active=H.query(0,0,world.t)
+        assert(active.count==1 and active.primary.layer=="lin" and active.primary.guarded,"wave handoff")
+        sr.boss_active_name,sr.run_stage=name,stage
+        Entity.GetRotation=rotation
+        hero.pos=Vector(0,0,128)
+        NPCs.InRadius=function() return {} end
+        H.reset();D.reset()
+    end
+    do
+        H.reset();D.reset()
+        local channel=NPC.IsChannellingAbility
+        NPC.IsChannellingAbility=function(n) return n.channel==true end
+        local boss=npc("npc_dota_dark_carnival_gaoler",3,-105,0)
+        local ab=ability("dark_carnival_gaoler_shock",{channel=true})
+        boss.channel,boss.abilities=true,{[0]=ab,[ab.name]=ab}
+        NPCs.InRadius=function() return {boss} end
+        local function tick(dt)
+            world.t=world.t+dt
+            H.tick(hero)
+            return H.query(0,0,world.t)
+        end
+        local function ring(id,x)
+            H.on_particle_create({index=id,fullName="particles/razor_plasmafield.vpcf",entity=boss})
+            H.on_particle_update({index=id,controlPoint=0,position=Vector(x,0,128)})
+            H.on_particle_update({index=id,controlPoint=1,position=Vector(620,-620,0)})
+        end
+        assert(tick(0.1).primary.gaoler)
+        ring(9801,-105)
+        local q=tick(0.1)
+        assert(q.count==1 and q.primary.gaoler and q.primary.r>=638 and q.primary.ring_t,"one damage estimate per shock")
+        ring(9802,430)
+        assert(tick(0.10).count==2,"unrelated plasma field lost")
+        H.on_particle_destroy({index=9802})
+        assert(tick(0.10).count==1)
+        local edge
+        H.escape.field_edges(H.active_list(),0,0,24,world.t,{1},{0},function(x,y) edge=x end,305)
+        local h=H.active_list()[1]
+        assert(edge and edge+105>H.escape.shock_radius(h,world.t+edge/305+0.38)+96,"stopped inside next pulse")
+        assert(not H.eval_segment(0,0,edge,0,world.t,305,nil,0.12,{lag=0.1}).imminent_mid,"shock re-entry")
+        H.on_particle_destroy({index=9801})
+        assert(tick(0.1).primary.gaoler,"particle killed channel")
+        boss.channel,ab.channel=false,false
+        assert(not tick(0.1).primary,"ghost pulse after cancellation")
+        H.reset();D.reset()
+        NPCs.InRadius=function() return {} end
+        NPC.IsChannellingAbility=channel
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.59: Sven windups, area markers and overlapping Gaoler shocks OK\n")
+end
+
 local function regressions3858()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -10163,7 +10315,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

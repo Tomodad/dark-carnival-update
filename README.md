@@ -1,6 +1,6 @@
 # Dark Carnival
 
-**Актуальная версия — [3.8.58](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v3.8.58)** · [Версия автообновления](latest.txt)
+**Актуальная версия — [3.8.59](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v3.8.59)** · [Версия автообновления](latest.txt)
 
 [![Проверка сборки](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml) [![Проверка оригинала](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml)
 
@@ -28,7 +28,7 @@ scripts/
     └── … остальные папки из архива
 ```
 
-**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 3.8.58 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
+**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 3.8.59 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
 
 <details>
 <summary>Переход со старых версий 3.7.0 и 3.7.1</summary>
@@ -79,6 +79,12 @@ scripts/
 В **Лавка → Автозакупка → Покупки для достижений** можно включить приоритет недостающих реликвий. По умолчанию он выключен. Предметы, которые полезны для обычной сборки, по-прежнему доступны. После получения реликвии приоритет снимается, в том числе пока прогресс ждёт подтверждения после босса.
 
 На Snapfire и Venomancer лавка рассматривает маску для Slippers, когда уже есть Phase Boots, два основных предмета стоимостью от 1500 каждый и нет Armlet. Для самой маски нужны свободное место и достаточно золота. Если в предыдущем бою герой погибал или часто оставался с малым запасом здоровья, покупка маски откладывается. Ветка Phase Boots с Armlet ведёт к Berserker’s Sabatons.
+
+## Что изменилось в 3.8.59
+
+- Свен. Для Storm Hammer бот сопоставляет замах с реальной областью оглушения. Учитывает время полёта и прекращает следить за старой точкой после появления метки.
+- Бот заранее освобождает передний сектор Свена перед Cleaving Strike. Для Cleave Wave учитывает движение волны без двойного подсчёта выстрела.
+- Надзиратель. Скрипт объединяет область Shock и совпавшее с ней кольцо Plasma Field. При выходе из нескольких зон учитывает рост радиуса за время движения.
 
 ## Что изменилось в 3.8.58
 

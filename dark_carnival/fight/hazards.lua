@@ -127,7 +127,7 @@ local KV_ABILITIES = {
 	["dark_carnival_sven_automaton_cleave_wave"] = {t=3, sh="capsule", dt="magic", cp=0.5, w=150, d=5000, spd=1200, dmax=1715},
 	["dark_carnival_sven_automaton_cleaving_strike"] = {t=3, sh="cone", dt="phys", bkb=true, cc=true, cp=0.5, ang=1.22, r=500, dmax=2730},
 	["dark_carnival_sven_automaton_gods_strength"] = {t=1, sh="buff", dt="none", cp=0.3},
-	["dark_carnival_sven_automaton_storm_hammer"] = {t=2, sh="tracking", dt="magic", cc=true, cp=0.4, r=275, spd=900, dur=1.6},
+	["dark_carnival_sven_automaton_storm_hammer"] = {t=3, sh="circle", dt="magic", cc=true, cp=0.4, r=275, spd=900, dur=1.6, dmax=1090},
 	["dark_carnival_sven_automaton_warcry_orbit"] = {t=2, sh="circle", dt="magic", cp=0.6, r=250, d=2000},
 	["dark_carnival_swarm_beetle_explosion"] = {t=1, sh="circle", dt="none", pbaoe=true, dly=1.5, r=300, dmin=350, dmax=350},
 	["dark_carnival_tendril_of_beyond_strike"] = {t=3, sh="capsule", dt="phys", bkb=true, cc=true, cp=1.2, w=175, d=740, dur=0.6, dmax=900, no_lazy=true},
@@ -876,6 +876,8 @@ local function rebuild_dense(t)
 		end
 		if hz.t_exp and t >= hz.t_exp then
 			active[id] = nil
+		elseif hz.label=="razor_plasmafield" and H.escape.shock_ring(active,hz,t) then
+			-- Keep the source for updates but expose one route and damage estimate.
 		elseif hz.sh == "spotlight_arena" then
 			-- Meta controller (its child "sp:<idx>:<1..6>" records populate safe_zones)
 		elseif hz.sh == "safe_zone" then
@@ -1184,6 +1186,12 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 			end
 		end
 	end
+	if rule and rule.ability=="dark_carnival_sven_automaton_cleave_wave" then
+		for k,v in pairs(active) do
+			if v.sven_wave and math.abs(t-v.launch)<0.40 and v.ux*ux+v.uy*uy>0.75
+				and (v.x-start.x)^2+(v.y-start.y)^2<425^2 then active[k]=nil end
+		end
+	end
 	if rule and rule.ability==RAVAGE then
 		-- Once the actual arms arrive the estimated ring would hide their gaps.
 		H.last_ravage={t=t,x=start.x,y=start.y,source=data.source}
@@ -1191,7 +1199,7 @@ local function register_linear(id, data, p, start, t, vx, vy, spd, traveled, nam
 	active[id] = {
 		id=id, layer="lin", sh="capsule", handle=data.handle, wheel=rule and rule.wheel,
 		whoopie=whoopie, ranged_shot=rule==RANGED_RULE, barrage=rule and rule.barrage==true, radial_ray=rule and rule.radial_ray,
-		volley=rule and rule.volley, gush=rule and rule.ability==GUSH, guarded=rule and (rule.ability==GUSH or rule==RANGED_RULE or rule.volley or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
+		volley=rule and rule.volley, gush=rule and rule.ability==GUSH, guarded=rule and (rule.ability==GUSH or rule.ability=="dark_carnival_sven_automaton_cleave_wave" or rule==RANGED_RULE or rule.volley or rule.whoopie or rule.pat=="hex_shockwave" or rule.ability=="dark_carnival_frogmen_tendrils_of_the_deep" or rule.pat=="mini_rosh_fire" or rule.pat=="chain_frost" or rule.pat=="icicle_bomb" or rule.pat=="lich_icicle"),
 		launch=launch, ox=start.x, oy=start.y, range=range, classified=rule~=nil, pending_wave=pending_wave,
 		t=(rule and rule.t) or TIER_HEAVY, dt=(rule and rule.dt) or "magic",
 		bkb=rule and rule.bkb==true or false, cc=rule and rule.cc==true or false,
@@ -1491,6 +1499,56 @@ local function rock_landing(hz, cp, p)
 	hz.t_hit, hz.t_exp = hz.eta, hz.eta + LANDING_PAD
 end
 
+-- The automaton's hammer is a point spell (0.4 s + flight), not a
+-- unit-targeted bolt. A real landing marker always supersedes our guess.
+function H.sven_hammer(npc,idx,np,t,kv)
+	local h=H.last_hammer
+	if not h or h.idx~=idx or t<h.t or t-h.t>0.75 then
+		h={t=t,idx=idx,x=np.x,y=np.y}
+		H.last_hammer=h
+		local m=H.hammer_marker
+		if m and m.x and t>=m.t0 and t-m.t0<=0.20 then
+			H.sven_mark(m,t)
+		end
+	end
+	if h.mark or active.sven_aim or not hero_ref then return true end
+	local p=Entity.GetAbsOrigin(hero_ref)
+	local fx,fy,known=ent_forward(npc)
+	if not p or not known then return true end
+	local dx,dy=p.x-h.x,p.y-h.y
+	local range=dx*fx+dy*fy
+	local lateral=dx*fy-dy*fx
+	if range<395 or range>1800 or math.abs(lateral)>153 then return true end
+	local along=math.max(500,range)
+	active.sven_aim={id="sven_aim",layer="cast",sh="circle",label="hammer_aim",
+		ability_name="dark_carnival_sven_automaton_storm_hammer",source_idx=idx,
+		x=h.x+fx*along,y=h.y+fy*along,z=p.z or 0,r=kv.r+12,
+		t=2,dt="magic",dmax=0,cc=false,precaution=true,guarded=true,
+		t0=h.t,t_hit=h.t+kv.cp+along/kv.spd,t_exp=h.t+kv.cp+0.20,exact_tti=false}
+	return true
+end
+
+function H.sven_mark(hz,t)
+	if not hz.x or not hz.y or not hz.r or math.abs(hz.r-275)>4 then return end
+	local h=H.last_hammer
+	if h and (t<h.t or t-h.t>1.3 or hz.t0<h.t-0.2) then h=nil end
+	if not h and not tostring(shared.boss_active_name or ""):find("sven_automaton",1,true) then return end
+	local name="dark_carnival_sven_automaton_storm_hammer"
+	local kv=KV_ABILITIES[name]
+	hz.label,hz.ability_name,hz.t,hz.dmax="storm_hammer",name,TIER_LETHAL,kv.dmax
+	hz.cc,hz.guarded,hz.hammer,hz.exact_tti=true,true,true,false
+	H.hammer_marker=hz
+	if h then
+		local d=math.sqrt((hz.x-h.x)^2+(hz.y-h.y)^2)
+		if d>5200 then return end
+		h.mark,hz.source_idx=true,h.idx
+		active.sven_aim=nil
+		local eta=h.t+kv.cp+math.max(500,d)/kv.spd
+		hz.eta=math.min(hz.eta or eta,eta)
+		hz.t_hit,hz.t_exp=hz.eta,hz.eta+0.19
+	end
+end
+
 local function update_landing(hz, cp, p)
 	if hz.rock then return rock_landing(hz, cp, p) end
 	local t = gt_now()
@@ -1515,6 +1573,7 @@ local function update_landing(hz, cp, p)
 			hz.eta = math.max(hz.eta or 0, hz.t0 + d)
 		end
 	end
+	if hz.landing=="marker" and cp==1 then H.sven_mark(hz,t) end
 	if hz.landing=="marker" and cp==1 and tostring(shared.boss_active_name or ""):find("life_stealer_automaton",1,true) then
 		local ability="dark_carnival_life_stealer_automaton_open_wounds"
 		local kv=KV_ABILITIES[ability]
@@ -1561,7 +1620,7 @@ local function retain_landing(hz, t)
 	if not hz.rock and hz.landing ~= "pie" and not is_pie_marker(hz, t) then
 		local boss_nm = shared.boss_active_name
 		local guard = (boss_nm and boss_nm:find("cogliacci", 1, true)) and 0.26 or 0.15
-		if hz.eta and hz.guarded and is_morph_spell(hz.ability_name) then
+		if hz.eta and hz.guarded and (hz.hammer or is_morph_spell(hz.ability_name)) then
 			hz.t_exp=math.max(t,hz.eta)+0.18
 			active[hz.id]=hz
 			return
@@ -1599,7 +1658,8 @@ function H.on_particle_create(data)
 	local shell=rule.pat=="morphling_automaton_ion_shell"
 	local calling=rule.pat=="muerta_calling"
 	local center=calling and low:find("calling_aoe",1,true)
-	local marker=rule.pat=="calldown_marker" and tostring(shared.boss_active_name or ""):find("morphling",1,true)
+	local marker=rule.pat=="calldown_marker" and (tostring(shared.boss_active_name or ""):find("morphling",1,true)
+		or tostring(shared.boss_active_name or ""):find("sven_automaton",1,true))
 	if rule.nether_pre or rule.pat=="morphling_automaton_ion_shell" then
 		local stem = (low:match("([^/]+)$") or low):gsub("%.vpcf_c$", ""):gsub("%.vpcf$", "")
 		if stem~=rule.pat and not (shell and (stem==rule.pat.."_fallback_low" or stem==rule.pat.."_fallback_mid")) then return end
@@ -1667,7 +1727,7 @@ function H.on_particle_create(data)
 		id = id, pt_idx = tostring(data.index), layer = "pt", sh = rule.sh,
 		ability_name = rule.ability,
 		burn = rule.pat=="cogliacci_bounce_burn", acid=rule.acid,
-		guarded = rule.whip or rule.guarded or rule.pat=="cogliacci_bounce_burn", whip = rule.whip, series_end = series_end,
+		guarded = rule.whip or rule.guarded or rule.pat=="cogliacci_bounce_burn" or rule.cp_cone_spec~=nil, whip = rule.whip, series_end = series_end,
 		icicle_warning=rule.icicle_warning, nether_pre = rule.nether_pre, pugna_warning = rule.pugna_warning, landing = rule.landing, wheel = (rule.sh == "wheel_proj") or (rule.wheel == true),
 		t = is_cog_marker and TIER_LETHAL or rule.t, dt = rule.dt or "magic",
 		bkb = rule.bkb == true, cc = is_cog_marker or (rule.cc == true),
@@ -1836,6 +1896,7 @@ local function on_pt_cp(data)
 	-- Position CP (usually cp0, or cp1 for cogliacci_whip_aoe & frog_mystic_bubble_lob)
 	if cp == (hz.cp_pos or 0) then
 		hz.x, hz.y, hz.z = p.x, p.y, p.z or hz.z or 0
+		if hz.landing=="marker" and cp==0 then H.sven_mark(hz,t) end
 		if hz.acid then H.escape.pool(active,hz) end
 		if hz.rolling then hz.ball_cp_t = t end
 		if hz.nether_pre then merge_blast(hz) end
@@ -2595,6 +2656,7 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 		return H.escape.trample(active,npc,idx,np,t,true)
 	end
 	if anm==MORPH.."hoodwink_sharpshooter" and active["hw_aim:"..idx] then return true end
+	if anm=="dark_carnival_sven_automaton_storm_hammer" then return H.sven_hammer(npc,idx,np,t,kv) end
 	if anm=="dark_carnival_bubble_cannon" then return H.bubble_lane(npc,idx,np,t,in_ch) end
 	if anm=="jester_arrow_barrage" then return H.archer_lane(npc,idx,np,t,in_ch) end
 	if anm=="dark_carnival_flamethrower" then return H.flame_lane(npc,idx,np,t,in_ch) end
@@ -2640,9 +2702,10 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 		local fx, fy, known = ent_forward(npc)
 		if is_morph_spell(anm) and not known then return false end
 		local swing=anm=="dark_carnival_frog_shaman_swing"
+		local cleave=anm=="dark_carnival_sven_automaton_cleaving_strike"
 		if swing then rad=400 end
 		active[id] = {
-			id = id, layer = "cast", sh = "cone", sweep_pad=swing and 115 or nil, guarded=swing or nil,
+			id = id, layer = "cast", sh = "cone", sweep_pad=swing and 115 or cleave and 10 or nil, guarded=swing or cleave or nil,
 			t = kv.t, dt = kv.dt or "magic",
 			bkb = kv.bkb == true, cc = kv.cc == true,
 			dmax = kv.dmax or 1000,
@@ -2652,13 +2715,23 @@ local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
 			exact_tti = exact_cast,
 			t0 = t0,
 			t_hit = (in_ch and 0) or (t0 + math.max(0.25, cp)),
-			t_exp = swing and math.min(t+0.3,t0+cp+0.13) or t+0.45,
+			t_exp = (swing or cleave) and math.min(t+0.3,t0+cp+0.13) or t+0.45,
 			label = short_label(anm), ability_name = anm, source_idx = idx,
 		}
 		return true
 	elseif sh == "capsule" then
 		-- Aim can rotate during the windup. Keep a fixed launch time while
 		-- refreshing the origin/axis. A later cast must get its own clock.
+		if anm=="dark_carnival_sven_automaton_cleave_wave" then
+			local fx,fy,known=ent_forward(npc)
+			if not known then return false end
+			local launch=t0+cp
+			active[id]={id=id,layer="cast",sh="capsule",sven_wave=true,windup=true,guarded=true,
+				x=np.x,y=np.y,z=np.z or 0,ux=fx,uy=fy,w=kv.w+14,dist=kv.d,spd=kv.spd,
+				t=kv.t,dt=kv.dt,dmax=kv.dmax,source_idx=idx,label="cleave_wave",ability_name=anm,
+				t0=launch,t_hit=launch,launch=launch,t_exp=math.min(t+0.25,launch+0.14),exact_tti=false}
+			return true
+		end
 		if anm==BACKSTROKE then return H.tide_slide(npc,idx,np,t,true) end
 		if anm=="dark_carnival_frogmen_tendrils_of_the_deep" or anm=="dark_carnival_frog_shaman_fish_hex" then
 			local fx,fy,known=ent_forward(npc)
@@ -2897,6 +2970,39 @@ end
 -- The two automatons can overlap. Track both separately, including the
 -- short gaps between Rage swipes. Keep the actual 80-degree cone as the
 -- damage event. This footprint affects movement, never damage estimates.
+-- At 350 speed, a 0.5 s cast leaves ~130 units of movement after
+-- turning and latency. Approach a ready Sven from the side. Keep the rear
+-- open for melee attacks, and yield as soon as the real cast is seen.
+function H.sven_ready(hero,npc,idx,np,p,t,casting)
+	local id="cleave_ready:"..idx
+	active[id]=nil
+	if casting or NPC.IsStunned(npc) or NPC.IsChannellingAbility(npc)
+		or NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_HEXED)
+		or NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_SILENCED) then return end
+	local dx,dy=p.x-np.x,p.y-np.y
+	local d=math.sqrt(dx*dx+dy*dy)
+	if d>815 then return end
+	local fx,fy,known=ent_forward(npc)
+	if not known then return end
+	local ab=NPC.GetAbility(npc,"dark_carnival_sven_automaton_cleaving_strike")
+	if not ab or (Ability.GetLevel(ab) or 0)<=0 or Ability.IsHidden(ab) or Ability.IsInAbilityPhase(ab) then return end
+	local rage=NPC.HasModifier(npc,"modifier_dark_carnival_sven_automaton_gods_strength")
+		or NPC.HasModifier(npc,"modifier_sven_gods_strength")
+	local cd=math.max(0,Ability.GetCooldown(ab) or 0)
+	if cd>(rage and 0.50 or 0.30) then return end
+	local dot=(dx*fx+dy*fy)/math.max(1,d)
+	local advancing=NPC.IsRunning and NPC.IsRunning(npc) and dot>0.67
+	local lead=advancing and math.min(rage and 180 or 110,(NPC.GetMoveSpeed(npc) or 320)*(0.18+cd)) or 0
+	if dot<(rage and 0.22 or 0.35) and d>65 then return end
+	local reach=(rage and 552 or 512)+lead
+	if d>reach+140 then return end
+	local h={id=id,layer="cast",sh="cone",label="cleave_ready",cleave_ready=true,source_idx=idx,
+		x=np.x,y=np.y,z=np.z or 0,r=reach,ang=rage and 1.37 or 1.23,fx=fx,fy=fy,
+		t=TIER_HEAVY,dt="phys",bkb=true,dmax=0,cc=false,guarded=true,precaution=true,
+		t0=t,t_hit=t+0.46+cd,t_exp=t+0.15,exact_tti=false}
+	active[id]=h
+end
+
 function H.swipe_reach(hero,npc,idx,np,hpos,t)
 	local key="swipe_reach:"..idx
 	local dx,dy=hpos.x-np.x,hpos.y-np.y
@@ -3031,6 +3137,7 @@ local function scan_casts_and_units(hero, t)
 					end
 				end
 				-- Special live boss/miniboss state tracking
+				if un_s=="npc_dota_sven_automaton" and not is_ally_npc(npc) then H.sven_ready(hero,npc,idx,np,hpos,t,cast_hit) end
 				if not cast_hit and (un_s=="npc_dota_dark_carnival_stun_frog" or un_s=="npc_dota_dark_carnival_frog_shaman") then H.clear_tendrils(idx) end
 				if not cast_hit and (un_s=="npc_dota_dark_carnival_whoopie_clown" or un_s=="npc_dota_ranged_clown") then
 					local cid="cast:"..tostring(idx)
@@ -3433,7 +3540,7 @@ function H.tick(hero)
 	if shared.in_airlock then
 		H.last_ravage,H.hw_launched=nil,nil
 		if next(H.infest.zones) then H.infest.reset() end
-		recent_adaptive=nil
+		recent_adaptive,H.last_hammer,H.hammer_marker=nil,nil,nil
 		if next(active) ~= nil then
 			active = {}
 			for i = 1, #active_list do active_list[i] = nil end
@@ -3512,7 +3619,7 @@ function H.safe_zones() return safe_zones end
 function H.reset()
 	H.last_ravage,H.hw_launched=nil,nil
 	H.infest.reset()
-	recent_adaptive=nil
+	recent_adaptive,H.last_hammer,H.hammer_marker=nil,nil,nil
 	wheel_batch = nil
 	linear_seq = 0
 	ignored_linear = {}

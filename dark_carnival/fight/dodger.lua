@@ -934,8 +934,8 @@ local function build_candidates(hx, hy, hull, q, ctx, spot_sz, t, tether_anchor,
 	local pri = q.primary
 	if pri and pri.time_field then HAZ.escape.time_edges(pri,hx,hy,hull,add) end
 	if pri and (pri.swipe_reach or pri.trample or (pri.spire and pri.vx and pri.vy)) then HAZ.escape.candidates(pri,hx,hy,hull,add) end
-	if pri and (pri.burn or pri.whip or pri.gaoler or (pri.bounce and pri.landing)) then
-		HAZ.escape.field_edges(HAZ.active_list(),hx,hy,hull,t,RAY_COS,RAY_SIN,add)
+	if pri and (pri.burn or pri.whip or pri.gaoler or (q.escape and q.escape.gaoler) or (pri.bounce and pri.landing)) then
+		HAZ.escape.field_edges(HAZ.active_list(),hx,hy,hull,t,RAY_COS,RAY_SIN,add,ms)
 	end
 	if pri and (pri.acid or pri.burn or pri.gaoler or (pri.bounce and pri.landing)) then
 		local edge=pri.r+hull+(pri.gaoler and 115 or 68)
@@ -3136,7 +3136,7 @@ function D.tick(hero, ctx)
 		if D.commit and can_walk then
 			local cdx, cdy = D.commit.x - hx, D.commit.y - hy
 			local cd = math.sqrt(cdx * cdx + cdy * cdy)
-			if cd >= 12 and cd <= 720 and not q.spread then
+			if cd >= 12 and cd <= ((q.escape and q.escape.gaoler) and 1240 or 720) and not q.spread then
 				local ok_d, clear = check_walkable(hx, hy, D.commit.x, D.commit.y, hz_z)
 				local _, c_blockers = collect_enemies(hero, hpos,false,def.gt,true)
 				if ok_d and clear and not segment_bodyblocked(hx,hy,D.commit.x,D.commit.y,def.hull,c_blockers) then
