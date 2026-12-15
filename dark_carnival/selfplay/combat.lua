@@ -763,6 +763,7 @@ function spot.on_particle_create(data)
 		spot.particles[data.index] = {kind = "hook", created = now()}
 	elseif fn:find("cogliacci_spotlight_lightshaft", 1, true)
 		or (fn:find("cogliacci_spotlight", 1, true)
+			and not fn:find("spotlight_arena", 1, true) -- CP0 is the middle of the stage
 			and not fn:find("hook", 1, true) and not fn:find("damage", 1, true)
 			and not fn:find("hit", 1, true) and not fn:find("burn", 1, true)
 			and not fn:find("impact", 1, true) and not fn:find("death", 1, true)
@@ -908,7 +909,9 @@ function spot.scan(hero, t)
 	end
 
 	local lights, live_keys = {}, {}
-	local native = shared.dc_dodger_native_active and use("assets.dc_hazard").safe_zones()
+	-- Preview observes the arena even when its movement controller is off.
+	-- The arena CP0 stays at the stage centre; CP1..6 track the actual lights.
+	local native = use("assets.dc_hazard").safe_zones()
 	if native and #native>0 then
 		for i,light in ipairs(native) do lights[i]=light end
 	end

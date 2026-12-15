@@ -102,6 +102,7 @@ local S = TEXT[language_code] or TEXT.en
 local menu = PAGES.group(PAGES.shop, "Build Helper")
 menu:ForceLocalization(language_code == "ru" and "Помощник сборки" or "Build helper")
 local ui = {}
+local result_help,plan_help
 do
 	ui.enable = menu:Find("Enable") or menu:Switch("Enable", true, "\u{f0ad}")
 	routines.build_switch = ui.enable
@@ -168,10 +169,12 @@ do
 	ui.swap_lock=ui.swap_rules:Find("Swap Delay") or ui.swap_rules:Label("Swap Delay")
 	ui.swap_lock:ToolTip(ru and "Показывает время оглушения или поддержания способности во время возврата. Если задержки не было, показывает, сколько раз новая угроза прервала возврат."
 		or "Time spent stunned or channeling while restoring. When unblocked, shows how often a new threat interrupted the restore.")
-	ui.swap_result:ToolTip(ru and "Последний проезд. Сколько вещей одновременно было в рюкзаке и за сколько секунд после опасности они вернулись в свои слоты. Игровая задержка бонусов считается отдельно."
-		or "Last pass. Peak number of sheltered items and time to restore their slots after the threat. Item bonuses can reactivate later.")
-	ui.swap_plan:ToolTip(ru and "Показаны номера слотов в порядке переноса от ящика. Доступны свободные места и разрешённые подмены. При равной цене первым идёт меньший номер."
-		or "Main slots in hiding order, limited by empty backpack slots and allowed substitutes. Equal prices use the lower slot first.")
+	result_help=ru and "Последний проезд. Сколько вещей одновременно было в рюкзаке и за сколько секунд после опасности они вернулись в свои слоты. Игровая задержка бонусов считается отдельно."
+		or "Last pass. Peak number of sheltered items and time to restore their slots after the threat. Item bonuses can reactivate later."
+	ui.swap_result:ToolTip(result_help)
+	plan_help=ru and "Показаны номера слотов в порядке переноса от ящика. Доступны свободные места и разрешённые подмены. При равной цене первым идёт меньший номер."
+		or "Main slots in hiding order, limited by empty backpack slots and allowed substitutes. Equal prices use the lower slot first."
+	ui.swap_plan:ToolTip(plan_help)
 	local ab_menu = PAGES.group(PAGES.shop, "Auto-Buy")
 	ab_menu:ForceLocalization(language_code == "ru" and "Автозакупка" or "Auto-buy")
 	-- Hide legacy widgets moved into Overlay Settings gear on hot-reload
@@ -331,7 +334,7 @@ do
 	local custom,native,disabled=0,1,2
 	local rows,choices={},ru and {"Авто","Не трогать","Прятать первым","В основу","Подмена"} or {"Auto","Never move","Hide first","Equip","Substitute"}
 	local last_native,initialized,busy,waiting
-	local previous_risk
+	local previous_risk,previous_report,previous_names
 	local next_read,next_rows,previous_status,previous_hint,previous_plan,previous_result,previous_lock=0,0
 	local titles={item_ultimate_scepter="Aghanim's Scepter",item_ultimate_scepter_2="Aghanim's Blessing",
 		item_greater_crit="Daedalus",item_lesser_crit="Crystalys",item_travel_boots="Boots of Travel",
@@ -401,28 +404,30 @@ do
 			elseif ui.auto_swap:Get() and ui.equip_only:Get() and equipped==0 then hint=ru and "Выберите вещи «В основу»" or "Mark items as Equip"
 			else hint=ru and "1–6 · слоты, Р · рюкзак" or "1–6 · slots, B · backpack" end
 		end
-		local plan,risk
+		local plan,risk,names
 		if hero and show and ui.box_swap:Get() and B.box_plan then
 			if B.box_layout then
 				plan=(ru and "В рюкзаке · " or "Sheltered · ")..B.box_layout.current
 			elseif capacity>0 then
 				local list=B.box_plan(hero)
 				local slots={}
-				local important={}
+				local important,selected={},{}
 				for i=1,math.min(capacity,#list) do
 					local row=list[i]
 					slots[i]=tostring(row.slot+1)
+					selected[i]=slots[i].." · "..title(row.name)
 					if B.swap_hp_bonus(row.slot,row.item,row.name) then important[#important+1]=slots[i] end
 				end
 				if #important>0 then risk=(ru and "Риск снижения HP · " or "HP at risk · ")..table.concat(important,", ") end
 				if #slots>0 then
+					names=table.concat(selected,"\n")
 					plan=(ru and "Спрячет слоты · " or "Will hide · ")..table.concat(slots,", ")
 				else
 					plan=ru and "Нет вещей для ящика" or "No items to hide"
 				end
 			end
 		end
-		local result
+		local result,report
 		if hero and show and ui.box_swap:Get() then
 			local layout,last=B.box_layout,B.swap_report
 			if layout then
@@ -436,6 +441,7 @@ do
 					result=ru and "Новая угроза при возврате" or "New threat during restore"
 				end
 			elseif last and last.hero==hero and GameRules.GetGameTime()>=last.at then
+				report=last
 				if last.timeout then
 					result=ru and "Вернулись не все вещи" or "Restore incomplete"
 				elseif last.peak==0 then
@@ -462,6 +468,33 @@ do
 			if lock then ui.swap_lock:ForceLocalization(lock) end
 			ui.swap_lock:Visible(lock~=nil)
 			previous_lock=lock or false
+		end
+		if previous_report~=report then
+			local tip=result_help
+			if report then
+				local lines={}
+				for slot=1,6 do
+					local name=report.items and report.items[slot]
+					if name then lines[#lines+1]=slot.." · "..title(name) end
+				end
+				if report.orders then
+					lines[#lines+1]=string.format(ru and "Подтверждено переносов · %d из %d" or "Confirmed moves · %d of %d",
+						report.confirmed or 0,report.orders)
+				end
+				if (report.resumes or 0)>0 then
+					lines[#lines+1]=(ru and "Прерываний возврата · " or "Restores interrupted · ")..report.resumes
+				end
+				if (report.locked or 0)>=0.05 then
+					lines[#lines+1]=string.format(ru and "Под контролем · %.2f с" or "Stun or channel · %.2fs",report.locked)
+				end
+				if #lines>0 then tip=table.concat(lines,"\n").."\n\n"..tip end
+			end
+			ui.swap_result:ToolTip(tip)
+			previous_report=report
+		end
+		if previous_names~=names then
+			ui.swap_plan:ToolTip(names and (names.."\n\n"..plan_help) or plan_help)
+			previous_names=names
 		end
 		if previous_result~=(result or false) then
 			if result then ui.swap_result:ForceLocalization(result) end

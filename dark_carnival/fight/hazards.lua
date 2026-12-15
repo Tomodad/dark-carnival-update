@@ -885,6 +885,14 @@ local function rebuild_dense(t)
 			-- Arena slots carry the actual centers and radius. A stale
 			-- backup shaft must not create a second, stationary safe area.
 			local rank=hz.arena_slot and 3 or (hz.layer=="pt" and 2 or 1)
+			-- A second darkness tick well inside a projected light disproves
+			-- that sample. Do not lose the only landmark without a replacement.
+			local retry=H.light_retry
+			if retry and t<retry.expires and t>=retry.at and hz.x and hz.y then
+				local suspect=(hz.x-retry.x)^2+(hz.y-retry.y)^2<=retry.radius^2
+				if suspect then rank=0
+				elseif hz.layer=="think" and hz.t_exp and hz.t_exp-t>0.39 then rank=4 end
+			end
 			if hz.x and hz.y and rank>=light_rank then
 				if rank>light_rank then light_rank,sn=rank,0 end
 				if hz.vt and t-hz.vt>0.20 then hz.vx,hz.vy=0,0 end
@@ -3656,7 +3664,7 @@ end
 local next_sp_scan_t = 0
 local function scan_spotlight_thinkers(hero, t)
 	local has_dark = hero and NPC.HasModifier and NPC.HasModifier(hero, "modifier_dark_carnival_cogliacci_spotlight_darkness")
-	if not has_dark and not in_cogliacci() then return end
+	if not has_dark and not in_cogliacci() and not (H.light_retry and t<H.light_retry.expires) then return end
 	if t < next_sp_scan_t and not (has_dark and #safe_zones==0) then return end
 	next_sp_scan_t = t + 0.05
 	if not (NPCs and NPCs.GetAll) then return end
@@ -3759,6 +3767,7 @@ function H.tick(hero)
 	refresh_ally_heroes(t)
 
 	if shared.in_airlock then
+		H.light_retry,H.light_damage,H.light_note=nil,nil,nil
 		H.chain_hold,H.gaze_at=nil,nil
 		H.last_ravage,H.hw_launched=nil,nil
 		if next(H.infest.zones) then H.infest.reset() end
@@ -3783,7 +3792,7 @@ function H.tick(hero)
 	if burning then for _,wave in ipairs(burning) do H.burn_lane(wave,t) end end
 
 	-- Spotlight thinker discovery fallback (survives hot-reload mid-spotlight & tracks live thinker velocity!)
-	if #safe_zones == 0 or safe_zones[1].layer == "think" then
+	if #safe_zones == 0 or safe_zones[1].layer == "think" or (H.light_retry and t<H.light_retry.expires) then
 		scan_spotlight_thinkers(hero, t)
 	end
 
@@ -3859,6 +3868,7 @@ end
 function H.safe_zones() return safe_zones end
 
 function H.reset()
+	H.light_retry,H.light_damage,H.light_note=nil,nil,nil
 	H.chain_hold,H.gaze_at=nil,nil
 	H.last_ravage,H.hw_launched=nil,nil
 	H.infest.reset()
@@ -4800,6 +4810,40 @@ local function match_hit(name, source, t)
 	return fallback
 end
 
+-- Darkness ticks every 0.1s, while a hook is a single heavy hit.
+-- Validate the current light with two distinct events, away from the rim.
+function H.check_light(hero,t,amount)
+	if not Entity.IsEntity(hero) or amount>math.max(1,Entity.GetMaxHealth(hero))*0.115 then return end
+	local p=Entity.GetAbsOrigin(hero)
+	if not p then return end
+	local best,gap=nil,math.huge
+	for _,sz in ipairs(safe_zones) do
+		local d=(p.x-sz.x)^2+(p.y-sz.y)^2
+		if d<gap then best,gap=sz,d end
+	end
+	local prev=H.light_damage
+	local near=best and gap<=math.max(35,math.min(145,(best.r or 230)*0.63))^2
+	if not near then
+		H.light_damage=nil
+	elseif prev and prev.id==best.id and t>=prev.at and t-prev.at<0.064 then
+		return
+	elseif prev and prev.id==best.id and t-prev.at>=0.064 and t-prev.at<=0.32 then
+		H.light_retry={at=t,expires=t+1.25,x=best.x,y=best.y,radius=math.min(155,(best.r or 230)*0.6)}
+		H.light_damage=nil
+		next_sp_scan_t=0
+	else
+		H.light_damage={id=best.id,at=t}
+	end
+	if Log and Log.Write and (not H.light_note or t<H.light_note or t-H.light_note>0.95
+		or (H.light_retry and H.light_retry.at==t and t-H.light_note>0.09)) then
+		H.light_note=t
+		Log.Write(string.format("[DC-Spot] %.2f hp=%d hit=%.0f at=(%.0f,%.0f) zones=%d src=%s center=(%.0f,%.0f) radius=%.0f gap=%.0f age=%.2f recheck=%d",
+			t,Entity.GetHealth(hero),amount,p.x,p.y,#safe_zones,best and tostring(best.id or best.layer) or "-",
+			best and best.x or 0,best and best.y or 0,best and best.r or 0,best and math.sqrt(gap) or -1,
+			best and t-(best.vt or best.t0 or t) or -1,H.light_retry and t<H.light_retry.expires and 1 or 0))
+	end
+end
+
 function H.on_entity_hurt(data)
 	if not (hero_ref and data and data.target and data.damage and data.damage>0 and data.ability) then return end
 	if data.target~=hero_ref and not (Entity.IsEntity(data.target) and Entity.IsEntity(hero_ref)
@@ -4812,6 +4856,9 @@ function H.on_entity_hurt(data)
 		if ok_a and type(nm) == "string" and nm ~= "" then ab_n = nm end
 	end
 	if not ab_n then return end
+	if ab_n=="dark_carnival_cogliacci_spotlight" then
+		H.check_light(hero_ref,gt_now(),data.damage)
+	end
 	if (ab_n=="dark_carnival_cogliacci_wheel_of_wonder" or ab_n=="dark_carnival_cogliacci_bounce_attack")
 		and data.source and Entity.IsEntity(data.source) and Entity.IsAlive(data.source) and not is_ally_npc(data.source)
 		and Entity.IsAlive(hero_ref) then

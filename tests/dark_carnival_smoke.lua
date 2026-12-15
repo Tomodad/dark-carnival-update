@@ -1281,6 +1281,227 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3874()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        H.reset()
+        local sp=play.spot
+        sp.reset()
+        play.shared.in_airlock=false
+        local arena={index=7401,fullName="particles/cogliacci_spotlight_arena.vpcf"}
+        sp.on_particle_create(arena)
+        sp.on_particle_update({index=7401,controlPoint=0,position=Vector(0,0,128)})
+        assert(not sp.particles[7401],"arena centre is not a light")
+        local beam={index=7402,fullName="particles/cogliacci_spotlight_lightshaft.vpcf"}
+        H.on_particle_create(beam)
+        H.on_particle_create(arena)
+        local function sample(i,cp,x)
+            H.on_particle_update({index=i,controlPoint=cp,position=Vector(x,0,128)})
+        end
+        local function tick(dt)
+            world.t=world.t+dt
+            H.tick(hero)
+        end
+        sample(7401,0,0)
+        sample(7401,1,25)
+        sample(7402,0,525)
+        tick(0.1)
+        local function light() return assert(H.safe_zones()[1],"lost all lights") end
+        assert(light().x==25,"healthy live arena slots must win")
+        local ab=ability("dark_carnival_cogliacci_spotlight")
+        local event={ability=ab,target=hero,damage=hero.max_hp*0.04}
+        H.on_entity_hurt(event)
+        H.on_entity_hurt(event)
+        tick(0.1)
+        assert(not H.light_retry and light().x==25,"one damage tick discarded a light")
+        H.on_entity_hurt(event)
+        tick(0.05)
+        assert(H.light_retry and light().x==525,"consecutive damage didn't invalidate stale light")
+        sample(7401,1,265)
+        tick(0.05)
+        assert(light().x==265,"trusted light not picked up after movement")
+        H.reset()
+        assert(not H.light_retry and not H.light_damage)
+        H.on_particle_create(arena)
+        sample(7401,0,0)
+        sample(7401,1,0)
+        tick(0.1)
+        H.on_entity_hurt(event)
+        tick(0.1)
+        H.on_entity_hurt(event)
+        tick(0.1)
+        assert(H.light_retry and light().x==0,"lost the only light")
+        H.reset()
+        sp.reset()
+    end
+    do
+        H.reset()
+        local dp=npc("npc_dota_dark_carnival_death_prophet",3,-188,0)
+        local ab=ability("dark_carnival_death_prophet_spirit_siphon",{cast_point=0.3,level=1,range=500})
+        dp.abilities={[0]=ab,[ab.name]=ab}
+        NPCs.InRadius=function() return {dp} end
+        local hp,cap,range,ranged,ms=hero.hp,hero.max_hp,hero.attack_range,hero.ranged,hero.speed
+        hero.hp,hero.max_hp,hero.ranged,hero.speed,hero.attack_range=760,1000,true,355,475
+        local function tick(cd)
+            world.t=world.t+0.1
+            ab.cd=world.t+cd
+            H.tick(hero)
+            return H.query(0,0,world.t)
+        end
+        assert(not tick(1.95).primary,"early Siphon retreat on long cooldown")
+        assert(tick(1.10).primary.siphon_reach,"waited until Siphon windup at 188 units")
+        dp.pos=Vector(-436,0,128)
+        assert(tick(0.75).primary.siphon_reach,"turning back mid-retreat")
+        assert(not tick(11).primary,"new cooldown didn't clear retreat")
+        assert(not tick(0.9).primary,"retreat started too early at range")
+        hero.hp,hero.max_hp,hero.attack_range,hero.ranged,hero.speed=hp,cap,range,ranged,ms
+        NPCs.InRadius=function() return {} end
+        H.reset()
+    end
+    do
+        local native=Menu.Create("Miscellaneous","Other","Dark Carnival","Main","Final Boss"):Switch("The Box Inventory Shuffle",false)
+        local panel0,engine,stunned=Panorama.GetPanelByName,Engine.RunScript,NPC.IsStunned
+        Panorama.GetPanelByName=function() return {IsValid=function() return true end} end
+        Engine.RunScript=function() return true end
+        local box=npc("npc_dota_cogliacci_summon_box",3,350,0)
+        local list={box}
+        NPCs.InRadius=function() return list end
+        local a=ability("item_octarine_core")
+        local prev=hero.max_hp
+        hero.max_hp=4413
+        hero.items={[0]=a}
+        for i,nm in ipairs({"item_octarine_core","item_bloodstone","item_dc_trident"}) do
+            assert(B.swap_hp_bonus(i,ability(nm),nm),"missing protection for "..nm)
+        end
+        local ui=s.ui
+        B.update_swap_ui(hero,world.t)
+        B.swap_rows[a.name].w:Set(2)
+        ui.swap_only:Set(true)
+        local function tick(dt)
+            world.t=world.t+dt
+            B.try_swap_backpack()
+            B.update_swap_ui(hero,world.t)
+        end
+        B.update_swap_ui(hero,world.t+0.01)
+        assert(ui.swap_plan.tip:find("1 · Octarine Core",1,true),"preview missing exact item")
+        tick(0.10)
+        local function push()
+            assert(B.pending_swap and B.pending_swap.dst==6)
+            hero.items[0],hero.items[6],hero.max_hp=nil,a,2738
+            tick(0.16)
+            list={}
+        end
+        local function pull()
+            assert(B.pending_swap and B.pending_swap.restore)
+            hero.items[0],hero.items[6]=a,nil
+            tick(0.55)
+            assert(not B.box_layout and B.box_recovery and B.box_recovery.hp==4413,"lost normal maximum across repeated box passes")
+        end
+        push()
+        tick(0.31)
+        B.box_layout.resumes,B.box_layout.restore_lock=3,0.20
+        pull()
+        assert(B.swap_report.items[1]=="item_octarine_core" and not B.swap_report.items[2])
+        local tip=ui.swap_result.tip
+        assert(tip:find("1 · Octarine Core",1,true) and tip:find("Confirmed moves · 1 of 1",1,true),tip)
+        assert(tip:find("Stun or channel · 0.20s",1,true) and tip:find("Restores interrupted · 3",1,true),tip)
+        local trident=ability("item_dc_trident")
+        hero.items[0]=trident
+        ui.swap_only:Set(false)
+        B.update_swap_ui(hero,world.t+0.55)
+        assert(ui.swap_plan.tip:find("1 · Trident",1,true) and not ui.swap_plan.tip:find("Octarine",1,true))
+        assert(ui.swap_result.tip==tip,"changing gear rewrote the last pass")
+        hero.items,hero.max_hp={},prev
+        Panorama.GetPanelByName,Engine.RunScript=panel0,engine
+        NPCs.InRadius=function() return {} end
+    end
+    do
+        local f,hb=play.fight,api.axe
+        local old_p,old_t,old_n=Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget
+        local old_heroes=f.heroes
+        local hp,max_hp,mana,cap,mods,attack=hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.attack_range=1000,1000,1800,1800,620
+        local ally=npc("npc_dota_hero_mars",2,550,0,{max_hp=700,hp=700})
+        f.heroes=function() return {hero,ally} end
+        local where,which,who,key
+        Ability.CastTarget=function(a,tgt) which,who=a,tgt;return true end
+        Ability.CastPosition=function(a,p) which,where=a,p;return true end
+        Ability.CastNoTarget=function(a) which=a;return true end
+        local function equip(name,...)
+            key,hero.name=name,"npc_dota_hero_"..name
+            hero.abilities={}
+            for i,a in ipairs({...}) do hero.abilities[i-1]=a;hero.abilities[a.name]=a end
+        end
+        local function relic(suffix)
+            hero.mods=suffix and {["modifier_dark_carnival_relic_"..suffix]=true} or {}
+        end
+        local function mob(x,y,h,main)
+            local a=unit(main and "npc_captain" or "enemy",x,h or 710)
+            a.npc.pos=Vector(x,y,128)
+            a.y,a.big=y,main
+            return a
+        end
+        local function step(pack,extra,dt)
+            where,which,who=nil,nil,nil
+            world.t=world.t+(dt or 2.5)
+            local ctx=f.context(hero,pack,pack[1],"dc_selfplay",false)
+            for k,v in pairs(extra or {}) do ctx[k]=v end
+            f.bex_step(hero,ctx)
+            return which
+        end
+        local e=ability("bex_shriek",{behavior=B_POINT,range=1100})
+        equip("bex",e)
+        local pack={mob(375,0),mob(450,20),mob(515,10)}
+        assert(step(pack)==e,"Bex: normal Shriek suppressed")
+        local old,stops=Player.PrepareUnitOrders,0
+        Player.PrepareUnitOrders=function(pl,kind)
+            assert(kind==Enum.UnitOrder.DOTA_UNIT_ORDER_STOP)
+            stops=stops+1
+            return true
+        end
+        world.t=world.t+0.17
+        assert(not f.bex_evade(hero,world.t,"dc_selfplay"),"no cast in progress")
+        e.phase=true
+        assert(not f.bex_evade(hero,world.t,"dc_manual"),"wrong caster tag")
+        assert(f.bex_evade(hero,world.t,"dc_selfplay") and stops==1,"Gush arrived before button swap")
+        assert(not f.bex_evade(hero,world.t+0.06,"dc_selfplay") and stops==1,"repeat stop")
+        Player.PrepareUnitOrders=old
+        e.phase=false
+        hb.reset()
+        f.heroes=old_heroes
+        Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_p,old_t,old_n
+        hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.mods,hero.attack_range=hp,max_hp,mana,cap,mods,attack
+        hero.abilities,hero.name={},"npc_dota_hero_gyrocopter"
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.74: Spotlight recovery, Spirit Siphon and swap details OK\n")
+end
+
 local function regressions3873()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -12867,7 +13088,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

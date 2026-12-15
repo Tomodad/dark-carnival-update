@@ -225,7 +225,8 @@ local function shriek_cast(hero,ctx,ab,mass,t)
 	end
 	if accepted==false then return false end
 	bex_mem.shriek_t,bex_mem.shriek_mass,bex_mem.shriek_dx,bex_mem.shriek_dy=t,radial,dx,dy
-	bex_mem.beam={hero=hero,range=range,start_w=start_w,end_w=end_w,whistle=whistle,
+	bex_mem.beam={hero=hero,tag=ctx.tag,ability=ab,windup=math.max(cp,0.30)+0.14,
+		range=range,start_w=start_w,end_w=end_w,whistle=whistle,
 		until_age=0.85+math.min(10,value(ab,"AbilityDuration",4))}
 	return issued(ctx,ab,detail)
 end
@@ -269,7 +270,24 @@ end
 
 function fight.bex_evade(hero,t,tag,spotlight)
 	if not hero or not Entity.IsAlive(hero) or not (NPC.GetUnitName(hero) or ""):find("bex",1,true) then return false end
-	return end_beam(hero,active_stop(hero,spotlight),tag,false,"escape")
+	local stop=active_stop(hero,spotlight)
+	if end_beam(hero,stop,tag,false,"escape") then return true end
+	-- An incoming attack can precede the button swap. A move alone
+	-- may be consumed by Shriek's DONT_RESUME_MOVEMENT cast point.
+	local beam=bex_mem.beam
+	if not beam or beam.hero~=hero or beam.tag~=tag or bex_mem.shriek_mass or bex_in_mass(hero) then return false end
+	local age=t-bex_mem.shriek_t
+	if age<0 or age>beam.until_age or NPC.IsStunned(hero) then return false end
+	local ab=beam.ability
+	local winding=age<=beam.windup and ab and Entity.IsAbility(ab) and Ability.IsInAbilityPhase(ab)
+	if not winding and not ((stop or NPC.HasModifier(hero,"modifier_bex_shriek"))
+		and NPC.IsChannellingAbility(hero)) then return false end
+	local player=Players.GetLocal()
+	if not player or Player.PrepareUnitOrders(player,Enum.UnitOrder.DOTA_UNIT_ORDER_STOP,nil,Vector(0,0,0),nil,
+		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY,hero,false,false,false,true,tag)==false then return false end
+	bex_mem.beam=nil
+	log("bex: cancel",winding and "windup" or "channel",string.format("%.2fs",age))
+	return true
 end
 
 function fight.bex_check_shriek_stop(hero, units, tag, push, danger_fn)

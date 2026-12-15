@@ -26,13 +26,27 @@ function E.siphon_reach(active,hero,npc,idx,p,hpos,t)
 	local key="siphon_reach:"..idx
 	local ab=NPC.GetAbility(npc,"dark_carnival_death_prophet_spirit_siphon")
 	local healthy=Entity.GetHealth(hero)>0.58*Entity.GetMaxHealth(hero)
-	if (p.x-hpos.x)^2+(p.y-hpos.y)^2>932^2 or active["drain:"..idx]
+	local d2=(p.x-hpos.x)^2+(p.y-hpos.y)^2
+	if d2>932^2 or active["drain:"..idx]
 		or not (ab and Entity.IsAbility(ab)) or Ability.IsHidden(ab)
 		or NPC.IsStunned(npc) or NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_SILENCED)
 		or NPC.HasState(npc,Enum.ModifierState.MODIFIER_STATE_HEXED)
-		or (Ability.GetLevel(ab) or 0)<1 or (Ability.GetCooldown(ab) or 0)>0.27
-		or (healthy and not Ability.IsInAbilityPhase(ab)
-			and (not NPC.IsRanged(hero) or NPC.GetAttackRange(hero)<525)) then
+		or (Ability.GetLevel(ab) or 0)<1 then
+		active[key]=nil
+		return
+	end
+	-- Cast range 500, wind-up 0.30s, tether breaks at 650. Once
+	-- fighting at 188 units, a fixed 0.27s warning cannot avoid it.
+	local cd=Ability.GetCooldown(ab) or 0
+	local ranged=NPC.IsRanged(hero)
+	local phase=Ability.IsInAbilityPhase(ab)
+	local reach=ranged and (NPC.GetAttackRange(hero) or 0) or 0
+	local ms=math.max(145,math.min(650,(NPC.GetMoveSpeed and NPC.GetMoveSpeed(hero)) or 330))
+	local warn=math.max(0.27,math.min(1.70,0.18+(552-math.sqrt(d2))/ms))
+	local prev=active[key]
+	local retreat=prev and prev.src_ent==npc and t>=prev.t0 and t<=prev.t_exp and cd<=1.70 and d2<=567^2
+	if not phase and ((cd>warn and not retreat) or (healthy and not ranged)
+		or (healthy and reach<525 and d2>360^2 and not retreat)) then
 		active[key]=nil
 		return
 	end

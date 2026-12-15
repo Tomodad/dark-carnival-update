@@ -423,6 +423,9 @@ local function watch_pack(hero,layout,t)
 				end
 				if not layout.seen[id] then
 					layout.seen[id]=true
+				-- Retain only confirmed names and their original 1-based slots.
+				layout.sheltered=layout.sheltered or {}
+				layout.sheltered[main]=layout.owned[id]
 					layout.seen_count=layout.seen_count+1
 					if not layout.sent[id] or layout.sent[id]~=slot then
 						Log.Write(string.format("[Build] Ящик · найден %s из %d в Р%d, ожидали %s",
@@ -490,7 +493,8 @@ local function recover_layout(hero,t)
 	local layout=B.box_layout
 	if not layout then return false end
 	if t>layout.expires then
-		B.swap_report={hero=hero,at=t,timeout=true,peak=layout.peak or 0}
+		B.swap_report={hero=hero,at=t,timeout=true,peak=layout.peak or 0,
+			items=layout.sheltered,orders=layout.orders,confirmed=layout.hidden,resumes=layout.resumes,locked=layout.restore_lock}
 		Log.Write(string.format("[Build] %.2f истекло время ожидания исходных предметов",t))
 		B.box_layout=nil
 		return false
@@ -541,7 +545,8 @@ local function recover_layout(hero,t)
 		if t<(layout.grace or 0) and next(layout.late) then return true end
 		if layout.hidden>0 or layout.seen_count>0 or layout.orders>0 then
 			local hp=Entity.GetMaxHealth(hero)
-			B.swap_report={hero=hero,at=t,peak=layout.peak,resumes=layout.resumes,elapsed=t-(layout.clear or t),
+			B.swap_report={hero=hero,at=t,peak=layout.peak,resumes=layout.resumes,
+				items=layout.sheltered,orders=layout.orders,confirmed=layout.hidden,elapsed=t-(layout.clear or t),
 				locked=math.min(layout.restore_lock or 0,t-(layout.clear or t))}
 			if layout.peak==0 then
 				Log.Write(string.format("[Build] %.2f ящик · ни один перенос не подтверждён, команд %d",t,layout.orders))
