@@ -60,35 +60,57 @@ function hb.gyro_calldown_dir(hx, hy, sx, sy, units, focus)
 	return sx + best_dx * 650, sy + best_dy * 650
 end
 
--- A no-target order is not a confirmed buff. Bridge one acknowledgement gap,
--- then rely on the actual modifier/cooldown so interrupted casts can retry.
 local last_flak,flak_time
 local function flak_ready(hero,ctx,allow,hx,hy)
+	if (ctx.exit_rush or ctx.kiting) and not ctx.trapped then return end
 	local ab=hb.find_ab(hero,{"gyrocopter_flak_cannon","gyrocopter_flak_cannon_dc"},allow)
 	if not ab or not hb.ready_ok(hero,ab,ctx) or hb.has_mod(hero,"modifier_gyrocopter_flak_cannon")
 		or hb.has_mod(hero,"modifier_gyrocopter_flak_cannon_dc") then return end
 	local state=Enum.ModifierState.MODIFIER_STATE_DISARMED
 	if state and NPC.HasState(hero,state) then return end
 	local t=GameRules.GetGameTime()
-	if last_flak==ab and t>=flak_time and t-flak_time<1 then return end
-	local reach=(NPC.GetAttackRange(hero) or 365)+(NPC.GetAttackRangeBonus(hero) or 0)
-	local radius=hb.radius(ab,1100)
-	local n,in_range,front=0,false,false
+	if last_flak==ab and t>=flak_time and t-flak_time<2.5 then return end
+	local reach=math.max(1,(NPC.GetAttackRange(hero) or 365)+(NPC.GetAttackRangeBonus(hero) or 0)-8)
+	local radius=hb.radius(ab,1050)
+	local damage=math.max(1,scope.attack_damage(hero))
+	local n,durable,in_range,front,boss=0,0,false,false,false
 	for _,u in ipairs(ctx.units) do
 		local dx,dy=u.x-hx,u.y-hy
 		local d2=dx*dx+dy*dy
-		if d2<=radius*radius then
+		if d2<=radius*radius and fight.volley_target(u,true) then
+			local major=fight.elite(u)
+			local keep=(u.hp or 1)>damage or major
 			n=n+1
-			local r=reach+math.min(u.hull or 0,32)
-			if d2<=r*r and (dx+(u.vx or 0)*0.20)^2+(dy+(u.vy or 0)*0.20)^2<=(r+24)^2 then
+			if keep then durable=durable+1 end
+			if u.big or u.boss_prof or u.boss_state then boss=true end
+			if d2<=reach*reach and (dx+(u.vx or 0)*0.28)^2+(dy+(u.vy or 0)*0.28)^2<=(reach+8)^2 then
 				in_range=true
-				if fight.elite(u) and (u.hp or 0)>scope.attack_damage(hero) then front=true end
+				if major and (u.hp or 0)>damage then front=true end
 			end
 		end
 	end
-	-- Napalm belongs to the first Flak volleys. Never burn a charge on a
-	-- distant wave or while disarmed. An elite on its own can take the trail.
-	if in_range and (n>=2 or (front and fight.has_relic(hero,"napalm_array"))) then return ab end
+	if not in_range then return end
+	local napalm=front and fight.has_relic(hero,"napalm_array")
+	-- A boss and one disposable add do not justify another volley.
+	if boss and not ctx.trapped then
+		if not (n>=3 and durable>=2 or napalm and (n>=2 or ctx.mana>=0.65)) then return end
+	elseif not (n>=2 and (durable>0 or n>=3 or ctx.trapped) or napalm) then return end
+	local reserve=0
+	if not ctx.trapped and (boss or ctx.big or front) then
+		for _,names in ipairs({
+			{"gyrocopter_call_down_dc","gyrocopter_call_down"},
+			{"gyrocopter_homing_missile_dc","gyrocopter_homing_missile"},
+			{"gyrocopter_rocket_barrage_dc","gyrocopter_rocket_barrage"}
+		}) do
+			local next_ab=hb.find_ab(hero,names,allow)
+			if next_ab and Ability.GetLevel(next_ab)>0 and (Ability.GetCooldown(next_ab) or 0)<=3 then
+				reserve=math.max(reserve,Ability.GetManaCost(next_ab) or 0)
+			end
+		end
+	end
+	if NPC.GetMana(hero)-(Ability.GetManaCost(ab) or 0)<reserve then return end
+	ctx.aim_log=string.format("flak live=%d durable=%d reserve=%d",n,durable,reserve)
+	return ab
 end
 local function prime_flak(ab,ctx)
 	local fired,cp,instant=hb.cast_nt(ab,ctx)
@@ -102,7 +124,9 @@ local function barrage(hero,ctx,allow,hx,hy,boxed)
 		or hb.has_mod(hero,"modifier_gyrocopter_rocket_barrage_dc") then return false end
 	local flags=hb.ab_beh(ab)
 	local area=hb.radius(ab,400)
-	local units=ctx.units
+	local units={}
+	for _,u in ipairs(ctx.units) do if fight.volley_target(u) then units[#units+1]=u end end
+	if #units==0 then return false end
 	if not (has(flags,B_POINT) or has(flags,B_UNIT) or fight.has_relic(hero,"rocket_rig")) then
 		local n=hb.future_hits(units,hx,hy,area,0.3)
 		if n<(boxed and 2 or 1) then return false end
@@ -167,7 +191,7 @@ local function missile(hero,ctx,allow,hx,hy)
 		local d=scope.dist(hx,hy,u.x,u.y)
 		local waiting=u.npc==missile_target and t>=missile_sent and t<missile_until
 		local major=fight.elite(u)
-		if d<=rng and not (waiting or u.immune or u.attack_only or u.decoy) and (u.hp or 1)>0
+		if d<=rng and not waiting and fight.volley_target(u)
 			and (major or (u.hp or math.huge)>damage*1.15 or (ctx.kiting and d<400)) then
 			local eta=delay+d/speed
 			local lead=math.min(eta,1.15)
@@ -181,6 +205,7 @@ local function missile(hero,ctx,allow,hx,hy)
 		end
 	end
 	if not pick then return false end
+	ctx.aim_log=string.format("missile hp=%.0f eta=%.2f",pick.hp or 0,flight)
 	local ok,cp,instant=hb.cast_tgt(ab,pick.npc,ctx)
 	if ok then
 		local stun=scope.special(ab,{"stun_duration"})
@@ -201,9 +226,83 @@ function fight.gyro_breakout(hero,units,tag,allow,can_hit)
 	if flak and prime_flak(flak,ctx) then return ctx.cast_name end
 end
 
+local function strike(hero,ctx,allow,hx,hy,boss)
+	local cd=hb.find_ab(hero,{"gyrocopter_call_down_dc","gyrocopter_call_down"},allow)
+	if not cd or not hb.ready_ok(hero,cd,ctx) or ctx.exit_rush or (ctx.wave_left and ctx.wave_left<=1.5) then return false end
+	local wing=fight.has_relic(hero,"wingmans_badge")
+	local targets,focus={},nil
+	local damage=scope.attack_damage(hero)
+	for _,u in ipairs(ctx.units) do
+		if (u.hp or math.huge)>damage*0.95 and fight.volley_target(u) then
+			targets[#targets+1]=u
+			if u==ctx.focus then focus=u end
+		end
+	end
+	if #targets==0 or not (wing or precious_ok({units=targets})) then return false end
+	local rng,area=hb.ab_range(hero,cd,1000),hb.radius(cd,425)
+	local first=scope.special(cd,{"strike_delay"})
+	local delay=(first>0 and first or 1)+(Ability.GetCastPoint(cd,false) or 0)
+	if boss and (boss.hp or 0)>damage*2 and fight.volley_target(boss) then
+		local vx,vy=boss.vx or 0,boss.vy or 0
+		local px,py=boss.x+vx*delay,boss.y+vy*delay
+		local dx,dy=px-hx,py-hy
+		local d=math.max(1,math.sqrt(dx*dx+dy*dy))
+		-- Split the first two strike centres around a stationary boss. Against
+		-- a moving boss, lay the next strikes along its predicted path.
+		local sp=math.sqrt(vx*vx+vy*vy)
+		local ux,uy=dx/d,dy/d
+		if sp>60 then ux,uy=vx/sp,vy/sp end
+		local sep=scope.special(cd,{"strike_separation"})
+		local offset=math.max(0,math.min(area*0.65,((sep>0 and sep or 500)-sp)*0.5))
+		local sx,sy=px-ux*offset,py-uy*offset
+		local sd=math.max(1,scope.dist(hx,hy,sx,sy))
+		if sd>rng then sx,sy=hx+(sx-hx)*rng/sd,hy+(sy-hy)*rng/sd end
+		if (sx-px)^2+(sy-py)^2<=(area-35)^2 then
+			ctx.aim_log=string.format("boss lead=%.2f offset=%.0f",delay,offset)
+			return hb.cast_vec(cd,sx,sy,sx+ux*650,sy+uy*650,ctx)
+		end
+	end
+	local sx,sy,sc,hits=fight.best_circle(hx,hy,targets,area,rng,delay,focus)
+	if sx and (hits>=3 or sc>=3 or (wing and hits>=2)) then
+		local ex,ey=hb.gyro_calldown_dir(hx,hy,sx,sy,targets,focus)
+		ctx.aim_log="strike hits="..hits
+		return hb.cast_vec(cd,sx,sy,ex,ey,ctx)
+	end
+	return false
+end
+
 function hb.gyro(hero,ctx,allow)
 	if ctx.dodge_pending or ctx.dodge_only or #ctx.units==0 then return false end
 	local hx,hy=origin(hero)
+	local boss,nearest
+	for _,u in ipairs(ctx.units) do
+		if (u.big or u.boss_prof or u.boss_state) and fight.volley_target(u) then
+			local d2=(u.x-hx)^2+(u.y-hy)^2
+			if not nearest or d2<nearest then boss,nearest=u,d2 end
+		end
+	end
+	if boss then
+		local ok,cp,instant=strike(hero,ctx,allow,hx,hy,boss)
+		if ok then return ok,cp,instant end
+		-- Protect Call Down through the last seconds of its cooldown.
+		local ult=hb.find_ab(hero,{"gyrocopter_call_down_dc","gyrocopter_call_down"},allow)
+		local cd=ult and Ability.GetCooldown(ult) or 0
+		local reserve=ult and Ability.GetLevel(ult)>0 and cd>0 and cd<=3 and not ctx.trapped
+			and (Ability.GetManaCost(ult) or 0) or 0
+		local user=allow
+		if reserve>0 then
+			allow=function(a)
+				return NPC.GetMana(hero)-(Ability.GetManaCost(a) or 0)>=reserve and (not user or user(a)~=false)
+			end
+		end
+		local rig=fight.has_relic(hero,"rocket_rig")
+		if rig or nearest<400^2 then
+			ok,cp,instant=barrage(hero,ctx,allow,hx,hy,false)
+			if ok then return ok,cp,instant end
+		end
+		ok,cp,instant=missile(hero,ctx,allow,hx,hy)
+		if ok then return ok,cp,instant end
+	end
 	local flak=flak_ready(hero,ctx,allow,hx,hy)
 	if flak then
 		if ctx.tag~="dc_selfplay" and ctx.hp<0.72 and not NPC.HasState(hero,MUTED) then
@@ -213,29 +312,12 @@ function hb.gyro(hero,ctx,allow)
 		end
 		return prime_flak(flak,ctx)
 	end
+	if boss then return false end
 	local fired,cp,instant=missile(hero,ctx,allow,hx,hy)
 	if fired then return fired,cp,instant end
 	fired,cp,instant=barrage(hero,ctx,allow,hx,hy,false)
 	if fired then return fired,cp,instant end
-	local cd=hb.find_ab(hero,{"gyrocopter_call_down_dc","gyrocopter_call_down"},allow)
-	if not cd or not hb.ready_ok(hero,cd,ctx) or (ctx.wave_left and ctx.wave_left<=1.5) then return false end
-	local wing=fight.has_relic(hero,"wingmans_badge")
-	local targets,focus={},nil
-	local damage=scope.attack_damage(hero)
-	for _,u in ipairs(ctx.units) do
-		if not u.immune and not u.attack_only and not u.prio_destroy and (u.hp or math.huge)>damage*0.95 then
-			targets[#targets+1]=u
-			if u==ctx.focus then focus=u end
-		end
-	end
-	if #targets==0 or not (wing or precious_ok({units=targets})) then return false end
-	local rng,area=hb.ab_range(hero,cd,1000),hb.radius(cd,460)
-	local sx,sy,sc,hits=fight.best_circle(hx,hy,targets,area,rng,1.0,focus)
-	if sx and (hits>=3 or sc>=3 or (wing and hits>=2)) then
-		local ex,ey=hb.gyro_calldown_dir(hx,hy,sx,sy,targets,focus)
-		return hb.cast_vec(cd,sx,sy,ex,ey,ctx)
-	end
-	return false
+	return strike(hero,ctx,allow,hx,hy)
 end
 
 hb.DISPATCH.gyrocopter = hb.gyro

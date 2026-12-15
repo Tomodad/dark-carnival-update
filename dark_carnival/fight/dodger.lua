@@ -838,6 +838,9 @@ local function light_core(sz,hero)
 		end
 		return math.max(45,(sz.r or 305)-math.max(64,(NPC.GetHullRadius(hero) or 24)+42))
 	end
+	if hp>=0.58 and (sz.vx or 0)^2+(sz.vy or 0)^2<=45^2 then
+		return math.max(45,(sz.r or 305)-math.max(92,(NPC.GetHullRadius(hero) or 24)+68))
+	end
 	return math.max(45,math.min(100,(sz.r or 305)*0.32))
 end
 
@@ -2838,6 +2841,52 @@ end
 
 -- Main 60 Hz solver entry point!
 -- Returns: took_control (bool) — true ONLY when v4 actively moved/escaped in combat.
+-- If navigation rejects every straight ray into the circle, use one short
+-- verified approach or let the engine route around a blocked start tile.
+-- Outside the light, a partial step may be useful even before it enters it.
+function D.light_entry(hero,p,sz,def,filter_fn)
+	if not sz or def.tethered then return end
+	local lx,ly=spotlight_lead(sz)
+	local a=math.atan(ly-p.y,lx-p.x)
+	local d=math.sqrt((lx-p.x)^2+(ly-p.y)^2)
+	local gap=math.sqrt((sz.x-p.x)^2+(sz.y-p.y)^2)
+	local best,score
+	local function test(x,y,route)
+		local left=math.sqrt((sz.x-x)^2+(sz.y-y)^2)
+		if left>=gap-18 then return end
+		if not route then
+			local ok,line=check_walkable(p.x,p.y,x,y,p.z)
+			if not ok or not line then return end
+		else
+			local dest=Vector(x,y,p.z)
+			if GridNav and GridNav.IsTraversable and not GridNav.IsTraversable(dest) then return end
+			if World and World.GetGroundZ then
+				local z=World.GetGroundZ(x,y)
+				if z and math.abs(z-p.z)>64 then return end
+			end
+		end
+		local turn=face_time(hero,x,y,p.z)
+		local seg=HAZ.eval_segment(p.x,p.y,x,y,def.gt,def.ms,filter_fn,turn,WHEEL_ORDER)
+		if seg.end_danger>0 or seg.imminent_mid or seg.guarded or seg.wheel_hits or seg.blast_hit
+			or seg.bounce or seg.other_hit or seg.exposure>0 then return end
+		local value=gap-left+((not seg.outside_safe) and 500 or 0)
+		if not best or value>score then
+			best={x=x,y=y,z=p.z,safe=not seg.outside_safe,light_route=true,
+				t_reach=turn+math.sqrt((x-p.x)^2+(y-p.y)^2)/math.max(1,def.ms)}
+			score=value
+		end
+	end
+	for _,off in ipairs({0,0.44,-0.44,0.91,-0.91,1.22,-1.22}) do
+		local length=math.min(d,math.max(116,def.ms*0.52))
+		test(p.x+length*math.cos(a+off),p.y+length*math.sin(a+off),false)
+	end
+	if not best then
+		test(lx,ly,true)
+		if not best then test(sz.x,sz.y,true) end
+	end
+	return best
+end
+
 function D.tick(hero, ctx)
 	enemy_snapshot=nil
 	D.issued_step = false
@@ -3052,7 +3101,7 @@ function D.tick(hero, ctx)
 		local core = light_core(spot_sz,hero)
 		local moving = (spot_sz.vx or 0)^2+(spot_sz.vy or 0)^2 > 45^2
 		local threshold = D.recentering and 32 or (moving and math.min(60,core) or core)
-		if not moving and not NPC.IsRanged(hero) then threshold = core - (D.recentering and 14 or 0) end
+		if not moving then threshold = core - (D.recentering and 14 or 0) end
 		local lead_d = math.sqrt((hx-lx)^2+(hy-ly)^2)
 		if q.outside_safe or lead_d > threshold or (spot_d > core and lead_d > 25) then
 			spotlight_drift = not q.outside_safe
@@ -3387,6 +3436,19 @@ function D.tick(hero, ctx)
 		best_pt, t_reach = fast_commit, fast_commit.t_reach
 	elseif can_walk then
 		best_pt, t_reach = find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
+		if q.outside_safe and spot_sz and not q.spread and (not best_pt or (not best_pt.safe
+			and (best_pt.x-spot_sz.x)^2+(best_pt.y-spot_sz.y)^2>(spot_d-18)^2)) then
+			local route=D.light_entry(hero,hpos,spot_sz,def,filter_fn)
+			if route then best_pt,t_reach=route,route.t_reach end
+			if not D.light_log or def.gt-D.light_log>0.6 or def.gt<D.light_log then
+				D.light_log=def.gt
+				if Log and Log.Write then
+					Log.Write(string.format("[DC-SpotRoute] %.2f gap=%.0f r=%.0f fallback=%s primary=%s tether=%s",
+						def.gt,spot_d,spot_sz.r or 305,route and "walk" or "blocked",
+						tostring(q.primary and q.primary.label),tostring(def.tethered)))
+				end
+			end
+		end
 	end
 	-- The old chase order can still be active when the salvo first appears.
 	-- Stop it only if standing here is safe and every reachable step is worse.
@@ -3545,7 +3607,7 @@ function D.tick(hero, ctx)
 		do
 			D.state = "step"
 			D.active = true
-			D.last_reason = spotlight_drift and "spotlight_track" or (q.primary and q.primary.label or "dodge")
+			D.last_reason = best_pt.light_route and "spotlight_entry" or spotlight_drift and "spotlight_track" or (q.primary and q.primary.label or "dodge")
 			D.active = issue_dodge_move(hero, best_pt, hx, hy, D.last_reason, false, def, filter_fn, q, ctx)
 			return D.active
 		end
@@ -3593,7 +3655,7 @@ function D.reset()
 	D.last_preview = nil
 	D.commit = nil
 	shared.dc_dodger_pending = nil
-	D.recentering = false
+	D.recentering,D.moving_light,D.light_log = false,false,nil
 	shared.dc_spotlight_active = false
 	last_hold = false
 	last_move_t, last_move_x, last_move_y = 0, nil, nil
@@ -3768,7 +3830,7 @@ function D.spotlight_action(hero, tx, ty, target)
 		local progress = dist-math.sqrt((tx-x)^2+(ty-y)^2)
 		local score=progress
 		if enemies and #enemies>=3 then score=score+D.melee_pressure(x,y,enemies,def.hp_frac)*0.16 end
-		if score > gain and (melee or dist-progress<=range-8) then
+		if score > gain and (melee or dist-progress<=range-8 or (not D.moving_light and progress>24)) then
 			local ok,clear = check_walkable(p.x,p.y,x,y,p.z)
 			if ok and clear and not segment_bodyblocked(p.x,p.y,x,y,def.hull,blockers) then
 				local turn = face_time(hero,x,y,p.z)

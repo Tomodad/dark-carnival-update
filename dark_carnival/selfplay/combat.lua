@@ -3894,7 +3894,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	-- A cleared hook releases control in this frame, even when the light
 	-- stays active for several more seconds. Never queue a blind chase.
 	if shared.dc_dodger_native_active and shared.dc_spotlight_active and run._dodger then
-		local focus_sp = target or boss_tgt or nearest
+		local focus_sp = (not prio_obj and fight.volley_target(boss_tgt,true) and boss_tgt) or target or boss_tgt or nearest
 		if focus_sp and focus_sp.visible ~= false and focus_sp.npc then
 			local action, dest = run._dodger.spotlight_action(hero,focus_sp.x,focus_sp.y,focus_sp.npc)
 			if action == "move" and not is_rooted and not is_tethered then
@@ -3908,15 +3908,19 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			end
 		end
 		-- Strike an accessible add while the boss is beyond the moving light.
-		if ready and not ranged then
+		if ready then
 			for _,u in ipairs(units) do
-				if u~=focus_sp and u.visible~=false and not u.decoy and u.npc and Entity.IsAlive(u.npc)
+				if u~=focus_sp and fight.volley_target(u,true)
 					and fight.dist(hx,hy,u.x,u.y)<=range+(u.hull or 24)-8
 					and run._dodger.spotlight_action(hero,u.x,u.y,u.npc)=="attack"
 					and start_swing(hero,u.npc,t,point,units) then return true end
 			end
 		end
 		-- A wait is a decision: never fall through into the ordinary boss chase.
+		if run._dodger.recentering then
+			set_task("dc_dodge","spotlight_entry")
+			return true
+		end
 		if not run._dodger.moving_light and NPC.IsRunning(hero) and t >= (run.light_stop_at or 0) then
 			run.light_stop_at=t+0.20
 			order(ORDER.DOTA_UNIT_ORDER_HOLD_POSITION)
@@ -3933,6 +3937,39 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		and hp>=0.55 and hero_key(hero):gsub("_dc$","")=="dark_seer" then
 		local dest=spot.seer_step(hero,units,pos,target,t,range,ready,spa)
 		if dest then return move(dest.x,dest.y,"approach") end
+	end
+	-- The order filter uses attack range without either hull for ranged
+	-- attacks. A target just beyond it needs a walk, not another HOLD.
+	if ranged and boss_fight_mode and boss_tgt and shared.dc_dodger_native_active
+		and run._dodger and run._dodger.boss_approach and not spot.active and not shared.dc_spotlight_active
+		and not (evade or pinched or trapped or is_tethered or is_rooted or shield or prio_obj
+			or goal or door_left or run.guard_zone or run.minigame or fight.brawl or run.survive_boss
+			or shared.dc_dodger_pending or (target and target~=boss_tgt and fight.elite(target)))
+		and hp>=0.40 and add_threat<=limit*0.60 and t>=(shared.dodge_until or 0)
+		and fight.volley_target(boss_tgt,true) and boss_attack_safe(hero,boss_tgt,pos,hp,true) then
+		local reach=math.max(1,range-(NPC.GetHullRadius(hero) or 24)-8)
+		local d=fight.dist(hx,hy,boss_tgt.x,boss_tgt.y)
+		local bst=boss_tgt.boss_state or {}
+		local prof=boss_tgt.boss_prof or {}
+		local hazard=math.max(bst.aura_r or 0,bst.cast_r or 0)
+		local avoid=not boss_tgt.ranged and not boss_tgt.caster_boss and (boss_tgt.on_me or boss_tgt.closing)
+		local near=avoid and ((NPC.GetAttackRange(boss_tgt.npc) or 150)+(boss_tgt.hull or 48)+122) or 0
+		if prof.life_stealer and spot.boss_front_dot(boss_tgt.npc,hx,hy)>0.62 then near=math.max(near,(prof.aoe_r or 460)+95) end
+		if d>reach and reach-35>=near and (hazard<=0 or reach>hazard+110)
+			and not (prof.cull_hp and hp<prof.cull_hp and reach-35<(prof.cull_r or 450)) then
+			local dest,turn=run._dodger.boss_approach(hero,boss_tgt,reach,run.boss_path)
+			if dest and clear_line(pos,dest) and walkable(dest.x,dest.y,pos.z,hx,hy,t)
+				and spot.point_hazard(dest.x,dest.y,t)<0.8 then
+				run.focus,run.boss_path=boss_tgt.npc,turn
+				think_log("MOVE","boss_return",string.format("Сближение с боссом d=%.0f reach=%.0f шаг=%.0f",d,reach,(dest-pos):Length2D()),1.2)
+				return move(dest.x,dest.y,"approach")
+			end
+		elseif d<=reach and d>=near and ready and clear_line(pos,Vector(boss_tgt.x,boss_tgt.y,pos.z))
+			and start_swing(hero,boss_tgt.npc,t,point,units) then
+			run.focus,run.boss_path=boss_tgt.npc,nil
+			set_task("boss")
+			return true
+		end
 	end
 	if boss_fight_mode and boss_tgt and not ranged and not spot.active and not shared.dc_spotlight_active
 		and (spot.finale(boss_tgt) or (resumed and t>=resumed and t-resumed<=1.2 and hp>=0.55
@@ -5251,6 +5288,11 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 		end
 	end
 	if hkl=="dark_seer" or hkl=="dark_seer_dc" or hkl=="hoodwink" or hkl=="hoodwink_dc" then ctx.exit_rush=opts.exit_rush end
+	if hkl=="gyrocopter" or hkl=="gyrocopter_dc" or hkl=="sniper" or hkl=="sniper_dc" then
+		ctx.exit_rush,ctx.spotlight=opts.exit_rush,spot.active or shared.dc_spotlight_active
+		if ctx.spotlight and run._dodger and run._dodger.recentering then return false end
+		if wants("Survive") and not wants("DefeatBoss") then ctx.wave_left=phase_left() end
+	end
 	if hkl=="venomancer" or hkl=="venomancer_dc" then
 		ctx.exit_rush=opts.exit_rush
 		local dd=run._dodger

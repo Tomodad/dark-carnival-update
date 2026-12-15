@@ -23,6 +23,18 @@ function fight.elite(u)
 		or (u.npc and NPC.IsConsideredHero and NPC.IsConsideredHero(u.npc))
 end
 
+-- Revalidate the snapshot before committing long windups or self-buffs.
+-- Spell immunity and attack immunity differ. Flak needs a real attack.
+function fight.volley_target(u,physical)
+	if not (u and u.npc and u.visible~=false and (u.hp or 1)>0)
+		or u.decoy or u.attack_only or u.prio_destroy or (not physical and u.immune)
+		or not Entity.IsEntity(u.npc) or not Entity.IsAlive(u.npc) then return false end
+	local st=Enum.ModifierState
+	return not ((st.MODIFIER_STATE_INVULNERABLE and NPC.HasState(u.npc,st.MODIFIER_STATE_INVULNERABLE))
+		or (st.MODIFIER_STATE_OUT_OF_GAME and NPC.HasState(u.npc,st.MODIFIER_STATE_OUT_OF_GAME))
+		or (physical and st.MODIFIER_STATE_ATTACK_IMMUNE and NPC.HasState(u.npc,st.MODIFIER_STATE_ATTACK_IMMUNE)))
+end
+
 function fight.engagement(hero, units, intended, tag)
 	local key = (NPC.GetUnitName(hero) or ""):lower():gsub("^npc_dota_hero_", ""):gsub("_dc$", "")
 	local reach = fight.engage_radius[key] or 700
@@ -156,7 +168,7 @@ local managed = {
 	techies_reactive_tazer_stop=true, techies_mutually_assured_destruction=true, techies_minefield_sign=true, techies_suicide_launch=true,
 	dark_seer_wall_of_replica=true, snapfire_lil_shredder=true,
 	dark_seer_vacuum=true, dark_seer_ion_shell=true, dark_seer_surge=true,
-	sniper_shrapnel=true, sniper_headshot=true, sniper_assassinate=true,
+	sniper_shrapnel=true, sniper_headshot=true, sniper_assassinate=true, sniper_concussive_grenade=true,
 	snapfire_firesnap_cookie=true,
 	marci_companion_run=true, axe_culling_blade=true, axe_berserkers_call=true, kez_grappling_claw=true,
 	ursa_enrage=true, ursa_overpower=true, troll_warlord_battle_trance=true,
