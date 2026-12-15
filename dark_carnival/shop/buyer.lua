@@ -307,6 +307,10 @@ function B.keep_for_fight(hero,name)
 	return false
 end
 
+function B.swap_substitute(hero,name,item)
+	return name and B.swap_rule(name)==4 and B.is_cap_item(name,item) and not B.keep_for_fight(hero,name)
+end
+
 local function shelter(hero,t)
 	local layout=B.box_layout
 	local dst
@@ -314,7 +318,7 @@ local function shelter(hero,t)
 		local item=NPC.GetItemByIndex(hero,i)
 		if not item then dst={slot=i,name="<empty>"}; break end
 		local name=Ability.GetName(item)
-		if name and B.swap_rule(name)==4 and B.is_cap_item(name,item) and not B.keep_for_fight(hero,name)
+		if B.swap_substitute(hero,name,item)
 			and not layout.owned[Entity.GetIndex(item)] then
 			-- Only an explicitly marked backpack item may be exposed to theft.
 			local price=B.item_cost(name,0) or 0
@@ -491,7 +495,7 @@ function B.try_swap_backpack()
 			local retry=B.swap_retry[idx]
 			local consumable=name=="item_moon_shard" or name=="item_aghanims_shard" or name=="item_ultimate_scepter_roshan"
 			local rule=B.swap_rule(name)
-			if not consumable and B.is_cap_item(name,it) and rule~=1 and rule~=4 then
+			if not consumable and B.is_cap_item(name,it) and rule~=1 and rule~=4 and (not ui.equip_only:Get() or rule==3) then
 				local ready=not retry or t>=retry.after
 				local candidate={slot=slot,item=it,name=name,equip=rule==3}
 				for _,dst in ipairs(free) do
@@ -1055,6 +1059,27 @@ end
 -- Direct Valve server net-event for toggling shop card pin/lock (verified via dc_action_dumper):
 -- CClientMsg_CustomGameEvent (280) "dark_carnival_lock_item" { item_index = <0-based slot> }
 -- Only toggles sent by this client belong to the automatic planner.
+-- Only verified automatic pins in this match survive a Lua reload. With no
+-- match ID the conservative fallback is to keep every unfamiliar pin.
+local function remember_pin(slot,observed)
+	if not (Config and Config.ReadString and Config.WriteString and GameRules and GameRules.GetMatchID) then return end
+	local ok,mid=pcall(GameRules.GetMatchID)
+	if not ok or not tonumber(mid) or tonumber(mid)<=0 or not slot or slot<0 or slot>12 then return end
+	local id=tostring(mid)
+	if B.pin_match~=id then B.pin_match,B.pin_seen=id,{} end
+	local key="auto_pin_"..slot
+	local old=B.pin_seen[slot]
+	if not old then
+		local good,val=pcall(Config.ReadString,"dc_shared",key,"")
+		if not good then return end
+		old=val or ""
+		if observed and not B.locked_slots[slot] and old==id.."/"..observed then B.locked_slots[slot]=observed end
+	end
+	local current=observed and observed==B.locked_slots[slot] and id.."/"..observed or ""
+	if old~=current then pcall(Config.WriteString,"dc_shared",key,current) end
+	B.pin_seen[slot]=current
+end
+
 function B.sync_pin(o,t)
 	local i=o.slot
 	B.locked_slots=B.locked_slots or {}
@@ -1067,6 +1092,7 @@ function B.sync_pin(o,t)
 			B.lock_pending[i]=nil
 		end
 	end
+	if not B.lock_pending[i] and o.item then remember_pin(i,o.pinned and o.item) end
 	if not o.pinned or B.locked_slots[i]~=o.item then B.locked_slots[i]=nil end
 	o.manual_pin=o.pinned and o.item~=nil and B.locked_slots[i]~=o.item
 end
@@ -1344,6 +1370,18 @@ end
 
 -- Recursive / step-by-step partial crafting:
 -- Respects the max-items cap (default 7) and saves gold when a "CRAFTABLE FROM INVENTORY" recipe is ready!
+-- When the same saved card is already pinned, spending on a useful part
+-- reduces the balance due by exactly the same amount. Leave room to combine.
+function B.pinned_start(o,money,cost,cur_cap,free)
+	if not o or not o.pinned or o.aug_fit=="curse" or o.defer or not o.item or not o.parts or #o.parts<2
+		or (cost or 0)<=money or money<math.max(420,cost*0.36) or (cur_cap or 6)>3 or (free or 0)<3
+		or B.NEVER_BUY[o.item] or B.purchase_block(o.item) or not B.slots_can_fit(o) then return false end
+	local pt=B.next_unowned_part(o,nil,money)
+	if not pt or pt.recipe or not pt.item or pt.price<300 or B.purchase_block(pt.item)
+		or B.part_priority(pt)<0 then return false end
+	return not buyer.skip[(o.item or "?")..":"..tostring(o.slot or 0)..":p"..tostring(pt.index)]
+end
+
 function B.pick_partial_craft(money)
 	local free_tot = B.free_total_slots()
 	if free_tot <= 0 then return nil, nil end
@@ -1443,7 +1481,8 @@ function B.pick_partial_craft(money)
 			)
 			local need_all = math.max(o.cost or 0, o.parts_sum or 0)
 			-- Never revive a rejected speculative purchase via the alternate buyer.
-			local can_start=owned_real>0 or is_ach_any or final_s or (o.part_net or 0)>0
+			local pinned_step=not final_s and o.item==st_item and B.pinned_start(o,money,need_all,cur_cap,free_tot)
+			local can_start=owned_real>0 or is_ach_any or final_s or (o.part_net or 0)>0 or pinned_step
 			if can_start and worth_craft and non_rec_miss > 0 and need_all > money then
 				-- Keep >= 2 free backpack craft buffer slots when starting a fresh card; >= 1 when finishing an upgrade or farming relics
 				local slot_ok = (non_rec_miss == 1 and owned_n > 0) or is_ach_r_pc or (free_tot >= 2)
@@ -1456,7 +1495,7 @@ function B.pick_partial_craft(money)
 						local clogs_6th_slot = (owned_real == 0) and (not o.is_boots_upgrade) and (not is_ach_any) and (cur_cap >= cap - 1) and (pt.price or 0) < 1200
 						local too_broke_new = (owned_real == 0) and (not o.is_boots_upgrade) and (not is_ach_any) and (not final_s) and money < need_all * 0.36 and (pt.price or 0) < 1200
 						local pk = k .. ":p" .. tostring(pt.index)
-						if not pt_is_tiny_raw and not clogs_6th_slot and not too_broke_new and not buyer.skip[pk] then
+						if (not pt_is_tiny_raw or pinned_step) and not clogs_6th_slot and not too_broke_new and not buyer.skip[pk] then
 							local sc = (is_ach_r_pc and 4200 or 0)
 								+ (ach_rp_pc and (ach_rp_sib_pc > 0 and 2600 or 1600) or 0)
 								+ (is_save_card and 2600 or 0)
@@ -3557,8 +3596,14 @@ local function auto_buy()
 				buyer.next = t + 0.45
 				return
 			end
-			finish_shopping("копим на закреплённый вручную "..save.item)
-			return
+			if not want_max_life and B.pinned_start(save,money,math.max(save.cost or 0,save.parts_sum or 0),B.owned_cap_count(shop.state),B.free_total_slots()) then
+				pick={}
+				for key,val in pairs(save) do pick[key]=val end
+				pick.kind="part"
+			else
+				finish_shopping("копим на закреплённый вручную "..save.item)
+				return
+			end
 		end
 	end
 	if not pick then

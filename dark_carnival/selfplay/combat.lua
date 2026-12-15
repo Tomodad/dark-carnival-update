@@ -2288,6 +2288,90 @@ end
 
 -- Prefer a real attack over a preferred orbit radius. Only the combat loop
 -- calls this after the native dodge pass. Keep hard threats and exits first.
+-- Hold a short, actually passable escape lane through changes of focus. A
+-- disappearing target or another HP loss should not reverse a successful run.
+function scope.peel(hero,pos,units,near,t,hp,goal)
+	local old=run.peel
+	if old and (t<old.at or t>old.until_t or old.room~=run.encounter) then run.peel=nil;old=nil end
+	if hp>0.53 or fight.brawl or run.minigame or run.guard_zone or spot.active or shared.dc_spotlight_active
+		or shared.dc_dodger_pending or t<(shared.dodge_until or 0) or NPC.IsStunned(hero)
+		or NPC.HasModifier(hero,"modifier_item_satanic_unholy") or NPC.HasModifier(hero,"modifier_item_satanic_active")
+		or fight.busy(hero) then run.peel=nil;return false end
+	local close,total=0,0
+	for _,u in ipairs(units) do
+		if u.visible~=false and not (u.decoy or u.prio_destroy or u.caster_boss) then
+			local d2=(pos.x-u.x)^2+(pos.y-u.y)^2
+			if d2<490^2 then
+				total=total+1
+				if d2<290^2 then close=close+1 end
+			end
+		end
+	end
+	local hurt=run.hit_at and t>=run.hit_at and t-run.hit_at<=1.35
+	if not old and not ((hp<=0.22 and hurt and close>0 and (goal or total>=2))
+		or (hp<=0.36 and close>=2 and total>=4) or (hp<=0.48 and hurt and total>=7 and close>=3)) then return false end
+	local hull=NPC.GetHullRadius(hero) or 24
+	local ms=Enum.ModifierState
+	local phased=(ms.MODIFIER_STATE_NO_UNIT_COLLISION and NPC.HasState(hero,ms.MODIFIER_STATE_NO_UNIT_COLLISION))
+		or NPC.HasModifier(hero,"modifier_item_phase_boots_active") or NPC.HasModifier(hero,"modifier_item_spider_legs_active")
+	local function valid(p)
+		return breakout_lane(pos,p,near,hull,phased) and breakout_safe(hero,pos,p,hull,t)
+	end
+	local stall=old and t-old.at>=0.26 and (pos-old.pos):Length2D()<24
+	if old and not stall and (old.dest-pos):Length2D()>78 and valid(old.dest)
+		and (t-old.at<0.24 or NPC.IsRunning(hero)) then
+		set_task("evade")
+		shared.kiting_until=t+0.28
+		return true
+	end
+	run.peel=nil
+	if close==0 or (hp>0.36 and total<5) or (run.peel_retry and t<run.peel_retry and t>=run.peel_retry-0.18) then return false end
+	run.peel_retry=t+0.14
+	local angle=goal and math.atan(goal.y-pos.y,goal.x-pos.x) or 0
+	local gdist=goal and (goal-pos):Length2D() or 0
+	local len=math.min(425,math.max(235,gdist>0 and gdist or 395))
+	local options={}
+	local prev=old and math.atan(old.dest.y-old.pos.y,old.dest.x-old.pos.x)
+	for j=0,15 do
+		local a=angle+j*math.pi/8
+		local dx,dy=math.cos(a)*len,math.sin(a)*len
+		local p=Vector(pos.x+dx,pos.y+dy,pos.z)
+		local gap=breakout_lane(pos,p,near,hull,phased)
+		if gap then
+			local progress=goal and gdist-(p-goal):Length2D() or 0
+			local score=gap*0.68+progress*0.62
+			if prev then score=score+math.cos(a-prev)*(stall and -155 or 95) end
+			for _,u in ipairs(units) do
+				if u.visible~=false and not u.decoy then
+					local x=u.x+(u.vx or 0)*0.4-pos.x
+					local y=u.y+(u.vy or 0)*0.4-pos.y
+					local d2=(x-dx)^2+(y-dy)^2
+					local radius=u.big and 540 or 365
+					if d2<radius*radius then score=score-(1-d2/(radius*radius))*(u.big and 510 or 165) end
+				end
+			end
+			options[#options+1]={dest=p,score=score}
+		end
+	end
+	table.sort(options,function(a,b) return a.score>b.score end)
+	for i=1,math.min(#options,8) do
+		local p=options[i].dest
+		if breakout_safe(hero,pos,p,hull,t) then
+			set_task("evade")
+			local sent,actual,redirected=order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,p)
+			if not sent then return false end
+			local dest=actual or p
+			if not redirected then run.peel={dest=dest,pos=pos,at=t,until_t=t+0.71,room=run.encounter} end
+			run.flee_lock,run.mv,run.spot,run.swing=nil,nil,nil,nil
+			run.last_move={pos=dest,attack=false,sent_t=t,until_t=t+0.67}
+			shared.kiting_until=t+0.32
+			think_log("MOVE","peel",string.format("Выход из толпы: hp=%d%% рядом=%d в радиусе 490=%d",math.floor(100*hp),close,total),1.2)
+			return true
+		end
+	end
+	return false
+end
+
 local function boss_attack_safe(hero,u,pos,hp,ranged)
 	if not u or not u.big or u.visible==false or u.decoy or u.prio_destroy or fight.brawl
 		or not spot.is_stage_boss(u.npc,u.name) or run.survive_boss then return false end
@@ -3217,6 +3301,8 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		snap_volley=volley, tide=tide,exit_rush=exit_rush,kiting=kiting_now, max_cp=cast_max_cp, trapped=trapped, boss_uptime=solo_boss,
 		no_dash=is_tethered or is_rooted or exit_rush, chain_escape=kiting_now and not spot.active}) then return true end
 	-- Step away between swings, keeping ready attacks in reach unless contact is lethal.
+	if not (exit_rush or trapped or is_tethered or shield or (target and target.prio_destroy))
+		and (hp<0.49 or run.peel) and scope.peel(hero,pos,units,close_u,t,hp,goal or anchor) then return true end
 	if largo and not (shield or exit_rush or door_left or trapped or is_tethered or run.guard_zone
 		or fight.brawl or shared.dc_dodger_pending or NPC.IsStunned(hero) or (target and target.prio_destroy))
 		and close_melee>0 and (hp<0.50 or (close_melee>=2.5 and hp<0.80) or (not ready and close_melee>=2))
@@ -4769,7 +4855,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 			ctx.landing_units=fight.enemies(hero,Entity.GetAbsOrigin(hero),2320)
 			if wants("Survive") and not wants("DefeatBoss") then
 				ctx.wave_left=phase_left()
-				if ctx.wave_left and ctx.wave_left<=26 then ctx.exit_goal=scope.exit_spot(hero) end
+				if ctx.wave_left and ctx.wave_left<=55 then ctx.exit_goal=scope.exit_spot(hero) end
 			end
 		end
 	end

@@ -137,6 +137,10 @@ do
 	ui.auto_swap:ForceLocalization(language_code=="ru" and "Автосвап из рюкзака" or "Auto swap backpack")
 	ui.auto_swap:ToolTip(language_code=="ru" and "В автоигре заполняет пустые слоты и возвращает более сильные вещи из рюкзака. Защита от кражи настраивается отдельно."
 		or "During autoplay, fill empty slots and equip better items from the backpack. Theft protection is independent.")
+	ui.equip_only=inventory:Find("Equip Selection Only") or inventory:Switch("Equip Selection Only",false,"\u{f0ca}")
+	ui.equip_only:ForceLocalization(ru and "Брать только «В основу»" or "Only items marked Equip")
+	ui.equip_only:ToolTip(ru and "Обычный автосвап берёт из рюкзака только отмеченные «В основу» вещи. Возврат после ящика работает отдельно."
+		or "Only bring items marked Equip out of the backpack. Box recovery is independent.")
 	ui.box_swap = inventory:Find("Protect Items From Cogliacci") or inventory:Switch("Protect Items From Cogliacci", true, "\u{f3ed}")
 	ui.box_swap:ForceLocalization(language_code=="ru" and "Прятать вещи от Кольяччи" or "Protect items from Cogliacci")
 	ui.box_swap:ToolTip(language_code=="ru" and "В автоигре прячет до трёх вещей. Сначала занимает свободные ячейки, потом меняет с вещами «Подмена». После угрозы возвращает свои вещи в прежние слоты."
@@ -338,12 +342,13 @@ do
 	B.swap_rows=rows
 	local function refresh_rows(hero)
 		local show=B.swap_custom and (ui.auto_swap:Get() or ui.box_swap:Get())
-		local visible,priority,capacity={},0,0
+		local visible,priority,capacity,equipped={},0,0,0
 		if hero and show then
 			for i=0,8 do
 				local it=NPC.GetItemByIndex(hero,i)
 				local name=it and Ability.GetName(it)
-				if i>=6 and (not name or rule(name)==4) then capacity=capacity+1 end
+				if i>=6 and (not name or B.swap_substitute(hero,name,it)) then capacity=capacity+1 end
+				if name and rule(name)==3 then equipped=equipped+1 end
 				if name and not visible[name] then
 					if rule(name)==2 and i<6 then priority=priority+1 end
 					visible[name]=i
@@ -366,6 +371,7 @@ do
 			if not next(visible) then hint=ru and "Вещи появятся в матче" or "Items appear during play"
 			elseif ui.box_swap:Get() and ui.swap_only:Get() and priority==0 then hint=ru and "Нет выбранных в 1–6" or "No priorities in slots 1–6"
 			elseif ui.box_swap:Get() and capacity==0 then hint=ru and "Рюкзак полон · выберите «Подмена»" or "Full backpack · select Substitute"
+			elseif ui.auto_swap:Get() and ui.equip_only:Get() and equipped==0 then hint=ru and "Выберите вещи «В основу»" or "Mark items as Equip"
 			else hint=ru and "1–6 · слоты, Р · рюкзак" or "1–6 · slots, B · backpack" end
 		end
 		if previous_hint~=(hint or false) then
@@ -393,9 +399,10 @@ do
 			elseif initialized and last_native==true and mode==native then mode=disabled end
 			if ui.swap_mode:Get()~=mode then ui.swap_mode:Set(mode) end
 		end
-		waiting=mode==native and restoring and not on or false
+		-- A user can also toggle the built-in switch on its own page, mid-return.
+		waiting=mode==native and not not restoring
 		local desired=mode==native and not waiting
-		if widget and on~=desired and (changed or desired) then
+		if widget and on~=desired and (changed or desired or waiting) then
 			pcall(widget.Set,widget,desired)
 			widget,on=native_widget()
 		end
@@ -414,6 +421,7 @@ do
 		if text~=previous_status or changed then
 			ui.swap_status:ForceLocalization(text)
 			ui.auto_swap:Visible(ours)
+			ui.equip_only:Visible(ours and ui.auto_swap:Get())
 			ui.box_swap:Visible(ours)
 			ui.swap_only:Visible(ours and ui.box_swap:Get())
 			previous_status=text
@@ -435,11 +443,13 @@ do
 	ui.swap_mode:SetCallback(function() sync_mode(true) end)
 	local function visibility()
 		ui.swap_only:Visible(B.swap_custom and ui.box_swap:Get())
+		ui.equip_only:Visible(B.swap_custom and ui.auto_swap:Get())
 		invalidate()
 	end
 	ui.box_swap:SetCallback(visibility)
 	ui.auto_swap:SetCallback(visibility)
 	ui.swap_only:SetCallback(invalidate)
+	ui.equip_only:SetCallback(invalidate)
 	sync_mode(false)
 end
 

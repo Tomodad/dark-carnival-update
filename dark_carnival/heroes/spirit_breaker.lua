@@ -131,6 +131,23 @@ function hb.spirit_breaker(hero, ctx, allow_fn)
 		local best_u, best_score = nil, -math.huge
 		local whistle=fight.has_relic(hero,"frenzied_whistle")
 		local dice=fight.has_relic(hero,"heavy_dice")
+		local repeated=false
+		-- Whistle can add two uncontrollable long charges. Count the return
+		-- walk before the first order, including mana needed for Bulldoze.
+		if whistle then
+			local reserve=0
+			if bull and not bulldozing(hero) then reserve=Ability.GetManaCost(bull) or 0 end
+			local mana=NPC.GetMana(hero) or 0
+			local extra=math.min(2,math.max(0,math.floor(mana/math.max(1,Ability.GetManaCost(chg) or 0))-1))
+			if extra>0 then
+				repeated=true
+				local back=ctx.exit_goal and dist(hx,hy,ctx.exit_goal.x,ctx.exit_goal.y) or 0
+				local deadline=9+(back+extra*2500)/math.max(225,NPC.GetMoveSpeed(hero) or 300)
+				if ctx.hp<0.7 or (ctx.wave_left and ctx.wave_left<=deadline)
+					or (#units<3 and not ctx.big) or hb.enemies_in(units,hx,hy,550)>=9
+					or mana<(1+extra)*(Ability.GetManaCost(chg) or 0)+reserve then return false end
+			end
+		end
 		local speed=math.max(500,(NPC.GetMoveSpeed(hero) or 300)+(scope.special(chg,{"movement_speed"}) or 0))
 		local width=math.max(135,hb.radius(chg,275)-45)
 		local cap=ctx.hp<0.62 and 3 or (bulldozing(hero) and 7 or 5)
@@ -147,7 +164,7 @@ function hb.spirit_breaker(hero, ctx, allow_fn)
 					and dist(x,y,ctx.exit_goal.x,ctx.exit_goal.y)>dist(hx,hy,ctx.exit_goal.x,ctx.exit_goal.y)+225
 				local score=(u.weight or 1)+math.min(6,n)*(dice and 1.0 or 0.78)-d/1800
 				if regalia then score=score+math.floor(d/600)*0.65 end
-				if whistle and ctx.hp<0.62 and not u.big then score=score-3 end
+				if repeated and not u.big and not u.hero and n<3 then score=-math.huge end
 				if not beyond and (u.big or u.hero or n>=2) and (not whistle or ctx.hp>=0.60 or u.big) and score>best_score and dist(hx,hy,x,y)<=1600
 					and landing(landing_units,x,y,lead,u,cap)<=cap
 					and fight.safe_dash(ctx,u.x,u.y) and fight.safe_dash(ctx,x,y) then

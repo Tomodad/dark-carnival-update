@@ -770,8 +770,6 @@ local function prepare_shop(job)
 				if pvis and pvis.view == v and pvis.aug_fit == offer.aug_fit then
 					offer.visual = pvis
 				end
-			elseif tracked ~= nil then
-				B.locked_slots[i] = nil
 			end
 		end
 	end
