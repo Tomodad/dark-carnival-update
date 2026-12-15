@@ -273,7 +273,7 @@ local function sprint(item,beh,ctx)
         or ctx.in_airlock or ctx.minigame or NPC.IsStunned(hero)
         or (not ctx.sprint_move and #ctx.units==0 and not NPC.IsRunning(hero) and not NPC.IsAttacking(hero))
         or active_on(hero,item) or fight.busy(hero) then return false end
-    local duration=special(item,{"duration","active_duration"})
+    local duration=special(item,{"sprint_duration","duration","active_duration"})
     local row=receipt(item,hero,duration>0 and duration or 4)
     if Ability.CastNoTarget(item,false,ctx.push==true,true,ctx.tag)==false then return false end
     receipts[receipt_id(item,hero)]=row

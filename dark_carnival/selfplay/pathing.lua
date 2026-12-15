@@ -1844,6 +1844,35 @@ local function recover_plate(hero, pos, peers, ready, buttons, t, valid)
 	return true
 end
 
+-- The trigger often lies across a route to an offset search point. Merely
+-- returning from stand_on_plate leaves that previous move running.
+local function hold_button(hero,pos,pad,t)
+    if run.in_airlock then
+        local c=run.plate_contact
+        if not c or c.hero~=hero or c.stage~=run.encounter or c.room~=run.airlock_at
+            or t<c.at or t-c.at>0.48 or (pos-c.pos):Length2D()>105 then
+            c={hero=hero,stage=run.encounter,room=run.airlock_at,pos=Vector(pos.x,pos.y,pos.z)}
+            run.plate_contact=c
+        end
+        c.at=t
+        if pad and (pos-pad):Length2D()<=98 then c.pad=pad end
+        run.plate_spot,run.plate_spot_advance=c.pad or c.pos,nil
+        run.plate_arrived,run.plate_lock_until=t,t+0.38
+        run.plate_settled,run.plate_recheck,run.plate_watch=nil,nil,nil
+        if NPC.IsRunning(hero) and t>=(c.retry or 0) and t>=(run.manual_until or 0) and not fight.busy(hero) then
+            local stopped=order(ORDER.DOTA_UNIT_ORDER_STOP)
+            c.retry=t+(stopped and 0.21 or 0.065)
+            if stopped then
+                run.path,run.progress,run.last_move,run.redirect_move=nil,nil,nil,nil
+                if not c.reported then log("plate: stopped on local trigger"); c.reported=true end
+            end
+        end
+    end
+    run.plate_since,run.plate_direct_until=t,nil
+    set_task("plate")
+    return true
+end
+
 local function stand_on_plate(hero, max_anchor, max_radius)
 	local t = now()
 	local pos = Entity.GetAbsOrigin(hero)
@@ -2026,6 +2055,7 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 			-- Both clients must agree who stays, even after a long overlap.
 			local should_yield = my_idx > sid and overlap_age >= 0.35
 			if should_yield then
+				run.plate_contact=nil
 				run.plate_avoid = run.plate_avoid or {}
 				run.plate_avoid[#run.plate_avoid + 1] = {pos = Vector(pos.x, pos.y, pos.z), until_t = t + 10.0}
 				if my_pad then
@@ -2035,20 +2065,31 @@ local function stand_on_plate(hero, max_anchor, max_radius)
 				run.plate_direct_until = t + 3.5
 				log("plate: yielding shared button to ally", string.format("d=%.0f overlap=%.1fs", sharer_d, overlap_age))
 			else
+				if my_idx<sid then return hold_button(hero,pos,my_pad,t) end
+				run.plate_contact=nil
 				run.plate_since = t
 				set_task("plate")
 				return true
 			end
 		else
 			run.plate_overlap_since = nil
-			run.plate_since = t
-			run.plate_direct_until = nil
-			set_task("plate")
-			return true
+			return hold_button(hero,pos,my_pad,t)
 		end
 	else
 		run.plate_entered_at = nil
 		run.plate_overlap_since = nil
+        local c=run.plate_contact
+        run.plate_contact=nil
+        -- A single delayed objective packet is not a new order. Never extend
+        -- this grace without a fresh local modifier or when a teammate owns it.
+        if run.in_airlock and c and c.hero==hero and c.stage==run.encounter and c.room==run.airlock_at
+            and t>=c.at and t-c.at<=0.38 and (c.pos-pos):Length2D()<86
+            and in_bounds(c.pad or c.pos) and not is_avoided(c.pos)
+            and not plate_occupied(c.pad or c.pos,94) then
+            run.plate_contact=c
+            set_task("plate_go","checking")
+            return true
+        end
 	end
 
 	-- Reconsider a locked target when another hero arrives first, including during

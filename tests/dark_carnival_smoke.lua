@@ -1281,6 +1281,234 @@ local function run(ru)
     return second_orders
 end
 
+local function regressions3890()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2003
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,run,H,B,s=api.play,world.hero,api.match,api.haz,api.B,api.storefront
+    local old_frame,old_enemies=GlobalVars.GetFrameCount,NPCs.InRadius
+    GlobalVars.GetFrameCount=function() return math.floor(world.t*60) end
+    NPCs.InRadius=function() return {} end
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    hero.name,hero.items,hero.pos="npc_dota_hero_gyrocopter",{},Vector(0,0,128)
+    hero.attack_range,hero.ranged,hero.speed,hero.abilities=365,true,390,{}
+    run.next_order,run.next_think,run.swing,run.last_move=0,0,nil,nil
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    run.objectives={Survive=false}
+    play.shared.dc_dodger_native_active=true
+    play.ui.enable:Set(true)
+    play.ui.objectives:Set(true)
+    local function unit(name,x,hp)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=9000})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
+    end
+    do
+        local D=play.use("assets.dc_dodger")
+        local ctx={diff=5,items=false,is_boss=true,encounter="combat_15_cogliacci"}
+        local function start(ms)
+            D.reset();H.reset();world.t=world.t+3
+            hero.speed,hero.attack_range,hero.pos,hero.move_to=ms,600,Vector(0,0,128),nil
+            H.tick(hero)
+            return H.active_list()
+        end
+        local function lane(x,y,vy)
+            local vx=770
+            local speed=math.sqrt(vx*vx+vy*vy)
+            return {sh="capsule",layer="lin",t=3,dt="pure",wheel=true,w=70,spd=speed,dist=3400,
+                x=x,y=y,vx=vx,vy=vy,ux=vx/speed,uy=vy/speed,t0=world.t,t_exp=world.t+4.4,bkb=true,label="cog_wheel_projectile_l"}
+        end
+        -- Wheel positions extrapolated to the same instant, then mirrored.
+        for _,sign in ipairs({1,-1}) do
+            for _,ms in ipairs({112,200,320,474}) do
+                local list=start(ms)
+                list[1],list[2]=lane(20,-8*sign,12*sign),lane(-1235,122*sign,12*sign)
+                list[3],list[4]=lane(-1597,-33*sign,12*sign),lane(-1729,-184*sign,12*sign)
+                assert(D.tick(hero,ctx) and D.commit,"no movement under staggered wheels")
+                local c=D.commit
+                local s=H.eval_segment(0,0,c.x,c.y,world.t,ms,nil,0.07,{lag=0.1,look=2.7})
+                assert(s.wheel_now==1 and s.wheel_hits and s.imminent_mid,"current hit lost for defensive items")
+                assert((s.wheel_direct or 0)<=(ms==112 and 1 or 0),"another direct collision")
+                if ms==200 then
+                    local d=math.sqrt(c.x*c.x+c.y*c.y)
+                    assert(c.y*sign< -272,"late decision into the next row")
+                    for i=1,290 do
+                        local t=i/100
+                        local u=math.max(0,t-0.14)
+                        local f=math.min(1,(math.min(0.45,u)*200+math.max(0,u-0.45)*112)/d)
+                        for j=2,4 do
+                            local w=list[j]
+                            assert((c.x*f-w.x-w.vx*t)^2+(c.y*f-w.y-w.vy*t)^2>94^2,"wheel on speed loss")
+                        end
+                    end
+                end
+            end
+        end
+        D.reset();H.reset()
+        hero.speed,hero.attack_range,hero.pos,hero.move_to=390,365,Vector(0,0,128),nil
+    end
+    do
+        local p,stop=play.plates,Enum.UnitOrder.DOTA_UNIT_ORDER_STOP
+        local old_scene,old_info=p.get_scene_lists,p.ally_info
+        p.get_scene_lists=function() return {},{} end
+        p.ally_info=function() return {},{},nil end
+        run.in_airlock,run.airlock_at,run.encounter=true,world.t-10,"combat_13_holdout_stadium"
+        run.objectives={StandOnPressurePlate=false,GoShopping=true,TalkToEventNPC=true}
+        local pad=Vector(-9133,5691,128)
+        local goal=Vector(-9078,5916,128)
+        hero.pos,hero.move_to,hero.mods[play.PLATE]=pad,goal,true
+        run.plate_spot,run.plate_since,run.task=goal,world.t-0.2,"plate_go"
+        run.last_move={pos=goal,sent_t=world.t-0.16,attack=false}
+        local before=orders[stop] or 0
+        assert(play.stand_on_plate(hero) and run.task=="plate","local trigger before HUD")
+        assert(orders[stop]==before+1 and not hero.move_to and not run.last_move,"old movement crosses the button")
+        assert((run.plate_spot-pad):Length2D()<1,"old destination retained")
+        run.objectives.StandOnPressurePlate=true
+        world.t=world.t+0.12
+        assert(play.stand_on_plate(hero) and orders[stop]==before+1,"repeated stop")
+        hero.mods[play.PLATE]=nil
+        world.t=world.t+0.21
+        assert(play.stand_on_plate(hero) and run.plate_contact and not hero.move_to,"one delayed packet lost the plate")
+        hero.mods[play.PLATE]=true
+        world.t=world.t+0.09
+        assert(play.stand_on_plate(hero) and run.task=="plate","modifier restored")
+        hero.mods[play.PLATE]=nil
+        run.objectives.StandOnPressurePlate=false
+        world.t=world.t+0.43
+        play.stand_on_plate(hero)
+        assert(not run.plate_contact and run.task~="plate","unconfirmed plate stuck")
+        hero.pos,hero.move_to=Vector(0,0,128),nil
+        p.get_scene_lists,p.ally_info=old_scene,old_info
+        run.in_airlock,run.airlock_at,run.plate_spot,run.plate_watch=false,nil,nil,nil
+        run.encounter,run.objectives="combat_12_cosmic_voids",{Survive=false}
+    end
+    do
+        local D=play.use("assets.dc_dodger")
+        local ctx={diff=5,items=false,is_boss=true,encounter="combat_15_cogliacci",target_x=-245,target_y=-1141,attack_range=1580}
+        local function whip(x,y)
+            return {sh="circle",layer="pt",t=3,dt="magic",cc=true,r=360,whip=true,x=x,y=y,t0=world.t,
+                t_hit=world.t+1.63,t_exp=world.t+2.42,dmax=3100,guarded=true,label="cog_whip_aoe",ability_name="dark_carnival_cogliacci_whip"}
+        end
+        for _,ms in ipairs({320,350,410,490}) do
+            for j=0,3 do
+                D.reset();H.reset();world.t=world.t+4
+                hero.speed,hero.attack_range,hero.pos,hero.move_to=ms,1580,Vector(0,0,128),nil
+                H.tick(hero)
+                local a=H.active_list()
+                a[1]=whip(-45,-35)
+                if j>=1 then a[2]=whip(-560,12) end
+                if j>=2 then a[3]=whip(440,-80) end
+                if j>=3 then a[4]=whip(-60,-550) end
+                local ok=D.tick(hero,ctx)
+                local c=D.commit or {x=0,y=0}
+                local s=H.eval_segment(0,0,c.x,c.y,world.t,ms,nil,0.07,{lag=0.11})
+                assert(ok and D.commit and not s.imminent_mid and s.end_danger==0,"whip escape failed")
+                local d=((c.x+245)^2+(c.y+1141)^2)^0.5
+                if ms>=350 and j<3 then assert(d<900,"long range pulled the hero away from Cogliacci") end
+                if j==3 then assert(c.y>0,"crossed a blocked side to get closer") end
+                local f=math.min(1,ms*(1.63-0.18)/math.max(1,(c.x^2+c.y^2)^0.5))
+                for _,h in ipairs(a) do
+                    assert((f*c.x-h.x)^2+(f*c.y-h.y)^2>(h.r+24)^2,"moved into a whip before impact")
+                end
+            end
+        end
+        D.reset();H.reset()
+        hero.speed,hero.attack_range,hero.pos,hero.move_to=390,365,Vector(0,0,128),nil
+    end
+    do
+        H.reset()
+        local boss,room=play.shared.boss_active_name,play.shared.run_stage
+        local morph=npc("npc_dota_morphling_automaton",3,1600,-300)
+        local ally=npc("npc_dota_hero_sniper",2,550,-1400)
+        local friend=npc("npc_dota_thinker",2,600,2100)
+        local name="dark_carnival_morphling_automaton_sniper_shrapnel"
+        play.shared.boss_active_name,play.shared.run_stage=nil,"combat_9_morphling_automaton"
+        H.tick(hero)
+        local function fx(id,owner,suffix)
+            H.on_particle_create({index=id,fullName="particles/sniper_shrapnel"..(suffix or "")..".vpcf",entity=owner})
+        end
+        local function marker(id,x,r)
+            H.on_particle_create({index=id,fullName="particles/calldown_marker.vpcf",entity=morph})
+            H.on_particle_update({index=id,controlPoint=0,position=Vector(x,640,128)})
+            H.on_particle_update({index=id,controlPoint=2,position=Vector(0.7,0,0)})
+            H.on_particle_update({index=id,controlPoint=1,position=Vector(r,0,0)})
+            H.tick(hero)
+            return H.query(x,640,world.t).primary
+        end
+        fx(221,ally,"_launch")
+        local generic=marker(222,-2900,300)
+        assert(generic and generic.ability_name~=name,"allied Sniper claimed an unrelated circle")
+        fx(223,morph,"_launch")
+        H.tick(hero)
+        assert(not H.query(1600,-300,world.t).primary,"launch treated as an eight-second zone around the caster")
+        for i=1,3 do
+            local a=marker(223+i,920*i,300)
+            assert(a and a.guarded and a.ability_name==name and math.abs(a.t_hit-world.t-1.2)<0.001,"wrong Shrapnel wave or damage delay")
+            world.t=world.t+0.8
+        end
+        local strike=marker(227,-1800,450)
+        assert(strike and strike.label=="morph_str_strike","mixed up Adaptive Strike with Shrapnel")
+        fx(228,friend)
+        fx(229,ally)
+        fx(230,morph)
+        H.on_particle_update({index=230,controlPoint=0,position=Vector(115,2100,128)})
+        H.on_particle_update_ent({index=230,controlPoint=0,entity=morph})
+        H.tick(hero)
+        local zone=H.query(115,2100,world.t).primary
+        assert(zone and zone.t==2 and zone.guarded and zone.sh=="zone" and zone.ability_name==name,"ground Shrapnel followed its caster")
+        assert(not H.query(600,2100,world.t).primary and not H.query(550,-1400,world.t).primary,"friendly Shrapnel blocked path")
+        local g,c,d=Modifier.GetName,Modifier.GetCaster,Modifier.GetDieTime
+        Modifier.GetName=function(m) return m.name end
+        Modifier.GetCaster=function() return nil end
+        Modifier.GetDieTime=function() return -1 end
+        local node=npc("npc_dota_thinker",3,-575,-2100)
+        local mod={name="modifier_"..name.."_thinker"}
+        H.on_modifier_create(friend,mod)
+        H.on_modifier_create(node,mod)
+        world.t=world.t+4.1
+        H.tick(hero)
+        assert(not H.query(600,2100,world.t).primary,"friendly Shrapnel thinker with missing caster")
+        local h=H.query(-575,-2100,world.t).primary
+        assert(h and h.guarded and h.ability_name==name and h.t==2,"enemy Shrapnel lost its thinker before 8s")
+        local stale=marker(231,-2800,300)
+        assert(stale and stale.ability_name~=name,"stale launch leaked into a later attack")
+        world.t=world.t+4.06
+        H.tick(hero)
+        assert(not H.query(-575,-2100,world.t).primary and not H.query(115,2100,world.t).primary,"Shrapnel survived its duration")
+        Modifier.GetName,Modifier.GetCaster,Modifier.GetDieTime=g,c,d
+        play.shared.boss_active_name,play.shared.run_stage=boss,room
+        H.reset()
+    end
+    do
+        local cast=Ability.CastNoTarget
+        local items,mods,mana,moving=hero.items,hero.mods,hero.mana,hero.move_to
+        local it=ability("item_slippers_of_the_abyss",{cast_point=0,mana_cost=20,charges=2,specials={duration=1,sprint_duration=4.5}})
+        hero.items,hero.mods,hero.mana,hero.move_to={[0]=it,[it.name]=it},{},100,Vector(120,50,128)
+        local n=0
+        Ability.CastNoTarget=function(item)
+            assert(item==it,"unexpected item during sprint")
+            n=n+1
+            return true
+        end
+        local function kick() return play.fight.abyss_tick(hero,"dc_selfplay",false) end
+        assert(kick() and n==1,"first sprint")
+        it.charges=1
+        world.t=world.t+4.15
+        assert(not kick() and n==1,"spent second charge before sprint_duration")
+        world.t=world.t+0.38
+        assert(kick() and n==2,"missed expiry of sprint_duration")
+        Ability.CastNoTarget=cast
+        hero.items,hero.mods,hero.mana,hero.move_to=items,mods,mana,moving
+    end
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    GlobalVars.GetFrameCount,NPCs.InRadius=old_frame,old_enemies
+    io.stdout:write("3.8.90: Wheel of Wonder, Morph Shrapnel and pressure plates OK\n")
+end
+
 local function regressions3889()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -16266,7 +16494,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3889(); regressions3888(); regressions3887(); regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3890(); regressions3889(); regressions3888(); regressions3887(); regressions3886(); regressions3885(); regressions3884(); regressions3883(); regressions3882(); regressions3881(); regressions3880(); regressions3879(); regressions3878(); regressions3877(); regressions3876(); regressions3875(); regressions3874(); regressions3873(); regressions3872(); regressions3871(); regressions3870(); regressions3869(); regressions3868(); regressions3867(); regressions3866(); regressions3865(); regressions3864(); regressions3863(); regressions3862(); regressions3861(); regressions3860(); regressions3859(); regressions3858(); regressions3857(); regressions3856(); regressions3855(); regressions3854(); regressions3853(); regressions3852(); regressions3851(); regressions3850(); regressions3849(); regressions3848(); regressions3847(); regressions3846(); regressions3845(); regressions3844(); regressions3843(); regressions3842(); regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end

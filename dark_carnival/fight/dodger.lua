@@ -1800,6 +1800,10 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	local atk_r = (ctx and ctx.attack_range) or (NPC.GetAttackRange and NPC.GetAttackRange(hero)) or 180
 	local is_ranged = (NPC.IsRanged and NPC.IsRanged(hero)) == true or atk_r >= 320
 	local is_wheel = (q.primary and q.primary.wheel) == true
+    local crossing=is_wheel and #flying_w>1 and not (spot_sz or def.tethered or tether_anchor or q.outside_safe)
+    if crossing and q.min_tti<=0.24 then
+        wheels.look=math.max(HAZ.WHEEL_LOOK,math.min(2.65,1.25+260/ms))
+    end
 	local radial = q.primary and (q.primary.radial_ray or q.primary.pugna_warning or q.primary.icicle_warning)
 	local is_tether_break = (q.primary and q.primary.break_tether) == true
 	local tb_x, tb_y, tb_d0 = nil, nil, 0
@@ -2020,7 +2024,18 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			end
 			-- A glancing route should lose to open space even if it preserves DPS.
 			-- When boxed in (rank == 2.5), centering the narrow gap dominates future risk along the lane!
-			if seg.wheel_gap then sc = sc - (HAZ.WHEEL_GAP-seg.wheel_gap)*(rank == 2.5 and 240 or 65) end
+			local overlap=crossing and seg.wheel_now and not (seg.outside_safe or seg.other_hit or seg.guarded)
+            if overlap then
+                local hits=seg.wheel_direct or 0
+                -- The first contact is unavoidable on this frame. Minimize
+                -- real follow-up collisions before considering the safety pad.
+                rank=hits==0 and 2.46 or 2-math.min(6,hits)*0.10
+                local margin=seg.wheel_next_gap or HAZ.WHEEL_GAP
+                sc=sc+margin*125+math.min(2.5,seg.wheel_next_tti or 2.5)*1300-ft*1400
+                if margin>=0 then sc=sc+1450 end
+            elseif seg.wheel_gap then
+                sc=sc-(HAZ.WHEEL_GAP-seg.wheel_gap)*(rank==2.5 and 240 or 65)
+            end
 			if is_wheel and not spot_sz and wheels.dot and dist>10 then
 					if dist<94 then sc=sc-(94-dist)*14 end
 					if wheels.dot<0 then sc=sc+wheels.dot*(q.min_tti<0.7 and 2150 or 1000) end
@@ -2040,7 +2055,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 					sc=sc+math.min(150,lateral)*36
 				end
 			end
-			if has_wheels and rank == 3 then
+			if has_wheels and (rank == 3 or (overlap and not seg.wheel_direct)) then
 				sc = sc - wheel_future_risk(cx,cy,t+t_reach,t,def.hull,flying_w,spawn_w,w_ax,w_ay,hx,hy,ft,w_lag)
 			end
 			if is_wheel and rank>=2.5 and dist>10 and cur_ux then
@@ -2048,7 +2063,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 					sc=sc+dot*410-ft*600
 					if dot<0 then sc=sc+dot*520 end
 				end
-				if seg.wheel_hits and not seg.other_hit and not seg.outside_safe and best_rank < 3 then
+				if seg.wheel_hits and not overlap and not seg.other_hit and not seg.outside_safe and best_rank < 3 then
 				-- In a dense volley there may be no safe stationary endpoint.
 				-- Protect the next step before optimizing a later direction change.
 				local f = math.min(1,0.40/math.max(0.01,t_reach))
@@ -2132,6 +2147,17 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 					sc = sc + uptime * up_scale * (spot_sz and 0.20 or 1)
 				end
 				-- Ranged hero: never step face-first into melee range (< 300-320u) when dodging!
+				-- Дальнобойный герой может доставать до Кольяччи с самого края арены.
+				-- Из равно безопасных шагов под кнутом выбираем тот, после которого ближе к боссу и следующему прожектору.
+				if is_boss and is_ranged and q.primary and q.primary.whip and type(ctx.encounter)=="string"
+					and ctx.encounter:find("cogliacci",1,true) and not (suppress_pull or q.spread or ctx.exit_x or tether_anchor)
+					and strictly_safe and rank==3 and seg.exposure==0 and crowd_pen>=-180 and dt>=465
+					and (q.min_tti or 0)>t_reach+w_lag+0.07 then
+					local old=math.sqrt((hx-tx)^2+(hy-ty)^2)
+					local goal=math.min(800,math.max(540,atk_r-70))
+					local gain=math.max(0,old-goal)-math.max(0,dt-goal)
+					sc=sc+math.min(830,math.max(0,gain)*2.5)
+				end
 				local min_r_stand = enraged_boss and 580 or (is_boss and 300 or 320)
 				if is_ranged and dt < min_r_stand then
 					sc = sc - (min_r_stand - dt) * 4.8
@@ -2194,6 +2220,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 				best = {
 					x = cx, y = cy, z = hz_z,
 					safe = strictly_safe and (not seg.pie_slack or seg.pie_slack>=0),
+                    overlap=overlap,
 
 					t_reach = t_reach, sc = sc,
 				}
@@ -2209,7 +2236,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 		local gap=D.primal_gap(hero,hpos,def,pri,filter_fn,blockers,cur_ux,cur_uy)
 		if gap then return gap,gap.t_reach end
 	end
-	if is_wheel and best_rank<2.8 and #flying_w>1 and not (spot_sz or tether_anchor or q.spread)
+	if is_wheel and best_rank<2.8 and #flying_w>1 and not (spot_sz or tether_anchor or q.spread or (best and best.overlap))
 		and (not D.turn_checked or t<D.turn_checked or t-D.turn_checked>=0.105) then
 		D.turn_checked=t
 		local turn=D.wheel_turn(hero,hpos,def,filter_fn,flying_w,spawn_w,blockers,w_lag,cur_ux,cur_uy)

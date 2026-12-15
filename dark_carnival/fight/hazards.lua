@@ -92,7 +92,7 @@ local KV_ABILITIES = {
 	["dark_carnival_morphling_automaton_muerta_the_calling"] = {t=3, sh="zone", dt="magic", cc=true, cp=0.1, r=150, d=400, dur=8, dmin=500, dmax=700},
 	["dark_carnival_morphling_automaton_oracle_fortunes_end"] = {t=2, sh="capsule", dt="magic", cc=true, ch=2.5, w=100, d=2000, spd=1200, dmax=840},
 	["dark_carnival_morphling_automaton_snapfire_scatterblast"] = {t=3, sh="capsule", dt="magic", cp=0.4, w=300, ew=700, d=1400, spd=3000, dmax=1680, no_lazy=true},
-	["dark_carnival_morphling_automaton_sniper_shrapnel"] = {t=1, sh="zone", dt="magic", cp=0.4, dly=0.8, r=300, dur=8, dmin=300, dmax=420},
+	["dark_carnival_morphling_automaton_sniper_shrapnel"] = {t=2, sh="zone", dt="magic", cp=0.4, dly=1.2, r=300, dur=8, dmin=300, dmax=420},
 	["dark_carnival_morphling_automaton_spirit_breaker_nether_strike"] = {t=3, sh="circle", dt="magic", pbaoe=true, cc=true, cp=1.2, r=350, dmax=2100},
 	["dark_carnival_morphling_automaton_str_adaptive_strike"] = {t=2, sh="circle", dt="magic", pbaoe=true, cc=true, cp=0.2, dly=1.4, r=450, dur=3.6},
 	["dark_carnival_morphling_automaton_str_waveform"] = {t=2, sh="capsule", dt="magic", cp=1.2, w=250, d=2000, spd=1250, dmax=800},
@@ -549,7 +549,7 @@ local PARTICLE_RULES = {
 	{pat = "sun_strike_team",                              sh = "circle",    t = TIER_LETHAL, dt = "pure",  bkb = true, r = 200, dly = 1.65, exact_tti = true, ttl = 2.0, dmax = 1500, cp_rad = 1, enemy_only = true, ally_hero = "invoker"},
 	{pat = "kunkka_spell_torrent_bubbles",                 sh = "circle",    t = TIER_HEAVY,  dt = "magic", cc = true, r = 250, dly = 1.55, exact_tti = true, ttl = 2.0, dmax = 900, cp_rad = 1, enemy_only = true, ally_hero = "kunkka"},
 	{pat = "lina_spell_light_strike_array_ray",            sh = "circle",    t = TIER_HEAVY,  dt = "magic", cc = true, r = 250, dly = 0.50, ttl = 0.9, dmax = 850, cp_rad = 1, enemy_only = true, ally_hero = "lina"},
-	{pat = "sniper_shrapnel",                              sh = "zone",      t = TIER_CHIP,   dt = "magic", r = 300, ttl = 8.0, dmax = 420, cp_rad = 1, enemy_only = true, ally_hero = "sniper", ability = "dark_carnival_morphling_automaton_sniper_shrapnel"},
+	{pat = "sniper_shrapnel",                              sh = "zone",      t = TIER_HEAVY,  dt = "magic", r = 300, ttl = 8.0, dmax = 420, cp_rad = 1, guarded = true, enemy_only = true, ally_hero = "sniper", ability = "dark_carnival_morphling_automaton_sniper_shrapnel"},
 	{pat = "cm_freezing_field",                            sh = "zone",      t = TIER_LETHAL, dt = "magic", r = 1000, ttl = 7.0, dmax = 1400, enemy_only = true, ally_hero = "crystal_maiden", follow_ent = true, ability = "dark_carnival_morphling_automaton_crystal_maiden_freezing_field"},
 	{pat = "muerta_calling",                               sh = "zone",      t = TIER_LETHAL, dt = "magic", cc = true, r = 550, ttl = 8, dmax = 700, guarded = true, ability = "dark_carnival_morphling_automaton_muerta_the_calling", enemy_only = true, ally_hero = "muerta"},
 	{pat = "arc_warden_wraith", sh = "zone", t = TIER_LETHAL, dt = "magic", cc = true, r = 375, ttl = 7.0, dmax = 910, cp_rad = 1, enemy_only = true, ally_hero = "arc_warden", ability = "dark_carnival_morphling_automaton_arc_warden_spark_wraith"},
@@ -706,7 +706,7 @@ local THINKER_MOD_RULES = {
 	{pat = "cogliacci_whip",        sh = "circle",    t = TIER_LETHAL, dt = "magic", cc = true, r = 360, dly = 1.66, dmax = 3100, ability = "dark_carnival_cogliacci_whip"},
 	{pat = "nether_blast",          nether_pre = true, sh = "circle",    t = TIER_HEAVY,  dt = "magic", r = 250, dly = 1.50, dmax = 475, enemy_only = true, ally_hero = "pugna", ability = "dark_carnival_pugna_automaton_nether_blast"},
 	{pat = "freezing_field",        sh = "zone",      t = TIER_LETHAL, dt = "magic", r = 1000, dmax = 1400, enemy_only = true, ally_hero = "crystal_maiden", ability = "dark_carnival_morphling_automaton_crystal_maiden_freezing_field"},
-	{pat = "shrapnel",              sh = "zone",      t = TIER_CHIP,   dt = "magic", r = 300, dmax = 420, enemy_only = true, ally_hero = "sniper", ability = "dark_carnival_morphling_automaton_sniper_shrapnel"},
+	{pat = "shrapnel",              sh = "zone",      t = TIER_HEAVY,  dt = "magic", r = 300, dmax = 420, dly = 8.0, guarded = true, enemy_only = true, ally_hero = "sniper", ability = "dark_carnival_morphling_automaton_sniper_shrapnel"},
 	{pat = "the_calling",           sh = "zone",      t = TIER_LETHAL, dt = "magic", cc = true, r = 550, dly = 8, dmax = 700, enemy_only = true, ally_hero = "muerta", ability = "dark_carnival_morphling_automaton_muerta_the_calling"},
 	{pat = "spark_wraith",          sh = "zone",    t = TIER_LETHAL, dt = "magic", cc = true, r = 375, dly = 7.0, dmax = 910, enemy_only = true, ally_hero = "arc_warden", ability = "dark_carnival_morphling_automaton_arc_warden_spark_wraith"},
 	{pat = "sun_strike",            sh = "circle",    t = TIER_LETHAL, dt = "pure",  bkb = true, r = 200, dly = 1.70, dmax = 1500, enemy_only = true, ally_hero = "invoker"},
@@ -1609,7 +1609,27 @@ function H.morph_room()
 		or tostring(shared.boss_active_name or ""):find("morphling",1,true)
 end
 
+function H.allied_shrapnel_thinker(ent)
+	if not (ent and hero_team and safe_uname(ent)=="npc_dota_thinker") then return false end
+	local ok,team=pcall(Entity.GetTeamNum,ent)
+	return ok and team==hero_team
+end
+
+-- У шрапнели 0.8 с между выстрелами, первый урон каждого круга через 1.2 с.
+function H.shrapnel_recent(t)
+	local dt=H.last_shrapnel and t-H.last_shrapnel
+	return dt and dt>=-0.12 and dt<=2.6
+end
+
 function H.morph_mark(hz,t)
+	if math.abs(hz.r-300)<=5 and H.shrapnel_recent(hz.t0) then
+		local name=MORPH.."sniper_shrapnel"
+		local kv=KV_ABILITIES[name]
+		hz.ability_name,hz.label,hz.t,hz.guarded=name,"morph_shrapnel",kv.t,true
+		hz.eta=hz.t0+kv.dly
+		hz.t_hit,hz.dmax=hz.eta,kv.dmax
+		return
+	end
 	local recent,r=recent_adaptive,hz.r
 	if recent and t>=recent.t and t-recent.t<2.8 and math.abs(r-recent.r)<=12 then
 		hz.ability_name,hz.source_idx=recent.name,recent.idx
@@ -1779,13 +1799,26 @@ function H.on_particle_create(data)
 		if not (rule.icicle_warning and H.lich_room()) then return end
 		ent=nil
 	end
+	local shrapnel=rule.pat=="sniper_shrapnel"
+	if shrapnel then
+		local owner=data.entityForModifiers
+		if is_ally_npc(owner) or H.allied_shrapnel_thinker(ent) then return end
+		-- Запуск привязан к стрелку. Зона появится в точке от CP0 или от thinker.
+		if low:find("shrapnel_launch",1,true) then
+			if (safe_uname(ent) or ""):find("morphling_automaton",1,true)
+				or (safe_uname(owner) or ""):find("morphling_automaton",1,true) then H.last_shrapnel=gt_now() end
+			return
+		end
+		if low:find("shrapnel_slow",1,true) or low:find("shrapnel_impact",1,true) then return end
+		if not ent and team_has_hero("sniper") and not H.shrapnel_recent(gt_now()) then return end
+	end
 	if rule.enemy_only then
 		if ent then
 			if is_ally_npc(ent) then return end
 		else
 			-- World particle with no owner: allow unless an allied hero actually IS that vanilla hero!
 			if rule.ally_hero then
-				if team_has_hero(rule.ally_hero) and not shared.boss_active_name then return end
+				if team_has_hero(rule.ally_hero) and not shared.boss_active_name and not shrapnel then return end
 			elseif not shared.boss_active_name then
 				return
 			end
@@ -1872,11 +1905,16 @@ function H.on_particle_create(data)
 		linger = rule.linger,
 		label = short_label(fn),
 	}
-	if calling or shell then
+	if calling or shell or shrapnel then
 		local a=active[id]
 		a.ground_effect=true
 		a.revenant=calling and not center
 		a.follow_ent=a.revenant or safe_uname(ent)=="npc_dota_thinker"
+		if shrapnel and not a.follow_ent then
+			local p=data.position
+			a.x,a.y,a.src_ent=nil,nil,nil
+			if p and (p.x~=0 or p.y~=0) then a.x,a.y,a.z=p.x,p.y,p.z or 0 end
+		end
 		-- Orbit radius 400 plus the 150 impact radius. Only the centre
 		-- covers that disk. Individual moving spirits need a short lead.
 		if a.revenant then a.r=235 end
@@ -2228,7 +2266,7 @@ function H.on_particle_update_ent(data)
 			if ok and p then update_landing(hz, tonumber(data.controlPoint) or 0, p) end
 			return
 		end
-		if is_ally_npc(data.entity) then
+		if is_ally_npc(data.entity) or (hz.ability_name==MORPH.."sniper_shrapnel" and H.allied_shrapnel_thinker(data.entity)) then
 			active[hz.id] = nil
 			return
 		end
@@ -2463,7 +2501,7 @@ function H.on_modifier_create(npc, mod, updating)
 	if un~="npc_dota_thinker" then return end
 	if not (ok_m and type(mn) == "string" and mn ~= "") then return end
 	local rule = thinker_rule(mod,mn)
-	if not rule then return end
+	if not rule or (rule.pat=="shrapnel" and H.allied_shrapnel_thinker(npc)) then return end
 	-- Reject allied hero / augment thinkers (ally Sun Strike, Shrapnel, Freezing Field, Nether Blast, Calling, Torrent)!
 	local caster = nil
 	if Modifier.GetCaster then
@@ -2477,7 +2515,7 @@ function H.on_modifier_create(npc, mod, updating)
 		local is_hero_caster = (ok_h and is_h == true) or (cu ~= nil and cu:find("^npc_dota_hero_") ~= nil)
 		if (is_hero_caster or is_morph_spell(rule.ability)) and is_ally_npc(caster) then return end
 	elseif rule.enemy_only then
-		if not shared.boss_active_name then return end
+		if not shared.boss_active_name and not (rule.pat=="shrapnel" and H.morph_room() and mn:find(MORPH,1,true)) then return end
 		if rule.ally_hero and team_has_hero(rule.ally_hero) and not mn:find(MORPH,1,true) then return end
 	end
 	local ok_p, p = pcall(Entity.GetAbsOrigin, npc)
@@ -2513,7 +2551,7 @@ function H.on_modifier_create(npc, mod, updating)
 		active[id]={id=id,layer="think",sh=rule.sh,t=rule.t,dt=rule.dt,bkb=rule.bkb,cc=rule.cc,
 			dmax=rule.dmax or 800,r=rule.r,x=p.x,y=p.y,z=p.z or 0,t0=start,
 			t_hit=zone and 0 or deadline,t_exp=deadline+(zone and 0 or 0.1),exact_tti=false,
-			label=rule.pat,ability_name=rule.ability,source_idx=caster and Entity.GetIndex(caster) or nil}
+			guarded=rule.guarded,label=rule.pat,ability_name=rule.ability,source_idx=caster and Entity.GetIndex(caster) or nil}
 		return
 	end
 	local smash, radius = H.smash_info(mod, mn)
@@ -2606,7 +2644,7 @@ function H.on_modifier_destroy(npc, mod)
 	local ok_m, mn = pcall(Modifier.GetName, mod)
 	if not (ok_m and type(mn) == "string" and mn ~= "") then return end
 	local rule = thinker_rule(mod,mn)
-	if not rule then return end
+	if not rule or (rule.pat=="shrapnel" and H.allied_shrapnel_thinker(npc)) then return end
 	local ok_i, idx = pcall(Entity.GetIndex, npc)
 	if ok_i and idx then
 		local id = "th:" .. tostring(idx) .. ":" .. rule.pat
@@ -2883,6 +2921,10 @@ function H.morph_field(npc,idx,np,t)
 end
 
 local function register_cast_hazard(npc, idx, np, anm, kv, in_ch, t)
+	if anm==MORPH.."sniper_shrapnel" then
+		H.last_shrapnel=t
+		return true
+	end
 	if anm=="dark_carnival_lich_automaton_impending_gaze" then
 		if not H.gaze_at or t<H.gaze_at-4.4 or t>H.gaze_at+2.1 then H.gaze_at=t+4.3 end
 		return false
@@ -3887,7 +3929,7 @@ function H.tick(hero)
 		H.last_ravage,H.hw_launched=nil,nil
 		if next(H.infest.zones) then H.infest.reset() end
 		if next(H.fire_tracks) then H.fire_tracks={} end
-		recent_adaptive,H.last_hammer,H.hammer_marker=nil,nil,nil
+		recent_adaptive,H.last_hammer,H.hammer_marker,H.last_shrapnel=nil,nil,nil,nil
 		if next(active) ~= nil then
 			active = {}
 			for i = 1, #active_list do active_list[i] = nil end
@@ -4013,7 +4055,7 @@ function H.reset()
 	H.chain_hold,H.gaze_at=nil,nil
 	H.last_ravage,H.hw_launched=nil,nil
 	H.infest.reset()
-	recent_adaptive,H.last_hammer,H.hammer_marker=nil,nil,nil
+	recent_adaptive,H.last_hammer,H.hammer_marker,H.last_shrapnel=nil,nil,nil,nil
 	wheel_batch = nil
 	linear_seq = 0
 	ignored_linear = {}
@@ -4811,6 +4853,23 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 			local relevant = (impact or gap) and (not filter_fn or filter_fn(h,impact or arrive))
 			if gap and relevant then
 				seg.wheel_gap = math.min(seg.wheel_gap or H.WHEEL_GAP,gap)
+            -- A wheel which already overlaps the hull counts as a hazard on
+            -- every path. Preserve it for defensive items, but compare the
+            -- subsequent rows independently when choosing where to step.
+            local inside=false
+            if impact and impact<=0.001 and h.wheel and h.sh=="capsule" and h.t0<=t0 then
+                local dt=t0-h.t0
+                inside=(x0-h.x-h.vx*dt)^2+(y0-h.y-h.vy*dt)^2<=(h.w+hull)^2
+            end
+            if inside then
+                seg.wheel_now=(seg.wheel_now or 0)+1
+            else
+                seg.wheel_next_gap=math.min(seg.wheel_next_gap or H.WHEEL_GAP,gap)
+                if impact and gap<=-H.WHEEL_PAD then
+                    seg.wheel_direct=(seg.wheel_direct or 0)+1
+                    seg.wheel_next_tti=math.min(seg.wheel_next_tti or 99,impact)
+                end
+            end
 				if impact and wheels and wheels.safe_only then
 					-- An existing clear route outranks every collision. Reject early.
 					seg.imminent_mid = true
