@@ -48,23 +48,117 @@ end
 
 local ui = {}
 
-local boxes_group = group("Mystery Shuffle", language_code == "ru" and "Шкатулки" or "Mystery Shuffle")
-ui.esp = boxes_group:Find("Show Prizes") or boxes_group:Switch("Show Prizes", true, "\u{f06e}")
-ui.esp:ForceLocalization(S.esp)
-ui.unknown = boxes_group:Find("Show Unknown Boxes") or boxes_group:Switch("Show Unknown Boxes", false, "\u{f128}")
-ui.unknown:ForceLocalization(S.unknown)
-ui.auto = boxes_group:Find("Auto Open") or boxes_group:Switch("Auto Open", false, "\u{f06b}")
-ui.auto:ForceLocalization(S.auto)
+local boxes_group = PAGES.minigames
+local ru = PAGES.is_ru
+-- Remove duplicate controls left over after a hot reload.
+for _, name in ipairs({"Show Prizes","Show Unknown Boxes","Auto Open","Extra Life","Open Unknown Boxes"}) do
+	local old=PAGES.find(PAGES.helpers,"Mystery Shuffle",name)
+	if old then old:Visible(false) end
+end
+
+local function toggle(id,label,default,icon)
+	local w=boxes_group:Find(id) or boxes_group:Switch(id,default,icon)
+	w:ForceLocalization(label)
+	return w
+end
+
+local eye,gift="\u{f06e}","\u{f06b}"
+local native={}
+local refresh_status
+local function mirror(name,label,icon)
+	local w=toggle(name,label,false,icon)
+	local entry={}
+	native[#native+1]=entry
+	-- Read native settings on load. A saved mirror must never overwrite Umbrella.
+	local function sync(write)
+		local real=PAGES.find("Main","Minigames Helpers",name) or PAGES.find("","Minigames Helpers",name)
+		if write and real and real.Set then pcall(real.Set,real,w:Get()) end
+		local ok,value=false,nil
+		if real and real.Get then ok,value=pcall(real.Get,real) end
+		local available=ok and type(value)=="boolean"
+		if entry.available~=available then
+			w:Visible(available)
+			entry.available=available
+		end
+		-- If the switch exists but cannot be read, avoid competing orders.
+		entry.active=real~=nil and (not available or value)
+		if available and w:Get()~=value then
+			entry.syncing=true
+			w:Set(value)
+			entry.syncing=false
+		end
+	end
+	entry.sync=sync
+	w:SetCallback(function()
+		if entry.syncing then return end
+		sync(true)
+		if refresh_status then refresh_status() end
+	end)
+	return entry
+end
+
+local reveal=mirror("Mystery Boxes Reveal",ru and "Призы шкатулок · Umbrella" or "Reveal prizes · Umbrella",eye)
+local opener=mirror("Mystery Boxes Auto Open",ru and "Автооткрытие · Umbrella" or "Auto open · Umbrella",gift)
+ui.backup=toggle("Mystery Boxes Backup",ru and "Резерв для шкатулок" or "Mystery Boxes backup",false,"\u{f2ea}")
+ui.backup:ToolTip(ru and "Подменяет только выключенные или отсутствующие функции Umbrella. Включите до начала перемешивания."
+	or "Only takes over disabled or missing Umbrella functions. Enable before the shuffle.")
+ui.esp=toggle("Show Prizes",S.esp,true,eye)
+ui.unknown=toggle("Show Unknown Boxes",S.unknown,false,"\u{f128}")
+ui.auto=toggle("Auto Open",S.auto,true,gift)
 ui.auto:ToolTip(S.auto_tip)
-ui.life = boxes_group:Find("Extra Life") or boxes_group:Combo("Extra Life", S.life_modes, 0)
+ui.life=boxes_group:Find("Extra Life") or boxes_group:Combo("Extra Life",S.life_modes,0)
 ui.life:Icon("\u{f004}")
 ui.life:ForceLocalization(S.life)
-ui.open_unknown = boxes_group:Find("Open Unknown Boxes") or boxes_group:Switch("Open Unknown Boxes", false, "\u{f059}")
-ui.open_unknown:ForceLocalization(S.open_unknown)
+ui.open_unknown=toggle("Open Unknown Boxes",S.open_unknown,false,"\u{f059}")
 ui.open_unknown:ToolTip(S.unknown_tip)
 
-PAGES.reveal(ui.esp, ui.unknown)
-PAGES.reveal(ui.auto, ui.life, ui.open_unknown)
+local status=boxes_group:Find("Box backup status") or boxes_group:Label("Box backup status")
+local previous
+refresh_status=function()
+	local esp=ui.esp:Get() and not reveal.active
+	local auto=ui.auto:Get() and not opener.active
+	local text
+	if esp and auto then text=ru and "Резерв · призы и открытие" or "Backup · prizes and opening"
+	elseif esp then text=ru and "Резерв · только призы" or "Backup · prizes only"
+	elseif auto then text=ru and "Резерв · только открытие" or "Backup · opening only"
+	else text=ru and "Резерв не задействован" or "Backup idle" end
+	if text~=previous then status:ForceLocalization(text); previous=text end
+end
+
+local function visibility()
+	local backup=ui.backup:Get()
+	status:Visible(backup)
+	refresh_status()
+	ui.esp:Visible(backup)
+	ui.auto:Visible(backup)
+	ui.unknown:Visible(backup and ui.esp:Get())
+	ui.life:Visible(backup and ui.auto:Get())
+	ui.open_unknown:Visible(backup and ui.auto:Get())
+end
+ui.backup:SetCallback(visibility)
+ui.esp:SetCallback(visibility)
+ui.auto:SetCallback(visibility)
+visibility()
+
+local next_sync=0
+local function sync_settings()
+	for _,entry in ipairs(native) do entry.sync(false) end
+	refresh_status()
+	next_sync=os.clock()+0.5
+end
+sync_settings()
+
+function helper.OnFrame()
+	if os.clock()>=next_sync and Menu.Opened() then sync_settings() end
+end
+
+local function draw_prizes()
+	return ui.backup:Get() and ui.esp:Get() and not reveal.active
+end
+
+local function open_boxes()
+	return ui.backup:Get() and ui.auto:Get() and not opener.active and use("assets.dc_shared").box_orders_allowed()
+end
 
 local visuals_group = group("Visuals", language_code == "ru" and "Метки на карте" or "Map markers")
 ui.roshan = visuals_group:Find("R'shan Danger Zone") or visuals_group:Switch("R'shan Danger Zone", true, "\u{f714}")
@@ -393,13 +487,6 @@ local function plan_picks()
 end
 
 
--- self-play counts as Auto Open: it plays the sideshow too
-local function selfplay_on()
-	local w = PAGES.find(PAGES.autoplay, "Self-Play", "Enable")
-	return w ~= nil and w:Get()
-end
-
----@param now number
 ---@param target table the best closed box from plan_picks
 local function auto_open(now, target)
 	local hero = Heroes.GetLocal()
@@ -428,6 +515,10 @@ local function auto_open(now, target)
 	local still_in_pick = pick_phase and (not state.last_move or now - state.last_move >= 0.9)
 	if not still_after_lock and not still_in_pick then return end
 	if state.order == target and state.ordered_at and now - state.ordered_at < 1.6 then return end
+	-- Umbrella can be enabled directly between menu polls.
+	opener.sync(false)
+	refresh_status()
+	if not open_boxes() then return end
 	if spell_ready then
 		if not Ability.IsCastable(ability, NPC.GetMana(hero)) then return end
 		Ability.CastTarget(ability, target.entity, false, false, false, "dc_helper")
@@ -518,10 +609,7 @@ local function update_boxes(now)
 				at = shared_now,
 			}
 		end
-		-- Self-play opens the boxes itself (one at a time, waiting for each to open). This used to send its
-		-- own orders as well, at its own pick, while self-play clicked another: the hero turned between two
-		-- boxes and neither opened, and the user had to click (seventh test). So only without self-play.
-		if ui.auto:Get() and not selfplay_on() and picks[1] then
+		if picks[1] and open_boxes() then
 			auto_open(now, picks[1])
 		end
 	else
@@ -661,14 +749,19 @@ function helper.OnUpdate()
 		return
 	end
 	local now = GlobalVars.GetCurTime()
-	update_boxes(now)
+	if ui.backup:Get() and os.clock()>=next_sync then sync_settings() end
+	if draw_prizes() or open_boxes() then
+		update_boxes(now)
+	elseif state.last_update or next(state.effects) then
+		state.reset()
+	end
 	if ui.roshan:Get() or ui.objectives:Get() then
 		scan_markers(now)
 	end
 end
 
 function helper.OnParticleCreate(event)
-	if not event or event.index == nil or not in_mode() then
+	if not event or event.index == nil or not (draw_prizes() or open_boxes()) or not in_mode() then
 		return
 	end
 	on_drop_created(event)
@@ -781,7 +874,7 @@ function helper.OnDraw()
 		return
 	end
 	draw_markers()
-	if not ui.esp:Get() or not next(state.boxes) then
+	if not draw_prizes() or not next(state.boxes) then
 		return
 	end
 	for _, box in pairs(state.boxes) do

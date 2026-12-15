@@ -135,6 +135,10 @@ local function set_task(task, detail)
 	shared.cur_objectives = run.objectives
 end
 
+function shared.box_orders_allowed()
+	return not ui.enable:Get() or (run.on and ui.sideshows:Get())
+end
+
 scope.run = run
 scope.routines.session = run
 scope.in_mode = in_mode

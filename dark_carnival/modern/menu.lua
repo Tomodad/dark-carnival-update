@@ -49,7 +49,7 @@ function M.prepare()
 	tab(M.pick, "Go to lobby", "\u{f007}", {"Hero Select", "Upgrades", "Achievements", "Telegram & Party"})
 	tab(M.shop, "Go to shop", "\u{f290}", {"Build Helper", "Auto-Buy"})
 	tab(M.fight, "Go to combat", "\u{f05b}", {"Combo", "Sniper"})
-	tab(M.helpers, "Go to helpers", "\u{f06e}", {"Visuals", "Mystery Shuffle"})
+	tab(M.helpers, "Go to helpers", "\u{f06e}", {"Visuals"})
 end
 
 -- Keep saved values when a dependent field is folded away.

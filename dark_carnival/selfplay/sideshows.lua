@@ -4930,8 +4930,7 @@ local function sideshow_step(hero, forced_kind)
 		return rope_setup(hero, pos, is_ready)
 
 	elseif kind == "mystery" then
-		-- Umbrella auto-plays Mystery Shuffle (boxes included). The bot handles ONLY entry (stepping onto a
-		-- free start button / entering the room pre-start), yields once shuffle begins, and exits once backstage opens!
+		-- Umbrella or the backup helper owns the picks. Navigation owns entry and exit only.
 		if backstage_open() then
 			local pos = Entity.GetAbsOrigin(hero)
 			if sready.post_round_loot(hero, pos) then return true end

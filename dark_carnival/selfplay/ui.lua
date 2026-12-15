@@ -37,7 +37,7 @@ local TEXT = {
 		objectives = "Quests & Shop", objectives_tip = "Talks to NPCs, opens chests, buys items, steps on ready plates.",
 		optional = "Bonus Tasks", optional_tip = "Cages, outposts, buttons, capture rings, crystals and VIP escort.",
 		party_roles = "Party Roles", party_roles_tip = "Splits objectives across teammates: 1 per button, 2 capture / 2 guard on rings.\nCapturers fall back to fight or kite if swarmed or low HP.",
-		sideshows = "Minigames", sideshows_tip = "Walks into bonus stages and steps on start buttons.\nSelf-Play does not play: Globe, Tightrope, Cannonball, Unicycle and Mystery Boxes are all played by Umbrella's built-in auto-play; the bot only walks in and waits out the round. Brawl is fought automatically.",
+		sideshows = "Minigames", sideshows_tip = "Walks into bonus stages and steps on start buttons.\nOpen the gear to manage Umbrella and backup controls for Mystery Boxes.",
 	spotlight = "Boss Spotlight", spotlight_tip = "Moves into Puppet King's safe ring when it spawns far away.",
 		boss_coins = "Boss Coins", boss_coins_tip = "Collects coins dropped during boss phases and after the kill.",
 		items = "Combat items", items_tip = "Activates offensive, heal, and 60 Hz reactive save items (BKB, Manta, Satanic, Ghost, Force Boots, Shukuchi).",
@@ -88,7 +88,7 @@ local TEXT = {
 		objectives = "Задания и лавка", objectives_tip = "NPC, сундуки, автозакуп в лавке, плиты готовности и выход за кулисы.",
 		optional = "Доп. задания", optional_tip = "Клетка, аванпосты, кнопки, захват точек, кристаллы и VIP.",
 		party_roles = "Роли в пати", party_roles_tip = "Распределяет команду по целям: по 1 на кнопку, 2 захват / 2 охрана на точках.\nПри низком HP или толпе захватывающий отходит и отбивается.",
-		sideshows = "Мини-игры", sideshows_tip = "Заходит на мини-игры и встаёт на стартовые кнопки.\nСам не играет: шары, канат, пушка, велик и шкатулки — встроенная автоигра Umbrella, бот только подходит и ждёт конца. Арену держит сам.",
+		sideshows = "Мини-игры", sideshows_tip = "Заходит на мини-игры и встаёт на стартовые кнопки.\nНастройки шкатулок Umbrella и резервного режима находятся в шестерёнке.",
 	spotlight = "Прожектор босса", spotlight_tip = "Заводит героя в безопасный круг Короля кукол, если он далеко.",
 		boss_coins = "Монеты с босса", boss_coins_tip = "Собирает монеты на фазах босса и сразу после его убийства.",
 		items = "Боевые предметы", items_tip = "Использует предметы для атаки, лечения и защиты (BKB, Manta, Satanic, Ghost, Force Boots, Shukuchi).",
@@ -202,6 +202,7 @@ do
 	ui.boss_coins = switch(obj_gear, "Loot Boss Coins", true, "\u{f51e}", S.boss_coins, S.boss_coins_tip)
 
 	ui.sideshows = switch(tasks, "Sideshows", true, "\u{f630}", S.sideshows, S.sideshows_tip)
+	PAGES.minigames = ui.sideshows:Gear("Minigame Settings")
 
 	local leave_g = PAGES.group(PAGES.autoplay, "Auto-Leave")
 	leave_g:ForceLocalization(S.leave_grp)

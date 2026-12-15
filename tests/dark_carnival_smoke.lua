@@ -44,6 +44,7 @@ local function inspected_session()
             elseif path == "selfplay/tactics" then api.arena, api.match = scope.spot, scope.run
             elseif path == "lobby/event" then api.inspect = scope
             elseif path == "shared/combo" then api.combo = result
+            elseif path == "shared/helpers" then api.boxes = result
             elseif path == "modern/updater" then api.stage, api.updater, api.releases = result.stage, result, scope.releases end
             return result
         end
@@ -1278,6 +1279,95 @@ local function run(ru)
     io.stdout:write(string.format("%s: матч 1 — приказов %d, убито %d из 8; матч 2 (время с нуля) — приказов %d; волна из 45 врагов — %.3f мс на кадр\n",
         tag, first_orders, first_killed, second_orders, wave_ms))
     return second_orders
+end
+
+local function regressions3841()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,1200
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local root="Miscellaneous/Other/Dark Carnival/"
+    local reveal=group_of(root.."Main/Minigames Helpers"):Switch("Mystery Boxes Reveal",true)
+    local native=group_of(root.."/Minigames Helpers"):Switch("Mystery Boxes Auto Open",true)
+    local _,api=inspected_session()
+    local h=api.boxes
+    local sh=api.play.use("assets.dc_shared")
+    local function get(n) return assert(widgets[root.."Autoplay/What It Does/Sideshows/Minigame Settings/"..n],n) end
+    local backup=get("Mystery Boxes Backup")
+    local auto=get("Mystery Boxes Auto Open")
+    assert(auto:Get() and get("Mystery Boxes Reveal"):Get() and not backup:Get())
+    assert(not widgets[root.."Helpers & ESP/Mystery Shuffle/Show Prizes"])
+    local all,prepare=Entities.GetAll,Player.PrepareUnitOrders
+    local scans,opened=0,{}
+    Entities.GetAll=function() scans=scans+1;return all() end
+    Player.PrepareUnitOrders=function(_,kind,target)
+        assert(kind==Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_TARGET)
+        opened[#opened+1]=target
+        return true
+    end
+    local function step(dt)
+        world.t=world.t+dt
+        h.OnUpdate()
+    end
+    local function box(x)
+        return npc("npc_dota_dark_carnival_ringmaster_box",3,x,500,{fields={m_nBoxState=1}})
+    end
+    local life,gold,other=box(0),box(250),box(500)
+    local function prize(b,x,y)
+        h.OnParticleCreate({index=b.idx,name="rolling_globe_drop",entity=b})
+        h.OnParticleUpdate({index=b.idx,controlPoint=1,position=Vector(0,0,0)})
+        h.OnParticleUpdate({index=b.idx,controlPoint=2,position=Vector(x,y,0)})
+    end
+    prize(other,0,1.5)
+    step(2)
+    backup:Set(true)
+    step(2)
+    assert(scans==0 and not sh.mbox,"3.8.41: native mode scanned boxes")
+    api.play.ui.enable:Set(true)
+    api.match.on=true
+    auto:Set(false)
+    assert(not native:Get() and reveal:Get())
+    local status=get("Box backup status")
+    assert(status:Visible() and status.text=="Backup · opening only")
+    prize(life,3,1)
+    prize(gold,0,0.7)
+    step(0.1)
+    step(0.2)
+    assert(sh.mbox and sh.mbox.pick==life and #sh.mbox.picks==2 and #opened==0,"3.8.41: ranking or early opening")
+    get("Extra Life"):Set(1)
+    sh.mbox_pick_phase=world.t
+    step(0.1)
+    assert(opened[1]==gold and #opened==1,"3.8.41: backup under self-play")
+    step(0.1)
+    assert(#opened==1,"3.8.41: repeated order")
+    native:Set(true)
+    step(2)
+    assert(#opened==1 and auto:Get(),"3.8.41: overlapping auto open")
+    step(2)
+    assert(not sh.mbox)
+    auto:Set(false)
+    get("Open Unknown Boxes"):Set(true)
+    api.match.on=false
+    step(2)
+    assert(#opened==1,"3.8.41: paused self-play")
+    api.match.on=true
+    step(2)
+    assert(#opened==2)
+    backup:Set(false)
+    scans=0
+    step(2)
+    assert(not sh.mbox and #opened==2 and scans==0)
+    assert(not status:Visible())
+    widgets[native.path],widgets[reveal.path]=nil,nil
+    local _,fresh=inspected_session()
+    assert(not get("Mystery Boxes Auto Open"):Visible() and not get("Mystery Boxes Reveal"):Visible())
+    get("Mystery Boxes Backup"):Set(true)
+    assert(get("Box backup status").text=="Backup · prizes and opening")
+    fresh.boxes.OnGameEnd()
+    h.OnGameEnd()
+    Entities.GetAll,Player.PrepareUnitOrders=all,prepare
+    io.stdout:write("3.8.41: native and backup boxes, ranking, no duplicate clicks or idle scans OK\n")
 end
 
 local function regressions3840()
@@ -6236,11 +6326,15 @@ local function run_update(ru)
          assert(not focus:Visible())
          summons:Set(true)
          assert(focus:Visible() and focus:Get() == pref)
-         local boxes = (ru and "Помощники и ESP" or "Helpers & ESP") .. "/Mystery Shuffle/"
-         assert(not get(boxes .. "Extra Life"):Visible())
-         get(boxes .. "Auto Open"):Set(true)
+         local boxes = page .. "/What It Does/Sideshows/Minigame Settings/"
+         local backup = get(boxes .. "Mystery Boxes Backup")
+         assert(not backup:Get() and not get(boxes .. "Auto Open"):Visible())
+         backup:Set(true)
          assert(get(boxes .. "Extra Life"):Visible())
          get(boxes .. "Auto Open"):Set(false)
+         assert(not get(boxes .. "Extra Life"):Visible())
+         backup:Set(false)
+         assert(not get(boxes .. "Show Prizes"):Visible())
          assert(not get(page .. "/Run History/Run 1"):Visible())
          assert(not get(page .. "/Run History/Clear history"):Visible())
      end
@@ -6593,7 +6687,7 @@ local function run_profile(fn)
 end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
-if not profile or profile == "features" then regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
+if not profile or profile == "features" then regressions3841(); regressions3840(); regressions3839(); regressions3838(); regressions3837(); regressions3836(); regressions3835(); regressions3834(); regressions3833(); regressions3832(); regressions3831(); regressions3830(); regressions3827(); regressions3826(); regressions3825(); regressions3824(); regressions3823(); regressions3822(); regressions3821(); regressions3820(); regressions3819(); shop_frames3817(); regressions3817(); regressions3816(); regressions3815(); regressions3813(); bossChecks3812(); regressions3812(); regressions3811(); regressions3810(); regressions389(); regressions388(); regressions386(); regressions382(); run_profile(run_update) end
 for _, n in ipairs(second) do
     if n <= 5 then errors[#errors + 1] = "во втором матче (игровое время началось заново) автоигра не работает: приказов " .. n end
 end
