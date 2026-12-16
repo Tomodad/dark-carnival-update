@@ -74,6 +74,7 @@ local function card_option(offer, prof, v, init_state)
 			aug.worth,aug.fit=0,nil
 		else
 			local aw, _, is_great = augment_worth(aug, offer.item, prof, v, init_state)
+			if aw>0 and (aug.is_main or (aug.rarity or 0)>=4) then offer.signature_aug=true end
 			aug.worth = aw
 			if aw >= 0 then
 				aug_pos = aug_pos + aw
@@ -89,7 +90,8 @@ local function card_option(offer, prof, v, init_state)
 	offer.cost, offer.aug_total, offer.aug_fit = cost, aug_pos + aug_neg, best_fit
 	offer.worth = function(state,trial)
 		local offer = trial or offer
-		local gain, _, replaced, _, _, _, mult, tag, is_core, used_n = slot_change(offer.item, consumed, state, prof, v, cost, offer.pinned)
+		local gain, _, replaced, used_eq, _, _, mult, tag, is_core, used_n = slot_change(offer.item, consumed, state, prof, v, cost, offer.pinned)
+		offer.consumed_equipped,offer.aug_credit=used_eq,nil
 		local pair_p_co, pair_auto_co = B.pair_upgrade_info(offer.item, state and state.counts, v)
 		offer.tag, offer.mult, offer.is_core = tag, mult, is_core
 		offer.pair_target = pair_p_co
@@ -168,7 +170,8 @@ local function card_option(offer, prof, v, init_state)
 		else
 			aug_scale = 0.15
 		end
-		return gain + commit_bonus + aug_pos * aug_scale + aug_neg * 1.45, replaced
+		offer.aug_credit=aug_pos*aug_scale
+		return gain + commit_bonus + offer.aug_credit + aug_neg * 1.45, replaced
 	end
 	offer.apply = function(state) apply_purchase(offer.item, consumed, state, prof, v, cost) end
 	return offer
@@ -179,7 +182,8 @@ function B.scroll_option(entry, prof, v, init_state)
 	local kind=(B.AUG or use("assets.dc_augments")).classify(entry.aug)
 	local active=kind=="extra_charge" or kind=="active_bonus"
 	local amplifier=kind=="support_all" or kind=="support_adjacent"
-	local is_curse = kind=="curse" or B.block_auto_card(entry.aug)
+	local inactive=B.inactive_affix(entry.aug.ability)
+	local is_curse = not inactive and (kind=="curse" or B.block_auto_card(entry.aug))
 	local w, _, top_scroll = augment_worth(entry.aug, nil, prof, v, init_state)
 	if is_curse then w = math.min(w or -1500, -1500); top_scroll = false end
 	entry.aug.worth = w
@@ -187,9 +191,9 @@ function B.scroll_option(entry, prof, v, init_state)
 	entry.needs_active=active
 	entry.needs_neighbors=amplifier
 	entry.is_curse = is_curse
-	entry.tag = is_curse and "curse_scroll" or (top_scroll and "top_scroll" or "scroll")
+	entry.tag = inactive and "inactive" or (is_curse and "curse_scroll" or (top_scroll and "top_scroll" or "scroll"))
 	entry.worth = function(state)
-		if is_curse or (active and (not state or (state.charge_sockets or 0)<1)) then return -9999 end
+		if inactive or is_curse or (active and (not state or (state.charge_sockets or 0)<1)) then return -9999 end
 		if amplifier and (not state or (state.amplifier_sockets or 0)<1) then return -9999 end
 		if state and state.sockets_known and (state.empty_sockets or 0)==0 then return 0 end
 		if state and #state.equipped == 0 then return 0 end
@@ -297,15 +301,30 @@ local function lto_option(entry, prof, v, is_bot)
 			val = math.max(val, (entry.price or 0) * (tier == "S" and 1.45 or (tier == "A" and 1.28 or 1.12)))
 		end
 		entry.note, entry.tag = string.format(S.why_tier, tier), "relic_" .. tier
-		entry.is_good_souvenir = (tier == "S" or tier == "A" or tier == "B" or wr_good)
-		if ACH.relic_mode() and ACH.souvenir_mode() and not ACH.has_souvenir(relic) then
+		local fit=B.souvenir_fit(relic,prof)
+		local extra=0
+		for _,aug in ipairs(entry.augments or {}) do
+			if B.block_auto_card(aug,item) then fit=0;break end
+			local w=augment_worth(aug,item,prof,v)
+			if w<0 then fit=0;break end
+			extra=extra+w
+		end
+		entry.is_good_souvenir = fit>=0.95 and (tier == "S" or tier == "A" or tier == "B" or wr_good)
+		val=val*fit+math.min(val*0.25,extra)
+		if fit>0 and ACH.relic_mode() and ACH.souvenir_mode() and not ACH.has_souvenir(relic) then
 			local rnd = B.current_round and B.current_round() or 0
 			val = val + (rnd >= 4 and 4600 or 2800)
 			entry.tag = "ach_souvenir"
 			entry.is_good_souvenir = true
 		end
-		entry.worth = function() return val end
-		entry.apply = function() end
+		entry.worth = function(st)
+			if fit<=0 or B.souvenir_conflict(relic,st and st.relics) then return -9999 end
+			return val
+		end
+		entry.apply = function(st)
+			st.relics=st.relics or {}
+			st.relics[relic]=true
+		end
 	elseif TOOL_GOLD[item] then
 		-- Unlock Upgrade & Duplicate Socket Tools for both bot and overlay based on best inserted augment in read_grid!
 		entry.tag = "tool"
@@ -321,6 +340,7 @@ local function lto_option(entry, prof, v, is_bot)
 		local aug_pos, aug_neg, has_great_aug = 0, 0, false
 		for _, aug in ipairs(entry.augments or {}) do
 			local aw, _, is_great = augment_worth(aug, item, prof, v, nil)
+			if aw>0 and (aug.is_main or (aug.rarity or 0)>=4) then entry.signature_aug=true end
 			aug.worth = aw
 			if aw >= 0 then
 				aug_pos = aug_pos + aw
@@ -331,6 +351,7 @@ local function lto_option(entry, prof, v, is_bot)
 		end
 		entry.worth = function(state,trial)
 			local entry=trial or entry
+			entry.aug_credit=nil
 			local gain, _, replaced, _, _, _, mult, tag, is_core = slot_change(item, {}, state, prof, v, entry.price)
 			local lto_ach_r = B.target_relic(item) and B.count_owned(item) == 0 and aug_neg >= 0
 			local lto_ach_p, lto_ach_sib = nil, 0
@@ -347,7 +368,8 @@ local function lto_option(entry, prof, v, is_bot)
 			end
 			local ach_b = lto_ach_r and 3400 or (lto_ach_p and (lto_ach_sib > 0 and 1900 or 1150) or 0)
 			local aug_scale = mult >= 1.05 and (has_great_aug and 1.18 or 1.00) or (mult >= 0.85 and 0.74 or 0.35)
-			return gain + ach_b + aug_pos * aug_scale + aug_neg * 1.45, replaced
+			entry.aug_credit=aug_pos*aug_scale
+			return gain + ach_b + entry.aug_credit + aug_neg * 1.45, replaced
 		end
 		entry.apply = function(state) apply_purchase(item, {}, state, prof, v, entry.price) end
 	end
@@ -648,8 +670,9 @@ function B.plan_shop(options, money, state, prof, job)
 			local allowed_sv = ((cur_cap_sv < cap_sv) or o.is_upgrade or (not B.is_cap_item(o.item))) or ach_r_sv
 			if not o.defer and allowed_sv and high_prio and o.kind ~= "craft" and o.item and o.cost and o.cost > money and o.gain and o.gain > lambda * o.cost and o.aug_fit ~= "curse" then
 				local min_frac = o.parts and 0.30 or 0.58
-				if money >= o.cost * min_frac or (o.cost - money) <= 2000 or o.pinned then
-					local sn = (o.gain - lambda * o.cost) + (o.pinned and 300 or 0) + (o.is_core and 430 or 0) + (o.is_upgrade and 350 or 0)
+				local delay=B.saving_value(o,ctx,money)
+				if delay and (money >= o.cost * min_frac or (o.cost - money) <= 2000 or o.pinned) then
+					local sn = (o.gain - lambda * o.cost) + (o.pinned and 300 or 0) + (o.is_core and 430 or 0) + (o.is_upgrade and 350 or 0) - delay
 					if not save_target or sn > save_net then save_target, save_net = o, sn end
 				end
 			end
@@ -875,6 +898,7 @@ local function prepare_shop(job)
 		job.offers,job.phase=offers,"ready"
 		return
 	end
+	B.room_profile(prof)
 	for _, entry in ipairs(specials.crafts or {}) do options[#options + 1] = B.craft_option(entry, prof, v, state) end
 	for _, entry in ipairs(specials.scrolls) do options[#options + 1] = B.scroll_option(entry, prof, v, state) end
 	for _, entry in ipairs(specials.offers) do options[#options + 1] = lto_option(entry, prof, v, is_bot) end
@@ -885,7 +909,8 @@ local function prepare_shop(job)
 	-- which makes auto_buy's B.cap_allows() block buying the 6th slot and switches build_phase to "upgrade"!
 	job.sim=B.sim_state(state)
 	job.sim.money=job.money
-	job.options,job.offers,job.ctx=options,offers,B.shop_context(prof,v)
+	job.options,job.offers,job.ctx=options,offers,B.shop_context(prof,v,options,job.money)
+	B.prepare_route(job.ctx,job.sim)
 	job.phase,job.cursor="score",1
 end
 
@@ -895,6 +920,8 @@ local function score_shop(job)
 		local o=job.options[job.cursor]
 		o.order,o.net,o.part_net,o.scroll_check=nil,nil,nil,nil
 		o.gain,o.replaced=B.shop_gain(o,job.sim,job.ctx)
+		if o.parts and o.cost and o.cost>job.money and job.ctx.round<13 and not B.keep_pin(o) and not o.defer
+			and not B.saving_value(o,job.ctx,job.money) then o.defer="horizon" end
 		job.cursor=job.cursor+1
 		if job.cursor-first>=4 or os.clock()-start>=0.0015 then break end
 	end
@@ -912,6 +939,8 @@ local function publish_shop(job)
 	shop.offers,shop.specials=job.offers,job.specials
 	if job.plan then
 		shop.money,shop.strategy,shop.save_target=job.money,job.ctx,job.save_target
+		B.route=job.ctx.route
+		if job.ctx.sampled then B.income,B.departure=job.ctx.income,nil end
 		shop.picked,shop.left,shop.lambda=job.picked,job.left,job.lambda
 	end
 end

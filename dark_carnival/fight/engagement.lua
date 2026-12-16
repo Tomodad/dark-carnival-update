@@ -49,7 +49,7 @@ function fight.engagement(hero, units, intended, tag)
 		if tag=="dc_selfplay" and u.name=="npc_dota_pugna_nether_ward" and u.visible~=false
 			and not u.decoy and (u.hp or 1)>0 and u.npc and Entity.IsAlive(u.npc) then
 			local d=dist(hx,hy,u.x,u.y)
-			if d<=1400 then wards,closest=wards+1,math.min(closest,d) end
+			if d<=fight.ward_radius() then wards,closest=wards+1,math.min(closest,d) end
 		end
 		if u.visible ~= false and not u.decoy and not u.attack_only and (u.hp or 1) > 0 then
 			valid[#valid+1] = u
@@ -93,8 +93,9 @@ function fight.engagement(hero, units, intended, tag)
 end
 
 -- Check the landing and the route. An escape may leave a danger zone it starts inside.
-function fight.safe_dash(ctx, x, y, escape)
+function fight.safe_dash(ctx, x, y, escape, eta)
 	if ctx.no_dash then return false end
+	if ctx.landing_safe and not ctx.landing_safe(ctx.hero,x,y,eta or 0.35,escape) then return false end
 	local danger = ctx.danger_fn
 	if not danger then return true end
 	if (danger(x,y) or 0) > 0.25 then return false end
@@ -191,9 +192,42 @@ local managed = {
 }
 
 function fight.cast_window(ab, ctx)
-	if ward_hold(ab,ctx) then return false end
-	if not ctx.max_cast_point then return true end
-	return (Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0) <= ctx.max_cast_point
+	if ward_hold(ab,ctx) or (ctx.free_window and not fight.fits_before_dodge(ctx.hero,ab,ctx.free_window)) then return false end
+	if not ctx.max_cast_point and not ctx.boss_fight then return true end
+	local cp=Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
+	if ctx.max_cast_point and cp>ctx.max_cast_point then return false end
+	return not ctx.boss_fight or fight.boss_spell_ok(ctx,ab,cp)
+end
+
+-- Filtering the ability alone is insufficient if an add wins the target score.
+function fight.boss_target(ctx,u)
+	return not ctx.boss_fight or (u and ctx.boss_u and u.npc==ctx.boss_u.npc and fight.boss_available(ctx.boss_u))
+end
+
+-- Reach is a centre-to-centre distance. Check both the current position
+-- and the first swing so a retreating target cannot spend a short buff.
+function fight.can_strike(hero,u,delay)
+	if not u or u.los_me==false or u.no_basic_attack then return false end
+	local st=Enum.ModifierState.MODIFIER_STATE_DISARMED
+	local reach=(NPC.GetAttackRange(hero) or 150)+(NPC.GetAttackRangeBonus(hero) or 0)
+	if (u.no_melee and reach<=325) or (st and NPC.HasState(hero,st)) then return false end
+	reach=reach+(NPC.GetHullRadius(hero) or 24)+(u.hull or 24)
+	local x,y=origin(hero)
+	local dx,dy=u.x-x,u.y-y
+	local dt=delay or 0
+	return dx*dx+dy*dy<=reach^2 and (dx+dt*(u.vx or 0))^2+(dy+dt*(u.vy or 0))^2<=reach^2
+		and fight.volley_target(u,true)
+end
+
+function fight.can_drain(hero,units)
+	for _,u in ipairs(units) do
+		if fight.can_strike(hero,u,0.15) then return true end
+	end
+	return false
+end
+
+function fight.boss_item(ctx,name)
+	return ctx.boss_fight and type(name)=="string" and (name=="item_bloodthorn" or name=="item_dagon" or name:match("^item_dagon_%d+$")~=nil)
 end
 
 function fight.managed_spell(name)

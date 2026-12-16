@@ -69,7 +69,7 @@ function fight.legion_burst_items(hero, ctx, allow_fn, spell_enabled)
 
 	-- Reserve the three instant orders for survival before boots and damage.
 	-- Satanic: pop only when actually in melee range so Moment of Courage + right-clicks heal to 100%
-	if (ctx.hp or 1) <= 0.58 and (n350 >= 1 or d_foc <= 310) then
+	if (ctx.hp or 1) <= 0.58 and fight.can_drain(hero,units) then
 		fire_nt("item_satanic")
 	end
 	-- BKB when trapped, low HP in heavy pack, or low HP on boss

@@ -233,15 +233,24 @@ function hb.spirit_breaker(hero, ctx, allow_fn)
 			local lead=Ability.GetCastPoint(ns,false) or 1.0
 			local radius=hb.radius(ns,400)
 			local x,y,n
-			if ward and not low and (not ctx.wave_left or ctx.wave_left>8) then
+			if ward and not ctx.boss_fight and not low and (not ctx.wave_left or ctx.wave_left>8) then
 				x,y,n=ward_center(hero,ctx,ns,hx,hy,rng,lead,radius)
 			end
-			if not x and ordinary then
+			if ctx.boss_fight and ordinary then
+				local boss=ctx.boss_u
+				if fight.boss_available(boss) and fight.volley_target(boss) then
+					local px,py=boss.x+(boss.vx or 0)*lead,boss.y+(boss.vy or 0)*lead
+					local f=math.min(1,rng/math.max(1,dist(hx,hy,px,py)))
+					local bx,by=hx+(px-hx)*f,hy+(py-hy)*f
+					if dist(bx,by,px,py)<=radius-35 and fight.safe_dash(ctx,bx,by,false,lead)
+						and (pshift or not low or hb.enemies_in(units,bx,by,360)<5) then x,y=bx,by end
+				end
+			elseif not x and ordinary then
 				local sc,hits
 				x,y,sc,hits=fight.best_circle(hx,hy,units,radius,rng,lead,ctx.focus)
 				if x and ((low and not pshift and hb.enemies_in(units,x,y,360)>=5)
 					or (hits < (pshift and 2 or 3) and sc < (pshift and 2.2 or 2.8))
-					or not fight.safe_dash(ctx,x,y)) then x=nil end
+					or not fight.safe_dash(ctx,x,y,false,lead)) then x=nil end
 			end
 			if x and can_return(ctx,hx,hy,x,y,lead) then
 				local ok,cp,inst=hb.cast_pos(ns,x,y,ctx)
@@ -252,8 +261,8 @@ function hb.spirit_breaker(hero, ctx, allow_fn)
 				return ok,cp,inst
 			end
 		elseif ordinary and has(beh, B_UNIT) then
-			local u = fight.best_unit(hx, hy, units, rng, 0, ctx.focus, false)
-			if u and (u.big or u.hero or pshift) and can_return(ctx,hx,hy,u.x,u.y,1) and fight.safe_dash(ctx,u.x,u.y) then
+			local u = ctx.boss_fight and ctx.boss_u or fight.best_unit(hx, hy, units, rng, 0, ctx.focus, false)
+			if u and (u.big or u.hero or pshift) and fight.boss_target(ctx,u) and dist(hx,hy,u.x,u.y)<=rng and can_return(ctx,hx,hy,u.x,u.y,1) and fight.safe_dash(ctx,u.x,u.y) then
 				return hb.cast_tgt(ns, u.npc, ctx)
 			end
 		end

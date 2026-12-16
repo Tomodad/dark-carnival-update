@@ -13,7 +13,7 @@ local function shock(hero,ctx,es,x,y)
 	if hop<=0 then hop=250 end
 	if delay<=0 then delay=0.25 end
 	local px,py=x+fx*hop,y+fy*hop
-	if not fight.safe_dash(ctx,px,py) or (GridNav and GridNav.IsTraversable
+	if not fight.safe_dash(ctx,px,py,false,delay) or (GridNav and GridNav.IsTraversable
 		and not GridNav.IsTraversable(Vector(px,py,Entity.GetAbsOrigin(hero).z))) then return false end
 	local n,major,prime=0,false,false
 	local dirty=fight.has_relic(hero,"dirty_claws")

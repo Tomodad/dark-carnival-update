@@ -91,13 +91,18 @@ function hb.windrunner(hero, ctx, allow_fn)
 		and not hb.has_mod(hero,"modifier_windrunner_focusfire") and precious_ok(ctx) then
 		local tteam = Ability.GetTargetTeam(ff) or 0
 		local can_whirl = has(tteam, TEAM_FRIENDLY_BIT) or fight.has_relic(hero,"scattering_prism")
-		if can_whirl and #units >= 3 and not (ctx.focus and ctx.focus.big and not ctx.focus.immune) then
+		if can_whirl and not ctx.boss_fight and #units >= 3 and not (ctx.focus and ctx.focus.big and not ctx.focus.immune) then
 			if hb.enemies_in(units, hx, hy, fighting_range(ctx) + 150) >= 2 then
 				return hb.cast_tgt(ff, hero, ctx)
 			end
 		end
 		local rng = hb.ab_range(hero, ff, 600)
-		local u = fight.best_unit(hx, hy, units, rng, 0, ctx.focus, false)
+		local u
+		if ctx.boss_fight then
+			if fight.boss_available(ctx.boss_u) and dist(hx,hy,ctx.boss_u.x,ctx.boss_u.y)<=rng then u=ctx.boss_u end
+		else
+			u=fight.best_unit(hx,hy,units,rng,0,ctx.focus,false)
+		end
 		if fight.volley_target(u,true) and (u.big or u.hero or (u.hp or 0) >= attack_damage(hero) * 3.0) then
 			return hb.cast_tgt(ff, u.npc, ctx)
 		end

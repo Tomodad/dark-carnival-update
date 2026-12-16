@@ -352,7 +352,7 @@ end
 ---@param pos Vector?
 ---@param now_t number?
 ---@return number x, number y, number vx, number vy, number z, table track
-local function motion(npc, pos, now_t, known_index)
+local function motion(npc, pos, now_t, known_index, known_name)
 	pos = pos or Entity.GetAbsOrigin(npc)
 	local now = now_t or GameRules.GetGameTime()
 	local key = known_index or Entity.GetIndex(npc)
@@ -374,8 +374,14 @@ local function motion(npc, pos, now_t, known_index)
 		return pos.x, pos.y, 0, 0, pos.z, seen[key]
 	end
 	local dt = now - s.t
-	if dt > 0.05 then
-		if dt < 0.6 then
+	-- A boss can jump between two animation callbacks in the same frame.
+	-- Clear only the movement estimate. Health samples remain independent.
+	local jump=dt<0.6 and (pos.x-s.x)^2+(pos.y-s.y)^2>math.max(480,dt*1600)^2
+		and fight.stage_name and fight.stage_name(known_name or NPC.GetUnitName(npc))
+	if jump or dt > 0.05 then
+		if jump then
+			s.vx,s.vy,s.raw_x,s.raw_y,s.steady,s.settle_until=0,0,nil,nil,nil,now+0.18
+		elseif dt < 0.6 then
 			-- smoothed, so one stutter step doesn't throw the aim
 			local vx,vy=(pos.x-s.x)/dt,(pos.y-s.y)/dt
 			local ax,ay=s.raw_x or 0,s.raw_y or 0
@@ -544,6 +550,7 @@ function fight.enemies(hero, center, radius)
 	local all = _wc.enemy_all
 	if not f or _wc.enemy_f ~= f or _wc.enemy_hero ~= hero or _wc.enemy_brawl ~= fight.brawl or not all then
 		all = {}
+		local wards
 		local team = Entity.GetTeamNum(hero)
 		local brawl = fight.brawl
 		local now_t = GameRules.GetGameTime()
@@ -559,13 +566,17 @@ function fight.enemies(hero, center, radius)
 					is_hero = NPC.IsHero(npc)
 					if is_hero and not NPC.IsIllusion(npc) then is_foe = true end
 				end
+				local name=is_foe and NPC.GetUnitName(npc)
+				if nteam~=team and name=="npc_dota_pugna_nether_ward" then
+					wards=wards or {}
+					wards[#wards+1]=npc
+				end
 				if is_foe and hittable(npc) then
-					local name = NPC.GetUnitName(npc)
 					if name and not IGNORE_UNITS[name]
 						and not (name=="npc_dota_lich_ice_spire" and fight.spire_shield(npc)
 							and not fight.safe_spire(hero,npc,now_t)) then
 						local lname = name:lower()
-						local x, y, vx, vy, oz, track = motion(npc, nil, now_t, idx)
+						local x, y, vx, vy, oz, track = motion(npc, nil, now_t, idx, lname)
 						if not is_hero then is_hero = NPC.IsHero(npc) end
 						local prio_d, atk_only = match_prio_destroy(lname)
 						-- finale & mid-stage bosses by name too, in case engine flags don't say so (never tag boss summons as boss!)
@@ -578,7 +589,7 @@ function fight.enemies(hero, center, radius)
 						-- a local server shows units in the dark too, but only visible ones can be targeted
 						all[#all + 1] = {npc = npc, name = name, x = x, y = y, z = oz, vx = vx, vy = vy, track = track, hero = is_hero, big = big, hp = hp,
 							weight = weight, hull = NPC.GetHullRadius(npc) or 24, max_hp=max,
-						elite = NPC.HasModifier(npc,"modifier_dark_carnival_elite"),
+							settle_until=track.settle_until, elite = NPC.HasModifier(npc,"modifier_dark_carnival_elite"),
 							immune = NPC.HasState(npc, MAGIC_IMMUNE) or atk_only,
 							visible = NPC.IsVisible(npc),
 							prio_destroy = prio_d, attack_only = atk_only}
@@ -586,6 +597,7 @@ function fight.enemies(hero, center, radius)
 				end
 			end
 		end
+		_wc.wards,_wc.ward_f,_wc.ward_hero=wards,f,hero
 		_wc.enemy_f, _wc.enemy_hero, _wc.enemy_brawl, _wc.enemy_all = f, hero, brawl, all
 	end
 	local out = {}
@@ -598,6 +610,65 @@ function fight.enemies(hero, center, radius)
 		end
 	end
 	return out
+end
+
+-- A double may be standing on the other side of a ward's radius. Use
+-- the caster position and the actual ward entities, even if a different
+-- filtered list was passed to the hero rotation.
+function fight.ward_radius()
+	local h=scope.use("assets.dc_hazard")
+	local kv=h.KV_ABILITIES.dark_carnival_pugna_automaton_summon_wards
+	return kv and kv.r or 1400
+end
+
+function fight.nether_ward(hero,caster,ab)
+	caster=caster or hero
+	if not caster or not Entity.IsEntity(caster) or not Entity.IsAlive(caster) then return false end
+	local cost
+	if ab then
+		cost=Ability.GetManaCost(ab) or 0
+		if cost<=0 or (Ability.GetName(ab) or ""):find("^item_") then return false end
+	end
+	local f=cur_frame()
+	local wards=_wc.wards
+	if not f or _wc.ward_f~=f or _wc.ward_hero~=hero then
+		-- An emergency can occur before the enemy snapshot is populated.
+		wards=nil
+		local team=Entity.GetTeamNum(hero)
+		for _,n in ipairs(fight.world()) do
+			if n~=hero and scope.live_index(n) and NPC.GetUnitName(n)=="npc_dota_pugna_nether_ward"
+				and Entity.GetTeamNum(n)~=team then
+				wards=wards or {}
+				wards[#wards+1]=n
+			end
+		end
+		_wc.wards,_wc.ward_f,_wc.ward_hero=wards,f,hero
+	end
+	if not wards then return false end
+	local p=Entity.GetAbsOrigin(caster)
+	if not p then return false end
+	local r=fight.ward_radius()
+	local count,near,dist=0,nil,math.huge
+	for _,n in ipairs(wards) do
+		if Entity.IsEntity(n) and Entity.IsAlive(n) and not Entity.IsDormant(n) and (Entity.GetHealth(n) or 0)>0
+			and not NPC.IsWaitingToSpawn(n) and not (OUT_OF_GAME and NPC.HasState(n,OUT_OF_GAME)) then
+			local q=Entity.GetAbsOrigin(n)
+			if q then
+				local ds=(p.x-q.x)^2+(p.y-q.y)^2
+				if ds<=r*r then
+					count=count+1
+					if ds<dist then near,dist=n,ds end
+				end
+			end
+		end
+	end
+	if not near then return false end
+	if not ab then return true,near,count end
+	local mr=NPC.GetMagicalArmorValue and NPC.GetMagicalArmorValue(caster)
+	if type(mr)~="number" or mr>1 or mr< -1 then mr=0.25 end
+	-- The highest ascension has 123 base damage and a 1:1 mana factor.
+	local response=math.min(2,count)*(123+cost)*(1-mr)
+	return response>=(Entity.GetHealth(caster) or 0),near,count
 end
 
 ---@param hero CEntity
@@ -1203,6 +1274,12 @@ end
 scope.fight = fight
 scope.origin = origin
 scope.special = special
+fight.special = special
+function fight.self_cast_kind(ability)
+	local flags=Ability.GetBehavior(ability,false) or 0
+	if has(flags,B_UNIT) then return "unit" end
+	if has(flags,B_NO_TARGET) then return "none" end
+end
 scope.dist = dist
 scope.SILENCED = SILENCED
 scope.has = has

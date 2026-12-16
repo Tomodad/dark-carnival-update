@@ -92,6 +92,8 @@ function hb.ready_ok(hero, ab, ctx, ignore_cast_limit)
 	if not ab or not ready(hero, ab, ctx) or fight.hold_damage(ab,ctx) then return false end
 	local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
 	if not ignore_cast_limit and ctx and ctx.max_cast_point and cp > ctx.max_cast_point then return false end
+	if ctx and ctx.free_window and not fight.fits_before_dodge(hero,ab,ctx.free_window) then return false end
+	if ctx and ctx.boss_fight and not fight.boss_spell_ok(ctx,ab,cp) then return false end
 	return true, cp
 end
 
@@ -216,6 +218,7 @@ local function rejected(ab,ctx)
 end
 
 function hb.cast_nt(ab, ctx)
+	if ctx.free_window and not fight.fits_before_dodge(ctx.hero,ab,ctx.free_window) then return rejected(ab,ctx) end
 	local cp = Ability.GetCastPoint(ab, false) or Ability.GetCastPoint(ab, true) or 0
 	local flags = hb.ab_beh(ab)
 	if Ability.CastNoTarget(ab, false, ctx.push == true, true, ctx.tag) == false then return rejected(ab,ctx) end

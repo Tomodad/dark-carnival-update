@@ -7,9 +7,10 @@ scope.final_shop = F
 
 -- The normal queue waits for the shop to close. In the last shop use direct
 -- placement only. Closing the inventory grid here can dismiss the whole shop.
-local function allowed(name, hk)
+local function allowed(name, hk, known)
 	local n = name:gsub("^item_dark_carnival_affix_", "")
 	if B.block_auto_affix(n) then return false end
+	if B.augment_relic(n) then return known end
 	return (hk ~= "" and n:sub(1,#hk+1) == hk.."_") or n:match("^item_")
 		or n:match("^support_") or n:match("^event_npc_")
 end
@@ -102,7 +103,7 @@ function F.step(t, money, key)
 	end
 	for id,name in pairs(cur) do
 		local known = queued[id] or (B.deferred_loose and B.deferred_loose[id]) or id==f.bought
-		if allowed(name,hk) and not (B.perm_bad_affixes and B.perm_bad_affixes[id]) and not slotted[id] and not f.placed[id] and (f.misses[id] or 0)<2
+		if allowed(name,hk,known) and not (B.perm_bad_affixes and B.perm_bad_affixes[id]) and not slotted[id] and not f.placed[id] and (f.misses[id] or 0)<2
 			and (managed or (known and not (B.slotted_affixes and B.slotted_affixes[id]))) then
 			local rank = id==f.bought and 4 or (name:find("affix_"..hk.."_",1,true) and 3 or (known and 2 or 1))
 			candidates[#candidates+1] = {id=id,name=name,rank=rank-(f.misses[id] or 0)*5}

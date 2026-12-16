@@ -228,7 +228,7 @@ function hb.marci(hero,ctx,allow_fn)
 		end
 	end
 
-	local ult=hb.find_ab(hero,{"marci_unleash"},allow_fn)
+	local ult=hb.find_ab(hero,{"marci_unleash_dc","marci_unleash"},allow_fn)
 	local spring=ult and Ability.GetLevel(ult)>0 and fight.has_relic(hero,"springstep_boots")
 	local tempest=fight.has_relic(hero,"tempest_wraps")
 	local flurry=NPC.HasModifier(hero,"modifier_marci_unleash_flurry")
@@ -238,8 +238,14 @@ function hb.marci(hero,ctx,allow_fn)
 	-- flurries a fresh Rebound can extend Unleash or close a new gap.
 	if flurry and n>0 and not ctx.kiting then return false end
 	if not active and not ctx.kiting and ult and hb.ready_ok(hero,ult,ctx) and precious_ok(ctx) then
-		local count,major=hb.contact(ctx,360,0.35)
-		if count>=2 or major then return hb.cast_nt(ult,ctx) end
+		local count=0
+		for _,u in ipairs(ctx.units) do
+			if (u.x-hx+0.35*(u.vx or 0))^2+(u.y-hy+0.35*(u.vy or 0))^2<=360^2
+				and fight.boss_target(ctx,u) and fight.can_strike(hero,u,0.35) then
+				count=count+1
+				if ctx.boss_fight or count>=2 or fight.elite(u) then return hb.cast_nt(ult,ctx) end
+			end
+		end
 	end
 	if buff then
 		if has(buff,scope.B_NO_TARGET) and not has(buff,scope.B_UNIT) then

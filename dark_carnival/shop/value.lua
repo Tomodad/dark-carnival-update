@@ -331,9 +331,33 @@ function B.best_t3_boot_wr(v)
 	return best_wr, best_nm
 end
 
+-- The same inventory can price several offers and one or more simulated
+-- baskets. The planner mutates counts in place, so verify their contents
+-- before sharing either recipe lookup. The enclosing scan owns this cache.
+local function recipe_cache(counts,v)
+	local cache=B._pair_cache
+	if not (cache and counts) then return end
+	local row=cache[counts]
+	if row and row.view==v then
+		for k,n in pairs(counts) do if row.snapshot[k]~=n then row=nil;break end end
+		if row then
+			for k in pairs(row.snapshot) do if counts[k]==nil then row=nil;break end end
+		end
+	end
+	if not row or row.view~=v then
+		row={view=v,snapshot={},items={},cores={}}
+		for k,n in pairs(counts) do row.snapshot[k]=n end
+		cache[counts]=row
+	end
+	return row
+end
+
 function B.core_part_of(name, v, counts)
 	local parents=name and parents_by_part[base_item(name)]
 	if not parents then return nil,0,99,false end
+	local row=recipe_cache(counts,v)
+	local hit=row and row.cores[name]
+	if hit then return hit[1],hit[2],hit[3],hit[4] end
 	local best_parent, best_share, best_depth, best_boot = nil, 0, 99, false
 	-- Track best owned T2/T3 boots so we NEVER chase a second competing boot branch!
 	local owned_boot_name, owned_boot_c = nil, 0
@@ -411,6 +435,7 @@ function B.core_part_of(name, v, counts)
 			consider(cname, sh)
 		end
 	end
+	if row then row.cores[name]={best_parent,best_share,best_depth,best_boot} end
 	return best_parent, best_share, best_depth, best_boot
 end
 
@@ -529,17 +554,23 @@ local function pair_info(name, counts, v)
 	if is_raw and not (B.KEY_RAW_COMPONENTS and B.KEY_RAW_COMPONENTS[name]) and self_c < 650 then
 		return nil, false, nil, 0
 	end
-	-- Track best owned T2/T3 boots so we never pair into a competing boot branch
+	-- A successful pair must contain an owned, non-raw sibling costing
+	-- at least 900. With only raw components, skip all candidate recipes.
+	local eligible=false
 	local owned_boot, owned_boot_c = nil, 0
 	for on, cnt in pairs(counts) do
 		if cnt > 0 then
 			local od = ITEM_DATA[on]
+			local alias=aliases[on]
+			if not eligible and ((od and not B.is_raw_component(on) and B.item_cost(on,0)>=900)
+				or (alias and ITEM_DATA[alias] and not B.is_raw_component(alias) and B.item_cost(alias,0)>=900)) then eligible=true end
 			if od and od.boots then
 				local oc = B.item_cost(on, 0)
 				if oc > owned_boot_c then owned_boot, owned_boot_c = on, oc end
 			end
 		end
 	end
+	if not eligible then return nil,false,nil,0 end
 	local function eval_parent(cname)
 		if parents[cname]~=1 or B.purchase_block(cname) or B.NEVER_BUY[cname] or B.EARLY_JUNK[cname] or B.REMOVED_742[cname] then return false end
 		if cname == "item_trident" and ITEM_DATA.item_dc_trident then return false end
@@ -549,9 +580,14 @@ local function pair_info(name, counts, v)
 		if d.boots and owned_boot_c >= 900 and owned_boot and not B.is_part_of(owned_boot, cname, 1) then
 			return false
 		end
-		-- Copy counts so duplicate parts (e.g. 2x Ultimate Orb in Skadi) are matched accurately
+		-- Canonicalize aliases once, then consume duplicates in O(1) per row.
 		local rem = {}
-		for k, cnt in pairs(counts) do if cnt > 0 then rem[k] = cnt end end
+		for k,cnt in pairs(counts) do
+			if cnt>0 then
+				local id=base_item(k)
+				rem[id]=(rem[id] or 0)+cnt
+			end
+		end
 		local matched_self = false
 		local has_real_sib, best_sib, best_sib_c = false, nil, 0
 		local missing_other, has_recipe = 0, false
@@ -561,11 +597,8 @@ local function pair_info(name, counts, v)
 			elseif not matched_self and B.same_item(p, name) then
 				matched_self = true
 			else
-				local found_k = nil
-				for ok, ocnt in pairs(rem) do
-					if ocnt > 0 and B.same_item(ok, p) then found_k = ok; break end
-				end
-				if found_k then
+				local found_k=base_item(p)
+				if (rem[found_k] or 0)>0 then
 					rem[found_k] = rem[found_k] - 1
 					local pc = B.item_cost(p, 0)
 					if not B.is_raw_component(p) and pc >= 900 then
@@ -665,22 +698,10 @@ end
 -- Simulated purchases mutate counts in place. Reuse an answer only for the same
 -- snapshot, including removals and repeated components, during one planning pass.
 function B.pair_upgrade_info(name,counts,v)
-	local cache=B._pair_cache
-	if not (cache and name and counts) then return pair_info(name,counts,v) end
-	local row=cache[counts]
-	if row and row.view==v then
-		for k,n in pairs(counts) do if row.snapshot[k]~=n then row=nil; break end end
-		if row then
-			for k in pairs(row.snapshot) do if counts[k]==nil then row=nil; break end end
-		end
-		local hit=row and row.items[name]
-		if hit then return hit[1],hit[2],hit[3],hit[4] end
-	end
-	if not row or row.view~=v then
-		row={view=v,snapshot={},items={}}
-		for k,n in pairs(counts) do row.snapshot[k]=n end
-		cache[counts]=row
-	end
+	local row=name and recipe_cache(counts,v)
+	if not row then return pair_info(name,counts,v) end
+	local hit=row.items[name]
+	if hit then return hit[1],hit[2],hit[3],hit[4] end
 	local a,b,c,d=pair_info(name,counts,v)
 	row.items[name]={a,b,c,d}
 	return a,b,c,d
@@ -1141,6 +1162,14 @@ function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_co
 		and not tag:find("^trap") and not tag:find("^wrong_boot") then
 		mult,tag=1.10,"opening"
 	end
+	if prof and not raw_comp and not dup_fin and not B.EARLY_JUNK[name] and not tag:find("^trap")
+		and not tag:find("^wrong_boot") and not (d and d.boots) then
+		if mult<1.03 and prof.need and prof.need[name] then
+			mult,tag=1.03,"alternative"
+		elseif mult<0.90 and not is_upgrade and B.late_fill(name,prof,free_slots,tag,c) then
+			mult,tag=0.90,"late_fill"
+		end
+	end
 	-- Team aura deduplication (penalize ally duplicates) & Diff 3+ missing team aura boost (+0.40)
 	if B.team_aura_adjust then
 		mult, tag, is_core = B.team_aura_adjust(name, mult, tag, is_core, parent, prof, counts)
@@ -1289,8 +1318,31 @@ function B.is_other_hero_ability(id)
 	return false
 end
 
+-- The effect suffix is variable. Resolve the longest known souvenir key.
+-- Twisted Chakram is the one exception in npc_items_souvenir_affixes.txt.
+function B.augment_relic(id)
+	if type(id)~="string" then return end
+	if id:find("shredder_twisted_chakram",1,true) then return "warped_saw" end
+	if not id:find("relic_",1,true) then return end
+	local name=id:gsub("^item_dark_carnival_affix_",""):gsub("^item_dark_carnival_relic_","relic_"):gsub("^dark_carnival_relic_","relic_"):match("^relic_(.+)$")
+	while name do
+		if scope.ITEM_IDS["item_dark_carnival_relic_"..name] or scope.SOUVENIR_TIER[name] then return name end
+		name=name:match("^(.+)_[^_]+$")
+	end
+end
+
+function B.inactive_affix(id,host)
+	local key=B.augment_relic(id)
+	if not key then return false end
+	if B.skip_souvenir(key) then return true end
+	if host=="item_dark_carnival_relic_"..key then return false end
+	local hero=Heroes.GetLocal()
+	return not hero or not use("assets.dc_fight").has_relic(hero,key)
+end
+
 ---@return number worth, boolean? main, boolean? top_scroll
 local function augment_worth(aug, host, prof, v, state)
+	aug.lines=aug.lines or {}
 	local rarity = aug.rarity or 1
 	if rarity < 0 then
 		local loss = 0
@@ -1298,12 +1350,13 @@ local function augment_worth(aug, host, prof, v, state)
 		aug.fit = "curse"
 		return -math.max(loss, 240), false, false
 	end
+	if B.inactive_affix(aug.ability,host) then aug.fit="inactive";return 0,false,false end
 	local is_scroll = (host == nil and aug.scroll_price ~= nil and aug.scroll_price > 0)
 	local tier_g = LEVEL_GOLD[rarity] or (rarity >= 8 and 2500 or 280)
 	-- Never use shop surcharge (aug.premium) as intrinsic worth for item-attached augments:
 	-- otherwise overpriced junk looks "valuable"! Compare real tier worth against offer price instead.
 	local base = is_scroll and math.max(aug.scroll_price * 0.72, tier_g) or tier_g
-	local id = aug.ability or ""
+	local id = (aug.ability or ""):gsub("^item_dark_carnival_affix_","")
 	base=base*hw_affix(id)
 	local pct = 0
 	for _, line in ipairs(aug.lines) do pct = math.max(pct, tonumber(line:match("(%d+)%%")) or 0) end

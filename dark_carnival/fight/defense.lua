@@ -232,22 +232,22 @@ function rd.cast_item(hero, it, beh, target, tag, push)
 	if target and target ~= hero then
 		if has(beh, B_UNIT) then
 			if not cast_route_ok(tag, it, Entity.GetAbsOrigin(target)) then return false end
-			Ability.CastTarget(it, target, false, push, true, tag)
+			if Ability.CastTarget(it, target, false, push, true, tag)==false then return false end
 			mark(it)
 			return true
 		end
 		return false
 	end
 	if has(beh, B_NO_TARGET) then
-		Ability.CastNoTarget(it, false, push, true, tag)
+		if Ability.CastNoTarget(it, false, push, true, tag)==false then return false end
 		mark(it)
 		return true
 	elseif has(beh, B_UNIT) then
-		Ability.CastTarget(it, hero, false, push, true, tag)
+		if Ability.CastTarget(it, hero, false, push, true, tag)==false then return false end
 		mark(it)
 		return true
 	elseif has(beh, B_POINT) then
-		Ability.CastPosition(it, Entity.GetAbsOrigin(hero), false, push, true, tag)
+		if Ability.CastPosition(it, Entity.GetAbsOrigin(hero), false, push, true, tag)==false then return false end
 		mark(it)
 		return true
 	end
@@ -255,12 +255,13 @@ function rd.cast_item(hero, it, beh, target, tag, push)
 end
 
 function rd.cast_spell_on(hero, ab, target, max_dist, cur_dist, tag, push)
-	if not ready(hero, ab) then return false end
+	if not ready(hero, ab) or (rd.spell_enabled and not rd.spell_enabled(ab))
+		or (fight.nether_ward and fight.nether_ward(hero,nil,ab)) then return false end
 	local beh = Ability.GetBehavior(ab, false) or Ability.GetBehavior(ab) or 0
 	if has(beh, B_TOGGLE) then return false end
 	if has(beh, B_NO_TARGET) and not has(beh, B_UNIT) then
 		if max_dist and cur_dist and cur_dist > max_dist then return false end
-		Ability.CastNoTarget(ab, false, push, true, tag)
+		if Ability.CastNoTarget(ab, false, push, true, tag)==false then return false end
 		mark(ab)
 		return true
 	elseif has(beh, B_UNIT) then
@@ -268,7 +269,7 @@ function rd.cast_spell_on(hero, ab, target, max_dist, cur_dist, tag, push)
 		local rng = base_rng > 0 and (base_rng + (NPC.GetCastRangeBonus(hero) or 0)) or 0
 		if target ~= hero and rng > 0 and cur_dist and cur_dist > rng then return false end
 		if not cast_route_ok(tag, ab, Entity.GetAbsOrigin(target)) then return false end
-		Ability.CastTarget(ab, target, false, push, true, tag)
+		if Ability.CastTarget(ab, target, false, push, true, tag)==false then return false end
 		mark(ab)
 		return true
 	elseif has(beh, B_POINT) then
@@ -276,7 +277,7 @@ function rd.cast_spell_on(hero, ab, target, max_dist, cur_dist, tag, push)
 		local rng = base_rng > 0 and (base_rng + (NPC.GetCastRangeBonus(hero) or 0)) or 0
 		if target ~= hero and rng > 0 and cur_dist and cur_dist > rng then return false end
 		if not cast_route_ok(tag, ab, Entity.GetAbsOrigin(target)) then return false end
-		Ability.CastPosition(ab, Entity.GetAbsOrigin(target), false, push, true, tag)
+		if Ability.CastPosition(ab, Entity.GetAbsOrigin(target), false, push, true, tag)==false then return false end
 		mark(ab)
 		return true
 	end
@@ -328,6 +329,7 @@ function fight.reactive_defense_tick(hero, tag, push, opts)
 	if t < rd.last_t then rd.reset() end
 	if t - rd.last_t < rd.MIN_DT then return false end
 	rd.last_t = t
+	rd.spell_enabled=opts and opts.enabled
 
 	if NPC.HasModifier(hero, "modifier_dark_carnival_mystery_box_in_box") then return false end
 	push = push == true

@@ -81,18 +81,19 @@ function B.splashy_trade(blob)
 	return true,stat(s:match("%+%s*%d+([^+%-]+)")),stat(s:match("%-%s*%d+([^+%-]+)"))
 end
 
-function B.block_auto_affix(name)
+function B.block_auto_affix(name,host)
 	local n = tostring(name or ""):lower()
 	return (B.AUG or use("assets.dc_augments")).curse_id(n)
+		or B.inactive_affix(n,host)
 		or n:find("glass_cannon",1,true) ~= nil or n:find("tiny_shrink",1,true) ~= nil
 		or n:match("splashy_plunge_%a+_str$") ~= nil or n:match("splashy_splash_%a+_str$") ~= nil
 end
 
-function B.block_auto_card(aug)
+function B.block_auto_card(aug,host)
 	if not aug then return false end
 	if (B.AUG or use("assets.dc_augments")).classify(aug)=="curse" then return true end
 	local ab = tostring(aug.ability or "")
-	if B.block_auto_affix(ab) then return true end
+	if B.block_auto_affix(ab,host) then return true end
 	local swap,_,loss = B.splashy_trade((aug.title or "") .. " " .. table.concat(aug.lines or {}, " "))
 	if swap then return not loss or loss == "str" end
 	return false
@@ -169,11 +170,16 @@ local SOUVENIR_BY_TITLE = {
 }
 
 -- read from the title label (with fallback to image src stem so newly localized souvenirs still match!)
-local function card_souvenir(card)
-	local has_picture, relic, src_relic = false, nil, nil
+local function card_souvenir(card,prof,v)
+	local has_picture, relic, src_relic, details = false, nil, nil, nil
 	each_child(card, function(p)
 		if not p:IsVisible() then return false end
 		if p:GetID() == "EventOptionSouvenirImage" then has_picture = true end
+		if p:GetPanelType()=="DOTADarkCarnivalAugmentDetails" then
+			details=details or {}
+			details[#details+1]=p
+			return false
+		end
 		if not src_relic and p:GetPanelType() == "Image" then
 			local src = image_src(p)
 			if type(src) == "string" and src ~= "" then
@@ -187,8 +193,25 @@ local function card_souvenir(card)
 		local item = not relic and item_by_title(text)
 		if item and item:find("^item_dark_carnival_relic_") then relic = item:gsub("^item_dark_carnival_relic_", "") end
 	end)
-	if B.skip_souvenir(src_relic) then return src_relic end
-    return has_picture and (relic or src_relic) or nil
+	if not has_picture or B.skip_souvenir(src_relic) then return end
+	relic=relic or src_relic
+	if not relic then return end
+	local fit=B.souvenir_fit(relic,prof)
+	if fit<=0 then return end
+	local extra=0
+	if details then
+		local host="item_dark_carnival_relic_"..relic
+		for _,p in ipairs(details) do
+			local aug=scope.read_augment(p)
+			if aug then
+				if B.block_auto_card(aug,host) then return end
+				local w=augment_worth(aug,host,prof,v)
+				if w<0 then return end
+				extra=extra+w/1000
+			end
+		end
+	end
+	return relic,fit,math.min(1.25,extra)
 end
 
 local function souvenir_stats(v, relic)
@@ -207,12 +230,14 @@ local function best_souvenir(dialog_panel)
 	local best, best_points, best_panel
 	local best_new, best_new_points, best_new_panel
 	local v = stats_view()
+	local prof=hero_profile(v)
+	B.room_profile(prof)
 	local ach_sv = ACH.souvenir_mode()
 	each_child(dialog_panel, function(p)
 		if not (p:GetID() or ""):match("^EventOption%d+$") then return end
 		if not p:IsVisible() then return false end
-        local relic = card_souvenir(p)
-        if B.skip_souvenir(relic) then return false end
+		local relic,fit,extra=card_souvenir(p,prof,v)
+		if not relic then return false end
         local tier = relic and SOUVENIR_TIER[relic]
 		local points = tier and TIER_POINTS[tier] or (relic and 1) or 0
 		local st = relic and souvenir_stats(v, relic)
@@ -222,6 +247,7 @@ local function best_souvenir(dialog_panel)
 			if v and v.data and v.data.wr and st.wr and st.runs >= 2 then points = points + (st.wr - v.data.wr) * 100 * st.runs / (st.runs + 25) end
 		end
 		if relic then
+			points=math.max(0.1,points+extra)*fit
 			if not best_points or points > best_points then best, best_points, best_panel = relic, points, p end
 			if ach_sv and not ACH.has_souvenir(relic) then
 				if not best_new_points or points > best_new_points then best_new, best_new_points, best_new_panel = relic, points, p end

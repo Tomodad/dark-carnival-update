@@ -11,7 +11,7 @@ local draw_shop, draw_npc, sockets = scope.draw_shop, scope.draw_npc, scope.sock
 -- Early priorities, not a mandatory queue. The regular hero plan still
 -- supplies the full build, skills and alternative late-game branches.
 local profiles = {
-	crystal_maiden = {"channel", "arcane_boots", "kaya", "black_king_bar"},
+	crystal_maiden = {"channel", "arcane_boots", "kaya", "black_king_bar", "aether_lens"},
 	lina = {"ranged", "power_treads", "maelstrom", "dragon_lance"},
 	gyrocopter = {"ranged", "power_treads", "maelstrom", "lesser_crit"},
 	dark_seer = {"frontline", "arcane_boots", "veil_of_discord", "kaya_and_sange"},
@@ -20,7 +20,7 @@ local profiles = {
 	kunkka = {"cleave", "phase_boots", "lesser_crit", "echo_sabre"},
 	hoodwink = {"ranged", "power_treads", "maelstrom", "aether_lens"},
 	axe = {"frontline", "phase_boots", "blade_mail", "vanguard"},
-	largo = {"support", "arcane_boots", "mekansm", "kaya_and_sange"},
+	largo = {"support", "arcane_boots", "mekansm", "kaya_and_sange", "kaya"},
 	mars = {"cleave", "phase_boots", "echo_sabre", "sange"},
 	sniper = {"ranged", "power_treads", "maelstrom", "dragon_lance"},
 	techies = {"burst", "arcane_boots", "kaya", "veil_of_discord"},
@@ -33,7 +33,7 @@ local profiles = {
 	marci = {"duelist", "phase_boots", "armlet", "basher"},
 	troll_warlord = {"duelist", "power_treads", "maelstrom", "yasha"},
 	kez = {"duelist", "phase_boots", "lesser_crit", "yasha"},
-	dazzle = {"support", "arcane_boots", "mekansm", "aether_lens"},
+	dazzle = {"support", "arcane_boots", "mekansm", "aether_lens", "kaya"},
 	arc_warden = {"summon", "power_treads", "maelstrom", "ultimate_scepter"},
 
 	invoker = {"burst", "arcane_boots", "kaya", "ultimate_scepter"},
@@ -42,7 +42,7 @@ local profiles = {
 	dawnbreaker = {"cleave", "phase_boots", "echo_sabre", "armlet"},
 	ursa = {"duelist", "phase_boots", "bfury", "basher"},
 	spirit_breaker = {"cleave", "phase_boots", "sange", "yasha"},
-	oracle = {"support", "arcane_boots", "aether_lens", "mekansm"},
+	oracle = {"support", "arcane_boots", "aether_lens", "mekansm", "kaya"},
 }
 B.pve_profiles = profiles
 
@@ -78,36 +78,105 @@ end
 
 function build.OnEntityHurt(data)
 	local r=B.room
-	if not r or pve_shared.in_airlock or pve_shared.run_stage~=r.stage or not data or data.target~=r.hero then return end
+	if not r or pve_shared.in_airlock or pve_shared.run_stage~=r.stage or not data then return end
 	local amount=tonumber(data.damage) or 0
-	if not (amount>0 and amount<math.huge) or data.source==r.hero then return end
+	if not (amount>0 and amount<math.huge) then return end
+	if data.source==r.hero then
+		local foe=data.target
+		if not foe or foe==r.hero or not Entity.IsEntity(foe) or not Entity.IsEntity(r.hero)
+			or Entity.IsSameTeam(r.hero,foe) then return end
+		if data.isAttack==true and not data.ability then
+			r.hit_dmg=(r.hit_dmg or 0)+amount
+		elseif data.ability then r.cast_dmg=(r.cast_dmg or 0)+amount
+		else return end
+		r.events=(r.events or 0)+1
+		return
+	end
+	if data.target~=r.hero then return end
 	if (r.max_hp or 0)>0 then r.peak=math.max(r.peak or 0,amount/r.max_hp) end
 	r.incoming=r.incoming+amount
 	if data.ability then r.spells=r.spells+amount end
 end
 
 local function fraction(x) return math.max(0,math.min(1,x)) end
-function B.shop_context(prof,v)
+-- Also used at event NPCs, where no shop inventory has been read.
+function B.room_profile(prof)
 	local hero=Heroes.GetLocal()
-	local key=hero_key()
-	local profile=profiles[key] or {prof.attacker and "ranged" or "burst"}
-	local role=profile[1]
 	local round_n=B.current_round()
 	local r=B.room
 	if r and (r.hero~=hero or (round_n>0 and round_n-(tonumber(r.stage:match("^combat_(%d+)")) or round_n)>2)) then r=nil end
 	local samples=r and r.n or 0
 	local enough=samples>=8
-	local hurt=r and (r.deaths>0 or (r.peak or 0)>=1 or (enough and r.low/r.n>=0.15)) or false
+	prof.pressure=r and (r.deaths>0 or (r.peak or 0)>=1 or (enough and r.low/r.n>=0.15)) or false
+	prof.dry=enough and r.dry/r.n>=0.20
+	return round_n,r,enough
+end
+
+-- Only prefer a different branch when the card or one of its rows really
+-- offers the boots now. A replay recommendation is not a purchase order.
+local function opening_boot(profile,prof,v,options,money)
+	if not profile[2] then return end
+	local default="item_"..profile[2]
+	local choice,weight=default,0
+	local function consider(id,score)
+		local d=ITEM_DATA[id]
+		if not d or not d.boots or score<=weight or B.purchase_block(id) then return end
+		local base=(d.parts and d.parts[1]) or id
+		if base=="item_boots" then base=id end
+		if B.same_item(base,"item_tranquil_boots") then base="item_tranquil_boots" end
+		local physical=base=="item_power_treads" or base=="item_phase_boots"
+		local magic=base=="item_arcane_boots" or base=="item_tranquil_boots"
+		if (prof.attacker and physical) or (not prof.attacker and magic) then choice,weight=base,score end
+	end
+	if not prof.attacker and (prof.dry or profile[1]=="support") then
+		choice="item_arcane_boots"
+	else
+		consider((plan().items or {})[1],0.25)
+		if v and v.data and (v.data.games or 0)>=40 then
+			for _,step in ipairs(v.data.build_path or {}) do
+				if (step.share or 0)>=0.30 then consider(step.item,step.share) end
+			end
+		end
+	end
+	if default==choice then return default end
+	local function available(item,price)
+		return price and price>0 and price<=money and B.same_item(item,choice)
+	end
+	for _,o in ipairs(options) do
+		if o.item and o.aug_fit~="curse" and not B.purchase_block(o.item) then
+			if available(o.item,o.cost) then return choice end
+			for _,p in ipairs(o.parts or {}) do
+				if not p.disabled and not p.owned and available(p.item,p.price) then return choice end
+			end
+		end
+	end
+	return default
+end
+
+function B.shop_context(prof,v,options,money)
+	local hero=Heroes.GetLocal()
+	local profile=profiles[hero_key()] or {prof.attacker and "ranged" or "burst"}
+	local role=profile[1]
+	local round_n,r,enough=B.room_profile(prof)
 	local aps=hero and NPC.GetAttacksPerSecond and NPC.GetAttacksPerSecond(hero,false) or 0
 	local dmg=hero and NPC.GetMinDamage and (NPC.GetMinDamage(hero) or 0)+(NPC.GetBonusDamage(hero) or 0) or 0
 	local plan_set,preferred={},{}
 	for _,id in ipairs(plan().items or {}) do plan_set[id]=true end
-	for i=2,#profile do preferred["item_"..profile[i]]=true end
+	local boot=profile[2] and "item_"..profile[2]
+	if options and money and round_n<=3 then boot=opening_boot(profile,prof,v,options,money) end
+	if boot then preferred[boot]=true end
+	if boot=="item_tranquil_boots" then preferred.item_dc_tranquil_boots=true end
+	for i=3,#profile do preferred["item_"..profile[i]]=true end
 	prof.opening=round_n<=3 and preferred or nil
 	local phase=round_n>=13 and "final" or round_n>=10 and "late" or round_n>=7 and "boss"
 		or round_n>=4 and "mid" or "start"
+	-- Some hosts omit isAttack completely. Spells alone cannot establish
+	-- that the hero never attacks.
+	local share
+	if enough and (r.events or 0)>=8 and r.hit_dmg then share=r.hit_dmg/(r.hit_dmg+(r.cast_dmg or 0)) end
+	local spike=r and (r.peak or 0)>=(r.deaths>0 and 0.75 or 1)
 	return {round=round_n,phase=phase,role=role,attack=prof.attacker==true,view=v,plan=plan_set,preferred=preferred,
-		boss=B.is_pre_boss_shop(),hurt=hurt,dry=r and enough and r.dry/r.n>=0.20,
+		prof=prof,share=share,spike=spike,boss=B.is_pre_boss_shop(),hurt=prof.pressure,dry=prof.dry,
 		packs=r and enough and r.crowd/r.n>=0.35,uptime=r and enough and r.attacks/r.n or nil,
 		spells=r and r.incoming>=300 and r.spells/r.incoming>=0.6,
 		aps=aps,dmg=dmg,vector=B.run_vector()}
@@ -128,6 +197,7 @@ pve_items.mana=item_set("arcane_boots guardian_greaves kaya soul_booster aether_
 pve_items.tempo=item_set("maelstrom lesser_crit armlet echo_sabre dragon_lance yasha kaya veil_of_discord aether_lens sange phase_boots power_treads arcane_boots tranquil_boots")
 local function equipped_roles(st)
 	local boots,damage,speed,cores,aoe=false,false,false,0,false
+	local drain,spell_drain,spell=false,false,false
 	for _,e in ipairs(st.equipped) do
 		local d=ITEM_DATA[e.name] or {}
 		local s=d.s or {}
@@ -138,8 +208,151 @@ local function equipped_roles(st)
 			if pve_items.clear[e.name] then aoe=true end
 		end
 		if (s.attack_speed or 0)>=15 or (s.agi or 0)>=15 then speed=true end
+		if (s.lifesteal or 0)>0 then drain=true end
+		if (s.spell_lifesteal or 0)>0 then spell_drain=true end
+		if pve_items.spell[e.name] then spell=true end
 	end
-	return boots,damage,speed,cores,aoe
+	return boots,damage,speed,cores,aoe,drain,spell_drain,spell
+end
+
+-- Stage estimates on the scan, then commit only after price, inventory,
+-- card and dialog validation. Reopening the same round yields no income.
+function B.shop_budget(round,cash)
+	local prev=B.departure
+	if prev and prev.hero==Heroes.GetLocal() and round>prev.round and cash>prev.left then
+		local sample=(cash-prev.left)/(round-prev.round)
+		return B.clamp(B.income and (0.6*B.income+0.4*sample) or sample,800,4000),true
+	end
+	return B.income or 1800,false
+end
+
+function B.saving_value(o,c,cash)
+	local gap=math.max(0,o.cost-cash)
+	local visits=math.ceil(gap/(c.income or 1800))
+	if c.round and c.round>0 and not o.is_ach_relic and not o.is_ach_relic_part then
+		if visits>math.min(3,13-c.round) then return nil end
+		if visits>1 and not o.is_upgrade and (c.boss or c.hurt or c.round<=3) then
+			local part=o.parts and B.next_unowned_part(o,nil,cash)
+			if not part or not c.preferred[part.item] then return nil end
+		end
+	end
+	return gap*(c.boss and 0.55 or 0.30)+math.max(0,visits-1)*380
+end
+
+local mana_branch=item_set("soul_booster octarine_core bloodstone tiara_of_selemene kaya")
+local mana_parents={
+	item_soul_booster={"item_octarine_core","item_bloodstone"},
+	item_tiara_of_selemene={"item_octarine_core"},
+	item_kaya={"item_yasha_and_kaya","item_kaya_and_sange","item_dc_trident"},
+}
+local function unsupported(id,c)
+	if not c.attack or not mana_branch[id] or c.plan[id] or c.preferred[id] then return false end
+	local path=B.path_step(c.view,id)
+	for _,parent in ipairs(mana_parents[id] or {}) do
+		if c.plan[parent] then return false end
+		path=path or B.path_step(c.view,parent)
+	end
+	local v=c.vector
+	return not (path and c.view.data and (c.view.data.games or 0)>=40 and v.spell>=2 and v.spell>v.phys)
+end
+
+local function fill_budget(c,st,money)
+	local visits=math.max(0,13-c.round)
+	if c.round<11 or st.free<=visits then return 0 end
+	local reserve=visits>0 and math.max(0,4500-visits*c.income) or 0
+	return math.max(0,money-reserve)
+end
+
+local ranged_only=item_set("dragon_lance hydras_breath dc_ballista")
+local melee_only=item_set("echo_sabre basher bfury harpoon abyssal_blade")
+function B.late_fill(id,prof,slots,tag,cost)
+	if not prof.fill_budget or cost>prof.fill_budget or (slots or 0)<=0 or B.is_semi_component(id) then return false end
+	if tag~="offmeta" and tag~="offmeta_end" and tag~="cheap" and not tag:find("^shop ") then return false end
+	if not prof.attacker then return pve_items.spell[id] end
+	if ranged_only[id] then return prof.ranged end
+	return pve_items.physical[id] and not (melee_only[id] and prof.ranged)
+		and id~="item_armlet" and id~="item_mask_of_madness"
+end
+
+local alternatives={
+	ranged=item_set("maelstrom lesser_crit yasha dragon_lance desolator"),
+	melee=item_set("echo_sabre armlet lesser_crit basher yasha sange"),
+	magic=item_set("kaya aether_lens veil_of_discord"),
+	tank=item_set("vanguard blade_mail sange"),
+}
+function B.prepare_route(c,st)
+	local prof=c.prof
+	c.income,c.sampled=B.shop_budget(c.round,st.money)
+	prof.fill_budget=fill_budget(c,st,st.money)
+	local boots,damage,speed,cores,aoe,_,_,spell=equipped_roles(st)
+	local hero=Heroes.GetLocal()
+	c.jaw=hero and use("assets.dc_fight").has_relic(hero,"jaw_of_the_vile")
+	c.gem=hero and use("assets.dc_fight").has_relic(hero,"gorgons_gem")
+	local need={}
+	prof.need=need
+	if c.round<=6 and (st.real_items or 0)<2 and st.free>=2 then
+		local group=c.attack and (prof.ranged and alternatives.ranged or alternatives.melee) or alternatives.magic
+		if (c.attack and not damage) or (not c.attack and not spell) then
+			for name in pairs(group) do need[name]=true end
+		end
+	end
+	if c.attack and c.packs and not aoe then need.item_maelstrom=true end
+	if c.attack and prof.ranged and (c.uptime or 1)<0.35 then need.item_dragon_lance=true end
+	if c.dry and not c.attack then need.item_aether_lens=true end
+	if c.hurt and c.role=="frontline" and (st.surv_owned or 0)==0 then
+		for name in pairs(alternatives.tank) do need[name]=true end
+	end
+	-- Alternative end items from the hero plans. Keep the existing escape
+	-- options and prefer an available alternative only for a matching need.
+	if prof.hero=="ursa" and c.packs and not aoe then need.item_bfury=true end
+	if c.round>=7 then
+		if prof.hero=="mars" and (c.hurt or not speed) then need.item_sange_and_yasha=true end
+		if prof.hero=="sniper" and (c.hurt or c.dry) then need.item_skadi=true end
+		if prof.hero=="muerta" and c.hurt and (c.share or 1)<0.50 then need.item_dc_paladin_sword=true end
+	end
+	if c.spike then c.goal="health";if c.attack then need.item_sange=true end
+	elseif c.dry and not c.attack then c.goal="mana"
+	elseif not boots and (cores>0 or (c.uptime or 1)<0.20) then c.goal="mobility"
+	elseif c.attack and not damage then c.goal="damage"
+	elseif not c.attack and not spell then c.goal="spells"
+	elseif c.attack and not speed then c.goal="speed";need.item_yasha=true
+	else c.goal="upgrade" end
+	if c.spike or c.dry or cores==0 and not boots then return end
+	local route=B.route
+	local function allowed(id)
+		return id and B.same_count(st.counts,id)==0 and not B.is_banned_item(id,c.view) and not unsupported(id,c)
+	end
+	local best=0
+	for _,e in ipairs(st.equipped) do
+		if not B.is_raw_component(e.name) then
+			if route and route.hero==hero and route.attack==c.attack and route.part==e.name
+				and c.round>=route.round and c.round-route.round<=2 and allowed(route.item) then
+				c.route,c.finish=route,route.item
+				return
+			end
+			local weight=(e.boots and 0.4 or 1)*e.cost
+			if weight>best then
+				local target,_,depth=B.core_part_of(e.name,c.view,st.counts)
+				if depth==1 and allowed(target) then
+					best,c.finish=weight,target
+					c.route={hero=hero,part=e.name,item=target,round=c.round,attack=c.attack}
+				end
+			end
+		end
+	end
+end
+
+local function can_drain(c)
+	if not c.attack or c.spike or c.gem or (c.share and c.share<0.24) or (c.uptime and c.uptime<0.20) then return false end
+	if c.role=="frontline" and (c.share or 0)<0.50 and not ((c.uptime or 0)>=0.45 and c.vector.phys>c.vector.tank) then return false end
+	return not c.aps or c.aps==0 or c.aps>=0.65
+end
+
+local function stats(a,primary)
+	local all=a.all or 0
+	return (a.damage or 0)+(primary and ((a[primary] or 0)+all) or 0),
+		(a.attack_speed or 0)+(a.agi or 0)+all,a.spell_amp or 0,a.cdr or 0,
+		(a.hp or 0)+22*((a.str or 0)+all)
 end
 
 -- Decisions are shared by card, reserve, pin, partial craft and fallback.
@@ -165,7 +378,10 @@ function B.strategy_gain(o,base,st,c)
 	if not d or not B.is_cap_item(id) or TOOL_GOLD[id] then return base end
 	local price=o.cost or 0
 	local cost=B.item_cost(id,price)
-	local boots,damage,speed,cores,aoe=equipped_roles(st)
+	if (o.tag=="late_fill" or o.tag=="lto:late_fill") and price>fill_budget(c,st,st.money or 0) then return -9999,"branch" end
+	if unsupported(id,c) and not o.is_upgrade and not o.pinned then return -9999,"branch" end
+	local boots,damage,speed,cores,aoe,drain,spell_drain=equipped_roles(st)
+	drain=drain or c.jaw or (st.relics and st.relics.jaw_of_the_vile)
 	local early=c.round<=3 and cores<2
 	local fresh=cores==0 and c.round<7
 	local step=B.path_step(c.view,id)
@@ -180,6 +396,12 @@ function B.strategy_gain(o,base,st,c)
 	local is_def=pve_items.defense[id] or (d.s and (d.s.armor or 0)>=5)
 	local emergency=c.hurt and (is_def or id=="item_bloodstone")
 	local before=c.round<10 and typical and typical-c.round>=3
+	local catch_up=fresh and not early and not damage and c.attack and pve_items.physical[id]
+		and not B.is_semi_component(id) and price<=(st.money or 0)
+	if (id=="item_satanic" or id=="item_lifesteal") and not upgrade then
+		if not can_drain(c) then return -9999,"sustain" end
+		if drain and not c.hurt and not o.is_upgrade then return -9999,"covered" end
+	end
 	local reason
 	if c.phase~="final" and not upgrade then
 		if id=="item_satanic" then
@@ -190,7 +412,7 @@ function B.strategy_gain(o,base,st,c)
 				reason="sustain"
 			end
 		elseif (early or fresh) and (pve_items.late[id] or (before and cost>=4000)) and not fit and not emergency
-			and not standout and not d.boots and not o.is_upgrade then
+			and not standout and not d.boots and not o.is_upgrade and not catch_up then
 			reason="timing"
 		end
 	end
@@ -202,8 +424,21 @@ function B.strategy_gain(o,base,st,c)
 	local uses_mana=pve_items.mana[id] or (s.mana_regen or 0)>=1 or (s.mana or 0)>=175
 	local needs_mana=c.dry or c.role=="shield"
 	local active=(c.uptime or 0.5)
-	local hit=fraction(((s.damage or 0)/math.max(c.dmg,75)+(s.attack_speed or 0)/math.max(c.aps*100,105))*1.6)
-	local cast=fraction((s.spell_amp or 0)/14+(s.cdr or 0)/24)
+	-- Backpack components affect gold but supply no current combat stats.
+	-- Reuse slot_change's exact matches, including repeated ingredients.
+	local primary=c.prof and c.prof.primary
+	local dmg,as,amp,cdr,hp=stats(s,primary)
+	if o.consumed_equipped then
+		for i in pairs(o.consumed_equipped) do
+			local part=ITEM_DATA[st.equipped[i].name]
+			if part and part.s then
+				local a,b,e,f,h=stats(part.s,primary)
+				dmg,as,amp,cdr,hp=dmg-a,as-b,amp-e,cdr-f,hp-h
+			end
+		end
+	end
+	local hit=fraction(((1+dmg/math.max(c.dmg,75))*(1+as/math.max(c.aps*160,120))-1)*2.1)
+	local cast=fraction(amp/14+cdr/24)
 	local output=c.attack and hit or cast
 	if pve_items.clear[id] and not aoe and (not pve_items.physical[id] or c.attack) then
 		output=math.max(output,c.packs and 1 or 0.72)
@@ -241,6 +476,12 @@ function B.strategy_gain(o,base,st,c)
 	local utility=0.25*output+0.20*defense_value+0.15*timing+0.15*role_fit
 		+0.10*synergy+0.10*confidence+0.05*economy
 	local bonus=(utility-0.42)*2350
+	if c.finish==id and o.is_upgrade then bonus=bonus+450 end
+	if c.spike then bonus=bonus+fraction(hp/500)*950
+	elseif not c.attack and c.hurt and not spell_drain and (s.spell_lifesteal or 0)>0 then bonus=bonus+550
+	elseif c.attack and not drain and (s.lifesteal or 0)>0 and can_drain(c) then bonus=bonus+(c.hurt and 850 or 450) end
+	if c.goal=="damage" and not d.boots and dmg>=15 then bonus=bonus+400 end
+	if c.goal=="speed" and as>=20 then bonus=bonus+350 end
 	if needs_mana and uses_mana then bonus=bonus+(c.dry and 750 or 300) end
 	if emergency then bonus=bonus+630 end
 	if c.role=="frontline" and is_def and fit then bonus=bonus+400 end
@@ -258,6 +499,10 @@ function B.strategy_gain(o,base,st,c)
 	if c.boss and c.attack and damage and (s.attack_speed or 0)>=20 then bonus=bonus+220 end
 	if c.packs and not aoe and pve_items.clear[id] and (c.attack or not pve_items.physical[id]) then bonus=bonus+410 end
 	local gain=base
+	if o.tag=="alternative" and cores<2 then bonus=bonus+(cores==0 and 520 or 290) end
+	if o.aug_credit and o.aug_credit>0 and not o.is_core and not fit and not upgrade then
+		gain=gain-math.max(0,o.aug_credit-cost*(o.signature_aug and 0.40 or 0.14))
+	end
 	if not upgrade and not d.boots and not emergency then
 		if before then gain=gain*(1-math.min(0.34,(typical-c.round)*0.041)) end
 		if early and cost>=3600 and not standout and not fit then gain=gain*0.78 end
@@ -265,7 +510,8 @@ function B.strategy_gain(o,base,st,c)
 	if role_fit==0 and not o.is_core then gain=gain*(c.attack and 0.62 or 0.55) end
 	if fit and not B.is_raw_component(id) then gain=gain*1.06 end
 	local why
-	if emergency then why="survival"
+	if c.finish==id and o.is_upgrade then why="finish"
+	elseif emergency then why="survival"
 	elseif c.dry and uses_mana then why="mana"
 	elseif d.boots and not boots then why="mobility"
 	elseif pve_items.clear[id] and not aoe then why="clear"
@@ -300,6 +546,7 @@ function B.sim_state(st)
 	out.counts=copy_shop_table(st.counts)
 	out.equipped=copy_shop_table(st.equipped)
 	out.backpack=copy_shop_table(st.backpack)
+	if st.relics then out.relics=copy_shop_table(st.relics) end
 	return out
 end
 
@@ -535,6 +782,7 @@ function build.OnGameEnd()
 	B._gs_val, B._gs_next = nil, nil
 	scope.sizes, scope.sizes_n = {}, 0
 	B.room,B.sample_at,shop.strategy,B._gm_scan,B._npc_board_c=nil,nil,nil,nil,nil
+	B.departure,B.income,B.route=nil,nil,nil
 	buyer.final = nil
 	buyer.craft_expect,buyer.pending_tool,buyer.pending_tool_aff=nil,nil,nil
 	buyer.missing_balance_since=nil

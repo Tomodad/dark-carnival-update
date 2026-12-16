@@ -59,6 +59,30 @@ fight.INVOKER_ALL_SPELLS = {
 	"invoker_forge_spirit", "invoker_ghost_walk",
 }
 
+local escape_plan={"invoker_ghost_walk"}
+local pack_plan={"invoker_ghost_walk","invoker_tornado","invoker_chaos_meteor","invoker_emp",
+	"invoker_deafening_blast","invoker_ice_wall","invoker_alacrity","invoker_forge_spirit",
+	"invoker_cold_snap","invoker_sun_strike"}
+local small_plan={"invoker_ghost_walk","invoker_alacrity","invoker_forge_spirit","invoker_cold_snap","invoker_sun_strike"}
+
+function fight.invoker_plan(ctx)
+	if ctx.dodge_only or ctx.free_window then return escape_plan end
+	if ctx.boss_fight and not fight.boss_available(ctx.boss_u) then return escape_plan end
+	if ctx.boss_fight or fight.brawl or ctx.kiting or ctx.trapped or (ctx.hp or 1)<0.55 then
+		return fight.INVOKER_ALL_SPELLS
+	end
+	local n,major=0,false
+	for _,u in ipairs(ctx.units or {}) do
+		if u.visible~=false and not u.decoy and not u.attack_only and not u.prio_destroy and (u.hp or 1)>0 then
+			n=n+1
+			if n>=3 then return pack_plan end
+			if fight.elite(u) then major=true end
+		end
+	end
+	if major then return fight.INVOKER_ALL_SPELLS end
+	return small_plan
+end
+
 local function inv_reset_mem(hidx)
 	invoker_mem.hero = hidx or 0
 	invoker_mem.want, invoker_mem.presses, invoker_mem.idx = nil, nil, 1
@@ -743,7 +767,7 @@ local function can_prepare(invoke,spell,mana)
 	return ok1 and ok2 and type(a)=="number" and type(b)=="number" and mana>=a+b
 end
 
-function fight.invoker_auto_orbs(hero, tag, push, allow_fn)
+function fight.invoker_auto_orbs(hero, tag, push, allow_fn, plan)
 	if not hero or not Entity.IsAlive(hero) then return false end
 	local hname = (NPC.GetUnitName(hero) or ""):lower()
 	if not hname:find("invoker", 1, true) then return false end
@@ -761,11 +785,12 @@ function fight.invoker_auto_orbs(hero, tag, push, allow_fn)
 			local ok_cd, icd = pcall(Ability.GetCooldown, invoke_ab)
 			local ok_ca, ica = pcall(Ability.IsCastable, invoke_ab, NPC.GetMana(hero) or 0)
 			if ok_cd and (icd or 0) <= 0.05 and ok_ca and ica and not Ability.IsHidden(invoke_ab) then
-				local PRE_ORDER = { "invoker_chaos_meteor", "invoker_deafening_blast", "invoker_alacrity", "invoker_forge_spirit", "invoker_ice_wall", "invoker_cold_snap", "invoker_tornado", "invoker_emp", "invoker_sun_strike" }
+				local PRE_ORDER = plan or { "invoker_chaos_meteor", "invoker_deafening_blast", "invoker_alacrity", "invoker_forge_spirit", "invoker_ice_wall", "invoker_cold_snap", "invoker_tornado", "invoker_emp", "invoker_sun_strike" }
 				for i = 1, #PRE_ORDER do
 					local cand = PRE_ORDER[i]
 					local cand_ab = inv_find_ability(hero,cand,d_c,f_c,d_ab,f_ab)
-					if cand ~= d_c and cand ~= f_c and cand_ab and not invoker_mem.cast_broken[cand]
+					if cand~="invoker_ghost_walk" and cand ~= d_c and cand ~= f_c and cand_ab and not invoker_mem.cast_broken[cand]
+						and (not allow_fn or allow_fn(Ability.GetName(cand_ab))~=false)
 						and can_prepare(invoke_ab,cand_ab,NPC.GetMana(hero) or 0)
 						and inv_spell_cd(cand, cand_ab, t) <= 0.15
 						and t >= (invoker_mem.fail_until[cand] or 0)
@@ -959,6 +984,25 @@ function fight.invoker_step(hero, ctx, allow_fn)
 	invoker_mem.last_seen = t
 	inv_dump_slots_once(hero)
 
+	-- Do not finish a previous wave's recipe after the target, safety
+	-- window or user selection changes. Preserve the state of other spells.
+	local candidates=fight.invoker_plan(ctx)
+	local quick=candidates==pack_plan and #ctx.units<6
+	local want=invoker_mem.want
+	if want then
+		local keep=false
+		for _,canon in ipairs(candidates) do
+			if canon==want and inv_spell_allowed(canon,allow_fn) then
+				local ab=inv_find_ability(hero,canon,inv_slots(hero))
+				keep=ab and (not allow_fn or allow_fn(Ability.GetName(ab))~=false)
+				break
+			end
+		end
+		if not keep then
+			invoker_mem.want,invoker_mem.presses,invoker_mem.idx=nil,nil,1
+			invoker_mem.invoked_at,invoker_mem.orbs_done_at=nil,nil
+		end
+	end
 	-- Advance any in-flight invoke first
 	if invoker_mem.want then
 		if fight.invoker_fast_tick(hero, ctx.tag, ctx.push) then
@@ -977,7 +1021,10 @@ function fight.invoker_step(hero, ctx, allow_fn)
 	end
 
 	local d_c,f_c,d_ab,f_ab=inv_slots(hero)
-	local candidates = ctx.dodge_only and { "invoker_ghost_walk" } or fight.INVOKER_ALL_SPELLS
+	local eval_ctx=ctx
+	if ctx.boss_fight and candidates~=escape_plan then
+		eval_ctx=setmetatable({units={ctx.boss_u},focus=ctx.boss_u},{__index=ctx})
+	end
 	local best_canon, best_ab, best_in_slot, best_score = nil, nil, false, -1
 
 	for i = 1, #candidates do
@@ -1003,11 +1050,12 @@ function fight.invoker_step(hero, ctx, allow_fn)
 						can_use = false
 					end
 				end
-				if can_use and ab and fight.cast_window(ab, ctx) then
-					local ok_eval, sc = inv_eval_cast(hero, canon, ab, ctx, false)
+				if can_use and ab and (not allow_fn or allow_fn(Ability.GetName(ab))~=false) and fight.cast_window(ab, ctx) then
+					local ok_eval, sc = inv_eval_cast(hero, canon, ab, canon=="invoker_ghost_walk" and ctx or eval_ctx, false)
 					if ok_eval and sc > 0 then
 						-- Strongly prefer firing a ready spell already in D/F before invoking a new one!
 						local total = sc + (in_slot and 38 or 0)
+						if quick and canon=="invoker_deafening_blast" then total=total+22 end
 						if total > best_score then
 							best_canon, best_ab, best_in_slot, best_score = canon, ab, in_slot, total
 						end
@@ -1018,15 +1066,18 @@ function fight.invoker_step(hero, ctx, allow_fn)
 	end
 
 	if not best_canon then
-		if not ctx.dodge_only then
-			fight.invoker_auto_orbs(hero, ctx.tag, ctx.push, allow_fn)
+		if candidates~=escape_plan then
+			fight.invoker_auto_orbs(hero, ctx.tag, ctx.push, allow_fn,candidates)
 		end
 		return false
 	end
 
 	if best_in_slot and best_ab then
-		local fired, cp = inv_eval_cast(hero, best_canon, best_ab, ctx, true)
+		local fired, cp = inv_eval_cast(hero, best_canon, best_ab, best_canon=="invoker_ghost_walk" and ctx or eval_ctx, true)
 		if fired then
+			if invoker_mem.cast_at[best_canon]==t then
+				cp=math.max(cp or 0.05,Ability.GetCastPoint(best_ab,false) or Ability.GetCastPoint(best_ab,true) or 0)
+			end
 			log("invoker cast:", best_canon:gsub("^invoker_", ""))
 			return "cast", cp or 0.05
 		end

@@ -3073,7 +3073,7 @@ function B.try_auto_socket_loose(sync_only)
 	local hero_affs, generic_affs = {}, {}
 	local total_hero_cur = 0
 	for idx, nm in pairs(cur) do
-		if not nm:find("^item_dark_carnival_affix_relic_") then
+		if not nm:find("^item_dark_carnival_affix_relic_") or (in_queue[idx] and B.augment_relic(nm)) then
 			local is_my_hero_aff = hero_pref and nm:sub(1, #hero_pref) == hero_pref
 			if is_my_hero_aff then total_hero_cur = total_hero_cur + 1 end
 			if idx and not mgr_slotted[idx] and not (B.perm_bad_affixes and B.perm_bad_affixes[idx]) then
@@ -3574,7 +3574,10 @@ local function finish_shopping(reason)
 	local eid = (scope.dialog and scope.dialog.entindex) or (sh and sh.shop_entindex) or -1
 	Config.WriteString("dc_shared", "shop_done", tostring(eid))
 	local extra = reason and (" (" .. reason .. ")") or ""
-	local done_msg = "[Build] Лавка завершена, золото: " .. tostring(gold()) .. extra
+	local left=gold()
+	local round=B.current_round()
+	if left and left>=0 and round>0 then B.departure={hero=Heroes.GetLocal(),round=round,left=left} end
+	local done_msg = "[Build] Лавка завершена, золото: " .. tostring(left) .. extra
 	Log.Write(done_msg)
 	if sh and sh.push_log then sh.push_log(done_msg) end
 end
@@ -3631,12 +3634,23 @@ local function log_shop_plan(money)
 		local skipped={}
 		for _,o in ipairs(shop.offers or {}) do
 			if o.defer then
-				local why=o.defer=="relic_delay" and "сохраняем основную сборку" or o.defer=="snap_mom" and "нет цели Slippers или не готова основная сборка" or o.defer=="veno_mom" and "MoM мешает применять способности Веномансера" or o.defer=="ally_aura" and "аура уже у союзника" or o.defer=="largo_crit" and "Ларго не атакует во время пения" or o.defer=="timing" and "рано по этапу" or "мало урона или времени на атаки"
+				local why=o.defer=="horizon" and "слишком долго копить"
+					or o.defer=="branch" and "не подходит ветка или бюджет"
+					or o.defer=="covered" and "уже есть вампиризм"
+					or o.defer=="skip_souvenir" and "несовместимый сувенир"
+					or o.defer=="relic_delay" and "сохраняем основную сборку"
+					or o.defer=="snap_mom" and "нет цели Slippers или не готова основная сборка"
+					or o.defer=="veno_mom" and "MoM мешает применять способности Веномансера"
+					or o.defer=="ally_aura" and "аура уже у союзника"
+					or o.defer=="largo_crit" and "Ларго не атакует во время пения"
+					or o.defer=="timing" and "рано по этапу" or "мало урона или времени на атаки"
 				skipped[#skipped+1]=o.item:gsub("^item_","").." ("..why..")"
 			end
 		end
-		plan_msg=plan_msg..string.format(" | PvE R%d %s/%s%s%s%s",ctx.round,ctx.phase,ctx.role,
+		plan_msg=plan_msg..string.format(" | PvE R%d %s/%s%s%s%s%s%s",ctx.round,ctx.phase,ctx.role,
 			ctx.hurt and " lowHP" or "",ctx.dry and " lowMP" or "",
+			ctx.share and string.format(" атаки %.0f%%",ctx.share*100) or "",
+			ctx.income and string.format(" доход ~%.0f",ctx.income) or "",
 			#skipped>0 and (" | пропуск "..table.concat(skipped,", ")) or "")
 	end
 	Log.Write(plan_msg)

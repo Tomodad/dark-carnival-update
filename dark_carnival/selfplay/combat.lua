@@ -651,13 +651,10 @@ function spot.cog_room()
 end
 
 local function room_boss(name)
-	if spot.cog_room() then return name=="npc_dota_boss_cogliacci" or name=="npc_dota_practice_cogliacci" end
-	if run.encounter=="combat_15_aghanim" then return name=="npc_dota_boss_aghanim" end
-	return true
+	return fight.room_boss(name,run.encounter)
 end
 
--- A cached boss or an add is insufficient evidence for spending a reset.
--- Only inspect the current snapshot when a reset is actually ready.
+-- A reset is only useful if one of the current bosses can take the follow-up.
 function spot.refresh_boss(ctx,ult)
 	local hero=ctx.hero
 	local here=Entity.GetAbsOrigin(hero)
@@ -665,11 +662,10 @@ function spot.refresh_boss(ctx,ult)
 	if range>0 then range=range+(NPC.GetCastRangeBonus(hero) or 0)
 	else range=(NPC.GetAttackRange(hero) or 0)+(NPC.GetAttackRangeBonus(hero) or 0) end
 	for _,u in ipairs(ctx.units) do
-		if room_boss(u.name) and spot.is_stage_boss(u.npc,u.name) and fight.volley_target(u)
-			and fight.live_target(hero,u.npc) and (not NPC.IsVisible or NPC.IsVisible(u.npc)) then
+		if room_boss(u.name) and fight.stage_name(u.name) and not u.immune
+			and fight.boss_available(u) and fight.live_target(hero,u.npc) then
 			local p=Entity.GetAbsOrigin(u.npc)
-			if p and here and (p.x-u.x)^2+(p.y-u.y)^2<320^2
-				and (p.x-here.x)^2+(p.y-here.y)^2<=range^2 then return true end
+			if p and here and (p.x-here.x)^2+(p.y-here.y)^2<=range^2 then return true end
 		end
 	end
 	return false
@@ -711,24 +707,8 @@ function spot.sniper_boss(npc,name)
 end
 
 function spot.is_stage_boss(npc, name)
-	local nm = name
-	if (not nm or nm == "") and npc and Entity.IsEntity(npc) then
-		nm = NPC.GetUnitName(npc) or ""
-	end
-	if nm and nm ~= "" then
-		local ln = nm:lower()
-		if ln=="npc_dota_boss_aghanim_crystal" or ln=="npc_dota_boss_aghanim_spear" then return false end
-		if ln == "npc_dota_boss_cogliacci" or ln == "npc_dota_practice_cogliacci"
-			or ln:find("_automaton$")
-			or ln:find("^npc_dota_boss_")
-			or ln:find("dark_carnival_boss", 1, true)
-			or ln:find("puppet_king", 1, true)
-			or ln:find("showstopper", 1, true)
-			or ln:find("boss_aghanim", 1, true) then
-			return true
-		end
-	end
-	return false
+	if (not name or name=="") and npc and Entity.IsEntity(npc) then name=NPC.GetUnitName(npc) end
+	return fight.stage_name(name)
 end
 
 -- Map-wide boss finder (no small radius cap; also tracks temporarily invulnerable bosses on the same stage plane
@@ -1600,7 +1580,7 @@ local function start_swing(hero,target,t,point,units,tide_only,basic_only)
 	if fight.largo_active(hero) then return false end
 	if fight.ship_pending(hero,TAG) then return false end
 	local pending=shared.dc_dodger_pending
-	if pending and pending.free_window and pending.free_window<face_time(hero,target)+point+0.05 then return false end
+	if pending and (type(pending)~="table" or (pending.free_window or 0)<face_time(hero,target)+point+0.05) then return false end
 	local sent,_,redirected,reason
 	if not basic_only and run.cleave and not pending and t>=(shared.dodge_until or 0) then
 		sent=fight.cast_tide(hero,target,units,TAG,scope.spell_user_enabled,point,tide_only)
@@ -2743,6 +2723,30 @@ end
 
 -- Warcry shields take hits. Prefer contact, then a short intercept with
 -- enough hysteresis to keep the same target as adjacent shields rotate.
+-- Prefer a ward already in reach over chasing a different one. Preserve
+-- the ordinary defensive rotation when an emergency needs a spell.
+function spot.ward_in_reach(hero,units,pos,range,t)
+	local best,score
+	local prev=run.last_move
+	for _,u in ipairs(units) do
+		if u.name=="npc_dota_pugna_nether_ward" and u.attack_only and u.visible~=false
+			and not (u.decoy or u.no_basic_attack) and (u.hp or 0)>0 and u.npc and Entity.IsEntity(u.npc)
+			and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) and (Entity.GetHealth(u.npc) or 0)>0
+			and not Entity.IsSameTeam(hero,u.npc) and (not NPC.IsVisible or NPC.IsVisible(u.npc))
+			and not NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
+			and not (Enum.ModifierState.MODIFIER_STATE_ATTACK_IMMUNE and NPC.HasState(u.npc,Enum.ModifierState.MODIFIER_STATE_ATTACK_IMMUNE)) then
+			local q=Entity.GetAbsOrigin(u.npc)
+			local d=q and fight.dist(pos.x,pos.y,q.x,q.y) or math.huge
+			if d<=math.min(fight.ward_radius(),range+(u.hull or 24)-8) and (d<=165 or clear_line(pos,q)) then
+				local keep=prev and prev.issued_attack and prev.attack_target==u.npc and t<(prev.until_t or 0)
+				local cost=d+55*math.min(8,u.hp)-(keep and 160 or 0)
+				if not best or cost<score then best,score=u,cost end
+			end
+		end
+	end
+	return best
+end
+
 function spot.sven_shield(units,pos,range,t,rooted)
 	local best,score,contact
 	local lock=run.sven_lock
@@ -3770,7 +3774,17 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		end
 	end
 	local shield, shield_in
-	if not exit_rush and not goal and not fight.brawl and hp >= 0.38 and not is_tethered
+	if not (exit_rush or goal or fight.brawl or door_left or run.guard_zone or is_tethered or trapped
+		or run.survive_boss or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending
+		or (run.flee_lock and t<run.flee_lock.t) or (target and (target.prio_destroy or 0)>1380))
+		and hp>=0.40 and t>=(shared.dodge_until or 0)
+		and (wants("DefeatBoss") or run.encounter=="combat_4_pugna_automaton") then
+		shield=spot.ward_in_reach(hero,units,pos,range,t)
+		if shield and spot.point_hazard(hx,hy,t)<0.25 then
+			shield_in,target,run.focus=true,shield,shield.npc
+		else shield=nil end
+	end
+	if not shield and not exit_rush and not goal and not fight.brawl and hp >= 0.38 and not is_tethered
 		and not run.survive_boss and not spot.active and not shared.dc_spotlight_active
 		and not (run.flee_lock and t < run.flee_lock.t)
 		and (not target or not target.prio_destroy or target.prio_destroy <= 1180)
@@ -3831,6 +3845,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	if not shield and fight_step(hero, units, kiting_now, true, {
 		snap_in_range=snap, snap_shot=snap and (ready or volley or (cast_max_cp or 2)<0.10),
 		snap_volley=volley, tide=tide,exit_rush=exit_rush,kiting=kiting_now, max_cp=cast_max_cp, trapped=trapped, boss_uptime=solo_boss,
+		next_attack_in=solo_boss and run.anim and math.max(0,run.anim.t+spa-t) or 0,
 		no_dash=is_tethered or is_rooted or exit_rush, chain_escape=kiting_now and not spot.active}) then return true end
 	-- Step away between swings, keeping ready attacks in reach unless contact is lethal.
 	if not (exit_rush or is_rooted or is_tethered or shield or (target and target.prio_destroy))
@@ -5475,6 +5490,30 @@ function scope.ext.book_pending(hero,t)
 	return age<0.16
 end
 
+function spot.log_attack_preferred(name,ceiling,lost,delay)
+	think_log("FIGHT","basic:"..name,
+		string.format("Автоатака вместо %s. Запас урона заклинания %.0f, потери с руки %.0f за %.2f с",name,ceiling,lost,delay),2)
+end
+
+-- A manual combo keeps its chosen target. Autoplay reserves only its
+-- offensive cooldowns, leaving saves, control and summons available.
+function spot.boss_context(ctx,uptime,remaining)
+	ctx.landing_safe=spot.landing_safe
+	if fight.brawl or run.minigame or run.in_airlock or run.survive_boss or wants("Survive")
+		or run.backstage_event or ctx.exit_rush then return end
+	local room=run.encounter
+	if room=="" and (run.last_combat_room=="combat_15_cogliacci"
+		or run.last_combat_room=="combat_16_cogliacci_transformed") then room=run.last_combat_room end
+	fight.set_combo_boss(ctx,spot.boss,wants("DefeatBoss"),room)
+	if not ctx.boss_fight then return end
+	ctx.refresh_boss=spot.refresh_boss
+	ctx.boss_uptime=uptime and not ctx.ward_response and ctx.boss_u~=nil
+	if ctx.boss_uptime then
+		ctx.next_attack_in=remaining or 0
+		ctx.on_attack_preferred=spot.log_attack_preferred
+	end
+end
+
 function fight_step(hero, units, on_the_move, no_attack, opts)
 	local plan_entry = HERO_PLAN[hero_key(hero)]
 	local is_caster = not (plan_entry and plan_entry.attacker)
@@ -5490,9 +5529,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	end
 	ctx.formation = ui.formation:Get() and not fight.brawl
 	ctx.enabled,ctx.spotlight,ctx.exit_rush=spell_user_enabled,spot.active or shared.dc_spotlight_active,opts.exit_rush
-	if not fight.brawl and (wants("DefeatBoss") or spot.cog_room() or run.encounter=="combat_15_aghanim") then
-		ctx.refresh_boss=spot.refresh_boss
-	end
+	spot.boss_context(ctx,opts.boss_uptime,opts.next_attack_in)
 	ctx.caster = is_caster
 	ctx.kiting = opts.kiting == true or on_the_move == true
 	ctx.trapped = opts.trapped == true
@@ -5519,8 +5556,9 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	ctx.chain_escape = opts.chain_escape and not ctx.no_dash and not ctx.dodge_pending
 	-- Lazy Dodge window: never start a long cast/channel that exceeds the remaining free window before stepping!
 	local dpend = shared.dc_dodger_pending
-	if dpend and dpend.free_window and dpend.free_window > 0 then
-		local lim_cp = math.max(0.05, dpend.free_window - 0.06)
+	if dpend then
+		ctx.free_window=type(dpend)=="table" and dpend.free_window or 0
+		local lim_cp = math.max(0, ctx.free_window - 0.06)
 		ctx.max_cast_point = ctx.max_cast_point and math.min(ctx.max_cast_point, lim_cp) or lim_cp
 	end
 	ctx.danger_fn = shared.danger_at
@@ -5794,6 +5832,7 @@ function dodge_cast(hero)
 	ctx.caster = is_caster
 	ctx.kiting = true
 	ctx.dodge_only = true
+	spot.boss_context(ctx)
     if run._is_axe then
         ctx.max_cast_point=0.03
         if fight.axe_spin(hero,ctx,spell_user_enabled,true) then

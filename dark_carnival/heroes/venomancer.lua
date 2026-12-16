@@ -124,9 +124,9 @@ local function plague_target(hero,ctx,ult,units)
 	if radius<150 or radius>1200 then radius=450 end
 	local best,score,hits
 	for _,u in ipairs(units) do
-		local boss=u.big or u.hero
+		local boss=ctx.boss_fight or u.big or u.hero
 		local elite=boss or fight.elite(u)
-		if (elite or not ctx.formation) and dist(hx,hy,u.x,u.y)<=rng
+		if (elite or not ctx.formation) and fight.boss_target(ctx,u) and dist(hx,hy,u.x,u.y)<=rng
 			and not NPC.HasModifier(u.npc,"modifier_venomancer_noxious_plague_primary") then
 			local n=hb.future_hits(units,u.x+(u.vx or 0)*0.45,u.y+(u.vy or 0)*0.45,radius,0.45)
 			if boss or (elite and n>=3) or (not ctx.formation and n>=4) then

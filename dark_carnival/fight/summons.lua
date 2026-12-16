@@ -223,6 +223,10 @@ function fight.micro_summons_tick(hero, tag, push, danger_fn, items_enabled, run
 		push = push == true,
 		danger_fn = danger_fn,
 	}
+	if is_aw and run and not (run.in_airlock or run.minigame or run.survive_boss or run.backstage_event)
+		and not (run.objectives and run.objectives.Survive==false) then
+		fight.set_combo_boss(ctx,nil,run.objectives and run.objectives.DefeatBoss==false,run.encounter)
+	end
 	return fight.micro_summons(hero, ctx)
 end
 end

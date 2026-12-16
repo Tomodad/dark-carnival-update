@@ -54,7 +54,9 @@ function hb.void_spirit(hero, ctx, allow_fn)
 	--    Aether Echoes spawns Remnants at start+end -> fire eagerly on bosses/packs!)
 	local as = hb.find_ab(hero, {"void_spirit_astral_step"}, allow_fn)
 	if as and not ctx.kiting and not ctx.dodge_pending and hb.ready_ok(hero, as, ctx) and ctx.hp >= 0.44 then
-		local rng = hb.ab_range(hero, as, 900)
+		local cap=scope.special(as,{"max_travel_distance"})
+		local rng=hb.ab_range(hero,as,cap>0 and cap or 900)
+		if cap>0 then rng=math.min(rng,cap) end
 		if ctx.hp<0.65 and Ability.GetCurrentCharges then
 			local ok, charges = pcall(Ability.GetCurrentCharges, as)
 			if ok and charges==1 then return false end

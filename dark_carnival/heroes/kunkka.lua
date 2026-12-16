@@ -84,6 +84,7 @@ local function record(hero,ab,key,lead,x,y,expected)
 	local p={ab=ab,key=key,start=t,impact=t+lead,expires=t+lead+(key=="Q" and 1.8 or 0.85),
 		x=x,y=y,expected=expected,seen={},count=0,damage=0}
 	audit.pending[#audit.pending+1]=p
+	return p
 end
 
 function fight.kunkka_damage(data)
@@ -193,7 +194,7 @@ local function targets(ctx,hx,hy,dt,gap,plan)
 	local list={}
 	local t=GameRules.GetGameTime()
 	for _,u in ipairs(ctx.units) do
-		if not u.immune and not u.attack_only and not u.decoy and u.visible~=false and (u.hp or 1)>0 then
+		if (gap<=0 or fight.boss_target(ctx,u)) and not u.immune and not u.attack_only and not u.decoy and u.visible~=false and (u.hp or 1)>0 then
 			local x,y,ex,ey=forecast(u,hx,hy,dt,gap,t)
 			if x and (not plan or (ex-plan.x)^2+(ey-plan.y)^2<=plan.r^2) then
 				local weight=(u.weight or 1)+(fight.elite(u) and 2 or 0)
@@ -282,8 +283,12 @@ local function combo(hero,ctx,allow,hx,hy,tor)
 		p=nil
 	end
 	if p then
+		-- An observed cooldown is still proof of launch after Refresher.
+		-- A submitted command alone never confirms the ship.
+		if not hb.valid_ab(p.ab) then hb.ship=nil return false end
+		if (Ability.GetCooldown(p.ab) or 0)>0 then p.receipt.confirmed=true end
 		if now<p.due then return false end
-		if (Ability.GetCooldown(p.ab) or 0)<=0 then hb.ship=nil return false end
+		if not p.receipt.confirmed then hb.ship=nil return false end
 		if ctx.dodge_only or not hb.ready_ok(hero,tor,ctx) then return false end
 		local ok,cp,inst=aim_torrent(hero,ctx,tor,hx,hy,p)
 		if ok then hb.ship=nil end
@@ -292,7 +297,7 @@ local function combo(hero,ctx,allow,hx,hy,tor)
 	local ship=hb.find_ab(hero,{"kunkka_ghostship","kunkka_ghostship_dc"},allow)
 	if not ship or not tor or ctx.kiting or ctx.exit_rush or ctx.dodge_only or ctx.dodge_pending
 		or not hb.ready_ok(hero,ship,ctx) or not hb.ready_ok(hero,tor,ctx)
-		or NPC.GetMana(hero)<(Ability.GetManaCost(ship) or 0)+(Ability.GetManaCost(tor) or 0) then return end
+		or fight.order_mana(hero,ctx)<(Ability.GetManaCost(ship) or 0)+(Ability.GetManaCost(tor) or 0) then return end
 	local launch=Ability.GetCastPoint(ship,false) or 0.3
 	local impact=launch+value(ship,"ghostship_distance",2000)/value(ship,"ghostship_speed",650)
 	local base=impact
@@ -333,10 +338,10 @@ local function combo(hero,ctx,allow,hx,hy,tor)
 			if not important and (good<3 or not precious_ok(ctx)) then return end
 			local ok,cp,inst=hb.cast_pos(ship,x,y,ctx)
 			if ok then
-				record(hero,ship,"R",impact,x,y,good)
+				local receipt=record(hero,ship,"R",impact,x,y,good)
 				ctx.aim_log=string.format(" | R=(%.0f,%.0f) удар=%.2f с Q через %.2f с целей=%d",x,y,impact,wait,good)
 				cp=cp+(impact-base)
-				hb.ship={hero=hero,tag=ctx.tag,ab=ship,tor=tor,start=now,due=now+wait,
+				hb.ship={hero=hero,tag=ctx.tag,receipt=receipt,ab=ship,tor=tor,start=now,due=now+wait,
 					deadline=now+impact-lead-0.08,hit=now+impact,x=x,y=y,r=sr,victims=victims}
 			end
 			return ok,cp,inst

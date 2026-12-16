@@ -103,9 +103,11 @@ function hb.mirana(hero, ctx, allow_fn)
 		local fx, fy = hb.hero_forward(hero)
 		if fx then
 			local length=scope.special(leap,{"leap_distance"})
-			if length<=0 then length=550 end
+			if length<=0 then length=650 end
+			local speed=scope.special(leap,{"leap_speed"})
+			local eta=(Ability.GetCastPoint(leap,false) or 0)+length/(speed>0 and speed or 1300)
 			local lx,ly=hx+fx*length,hy+fy*length
-			local land_n = hb.future_hits(units,lx,ly,300,0.35)
+			local land_n = hb.future_hits(units,lx,ly,300,eta)
 			local close_n = hb.enemies_in(units, hx, hy, 320)
 			local moon = fight.has_relic(hero,"moonstrider_saddle")
 			local ally=moon and hb.aid_target(hero,ctx,length+300,0.50,false)
@@ -114,7 +116,7 @@ function hb.mirana(hero, ctx, allow_fn)
 				local ax,ay=origin(ally)
 				help=(lx-ax)^2+(ly-ay)^2<=300^2
 			end
-			if land_n == 0 and fight.safe_dash(ctx, lx, ly, true) and (help or (close_n >= 2 and ctx.hp < 0.55) or (moon and ctx.big and close_n >= 1)) then
+			if land_n == 0 and fight.safe_dash(ctx, lx, ly, true,eta) and (help or (close_n >= 2 and ctx.hp < 0.55) or (moon and ctx.big and close_n >= 1)) then
 				return hb.cast_nt(leap, ctx)
 			end
 		end

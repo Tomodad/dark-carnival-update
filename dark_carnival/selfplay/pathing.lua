@@ -1567,8 +1567,35 @@ function plates.door_through_pt(hero, exit_goal, sweep_step)
 end
 
 -- Uses speed/phase/mobility items & instant buffs to break through crowds and enter an open door fast!
+local function imminent(h,tti)
+	return h.sh~="tracking" and tti<=0.60
+end
+
+-- Check the landing and recovery at their actual times. A blink has no
+-- intermediate body position. An escape may cross the zone it starts in.
+function scope.spot.landing_safe(hero,x,y,eta,escape,blink)
+	local t,pos=now(),Entity.GetAbsOrigin(hero)
+	if not pos or not x or not y or not plates.grid_ok(x,y,pos.z) or
+		(shared.blocked_at and shared.blocked_at(x,y,t)) then return false end
+	if not escape and (shared.dc_dodger_pending or shared.dc_spotlight_active
+		or t<(shared.dodge_until or 0) or t<(run.hazard_hold or 0)
+		or (run.flee_lock and t<run.flee_lock.t)) then return false end
+	if scope.spot.active and not scope.spot.point_inside(x,y,65) then return false end
+	local haz=use("assets.dc_hazard")
+	eta=math.max(0,eta or 0.30)
+	if not haz.landing_in_light(x,y,eta) then return false end
+	if #haz.active_list()==0 then return not shared.danger_at or (shared.danger_at(x,y) or 0)<=0.25 end
+	local function safe(px,py,dt)
+		local q=haz.query(px,py,t+dt,imminent,36)
+		return not q.outside_safe and q.danger<=0
+	end
+	if not (blink or escape) and not safe((x+pos.x)/2,(y+pos.y)/2,eta*0.5) then return false end
+	return safe(x,y,eta) and safe(x,y,eta+math.max(0.10,eta*0.4))
+end
+
 function plates.use_door_mobility(hero, pos, through_pt, dist_exit, is_stalled)
-	if not (hero and Entity.IsAlive(hero) and not NPC.IsStunned(hero)) then return false end
+	if not (hero and Entity.IsAlive(hero) and not NPC.IsStunned(hero)) or shared.dc_dodger_pending
+		or shared.dc_spotlight_active or now()<(shared.dodge_until or 0) then return false end
 	local mana_now = NPC.GetMana(hero) or 0
 	local cb = false
 	if ui.items:Get() and not NPC.HasState(hero, Enum.ModifierState.MODIFIER_STATE_MUTED) then
@@ -1576,8 +1603,9 @@ function plates.use_door_mobility(hero, pos, through_pt, dist_exit, is_stalled)
 		if dist_exit >= 320 and through_pt and (through_pt-pos):Length2D() <= 1150 then
 			for _, bnm in ipairs({"item_blink", "item_overwhelming_blink", "item_swift_blink", "item_arcane_blink"}) do
 				local bl = NPC.GetItem(hero, bnm, true)
-				if bl and Ability.IsCastable(bl, mana_now) and (Ability.GetCooldown(bl) or 0) <= 0.05 then
-					Ability.CastPosition(bl, through_pt, false, cb, true, TAG)
+				if bl and Ability.IsCastable(bl, mana_now) and (Ability.GetCooldown(bl) or 0) <= 0.05
+					and scope.spot.landing_safe(hero,through_pt.x,through_pt.y,0.12,false,true)
+					and Ability.CastPosition(bl, through_pt, false, cb, true, TAG)~=false then
 					think_log("MOVE", "door_blink", string.format("Блинк в открытую дверь (%.0f,%.0f) d=%.0f!", through_pt.x, through_pt.y, dist_exit), 2.0)
 					return true
 				end
@@ -1585,14 +1613,6 @@ function plates.use_door_mobility(hero, pos, through_pt, dist_exit, is_stalled)
 		end
 		-- 2) Phase / speed boots / drums / Shukuchi souvenir
 		if dist_exit > 120 or is_stalled then
-			for _, spd_name in ipairs({"item_phase_boots", "item_dc_boots_of_bearing", "item_boots_of_bearing", "item_ancient_janggo", "item_dc_mistwoods_striders", "item_spider_legs"}) do
-				local sb = NPC.GetItem(hero, spd_name, true)
-				if sb and not (Ability.IsPassive and Ability.IsPassive(sb)) and Ability.IsCastable(sb, mana_now) and not fight.item_buff_active(hero,sb) then
-					Ability.CastNoTarget(sb, false, cb, true, TAG)
-					break
-				end
-			end
-			fight.shukuchi(hero,TAG,cb)
 			-- Force Boots when facing toward the open door and slowed/bodyblocked
 			if dist_exit >= 280 and (is_stalled or dist_exit >= 500) then
 				local fb = NPC.GetItem(hero, "item_dc_force_boots", true) or NPC.GetItem(hero, "item_force_boots", true)
@@ -1603,22 +1623,41 @@ function plates.use_door_mobility(hero, pos, through_pt, dist_exit, is_stalled)
 						local dx, dy = through_pt.x - pos.x, through_pt.y - pos.y
 						local dl = math.max(1, math.sqrt(dx * dx + dy * dy))
 						local fl = math.max(0.001, math.sqrt(fwd.x * fwd.x + fwd.y * fwd.y))
-						if (dx * fwd.x + dy * fwd.y) / (dl * fl) >= 0.82 then
-							Ability.CastNoTarget(fb, false, cb, true, TAG)
-							return true
+						local len=fight.special(fb,{"push_length","push_distance"})
+						local duration=fight.special(fb,{"push_duration"})
+						local dc=Ability.GetName(fb)=="item_dc_force_boots"
+						if len<=0 then len=dc and 750 or 600 end
+						if duration<=0 then duration=dc and 0.50 or 0.40 end
+						if (dx * fwd.x + dy * fwd.y) / (dl * fl) >= 0.82
+							and scope.spot.landing_safe(hero,pos.x+fwd.x*len/fl,pos.y+fwd.y*len/fl,duration) then
+							local behavior=fight.self_cast_kind(fb)
+							if behavior=="unit" then
+								if Ability.CastTarget(fb,hero,false,cb,true,TAG)~=false then return true end
+							elseif behavior=="none" then
+								if Ability.CastNoTarget(fb,false,cb,true,TAG)~=false then return true end
+							end
 						end
 					end
 				end
 			end
+			-- Speed buffs let the caller continue walking in this tick.
+			for _, spd_name in ipairs({"item_phase_boots", "item_dc_boots_of_bearing", "item_boots_of_bearing", "item_ancient_janggo", "item_dc_mistwoods_striders", "item_spider_legs"}) do
+				local sb = NPC.GetItem(hero, spd_name, true)
+				if sb and not (Ability.IsPassive and Ability.IsPassive(sb)) and Ability.IsCastable(sb, mana_now) and not fight.item_buff_active(hero,sb) then
+					if Ability.CastNoTarget(sb, false, cb, true, TAG)~=false then return false end
+				end
+			end
+			if fight.shukuchi(hero,TAG,cb) then return false end
 		end
 	end
 	-- 3) Instant self speed/phase spells when rushing or stalled at the doorway
 	if ui.fight:Get() and not NPC.HasState(hero, Enum.ModifierState.MODIFIER_STATE_SILENCED) and (dist_exit > 200 or is_stalled) then
 		for _, sp_nm in ipairs({"windrunner_windrun_dc", "windrunner_windrun", "hoodwink_scurry", "spirit_breaker_bulldoze", "dark_seer_surge_dc", "dark_seer_surge"}) do
 			local ab = NPC.GetAbility(hero, sp_nm)
-			if sp_nm=="hoodwink_scurry" and (NPC.HasModifier(hero,"modifier_hoodwink_scurry_active") or (ab and not scope.spell_user_enabled(ab))) then ab=nil end
-			if ab and (not Entity.IsAbility or (pcall(Entity.IsAbility, ab) and Entity.IsAbility(ab)))
-				and (Ability.GetLevel(ab) or 0) > 0 and not Ability.IsHidden(ab) and Ability.IsCastable(ab, mana_now) then
+			if sp_nm=="hoodwink_scurry" and NPC.HasModifier(hero,"modifier_hoodwink_scurry_active") then ab=nil end
+			if ab and (not Entity.IsAbility or Entity.IsAbility(ab)) and scope.spell_user_enabled(ab)
+				and (Ability.GetLevel(ab) or 0) > 0 and not Ability.IsHidden(ab) and Ability.IsCastable(ab, mana_now)
+				and not fight.nether_ward(hero,hero,ab) then
 				if sp_nm:find("surge", 1, true) then
 					Ability.CastTarget(ab, hero, false, cb, true, TAG)
 				else

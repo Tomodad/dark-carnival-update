@@ -236,9 +236,9 @@ end
 
 -- Culling Blade kills normal creeps outright. Damage and the execute
 -- threshold only affect the decision for captains and bosses.
-local function leap_ok(ctx,x,y)
+local function leap_ok(ctx,x,y,eta,escape)
 	return (not GridNav or not GridNav.IsTraversable or GridNav.IsTraversable(Vector(x,y,Entity.GetAbsOrigin(ctx.hero).z)))
-		and fight.safe_dash(ctx,x,y)
+		and fight.safe_dash(ctx,x,y,escape,eta)
 end
 
 -- Culling Blade kills normal creeps outright. During retreat use the next
@@ -263,9 +263,9 @@ function fight.axe_escape(hero,ctx,goal,slack,allow_fn)
 			local x=hx+(c*dx-s*dy)*reach/d
 			local y=hy+(c*dy+s*dx)*reach/d
 			local gain=d-dist(x,y,goal.x,goal.y)
-			if gain>=192 and leap_ok(ctx,x,y) then
+			local eta=0.1+reach/speed
+			if gain>=192 and leap_ok(ctx,x,y,eta,true) then
 				local n,risk=0,0
-				local eta=0.1+reach/speed
 				for _,u in ipairs(ctx.units) do
 					if fight.volley_target(u,true) then
 						local gap=dist(x,y,u.x+(u.vx or 0)*eta,u.y+(u.vy or 0)*eta)
@@ -305,7 +305,7 @@ local function cull_execute(hero,ctx,ab,rng,radius,t)
 	if speed<100 then speed=1050 end
 	local active,priority={},nil
 	for _,u in ipairs(ctx.units) do
-		if fight.volley_target(u,true) and dist(hx,hy,u.x,u.y)<=rng+radius+150 then
+		if fight.boss_target(ctx,u) and fight.volley_target(u,true) and dist(hx,hy,u.x,u.y)<=rng+radius+150 then
 			local dt=0.1+math.min(rng,dist(hx,hy,u.x,u.y))/speed
 			local hp=fight.expected_health(u,Entity.GetHealth(u.npc),t,dt)
 			if hp>0 then
@@ -319,7 +319,7 @@ local function cull_execute(hero,ctx,ab,rng,radius,t)
 					if d>rng then
 						px,py=hx+(px-hx)*rng/d,hy+(py-hy)*rng/d
 					end
-					if d<=rng+radius-35 and leap_ok(ctx,px,py) then
+					if d<=rng+radius-35 and leap_ok(ctx,px,py,dt) then
 						if captain and not boss then return px,py,"execute" end
 						priority={px,py}
 					end
@@ -338,8 +338,9 @@ local function cull_landing(hero,ctx,rng,radius,active,speed)
 	local focus=ctx.focus and fight.volley_target(ctx.focus,true) and ctx.focus or nil
 	local lead=0.1+math.min(0.65,(focus and dist(hx,hy,focus.x,focus.y) or rng*0.65)/speed)
 	local x,y=fight.best_circle(hx,hy,active,radius,rng,lead,focus,whet)
-	if not x or not leap_ok(ctx,x,y) then return end
+	if not x then return end
 	local dt=0.1+dist(hx,hy,x,y)/speed
+	if not leap_ok(ctx,x,y,dt) then return end
 	local creeps,major,boss=0,0,false
 	for _,u in ipairs(active) do
 		if dist(x,y,u.x+(u.vx or 0)*dt,u.y+(u.vy or 0)*dt)<=radius then
@@ -359,7 +360,7 @@ function hb.axe(hero, ctx, allow_fn)
 	local units=ctx.units
 	local cull=hb.find_ab(hero,{"axe_culling_blade_dc","axe_culling_blade"},allow_fn)
 	local flags,rng,radius,active,speed
-	if cull and ctx.hp>=0.38 and not ctx.kiting and not ctx.dodge_pending and not ctx.dodge_only and hb.ready_ok(hero,cull,ctx) then
+	if cull and not ctx.final_boss and ctx.hp>=0.38 and not ctx.kiting and not ctx.dodge_pending and not ctx.dodge_only and hb.ready_ok(hero,cull,ctx) then
 		flags,rng,radius=hb.ab_beh(cull),hb.ab_range(hero,cull,500),hb.radius(cull,250)
 		if has(flags,B_POINT) then
 			local x,y,why
@@ -428,7 +429,7 @@ function hb.axe(hero, ctx, allow_fn)
 	local stationary=has(flags,B_NO_TARGET) and not has(flags,B_UNIT) and not has(flags,B_POINT)
 	if not has(flags,B_POINT) then
 		local target=hb.cull_target(units,hx,hy,stationary and radius or rng,radius,stationary)
-		if not target or (not stationary and not leap_ok(ctx,target.x,target.y)) then return false end
+		if not target or not fight.boss_target(ctx,target) or (not stationary and not leap_ok(ctx,target.x,target.y)) then return false end
 		if has(flags,B_UNIT) then return hb.cast_tgt(cull,target.npc,ctx) end
 		if stationary then return hb.cast_nt(cull,ctx) end
 		return hb.cast_pos(cull,target.x,target.y,ctx)

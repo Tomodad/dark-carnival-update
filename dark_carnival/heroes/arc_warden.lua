@@ -251,6 +251,10 @@ function hb.aw_best_field_pos(caster, hero, hero_alive, partner, units, rng, rad
 end
 
 function hb.aw_clone_order(player, clone, ord, target, pos, ab, ctx)
+	if ab and (Ability.GetName(ab) or ""):find("^arc_warden_") then
+		if ctx.enabled and not ctx.enabled(ab) then return false end
+		if fight.nether_ward(ctx.hero or Heroes.GetLocal(),clone,ab) then return false end
+	end
 	if ord==Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET and not fight.live_target(clone,target) then return false end
 	local push = ctx.push == true
 	local ok,accepted = pcall(Player.PrepareUnitOrders, player, ord, target, pos or Vector(0, 0, 0), ab,
@@ -352,7 +356,7 @@ function hb.aw_debuff_sent(name,npc,t)
 	for _,mod in ipairs(mods) do row[mod]=t end
 end
 
-function hb.aw_pick_debuff_target(cx,cy,units,rng,focus,mods,t,caster)
+function hb.aw_pick_debuff_target(cx,cy,units,rng,focus,mods,t,caster,ctx,name)
 	local function eligible(u)
 		if not (u and u.npc and u.x and u.y and u.visible~=false and not u.decoy and not u.attack_only)
 			or u.immune or u.prio_destroy or (u.hp or 1)<=0 or dist(cx,cy,u.x,u.y)>rng
@@ -366,6 +370,11 @@ function hb.aw_pick_debuff_target(cx,cy,units,rng,focus,mods,t,caster)
 			end
 		end
 		return hb.aw_debuff_rem(u.npc,mods,t)<=0.60
+	end
+	if ctx and fight.boss_item(ctx,name) then
+		local boss=ctx.boss_u
+		if fight.boss_available(boss) and eligible(boss) then return boss end
+		return nil
 	end
 	if eligible(focus) then return focus end
 	local best,best_sc=nil,-1e9
@@ -468,7 +477,7 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 		if it and hb.aw_item_ready(clone, it, cmana, t) then
 			local ok_use = true
 			if nm == "item_bloodstone" then ok_use = fight.need_bloodstone(clone,units)
-			elseif nm == "item_satanic" then ok_use = chp < 0.78
+			elseif nm == "item_satanic" then ok_use = chp < 0.78 and fight.can_drain(clone,units)
 			elseif nm == "item_black_king_bar" then ok_use = chp < 0.65 or ctx.big or hb.enemies_in(units, cx, cy, 520) >= 3
 			elseif nm == "item_shivas_guard" then ok_use = hb.enemies_in(units, cx, cy, 850) >= 1 or ctx.big
 			elseif nm == "item_blade_mail" or nm == "item_dc_havoc_hammer" or nm == "item_havoc_hammer" then
@@ -526,6 +535,7 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 	end
 
 	-- 5) Unit-target offensive items (Bloodthorn / Orchid / Hex / Nullifier / Dagon / Ethereal) with smart chaining!
+	local target_ctx=ctx
 	for i = 1, #hb.AW_CLONE_TARGET_ITEMS do
 		if fired >= max_fire then break end
 		local nm = hb.AW_CLONE_TARGET_ITEMS[i]
@@ -533,7 +543,13 @@ function hb.aw_clone_use_items(player, clone, hero, hero_alive, units, focus, ct
 		if it and hb.aw_item_ready(clone, it, cmana, t) then
 			local rng = hb.ab_range(clone, it, 850)
 			local dmods = hb.AW_DEBUFF_MODS[nm]
-			local u = hb.aw_pick_debuff_target(cx, cy, units, rng, focus, dmods, t,clone)
+			-- A remote double sees a different list. Rebuild only the targeting
+			-- context once, on demand, without replacing the owner's focus.
+			if units~=ctx.units and target_ctx==ctx then
+				target_ctx={units=units,focus=focus}
+				fight.set_combo_boss(target_ctx,ctx.boss_u and ctx.boss_u.npc,ctx.boss_fight,ctx.boss_room)
+			end
+			local u = hb.aw_pick_debuff_target(cx, cy, units, rng, focus, dmods, t,clone,target_ctx,nm)
 			if u and (u.big or u.hero or #units >= 2 or nm:find("dagon", 1, true) or nm == "item_ethereal_blade") then
 				if hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET, u.npc, nil, it, ctx) then
 					hb.aw_debuff_sent(nm,u.npc,t)
@@ -988,7 +1004,7 @@ function fight.arc_warden_burst_items(hero,ctx,allowed_item)
 		local it=inv[name]
 		if available(it) then
 			local rng=hb.ab_range(hero,it,850)
-			local u=hb.aw_pick_debuff_target(hx,hy,units,rng,focus,hb.AW_DEBUFF_MODS[name],t,hero)
+			local u=hb.aw_pick_debuff_target(hx,hy,units,rng,focus,hb.AW_DEBUFF_MODS[name],t,hero,ctx,name)
 			if u and (u.big or u.hero or #units>=2)
 				and fight.target_order(ctx,it,u.npc)~=false then
 				note(it)

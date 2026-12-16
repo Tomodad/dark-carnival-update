@@ -163,18 +163,29 @@ end
 -- RelicRestriction in npc_items_relics.txt, independent of RelicHero.
 local restriction={side_gunner=true,admirals_cutlass=false,nishai_totem=false,dark_rift_scythe=false}
 local conflicts={berserkers_blood="gorgons_gem",gorgons_gem="berserkers_blood"}
-local restricted={}
-for _,name in ipairs({"unicycle","side_gunner","admirals_cutlass","nishai_totem","dark_rift_scythe","berserkers_blood","gorgons_gem"}) do
+local disabled={unicycle=true,monkeys_paw=true,riftshadow_crystal=true}
+local restricted,owner={},{}
+local function restrict(name)
 	restricted[name]=name
 	restricted["item_dark_carnival_relic_"..name]=name
 	restricted["item_dc_relic_"..name]=name
 end
+for _,list in ipairs({restriction,conflicts,disabled}) do for name in pairs(list) do restrict(name) end end
+-- Use the lobby's existing collection index, not RelicHero. General drops
+-- such as Side Gunner have a RelicHero too. Seed Repeater grants its own
+-- attack proc and does not require the hero to know Acorn Shot.
+for key,names in pairs(use("assets.dc_shared").collection_souvenirs or {}) do
+	for _,name in ipairs(names) do
+		if name~="seed_repeater" then restrict(name);owner[name]=key end
+	end
+end
 function B.skip_souvenir(name)
 	local key=restricted[name]
 	if not key then return false end
-	if key=="unicycle" then return true end
+	if disabled[key] then return true end
 	local hero=Heroes.GetLocal()
 	if not hero then return false end
+	if owner[key] then return hero_key():gsub("_dc$","")~=owner[key] end
 	if conflicts[key] then return use("assets.dc_fight").has_relic(hero,conflicts[key]) end
 	local ranged=NPC.IsRanged(hero)
 	return ranged~=nil and ranged~=restriction[key]
@@ -270,7 +281,8 @@ function B.team_aura_wanted(name, prof, counts)
 		-- Don't force Greaves onto an attacker or onto someone who already committed to T2/T3 non-arcane boots
 		if prof and prof.attacker then return false end
 		local branch = B.owned_boot_branch(counts)
-		if branch and branch ~= "greaves" then return false end
+		if branch and branch ~= "arcane" then return false end
+		if use("assets.dc_fight").has_relic(hero,"berserkers_blood") then return false end
 	end
 	if spec.non_attacker then
 		-- Never force Pipe / Crimson Guard / Vladmir onto attacker tanks (LC / Mars / Sven / Kunkka / Dawnbreaker):
@@ -312,7 +324,49 @@ local relic_role={
 	gorgons_gem="spell",aviators_radio="spell",wingmans_badge="spell",nishai_totem="spell",
 	supernova="tank",veil_of_avernus="tank",holy_persuasion="summon",death_ward="summon",
 	chaotic_sacrifice="summon",juxtapose="summon",deploy_turrets="summon",
+	moon_glaive="phys",blade_dance="phys",tag_team="phys",healing_hammer="phys",
+	napalm_array="phys",gatling_core="phys",lightning_hands="phys",seed_repeater="phys",
+	kazurai_katana="phys",tailwind="phys",mark="phys",
+	chilling_cane="spell",rocket_rig="spell",arctic_coat="spell",arcane_bolt="spell",flak_bombs="spell",
+	aether_echoes="spell",autocannon="spell",wheel_of_fortune="spell",ishkafels_kaleidoscope="spell",
+	aggrons_lucky_tibia="spell",frostbite_skull="spell",sun_beam="spell",caustic_finale="spell",
+	barbed_plate="tank",counter_helix="tank",kraken_shell="tank",bristleback="tank",
+	strygwyrs_tooth="tank",jaw_of_the_vile="tank",wild_raptors="summon",froglings="summon",bone_guard="summon",
 }
+
+-- A zero fit is a real exclusion. Soft penalties stay separate from the
+-- achievement bonus and from the player's own controls.
+function B.souvenir_fit(key,prof)
+	if B.skip_souvenir(key) then return 0 end
+	local hero=Heroes.GetLocal()
+	if hero and use("assets.dc_fight").has_relic(hero,key) then return 0 end
+	if not prof then return 1 end
+	local role=(B.pve_profiles[prof.hero or hero_key()] or {})[1]
+	if key=="berserkers_blood" then
+		if prof.pressure or not prof.attacker then return 0 end
+		return (prof.primary=="str" and prof.surv) and 0.97 or 0.58
+	elseif key=="gorgons_gem" then
+		if prof.primary=="str" then return 0 end
+		if prof.dry or prof.pressure then return 0.48 end
+		return prof.attacker and 0.65 or 1.12
+	elseif key=="veil_of_avernus" and prof.pressure then return 0.80
+	elseif key=="old_pebble" then
+		if prof.attacker and prof.primary~="str" then return B.current_round()<8 and 0.58 or 0.86 end
+		return role=="frontline" and 1.08 or 0.90
+	elseif prof.dry and (key=="chilling_cane" or key=="frenzied_whistle") then return 0.54 end
+	local group=relic_role[key]
+	if not group then return 1 end
+	local fit=1
+	if group=="phys" then fit=prof.attacker and 1.16 or 0.76
+	elseif group=="spell" then fit=prof.attacker and 0.83 or 1.12
+	elseif group=="tank" then fit=(role=="frontline" or prof.surv or prof.pressure) and 1.18 or 0.94
+	elseif group=="summon" and role=="summon" then fit=1.18 end
+	return fit+math.min(0.15,(B.run_vector()[group] or 0)*0.05)
+end
+
+function B.souvenir_conflict(key,selected)
+	return selected and (selected[key] or selected[conflicts[key]])
+end
 
 -- A freshly read socket snapshot supersedes the timed cache. Never infer
 -- ownership from Abilities.GetAll(), which also lists loose and ally affixes.
@@ -328,9 +382,15 @@ function B.run_vector(by_item)
 			if not s or s == "" then return end
 			local ls = s:lower():gsub("^item_dark_carnival_affix_","")
 			if ls:match("^eldritch_") or ls:match("^event_npc_") then return end
+			local linked=B.augment_relic(ls)
+			if linked then
+				local role=relic_role[linked]
+				if role and held[linked] then vec[role]=vec[role]+1 end
+				return
+			end
 			local key=ls:match("^modifier_item_dark_carnival_relic_(.+)$") or ls:match("^modifier_dark_carnival_relic_(.+)$")
 			if key then
-				if not scope.ITEM_IDS["item_dark_carnival_relic_"..key] or held[key] then return end
+				if not scope.ITEM_IDS["item_dark_carnival_relic_"..key] or held[key] or B.skip_souvenir(key) then return end
 				held[key]=true
 				if relic_role[key] then
 					local role=relic_role[key]
@@ -343,7 +403,7 @@ function B.run_vector(by_item)
 				or ls:find("cdr", 1, true) or ls:find("cast_range", 1, true) or ls:find("aoe", 1, true)
 				or ls:find("mana", 1, true) or ls:find("arcane", 1, true) or ls:find("octarine", 1, true)
 				or ls:find("kaya", 1, true) or ls:find("%f[%a]int%f[%A]") or ls:find("intellect",1,true)
-				or ls:find("bex_eldritch_grasp",1,true) or ls:find("rocket_barrage",1,true) then
+				or ls:find("bex_eldritch_grasp",1,true) or ls:find("rocket_barrage",1,true) or ls:find("homing_missile",1,true) then
 				vec.spell = vec.spell + 1
 			end
 			if ls:find("attack", 1, true) or ls:find("crit", 1, true) or ls:find("cleave", 1, true)

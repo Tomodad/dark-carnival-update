@@ -2177,6 +2177,9 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			local rank = strictly_safe and 3 or (seg.outside_safe and 0 or (seg.end_danger > 0 and 1 or 2))
 			local reach_w = radial and 750 or (spot_sz and q.danger <= 0) and 150 or (is_tether_break and 320 or ((is_wheel or has_wheels) and 520 or (multi_whip and 950 or 1850)))
 			local sc = bonus - t_reach*reach_w - seg.exposure*2000
+			if strictly_safe and q.primary and q.primary.cog_speed then
+				sc=sc-HAZ.escape.scuttle_risk(q.primary,hx,hy,dx,dy,t,ft+w_lag,dist/ms,def.hull)
+			end
 			if spray and not seg.cleave_gap and not seg.bounce_gap and q.primary.bubble_lane then
 				local gap=HAZ.escape.cleave_gap(q.primary,cx,cy,def.hull)
 				if gap<0 then rank=math.min(rank,1.94) end
@@ -2653,6 +2656,14 @@ local function cookie_candidate(hero,origin,ab,target,p,def,q,lat)
 	return {target=target,x=lx,y=ly,hold=own and start or cast,score=h.t*4+(h.cc and 2 or 0)-def.hp_frac-tti}
 end
 
+-- Let the shared ward check price the actual spell. Inventory escapes
+-- remain usable and a refused spell must not consume this dodge tick.
+function D.ward_fatal(hero,ab)
+	if (Ability.GetName(ab) or ""):find("^item_") then return false end
+	local fight=use("assets.dc_fight")
+	return fight and fight.nether_ward and fight.nether_ward(hero,nil,ab)
+end
+
 local function cookie_save(hero,pos,def,q,ctx,lat)
 	local t=os.clock()
 	if last_escape_t>0 and t-last_escape_t<0.20 then return false end
@@ -2660,7 +2671,7 @@ local function cookie_save(hero,pos,def,q,ctx,lat)
 		or NPC.HasModifier(hero,"modifier_snapfire_mortimer_kisses")
 		or NPC.HasModifier(hero,"modifier_snapfire_mortimer_kisses_dc") then return false end
 	local ab=NPC.GetAbility(hero,"snapfire_firesnap_cookie_dc") or NPC.GetAbility(hero,"snapfire_firesnap_cookie")
-	if not can_cast_ab(ab,NPC.GetMana(hero),t) or Ability.GetLevel(ab)<1 then return false end
+	if not can_cast_ab(ab,NPC.GetMana(hero),t) or Ability.GetLevel(ab)<1 or D.ward_fatal(hero,ab) then return false end
 	local best
 	if q.danger>0 then
 		D.cookie_guard=def.gt+0.12
@@ -2801,7 +2812,7 @@ local function cm_evade(hero,pos,def,q,ctx,lat,walk,walk_time)
 	if tti<=lat+0.025 or (last_escape_t>0 and t-last_escape_t<0.20) then return false end
 	local ab=NPC.GetAbility(hero,"crystal_maiden_crystal_clone") or NPC.GetAbility(hero,"crystal_maiden_crystal_clone_dc")
 	if not can_cast_ab(ab,NPC.GetMana(hero),t) or Ability.GetLevel(ab)<1 or Ability.IsHidden(ab)
-		or not ctx.cm_enabled(ab) then return false end
+		or not ctx.cm_enabled(ab) or D.ward_fatal(hero,ab) then return false end
 	local length=cookie_value(ab,"hop_distance",275)
 	local flight=cookie_value(ab,"hop_duration",0.30)
 	local start=lat+math.max(0,Ability.GetCastPoint(ab,false) or 0)
@@ -2880,7 +2891,7 @@ local function try_defensive_escape(hero, hpos, def, q, best_pt, items_allowed)
 
 	-- Only count accepted orders. A rejected ability must not swallow a dodge tick.
 	local function cast(ab, fn, target)
-		if not can_cast_ab(ab,mana,t) then return false end
+		if not can_cast_ab(ab,mana,t) or D.ward_fatal(hero,ab) then return false end
 		if shared.item_buff_active and shared.item_buff_active(hero,ab) then return false end
 		local ok, result
 		if target then
@@ -3290,6 +3301,7 @@ function D.filter_order(hero, kind, target, pos, diff, context, active)
 
 	-- If already inside a hazard, let D.tick() handle escape
 	local inside = HAZ.query(hx, hy, def.gt, filter_fn)
+	if not rush_door and kind~=ORDER_MOVE and HAZ.light_handoff(def.gt) then return "block",nil end
 
 	local dest_x, dest_y, dest_z = nil, nil, hz_z
 	if kind == ORDER_ATK and target and Entity.IsEntity(target) then
@@ -3530,6 +3542,17 @@ function D.tick(hero, ctx)
 	local diff = (ctx and ctx.diff) or 3
 	D.difficulty=tonumber(diff)
 	local rush_door = ctx and ctx.rush_door == true
+	-- A continuation is local to the current objective. A newly opened
+	-- exit must not execute a second combat step in the opposite direction.
+	local light=#HAZ.safe_zones()>0 or (not rush_door and HAZ.light_handoff(def.gt))
+	local intent=light and "light" or (ctx and ctx.exit_x and "exit" or "fight")
+	if D.intent and D.intent~=intent then
+		D.commit,D.volley_path=nil,nil
+		last_move_x,last_move_y,last_move_defer_t=nil,nil,0
+		stall_streak.n,stall_streak.yield_until,stall_streak.yield_hazard=0,0,nil
+		stall_dirs,detour_side,detour_until={},0,0
+	end
+	D.intent=intent
 	local live_lat = auto_latency()
 	local margin_s = math.max(0.13, math.min(0.26, live_lat + 0.08))
 	WHEEL_ORDER.lag = math.max(WHEEL_DELAY, math.min(0.18, live_lat + 0.05))
@@ -3703,7 +3726,7 @@ function D.tick(hero, ctx)
 	-- Follow a moving center before it reaches the rim. Use a smaller
 	-- release threshold so combat cannot cancel the last part of a step.
 	local spotlight_drift = false
-	shared.dc_spotlight_active = (spot_sz ~= nil)
+	shared.dc_spotlight_active = spot_sz~=nil or (not rush_door and HAZ.light_handoff(def.gt))
 	if spot_sz then
 		local lx,ly = spotlight_lead(spot_sz)
 		local core = light_core(spot_sz,hero)
@@ -3926,8 +3949,8 @@ function D.tick(hero, ctx)
 				for _, pnm in ipairs({"item_phase_boots", "item_spider_legs"}) do
 					local pab = NPC.GetItem(hero, pnm, false)
 					if can_cast_ab(pab, mana_p, t_now) and not (shared.item_buff_active and shared.item_buff_active(hero,pab)) then
-						local ok_ph = pcall(Ability.CastNoTarget, pab, false, false, true, DODGER_TAG)
-						if ok_ph then mark_sent(pab, t_now); break end
+						local ok_ph,accepted = pcall(Ability.CastNoTarget, pab, false, false, true, DODGER_TAG)
+						if ok_ph and accepted~=false then mark_sent(pab, t_now); break end
 					end
 				end
 			end
@@ -4259,6 +4282,7 @@ function D.draw_preview()
 end
 
 function D.reset()
+	D.intent=nil
 	D.difficulty,WHEEL_ORDER.lag,lat_cache.t=nil,WHEEL_DELAY,-1
 	D.motion_sample,WHEEL_ORDER.other_ms,D.turn_checked=nil,nil,nil
 	D.trample_clear,D.volley_path=nil,nil

@@ -24,7 +24,9 @@ end
 -- The normal item path and Arc Warden's instant burst share this check.
 function fight.refresh_followup(ctx,ab)
 	if ctx.enabled and not ctx.enabled(ab) then return false end
+	if ctx.boss_fight and not fight.boss_available(ctx.boss_u) then return false end
 	if not ctx.refresh_boss then return true end
+	if ctx.free_window then return false end
 	return not (ctx.kiting or ctx.exit_rush or ctx.spotlight or ctx.dodge_only or ctx.dodge_pending)
 		and ctx.refresh_boss(ctx,ab)
 end
@@ -414,11 +416,13 @@ end
 
 function fight.use_item(item, ctx)
 	local hero = ctx.hero
+	if ctx.free_window and not fight.fits_before_dodge(hero,item,ctx.free_window) then return false end
 	local spec, name = fight.item_spec(item)
 	if spec and spec.when=="static_charge" then scope.use("assets.dc_shared").static_watch=GameRules.GetGameTime()+2 end
 	if not spec or NPC.HasState(hero, MUTED) or not Ability.IsCastable(item, fight.order_mana(hero,ctx)) then return false end
 	local active, beh = item_is_active(item)
 	if not active or (ctx.dodge_only and not safe_moving_item(item,name,spec,beh)) then return false end
+	if name=="item_satanic" and not fight.can_drain(hero,ctx.units) then return false end
 	if (name=="item_mask_of_madness" or name=="item_dc_mask_of_madness") and not can_berserk(hero,ctx) then return false end
 	local idx = Entity.GetIndex(item)
 	local last = sent[idx]
@@ -435,6 +439,11 @@ function fight.use_item(item, ctx)
 	if #ctx.units == 0 then return false end
 	local hx, hy = origin(hero)
 	local target = ctx.focus or fight.best_unit(hx, hy, ctx.units, 99999, 0, nil, false)
+	local reserved=fight.boss_item(ctx,name)
+	if reserved then
+		target=ctx.boss_u
+		if not fight.boss_available(target) then return false end
+	end
 	if not gate(spec, ctx, target, item) then return false end
 	local role = spec.role
 	local range = (Ability.GetCastRange(item) or 0) + (NPC.GetCastRangeBonus(hero) or 0)
@@ -539,6 +548,7 @@ function fight.use_item(item, ctx)
 		end
 		local u=target
 		if not eligible(u) then
+			if reserved then return false end
 			u=nil
 			for _,v in ipairs(ctx.units) do
 				if v~=target and (not u or (v.weight or 1)>(u.weight or 1)) and eligible(v) then u=v end

@@ -822,5 +822,94 @@ function E.candidates(h,hx,hy,hull,add)
 	local dist=math.sqrt((hx-x)^2+(hy-y)^2)
 	if dist>1 then add(x+(hx-x)*r/dist,y+(hy-y)*r/dist,620) end
 end
+-- Open Wounds is a half-second leap. The game specifies impact radius
+-- and slow duration but no trail lifetime. Only avoid observed segments
+-- briefly and never use this estimate to infer incoming damage.
+function E.leap(H,active,npc,idx,p,t,casting)
+	local s=H.leaps[idx]
+	local z=p.z or 0
+	if not s or s.unit~=npc or t<s.t or t-s.t>0.30 then
+		s={unit=npc,x=p.x,y=p.y,z=z,t=t,seq=0}
+		H.leaps[idx]=s
+	end
+	if casting then s.cast=t end
+	local dt=t-s.t
+	if dt<=0 then return end
+	local dx,dy=p.x-s.x,p.y-s.y
+	local len=math.sqrt(dx*dx+dy*dy)
+	local up=z>s.z+22
+	if s.stop and (t>s.stop or len>550 or (not up and len<dt*450)) then
+		s.stop,s.cast=nil,nil
+	end
+	if not s.stop and len>12 and len<=550 and (up or len>780*dt) then
+		local aim=up and s.cast and t-s.cast<0.24
+		if not aim then
+			for _,h in pairs(active) do
+				if h.open_wounds and h.landing=="marker" and h.x and t<h.t_exp then
+					local ax,ay=h.x-s.x,h.y-s.y
+					local d=math.sqrt(ax*ax+ay*ay)
+					if d<1150 and ax*dx+ay*dy>0.89*d*len then aim=true; break end
+				end
+			end
+		end
+		if aim then s.stop,s.px,s.py=t+0.52,s.x,s.y end
+	end
+	if s.stop then
+		local a,b=p.x-s.px,p.y-s.py
+		local d=math.sqrt(a*a+b*b)
+		if d>=78 and d<=550 then
+			local steps=math.ceil(d/110)
+			for i=1,steps do
+				local f=(i-0.5)/steps
+				local x,y=s.px+a*f,s.py+b*f
+				local covered=false
+				for _,h in pairs(active) do
+					if h.label=="wounds_ground" and (x-h.x)^2+(y-h.y)^2<=h.r^2 then covered=true; break end
+				end
+				if not covered then
+					s.seq=s.seq+1
+					local key="wounds:"..idx..":"..s.seq
+					active[key]={id=key,layer="guard",sh="zone",open_wounds=true,wound_trace=true,
+						guarded=true,precaution=true,t=2,dt="magic",cc=true,x=x,y=y,z=s.z,r=125,
+						t0=t,t_hit=0,t_exp=t+0.90,label="wounds_trail",ability_name=H.wounds,source_idx=idx}
+				end
+			end
+			s.px,s.py=p.x,p.y
+		end
+	else
+		s.z=z
+	end
+	s.t,s.x,s.y=t,p.x,p.y
+end
+
+-- Only rank otherwise clear steps. The side daggers themselves are
+-- registered separately as soon as actual projectiles become visible.
+function E.scuttle_risk(h,x,y,dx,dy,t,turn,walk,hull)
+	if not h.cog_speed or not h.beam_ready or walk<=0 then return 0 end
+	local u,v=h.ux,h.uy
+	local a,b=x-h.x,y-h.y
+	local start,side=a*u+b*v,b*u-a*v
+	local advance,slide=dx*u+dy*v,dy*u-dx*v
+	local spacing=0.15*h.cog_speed
+	local r=90+hull+16
+	local lo=math.ceil(math.max(0,start+math.min(0,advance)-r)/spacing)
+	local hi=math.floor(math.min(4500,h.dist,start+math.max(0,advance)+r)/spacing)
+	local firing=(h.static_beam and h.t_hit or h.t0)-t
+	local risk=0
+	for k=lo,hi do
+		local shot=firing+0.15*k
+		local contact=shot
+		for _=1,2 do
+			local f=math.max(0,math.min(1,(contact-turn)/walk))
+			contact=shot+math.abs(side+slide*f)/1100
+		end
+		if contact>=0 and (contact-shot)*1100<=1200+hull then
+			local f=math.max(0,math.min(1,(contact-turn)/walk))
+			risk=math.max(risk,r-math.abs(start+advance*f-spacing*k))
+		end
+	end
+	return risk*24
+end
+
 return E
 end

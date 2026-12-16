@@ -173,9 +173,42 @@ local CHAKRAMS = {
 }
 local chakram_spot = {}
 
+-- A spell inside attack range can still consume the entire time left
+-- before a sidestep. Price turning at the position of the final order.
+-- Dedicated escape orders are dispatched by the dodger itself.
+local control=use("assets.dc_shared")
+local forced={
+	axe_culling_blade=true,dazzle_nothl_projection=true,marci_companion_run=true,
+	void_spirit_astral_step=true,void_spirit_dissimilate=true,mirana_leap=true,
+	ursa_earthshock=true,techies_suicide=true,shredder_timber_chain=true,kez_grappling_claw=true,
+	dawnbreaker_fire_wreath=true,dawnbreaker_converge=true,dawnbreaker_solar_guardian=true,
+	spirit_breaker_charge_of_darkness=true,spirit_breaker_nether_strike=true,
+	troll_warlord_battle_trance=true,snapfire_firesnap_cookie=true,item_fallen_sky=true,
+	item_blink=true,item_arcane_blink=true,item_overwhelming_blink=true,item_swift_blink=true,
+	item_harpoon=true,item_force_boots=true,item_dc_force_boots=true,
+}
+function fight.fits_before_dodge(hero,ab,window,pos)
+	if not window then return true end
+	local cp=Ability.GetCastPoint(ab,false) or Ability.GetCastPoint(ab,true) or 0
+	if cp+0.06>window or has(Ability.GetBehavior(ab,false) or 0,128)
+		or forced[(Ability.GetName(ab) or ""):gsub("_dc$","")] then return false end
+	if not pos then return true end
+	local x,y=origin(hero)
+	local distance=dist(x,y,pos.x,pos.y)
+	if distance<=1 then return true end
+	local range=Ability.GetCastRange(ab) or 0
+	if range<=0 or distance>range+(NPC.GetCastRangeBonus(hero) or 0)-8 then return false end
+	local ok,sec=pcall(NPC.GetTimeToFacePosition or NPC.GetTimeToFace,hero,pos)
+	local turn=ok and type(sec)=="number" and sec>=0 and sec or 0.36
+	return cp+turn+0.06<=window
+end
+
 local function cast_route_ok(tag, ab, pos, caster)
 	if tag ~= "dc_selfplay" then return true end
 	local hero = caster or Heroes.GetLocal()
+	local pending=control.dc_dodger_pending
+	if pending and hero and (not caster or caster==Heroes.GetLocal())
+		and not fight.fits_before_dodge(hero,ab,type(pending)=="table" and pending.free_window or 0,pos) then return false end
 	return hero and use("assets.dc_dodger").can_cast_at(hero, ab, pos)
 end
 
@@ -378,6 +411,7 @@ function fight.cast_spell(ability, ctx)
 	if ctx.rejected and ctx.rejected[ability] then return false end
 	local hero = ctx.hero
 	if not ready(hero, ability,ctx) or NPC.HasState(hero, SILENCED) or #ctx.units == 0 then return false end
+	if (ctx.boss_fight or ctx.free_window) and not fight.cast_window(ability,ctx) then return false end
 	-- Timbersaw Chakrams are owned strictly by hb.timber (never bypassed by generic caster or dodge_cast)
 	local ab_nm_chk = Ability.GetName(ability) or ""
 	if (ab_nm_chk=="kunkka_tidal_wave" or ab_nm_chk=="kunkka_tidal_wave_dc") and fight.kunkka_wave_blocked(hero) then return false end

@@ -470,10 +470,17 @@ local function tendril_cast(hero,ctx,ab)
 	local r=value(ab,"attack_range",800)
 	local cp=Ability.GetCastPoint(ab,false) or 0.3
 	local speed=value(ab,"spawn_projectile_speed",2000)
-	local u=fight.best_unit(x,y,ctx.units,range+r*0.68,0,ctx.focus,true)
+	local pool,focus=ctx.units,ctx.focus
+	if ctx.boss_fight and not ctx.bex_retreat and fight.boss_available(ctx.boss_u)
+		and not ctx.boss_u.immune and dist(x,y,ctx.boss_u.x,ctx.boss_u.y)<=range+r*0.68 then
+		for _,v in ipairs(ctx.units) do
+			if v.npc==ctx.boss_u.npc then pool,focus={v},v;break end
+		end
+	end
+	local u=fight.best_unit(x,y,pool,range+r*0.68,0,focus,true)
 	if not u then return false end
 	local delay=cp+math.min(range,dist(x,y,u.x,u.y))/speed
-	local px,py,_,hits=fight.best_circle(x,y,ctx.units,r*0.68,range,delay,ctx.focus,true)
+	local px,py,_,hits=fight.best_circle(x,y,pool,r*0.68,range,delay,focus,true)
 	if not px or hits<1 then return false end
 	local worth=0
 	for _,v in ipairs(ctx.units) do

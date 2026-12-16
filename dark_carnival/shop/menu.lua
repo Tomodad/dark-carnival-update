@@ -712,7 +712,8 @@ local function hero_profile(v)
 	local primary = hero and ATTRIBUTE[Hero.GetPrimaryAttribute(hero)]
 	if primary then w[primary] = math.max(w[primary], 1.2) else w.str, w.agi, w.int = 1, 1, 1 end
 	w.all = (w.str + w.agi + w.int) / 3
-	return {w = w, effect = {a = 0.4 + attack, s = 0.4 + spell, n = 1}, surv = surv, attacker = is_att}
+	return {w = w, effect = {a = 0.4 + attack, s = 0.4 + spell, n = 1}, surv = surv, attacker = is_att,
+		hero=hero_key(),primary=primary,ranged=ranged}
 end
 
 local function strip_dc(name)

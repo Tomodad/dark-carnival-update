@@ -78,7 +78,7 @@ local function laguna_target(ctx,hx,hy,rng,damage,split,eta)
 					end
 					useful=useful or (extra>=2 and hp>damage)
 				end
-				if useful and score>top and fight.volley_target(u) and not Entity.IsDormant(u.npc)
+				if useful and score>top and fight.boss_target(ctx,u) and fight.volley_target(u) and not Entity.IsDormant(u.npc)
 					and fight.expected_health(u,Entity.GetHealth(u.npc),now,eta)>0 then best,top=u,score end
 			end
 		end
@@ -108,7 +108,7 @@ function hb.lina(hero, ctx, allow_fn)
 			local pick,weight
 			for _,u in ipairs(units) do
 				local d=scope.dist(hx,hy,u.x,u.y)
-				if u.hp and d<=range and (d>reach or u.hp>damage) and fight.elite(u) and fight.volley_target(u) then
+				if u.hp and d<=range and fight.boss_target(ctx,u) and (d>reach or u.hp>damage) and fight.elite(u) and fight.volley_target(u) then
 					local score=(u.weight or 1)+(u==ctx.focus and 0.6 or 0)
 					if (not pick or score>weight) and hb.magic_finish(hero,u,raw,eta) then
 						pick,weight=u,score

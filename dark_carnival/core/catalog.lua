@@ -22,6 +22,7 @@ return {
 		["fight"] = {
 			"fight/core",
 			"fight/spells",
+			"fight/boss",
 			"fight/engagement",
 			"heroes/largo",
 			"heroes/invoker",

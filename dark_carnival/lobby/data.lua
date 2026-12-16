@@ -141,6 +141,7 @@ scope.collection_souvenirs={
 	void_spirit={"dimensional_blade","rift_aid_kit","reverberating_gloves","aether_echoes"},
 	windrunner={"sunbreeze_twine","behemoths_sinew","bladed_fletchettes","scattering_prism"},
 }
+scope.use("assets.dc_shared").collection_souvenirs=scope.collection_souvenirs
 
 local ORDER = {
 	"axe", "largo", "shredder", "sniper", "gyrocopter", "crystal_maiden", "legion_commander", "lina", "troll_warlord",

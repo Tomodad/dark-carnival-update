@@ -78,25 +78,27 @@ function hb.muerta(hero, ctx, allow_fn)
 	local units = ctx.units
 
 	-- 1) Pierce the Veil (physical immunity + massive magic attacks!)
-	local ult = hb.find_ab(hero, {"muerta_pierce_the_veil"}, allow_fn)
+	local ult = hb.find_ab(hero, {"muerta_pierce_the_veil_dc","muerta_pierce_the_veil"}, allow_fn)
 	if ult and hb.ready_ok(hero,ult,ctx) and not hb.has_mod(hero,"modifier_muerta_pierce_the_veil_buff") then
 		local flight=fight.has_relic(hero,"veilwalkers_shroud")
-		local range=fighting_range(ctx)-130
-		local alive,heavy,finish,pressure=0,0,false,false
+		local alive,heavy,finish,pressure,incoming=0,0,false,false,false
 		for _,u in ipairs(units) do
 			if attackable(u) then
 				local d=dist(hx,hy,u.x,u.y)
-				if d<=range then
+				if d<360 or (u.on_me and d<=fighting_range(ctx)-130) then pressure=true end
+				if u.on_me and not u.ally_engaged and not u.caster and NPC.IsAttacking(u.npc)
+					and d<=(NPC.GetAttackRange(u.npc) or 0)+(NPC.GetAttackRangeBonus(u.npc) or 0)+(u.hull or 24)
+					and fight.volley_target(u,true) then incoming=true end
+				if fight.boss_target(ctx,u) and fight.can_strike(hero,u,0.15) then
 					alive=alive+1
 					if captain(u) or (u.hits_to_kill or 3)>2 then heavy=heavy+1 end
 					if captain(u) and (u.hits_to_kill or 99)<=5 then finish=true end
-					if d<360 or u.on_me then pressure=true end
 				end
 			end
 		end
-		local save=pressure and (ctx.hp<0.42 or (flight and ctx.kiting and ctx.hp<0.55))
+		local save=incoming or pressure and (ctx.hp<0.42 or (flight and ctx.kiting and ctx.hp<0.55))
 		local sweep=flight and ((finish and alive>=2) or (alive>=4 and heavy>=1))
-		if save or (not ctx.kiting and (sweep or (heavy>0 and precious_ok(ctx)
+		if save or (not ctx.kiting and ((ctx.boss_fight and alive>0) or sweep or (heavy>0 and precious_ok(ctx)
 			and (heavy>=2 or ctx.big or alive>=3)))) then return hb.cast_nt(ult,ctx) end
 	end
 

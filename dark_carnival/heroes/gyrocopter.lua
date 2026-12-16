@@ -262,6 +262,7 @@ local function strike(hero,ctx,allow,hx,hy,boss)
 			return hb.cast_vec(cd,sx,sy,sx+ux*650,sy+uy*650,ctx)
 		end
 	end
+	if ctx.boss_fight then return false end
 	local sx,sy,sc,hits=fight.best_circle(hx,hy,targets,area,rng,delay,focus)
 	if sx and (hits>=3 or sc>=3 or (wing and hits>=2)) then
 		local ex,ey=hb.gyro_calldown_dir(hx,hy,sx,sy,targets,focus)
@@ -276,7 +277,7 @@ function hb.gyro(hero,ctx,allow)
 	local hx,hy=origin(hero)
 	local boss,nearest
 	for _,u in ipairs(ctx.units) do
-		if (u.big or u.boss_prof or u.boss_state) and fight.volley_target(u) then
+		if (ctx.boss_fight or u.big or u.boss_prof or u.boss_state) and fight.boss_target(ctx,u) and fight.volley_target(u) then
 			local d2=(u.x-hx)^2+(u.y-hy)^2
 			if not nearest or d2<nearest then boss,nearest=u,d2 end
 		end

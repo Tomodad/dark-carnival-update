@@ -68,6 +68,28 @@ local function oracle_support(hero,ctx,allow_fn)
 	return false
 end
 
+-- A centre on the edge of cast range can still cover an ally. Keep
+-- a small margin so a moving ally will not leave on the first tick.
+local function healing_rain(hero,ctx,hx,hy,rng,radius)
+	local rows=hb.support_rows(hero,ctx)
+	local reach=math.max(0,radius-75)
+	local best,x,y
+	for _,a in ipairs(rows) do
+		if a.hp<0.55 and a.d<=rng+reach then
+			local f=math.min(1,rng/math.max(1,a.d))
+			local px,py=hx+(a.x-hx)*f,hy+(a.y-hy)*f
+			local score=1-a.hp
+			for _,b in ipairs(rows) do
+				if b.hp<0.88 and (b.x-px)^2+(b.y-py)^2<=reach^2 then
+					score=score+1-b.hp+((b.drop or 0)>0 and 0.25 or 0)
+				end
+			end
+			if not best or score>best then best,x,y=score,px,py end
+		end
+	end
+	return x,y
+end
+
 function hb.oracle(hero,ctx,allow_fn)
 	local sent,cp,instant=oracle_support(hero,ctx,allow_fn)
 	if sent then return sent,cp,instant end
@@ -82,6 +104,8 @@ function hb.oracle(hero,ctx,allow_fn)
 		and NPC.GetMana(hero)<(Ability.GetManaCost(rod) or 0)+(Ability.GetManaCost(follow) or 0)) then
 		local rng=hb.ab_range(hero,rod,650)
 		local radius=hb.radius(rod,650)
+		local px,py=healing_rain(hero,ctx,hx,hy,rng,radius)
+		if px then return hb.cast_pos(rod,px,py,ctx) end
 		local x,y,sc,hits=fight.best_circle(hx,hy,units,radius,rng,0.2,ctx.focus)
 		if x and (hits>=2 or sc>=2.2) then return hb.cast_pos(rod,x,y,ctx) end
 	end
