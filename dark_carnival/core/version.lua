@@ -2,7 +2,7 @@ return function(scope)
 local Config = scope.Config
 local use, preset_switch = scope.use, scope.preset_switch
 local releases, UPDATE_CONFIG, release_name, vnum = scope.releases, scope.UPDATE_CONFIG, scope.release_name, scope.vnum
-local settings, DC_VERSION = scope.settings, scope.DC_VERSION
+local settings = scope.settings
 
 do
 	-- An older bootstrap may have created this widget before starting the installed release.
@@ -40,6 +40,6 @@ do
 			Config.WriteString(UPDATE_CONFIG, "previous", "")
 		end
 	end
-	settings:ForceLocalization((ru and "Система  ·  " or "System  ·  ") .. DC_VERSION)
+	settings:ForceLocalization((ru and "Система  ·  " or "System  ·  ") .. scope.VERSION_LABEL)
 end
 end

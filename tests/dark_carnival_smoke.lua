@@ -261,7 +261,10 @@ local function group_of(path) return setmetatable({ path = path }, GroupMT) end
  function GroupMT:Open() world.opened = self.path end
  function GroupMT:Visible(on) self.visible = on end
 function WidgetMT:Gear(name) return group_of(self.path .. "/" .. name) end
-function GroupMT:ForceLocalization(text) assert(type(text) == "string") end
+function GroupMT:ForceLocalization(text)
+    assert(type(text) == "string")
+    if self.path=="Miscellaneous/Other/Dark Carnival/Dark Carnival/Version" then world.version_title=text end
+end
 function GroupMT:Find(name) return widgets[self.path .. "/" .. name] end
 function GroupMT:Switch(name, default, icon)
     assert(type(name) == "string" and type(default) == "boolean", "Switch(name, default)")
@@ -20609,6 +20612,7 @@ local function run_update(ru)
     world.in_game, world.hud, world.level, world.t = false, nil, "", 0
     world.state = Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
     build_match()
+    world.version_title=nil
     script = dofile(SCRIPT)
     for path in pairs(widgets) do
         assert(not path:find("2.1",1,true), "Старая настройка " .. path)
@@ -20767,6 +20771,9 @@ local function run_update(ru)
     local disk, written, path = {}, nil, nil
     local settings = read_text(DIR .. "dark_carnival/core/settings.lua")
     local current = assert(settings:match('local DC_VERSION = "([%d%.]+)"'))
+    local title=(ru and "Система  ·  " or "System  ·  ") .. current:gsub("%.0$","")
+    assert(world.version_title==title,"Unexpected version label "..tostring(world.version_title))
+    io.stdout:write((ru and "RU" or "EN").." version label "..title.." / "..current.." OK\n")
     local function transport()
         local path = os.getenv("DC_BUNDLE")
         if path then return read_text(path) end

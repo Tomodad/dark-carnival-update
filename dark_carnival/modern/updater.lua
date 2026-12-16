@@ -278,16 +278,16 @@ function U.render()
 		if U.latest then text = text .. ((ru and " · доступна " or " · available ") .. U.latest) end
 	elseif st == "available" or st == "loading" or st == "done" then
 		if is_dev_build() then
-			text = string.format(LT.dev, VERSION) .. (U.latest and ((ru and " · GitHub " or " · GitHub ") .. U.latest) or "")
+			text = string.format(LT.dev, scope.VERSION_LABEL) .. (U.latest and ((ru and " · GitHub " or " · GitHub ") .. U.latest) or "")
 			btn = LT.check
 		else
 			text = string.format(LT[st], U.latest or "?")
 			btn = st == "available" and LT.install or (st == "done" and LT.check or nil)
 		end
 	elseif st == "latest" then
-		text, btn = string.format(LT.latest, VERSION), LT.check
+		text, btn = string.format(LT.latest, scope.VERSION_LABEL), LT.check
 	elseif st == "idle" and is_dev_build() then
-		text, btn = string.format(LT.dev, VERSION), LT.check
+		text, btn = string.format(LT.dev, scope.VERSION_LABEL), LT.check
 	elseif st == "checking" then
 		text, btn = LT.checking, nil
 	else
