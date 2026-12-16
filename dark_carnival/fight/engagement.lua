@@ -186,7 +186,8 @@ local managed = {
 	dawnbreaker_celestial_hammer=true, dawnbreaker_fire_wreath=true, dawnbreaker_luminosity=true,
 	shredder_timber_chain=true, shredder_reactive_armor=true, shredder_flamethrower=true,
 	void_spirit_astral_step=true, spirit_breaker_charge_of_darkness=true,
-	mirana_leap=true, techies_suicide=true,
+	mirana_leap=true, mirana_starfall=true, mirana_arrow=true, mirana_solar_flare=true,
+	troll_warlord_whirling_axes_melee=true, troll_warlord_whirling_axes_ranged=true, techies_suicide=true,
 	marci_unleash=true, kez_raptor_dance=true, snapfire_mortimer_kisses=true,
 	hoodwink_sharpshooter=true, hoodwink_scurry=true, hoodwink_hunters_boomerang=true, hoodwink_decoy=true, muerta_pierce_the_veil=true,
 }

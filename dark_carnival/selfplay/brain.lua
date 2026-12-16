@@ -2561,6 +2561,7 @@ local function selfplay_on_update_body()
 		run._is_axe = hkl:gsub("_dc$","")=="axe"
 		run.axe_exit_until=nil
 		run._is_mirana = support=="mirana"
+		run._is_troll = support=="troll_warlord"
 		run._is_snapfire = hkl:gsub("_dc$","")=="snapfire"
 		run._is_legion = hkl:find("legion_commander", 1, true) ~= nil
 		run._is_largo = hkl:find("largo", 1, true) ~= nil
@@ -2719,6 +2720,10 @@ local function selfplay_on_update_body()
 				return
 			end
 			if took and dd.state=="lifesteal" then return end
+			if took and dd.last_reason=="stop_mirana" then
+				run.next_order,run.next_think,run.swing,run.last_move=t,t,nil,nil
+				run.next_dodge_cast=t+0.25
+			end
 			if took then
 				if run._is_snapfire and run.kisses_at and dd.issued_step then scope.stop_kisses(hero,t) end
 				if run._is_cm and dd.issued_step and not fight.cm_field_active(hero) then fight.cm_clear_field(t,true) end
@@ -2738,7 +2743,7 @@ local function selfplay_on_update_body()
 				if run._is_largo and ui.fight:Get() and not largo_paused and not dd.issued_step and not fight.busy(hero)
 					and fight.largo_beat_tick(hero,TAG,false,true,run.task=="backstage",scope.spell_user_enabled) then return end
 				-- Cast-While-Stepping: fire instant no-turn items/spells only once moving (never race frame-0 move!)
-				if dd.last_reason=="edge_clear" or shared.dc_spotlight_active or dd.last_reason=="stop_assassinate" or dd.last_reason=="release_sharpshooter" or dd.last_reason=="stop_shriek" or (dd.cm_until and t<dd.cm_until) or dd.last_reason=="stop_freezing_field" or dd.last_reason=="spotlight_stop_kisses" or (dd.cookie_until and t<dd.cookie_until) then return end
+				if dd.last_reason=="stop_mirana" or dd.last_reason=="edge_clear" or shared.dc_spotlight_active or dd.last_reason=="stop_assassinate" or dd.last_reason=="release_sharpshooter" or dd.last_reason=="stop_shriek" or (dd.cm_until and t<dd.cm_until) or dd.last_reason=="stop_freezing_field" or dd.last_reason=="spotlight_stop_kisses" or (dd.cookie_until and t<dd.cookie_until) then return end
 				if ui.fight:Get() and t >= (run.next_dodge_cast or 0) and NPC.IsRunning(hero) then
 					run.next_dodge_cast = t + 0.16
 					dodge_cast(hero)

@@ -2876,9 +2876,35 @@ end
 
 -- Leap is directional. Evaluate the actual forward landing independently
 -- of the walking destination. A rejected order must leave walking available.
+-- Interrupt a real cast only when a danger is about to connect. A stop
+-- is followed by a fresh hazard query on the next frame, never a queued Leap.
+function D.mirana_stop(hero,q,def)
+	local h=q.primary
+	local urgent=q.outside_safe or (h and not q.precaution_only and (q.danger or 0)>0
+		and (q.min_tti or 99)<=0.95 and (q.has_cc or (q.max_tier or h.t or 0)>=TIER_HEAVY
+			or h.bounce or h.wheel or h.hook or h.finale_center or h.whip
+			or (h.dmax or 0)>=(Entity.GetHealth(hero) or 1)*0.25))
+	if not urgent and NPC.IsChannellingAbility(hero) then urgent=HAZ.finale_channel_unsafe(hero,def.gt) end
+	if not urgent or (D.mirana_stopped and def.gt>=D.mirana_stopped and def.gt-D.mirana_stopped<0.22) then return false end
+	local cast=false
+	for _,key in ipairs({"mirana_starfall_dc","mirana_starfall","mirana_arrow","mirana_arrow_dc","mirana_solar_flare","mirana_solar_flare_dc"}) do
+		local a=NPC.GetAbility(hero,key)
+		if a and Entity.IsAbility(a) and not Ability.IsHidden(a)
+			and (Ability.IsInAbilityPhase(a) or (key:find("starfall",1,true) and NPC.IsChannellingAbility(hero)
+				and (not Ability.IsChannelling or Ability.IsChannelling(a)))) then cast=true;break end
+	end
+	if not cast then return false end
+	local player=Players.GetLocal()
+	if not player or Player.PrepareUnitOrders(player,Enum.UnitOrder.DOTA_UNIT_ORDER_STOP,nil,Vector(0,0,0),nil,
+		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY,hero,false,false,false,true,DODGER_TAG)==false then return false end
+	D.mirana_stopped,D.commit,D.pending,last_move_x,last_move_y=def.gt,nil,nil,nil,nil
+	D.state,D.last_reason,D.active,D.issued_step="escape","stop_mirana",true,true
+	return true
+end
+
 function D.mirana_escape(hero,pos,def,q,lat,walk,walk_time,allow)
 	local h=q.primary
-	if not allow or not h or h.sh=="tracking" or h.self_host or h.infest or def.tethered
+	if not allow or not h or q.precaution_only or h.sh=="tracking" or h.self_host or h.infest or def.tethered
 		or q.tracking_soon or NPC.IsChannellingAbility(hero)
 		or NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_SILENCED)
 		or NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_ROOTED) then return false end
@@ -2902,14 +2928,16 @@ function D.mirana_escape(hero,pos,def,q,lat,walk,walk_time,allow)
 	if h.landing and h.eta and q.count==1 then eta=math.max(eta,h.eta-def.gt) end
 	local dot=h.sh=="zone" or h.trample or h.burn or h.flame or h.acid
 	if not dot and (eta<=start or eta>1.35) then return false end
-	if walk and walk.safe and (walk_time or 99)+lat+0.10<(eta>0 and eta or flight)
-		and not (stall_streak.n>0 and t-stall_streak.last_t<0.45) then return false end
+	local stalled=stall_streak.n>0 and t-stall_streak.last_t<0.45
+	if walk and walk.safe and not stalled and (walk_time or 99)+lat+0.10<(eta>0 and eta or flight) then return false end
+	if D.last_mirana and def.gt>=D.last_mirana and def.gt-D.last_mirana<1.35
+		and not (q.has_cc or (q.max_tier or 0)>=TIER_LETHAL) then return false end
 	local x,y=pos.x+fx*len,pos.y+fy*len
 	local arrival=def.gt+start+flight
 	local function avoid(hz) return hz.sh~="tracking" end
 	if not check_walkable(pos.x,pos.y,x,y,pos.z) or not HAZ.landing_in_light(x,y,start+flight)
 		or (shared.blocked_at and shared.blocked_at(x,y,def.gt)) then return false end
-	for _,dt in ipairs({0,0.24,math.max(0,eta-start-flight)}) do
+	for _,dt in ipairs({0,0.24,0.45,math.max(0,eta-start-flight)}) do
 		local land=HAZ.query(x,y,arrival+dt,avoid,24)
 		if land.danger>0 or land.outside_safe then return false end
 	end
@@ -2929,7 +2957,9 @@ function D.mirana_escape(hero,pos,def,q,lat,walk,walk_time,allow)
 	if segment_bodyblocked(x-fx*22,y-fy*22,x,y,def.hull,blocks) then return false end
 	local near=0
 	for _,u in ipairs(enemies or {}) do
-		if (x-u.x)^2+(y-u.y)^2<190^2 then near=near+1 end
+		local d2=(x-u.x)^2+(y-u.y)^2
+		if d2<155^2 or (u.big and d2<315^2) then return false end
+		if d2<340^2 then near=near+1 end
 	end
 	if near>=3 then return false end
 	local sent
@@ -2940,7 +2970,7 @@ function D.mirana_escape(hero,pos,def,q,lat,walk,walk_time,allow)
 	mark_sent(ab,t)
 	D.cm_until,D.cm_probe=arrival+0.035,nil
 	D.commit,D.pending,D.active,D.issued_step,D.state=nil,nil,true,true,"escape"
-	D.last_reason="mirana_leap"
+	D.last_reason,D.last_mirana="mirana_leap",def.gt
 	D.last_preview={hx=pos.x,hy=pos.y,hz=pos.z,gx=x,gy=y,gz=pos.z,tag=D.last_reason,col=COL_ESC,t=t}
 	last_move_x,last_move_y=nil,nil
 	if Log and Log.Write then Log.Write(string.format("[DC-Dodger] mirana_leap why=%s eta=%.0fms saddle=%s",h.label or h.sh,eta*1000,tostring(not not saddle))) end
@@ -3768,6 +3798,7 @@ function D.tick(hero, ctx)
 	end
 	local cm=ctx and ctx.cm_enabled and ctx.cm_escape and can_walk and ctx_reason=="ok" and not rush_door
 	local q = HAZ.query(hx, hy, def.gt, filter_fn, 0)
+	if ctx and ctx.mirana_enabled and can_walk and D.mirana_stop(hero,q,def) then return true end
 	if ctx and ctx.exit_shot and (q.outside_safe or q.spread or q.danger>0)
 		and ctx.exit_shot(hero,def.gt,"dc_selfplay") then
 		D.commit,D.pending,last_move_x,last_move_y=nil,nil,nil,nil
@@ -4495,6 +4526,7 @@ function D.draw_preview()
 end
 
 function D.reset()
+	D.mirana_stopped,D.last_mirana=nil,nil
 	D.cyclone_attempted=nil
 	if shared.cyclone_until==D.cyclone_until then shared.cyclone_until=nil end
 	D.cyclone_until=nil

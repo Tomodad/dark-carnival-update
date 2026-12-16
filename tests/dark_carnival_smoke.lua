@@ -4262,6 +4262,31 @@ local function shopChecks3897()
         for _,label in ipairs({"Item Extra Charge","Доп. заряд предмета"}) do
             local aug=read(label)
             assert(aug.ability=="item_extra_charge" and lib.classify(aug)=="extra_charge","shop: shared texture hid charge")
+            do
+                local saved={}
+                local keys={"bad_affixes","bad_affix_fails","slotted_affixes","perm_bad_affixes","deferred_loose",
+                    "sock_slot_fails","bad_sock_slots","loose_next","pending_loose_move","socket_changed_at"}
+                for _,k in ipairs(keys) do saved[k]=B[k];B[k]=nil end
+                B.bad_affixes,B.slotted_affixes,B.sock_slot_fails,B.bad_sock_slots={},{},{},{}
+                local nm=prefix.."item_active_bonus"
+                local cur={[1602]=nm,[1603]=nm,[1604]=nm.."_other"}
+                assert(not B.grid_affix_id(nm,cur,{}))
+                assert(B.grid_affix_id(nm,cur,{[1603]=true})==1602)
+                local job={affix=1602,item_idx=50,slot=1,sock_idx=0,sent_at=1}
+                B.pending_loose_move=job
+                assert(B.check_loose_move(2,cur,{}, {[50]={[0]=1603}}) and B.pending_loose_move==job)
+                assert(B.check_loose_move(2.4,cur,{}, {[50]={[0]=1602}}) and B.slotted_affixes[1602])
+                assert(not B.pending_loose_move and not B.grid_affix_id(nm,cur,{[1603]=true}))
+                job.affix=1603
+                for i=1,2 do
+                    job.sent_at=5*i
+                    B.pending_loose_move=job
+                    assert(B.check_loose_move(5*i+2,cur,{},{}))
+                    assert((B.bad_affixes[1603]~=nil)==(i==2) and not B.pending_loose_move)
+                end
+                for _,k in ipairs(keys) do B[k]=saved[k] end
+                io.stdout:write("4.0.5: affix ID, delayed receipt, duplicate and retry limit OK\n")
+            end
             assert(B.scroll_receipt({},{[15]=prefix.."item_extra_charge"},aug)==15)
         end
         assert(lib.classify(read("Активное заклинание"))=="active_bonus")
@@ -13092,6 +13117,14 @@ local function regressions3862()
             leap.charges=2
             assert(not step({mob(660,0,3000,true)}) and not step({mob(1450,0,3000,true)}),"Mirana: landing distance")
             assert(not step(pack,{landing_safe=function() return false end}) and not step(pack,{dodge_pending=true}))
+            for _,opts in ipairs({{kiting=true},{hp=0.04},{trapped=true},{leap_hold=true},{mirana_threat=true},
+                {exit_rush=true},{spotlight=true},{danger_fn=function() return 1 end}}) do
+                assert(not step(pack,opts),"Mirana: Leap overrode survival")
+            end
+            assert(not step({pack[1],mob(635,0,500),mob(700,20,500)}),"Mirana: Leap into crowd")
+            local checks=0
+            assert(not step(pack,{landing_safe=function() checks=checks+1;return checks==1 end}) and checks==2,
+                "Mirana: ignored delayed landing hazard")
             hero.mods.modifier_mirana_leap_buff=true
             assert(not step(pack),"Mirana: overlapping Leap")
             local flare=ability("mirana_solar_flare_dc")
@@ -13101,6 +13134,39 @@ local function regressions3862()
             Ability.GetCurrentCharges,Entity.GetRotation=charges,rotation
             hb.reset()
             io.stdout:write("4.0.4: Mirana DPS Leap, charge reserve, landing, buffs and Sunburst OK\n")
+        end
+        do
+            local trance=ability("troll_warlord_battle_trance_dc",{behavior=B_NO_TARGET})
+            local axes=ability("troll_warlord_whirling_axes_melee_dc",{behavior=B_NO_TARGET})
+            equip("troll_warlord",trance,axes)
+            relic(nil)
+            local a,b=mob(120,0,900),mob(130,20,1200)
+            local boss=mob(155,0,65000,true)
+            boss.name="npc_dota_boss_cogliacci"
+            boss.npc.name=boss.name
+            local pack={a,b,mob(150,0,750),mob(150,20),mob(180,0)}
+            assert(f.troll_focus(hero,pack,b.npc,false)==b,"Troll: lost Fervor")
+            assert(f.troll_focus(hero,{a,boss},a.npc,true)==boss,"Troll: add stole boss focus")
+            boss.visible=false
+            assert(not f.troll_focus(hero,{a,boss},a.npc,true),"Troll: invisible boss")
+            boss.visible=true
+            a.prio_destroy=true
+            assert(not f.troll_focus(hero,{a,boss},nil,true),"Troll: skipped objective")
+            a.prio_destroy=nil
+            assert(step(pack,{hp=0.96})==trance,"Troll: axes beat Trance")
+            assert(step(pack,{hp=0.68,trapped=true,kiting=true})==trance,"Troll: boxed")
+            assert(step({boss,a},{hp=1,boss_fight=true,boss_u=boss})==trance,"Troll: finale contact")
+            equip("troll_warlord",trance)
+            assert(not step({mob(120,0,13)},{hp=0.12}),"Troll: wasted Trance on last hit")
+            assert(not step({mob(950,0,6000,true)},{hp=0.08}),"Troll: no contact")
+            assert(not step(pack,{exit_rush=true}) and not step(pack,{dodge_pending=true})
+                and not step(pack,{danger_fn=function() return 1 end}),"Troll: unsafe commitment")
+            equip("troll_warlord",trance,axes)
+            hero.mods.modifier_troll_warlord_battle_trance=true
+            assert(not step(pack),"Troll: interrupted active Trance")
+            relic(nil)
+            hb.reset()
+            io.stdout:write("4.0.5: Troll contact, target, pressure, Trance and Mirana landing OK\n")
         end
         local blast=ability("snapfire_scatterblast",{behavior=B_POINT,range=800,cast_point=0.12})
         equip("snapfire",blast)
@@ -15645,6 +15711,23 @@ local function regressions3849()
             list=reset()
             def.gt,q.primary=world.t,list[1]
             assert(D.mirana_escape(hero,hero.pos,def,q,0.04,nil,0.8,allow) and last==leap,"Mirana: evade without saddle")
+            local orders,phase,channel=Player.PrepareUnitOrders,Ability.IsInAbilityPhase,Ability.IsChannelling
+            local star=ability("mirana_starfall_dc")
+            hero.abilities.mirana_starfall_dc=star
+            local stops=0
+            Player.PrepareUnitOrders=function(_,kind) assert(kind==Enum.UnitOrder.DOTA_UNIT_ORDER_STOP);stops=stops+1;return true end
+            Ability.IsInAbilityPhase=function() return false end
+            local incoming={primary={bounce=true,t=3},danger=2,min_tti=0.45}
+            assert(not D.mirana_stop(hero,incoming,def),"Mirana: stop when idle")
+            NPC.IsChannellingAbility=function() return true end
+            Ability.IsChannelling=function(a) return a==star end
+            assert(not D.mirana_stop(hero,{primary={t=1},danger=0.2,min_tti=2},def))
+            assert(D.mirana_stop(hero,incoming,def) and not D.mirana_stop(hero,incoming,def) and stops==1)
+            NPC.IsChannellingAbility=function() return false end
+            Ability.IsInAbilityPhase=function(a) return a==star end
+            assert(D.mirana_stop(hero,incoming,{gt=def.gt+1}) and stops==2,"Mirana: late stop")
+            Player.PrepareUnitOrders,Ability.IsInAbilityPhase,Ability.IsChannelling=orders,phase,channel
+            io.stdout:write("4.0.5: Mirana channel and wind-up interruption OK\n")
             hero.abilities,hero.mods,NPC.IsChannellingAbility,Ability.CastNoTarget=abilities,mods,chan,nt
             list=reset()
             def.gt,q.primary=world.t,list[1]
@@ -21682,6 +21765,22 @@ local function regressions382()
     shared.last_attack_t=world.t-1
     play.combat_step(hero,{add,boss},nil,nil,nil,nil,false)
     assert(hero.attack==boss.npc,"boss: lost focus after dodge with add in reach")
+    do
+        local old,flag,combo=hero.name,run._is_troll,run._ui_fight
+        hero.name,run._is_troll,run._ui_fight="npc_dota_hero_troll_warlord",true,false
+        run.swing,run.anim,run.last_move,run.next_order=nil,nil,nil,0
+        hero.attack,hero.move_to,run.focus=nil,nil,add.npc
+        world.t=world.t+1
+        play.combat_step(hero,{add,boss},nil,nil,nil,nil,false)
+        assert(hero.attack==boss.npc and run.focus==boss.npc and not hero.move_to,"Troll: lost boss to nearby add")
+        run.swing,run.anim=nil,{t=world.t,point=0.1}
+        world.t=world.t+0.22
+        play.combat_step(hero,{boss,add},nil,nil,nil,nil,false)
+        assert(run.focus==boss.npc and not hero.move_to,"Troll: moved between hits")
+        hero.name,run._is_troll,run._ui_fight=old,flag,combo
+        run.anim=nil
+        io.stdout:write("4.0.5: Troll contact against Cogliacci with adds OK\n")
+    end
     run.task="boss"
     assert(play.ext.busy_at_rest(hero,world.t),"watchdog: stationary attack counted as idle")
     hero.attack,run.swing=nil,nil

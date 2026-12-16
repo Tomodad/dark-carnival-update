@@ -2836,8 +2836,68 @@ end
 --   * starting augments from the Strange Exchange upgrade tree (starting_augment_1/2/3 -> goes into starting item_boots!)
 --   * augments dropped from NPC dialogs, chests, floor pickups
 -- Closes InventoryAugmentGrid cleanly once applied or if nothing valid can be placed.
+function B.grid_affix_id(ability,cur,slotted)
+	if not ability or ability=="" then return end
+	local want=ability:lower():gsub("^item_dark_carnival_affix_",""):gsub("^dark_carnival_affix_","")
+	local id
+	for idx,name in pairs(cur) do
+		if name:gsub("^item_dark_carnival_affix_","")==want and not slotted[idx]
+			and not B.slotted_affixes[idx] and not B.bad_affixes[idx] then
+			if id then return end
+			id=idx
+		end
+	end
+	return id
+end
+
+-- Grid clicks and direct moves share one outstanding request. A global
+-- socket change can come from an ally and is never a receipt on its own.
+function B.check_loose_move(t,cur,slotted,ids)
+	local pm=B.pending_loose_move
+	if not pm then return false end
+	local id=pm.affix
+	local actual=ids[pm.item_idx] and ids[pm.item_idx][pm.sock_idx]
+	if actual==id or slotted[id] then
+		B.slotted_affixes[id]=true
+		B.pending_loose_move,B.no_grid_sock_try,B.need_hud_loose_click=nil,nil,nil
+		B._emp_sock_sig,B._npc_board_c,B._run_vec_c=nil,nil,nil
+		B.socket_changed_at,B.sockets_full_sig=t,nil
+		if B.deferred_loose then B.deferred_loose[id]=nil end
+		if B.bad_affix_fails then B.bad_affix_fails[id]=nil end
+		Log.Write("[Build] "..(actual==id and "Подтверждена авто-вставка #" or "Уже в другом гнезде #")..id)
+		return true
+	end
+	if t-pm.sent_at<1.6 then return true end
+	B.pending_loose_move=nil
+	if not cur[id] then return true end
+	B.bad_affix_fails=B.bad_affix_fails or {}
+	local fails=(B.bad_affix_fails[id] or 0)+1
+	B.bad_affix_fails[id]=fails
+	if not pm.guessed_sock and not actual then
+		local key=pm.slot..":"..pm.sock_idx
+		B.sock_slot_fails[key]=(B.sock_slot_fails[key] or 0)+1
+		if B.sock_slot_fails[key]>=2 then B.bad_sock_slots[key]=true end
+	end
+	B.deferred_loose=B.deferred_loose or {}
+	B.deferred_loose[id]=true
+	B.sockets_full_sig=nil
+	if fails>=2 then
+		B.perm_bad_affixes=B.perm_bad_affixes or {}
+		B.perm_bad_affixes[id],B.bad_affixes[id]=t,t
+		B.no_grid_sock_try=nil
+	else
+		if pm.guessed_sock then
+			B.no_grid_sock_try=B.no_grid_sock_try or {}
+			B.no_grid_sock_try[id]=pm.sock_idx+1
+		end
+		B.loose_next=t+1.5
+	end
+	Log.Write("[Build] Нет подтверждения #"..id..(fails>=2 and ", отложено до смены предметов" or ", перепроверю гнездо"))
+	return true
+end
+
 function B.try_auto_socket_loose(sync_only)
-	if buyer.tool_job or (sync_only and buyer.socket and buyer.socket.pending) then return end
+	if buyer.tool_job or (not sync_only and buyer.socket) then return end
 	local t = os.clock()
 	if t < (B.loose_next or 0) then return end
 	local sh=use("assets.dc_shared")
@@ -2921,17 +2981,26 @@ function B.try_auto_socket_loose(sync_only)
 	if sync_only then return end
 
 	-- Prune affixes that no longer exist
-	local kept = {}
-	for _, idx in ipairs(B.loose_queue) do
-		if cur[idx] then kept[#kept + 1] = idx end
+	local aug_lib = B.AUG or use("assets.dc_augments")
+	B.AUG = aug_lib
+	local affix_by_item,mgr_slotted,mgr_sock_counts,mgr_ids=aug_lib.read_affix_manager(B.game_mode())
+	B.slotted_affixes=B.slotted_affixes or {}
+	B.bad_affixes=B.bad_affixes or {}
+	B.bad_sock_slots=B.bad_sock_slots or {}
+	B.sock_slot_fails=B.sock_slot_fails or {}
+	if B.check_loose_move(t,cur,mgr_slotted,mgr_ids) then return end
+	local kept={}
+	for _,idx in ipairs(B.loose_queue) do
+		if cur[idx] and not mgr_slotted[idx] and not B.slotted_affixes[idx] and not B.bad_affixes[idx] then
+			kept[#kept+1]=idx
+		end
 	end
-	B.loose_queue = kept
-
-	local open = grid_open()
-	local view = open and (sockets.view or read_grid()) or nil
+	B.loose_queue=kept
+	local open=gopen
+	local view=open and read_grid() or nil
 	if open then
 		if not view then return end
-		if not view.advice and view.placing then
+		if view.placing then
 			view.advice = socket_advice(view, hero_profile(B.stats_view()))
 		end
 		B.loose_grid_since = B.loose_grid_since or t
@@ -2972,61 +3041,36 @@ function B.try_auto_socket_loose(sync_only)
 		local item = hero and NPC.GetItemByIndex(hero, adv.target.cell.slot)
 		if not item then return end
 		local sock = adv.target.sock
-		local psig = string.format("%s:%d:%d", tostring(view.placing.ability or ""), math.floor(adv.target.cell.slot or 0), math.floor(sock.index or 0))
-
-		-- Method 1: click the empty socket gear panel directly in Panorama!
-		-- Works cleanly for starting augments AND lets Dota close the window natively.
-		if B.loose_click_sig ~= psig and sock.panel then
-			local ok_v, val = pcall(sock.panel.IsValid, sock.panel)
-			if ok_v and val then
-				B.loose_click_sig = psig
-				B.loose_next = t + 0.75
-				B.socket_changed_at = t
-				pcall(Engine.RunScript, B.CLICK_SOCKET_JS, sock.panel)
-				Log.Write(string.format("[Build] Клик по сокету %d предмета %s для примочки (%s)",
-					math.floor(sock.index), Ability.GetName(item), tostring(view.placing.ability or "?")))
-				if buyer.socket then
-					buyer.socket = nil
-				end
-				B.schedule_close_grid(t, 0.45)
-				return
+			local dest=Entity.GetIndex(item)
+		local capacity=mgr_sock_counts[dest]
+		local id=B.grid_affix_id(view.placing.ability,cur,mgr_slotted)
+		local occupied=not sock.empty or (capacity and sock.index>=capacity)
+			or (mgr_ids[dest] and mgr_ids[dest][sock.index])
+		if not id or occupied then
+			-- A stale card or duplicate name cannot identify a loose entity.
+			-- Let the closed-grid pass resolve each ID independently.
+			if age>=1.2 then
+				B.loose_grid_since=nil
+				B.schedule_close_grid(t,0.05)
+			end
+			return
+		end
+		local clicked=false
+		if sock.panel and not (B.bad_affix_fails and B.bad_affix_fails[id]) then
+			local ok,valid=pcall(sock.panel.IsValid,sock.panel)
+			if ok and valid then
+				local sent,result=pcall(Engine.RunScript,B.CLICK_SOCKET_JS,sock.panel)
+				clicked=sent and result~=false
 			end
 		end
-
-		-- Method 2: fallback via dark_carnival_move_affix net event
-		local want_ab = view.placing.ability and view.placing.ability:lower() or nil
-		local pick_pos, aff_idx = nil, nil
-		if want_ab and want_ab ~= "" then
-			for i = #B.loose_queue, 1, -1 do
-				if (cur[B.loose_queue[i]] or ""):find(want_ab, 1, true) then pick_pos = i break end
-			end
+		if not clicked then
+			net.send("dark_carnival_move_affix",{{"affix",id},{"dest_item",dest},{"dest_socket",sock.index},{"dest_slot",-1}})
 		end
-		pick_pos = pick_pos or (not blocked and #B.loose_queue > 0 and #B.loose_queue or nil)
-		if pick_pos then
-			aff_idx = table.remove(B.loose_queue, pick_pos)
-		elseif want_ab and want_ab ~= "" then
-			-- Fallback for starting augment: find matching affix in already-scanned cur map
-			for idx, nm in pairs(cur) do
-				if nm:find(want_ab, 1, true) then
-					aff_idx = idx
-					break
-				end
-			end
-		end
-		B.loose_click_sig = nil
-		B.loose_grid_since = nil
-		B.loose_next = t + 1.2
-		if aff_idx then
-			B.sockets_full_sig = nil
-			net.send("dark_carnival_move_affix", {{"affix", aff_idx}, {"dest_item", Entity.GetIndex(item)},
-				{"dest_socket", sock.index}, {"dest_slot", -1}})
-			Log.Write(string.format("[Build] Авто-вставка свободной примочки %d (%s) в %s (сокет %d)",
-				math.floor(aff_idx), tostring(view.placing.ability or "?"), Ability.GetName(item), math.floor(sock.index)))
-			if buyer.socket and (not buyer.socket.before or not buyer.socket.before[aff_idx]) then
-				buyer.socket = nil
-			end
-		end
-		B.schedule_close_grid(t, 0.35)
+		B.pending_loose_move={affix=id,item_idx=dest,slot=adv.target.cell.slot,sock_idx=sock.index,
+			queued=true,sent_at=t}
+		B.loose_grid_since,B.sockets_full_sig,B.loose_next=nil,nil,t+0.25
+		Log.Write(string.format("[Build] Вставка #%d -> %s (%d), жду подтверждения",id,Ability.GetName(item),sock.index))
+		B.schedule_close_grid(t,0.45)
 		return
 	end
 
@@ -3037,9 +3081,6 @@ function B.try_auto_socket_loose(sync_only)
 	-- exclude teammates' hero prefixes, track confirmed slotted affixes + filled socket counts, and verify each move
 	-- via the server's incoming "on_affix_socket_changed" (msg 148) acknowledgement.
 	B.loose_grid_since = nil
-	B.loose_click_sig = nil
-	B.slotted_affixes = B.slotted_affixes or {}
-	B.bad_affixes = B.bad_affixes or {}
 
 	local hero = Heroes.GetLocal()
 	if not (hero and Entity.IsAlive(hero)) then return end
@@ -3048,20 +3089,12 @@ function B.try_auto_socket_loose(sync_only)
 
 	-- Collect exact slotted entity indices, per-item affix map & real server socket counts from m_hAffixManager
 	-- BEFORE scanning InventoryAugmentGrid so stale closed-grid child indices (e.g. phantom socket 4/5) are filtered out!
-	local aug_lib = B.AUG or use("assets.dc_augments")
-	B.AUG = aug_lib
-	local gm_ent = B.game_mode()
-	local affix_by_item, mgr_slotted, mgr_sock_counts, mgr_ids = aug_lib.read_affix_manager(gm_ent)
-
-	-- Read current socket state from InventoryAugmentGrid (works even when closed)
 	local gview = read_grid(true)
 	if next(mgr_sock_counts) then
 		gview=aug_lib.charge_grid(hero,mgr_sock_counts,affix_by_item,mgr_ids,gview)
 	end
 	local best_sock, best_keep, filled_total, filled_hero_total = nil, -1e9, 0, 0
 	local filled_by_ab = {}
-	B.bad_sock_slots = B.bad_sock_slots or {}
-	B.sock_slot_fails = B.sock_slot_fails or {}
 	if gview and gview.cells then
 		local v_s = B.stats_view()
 		local prof_s = hero_profile(v_s)
@@ -3102,61 +3135,6 @@ function B.try_auto_socket_loose(sync_only)
 
 	-- The global event can accompany an unrelated craft. Only the exact
 	-- destination confirms the command, even when Panorama has not opened.
-	local pm = B.pending_loose_move
-	if pm then
-		local elapsed = t - (pm.sent_at or t)
-		if mgr_ids[pm.item_idx] and mgr_ids[pm.item_idx][pm.sock_idx]==pm.affix then
-			B.pending_loose_move,B.no_grid_sock_try,B.need_hud_loose_click=nil,nil,nil
-			B.slotted_affixes[pm.affix]=true
-			B._emp_sock_sig,B._npc_board_c,B._run_vec_c=nil,nil,nil
-			Log.Write("[Build] Подтверждена авто-вставка #"..pm.affix)
-		elseif mgr_slotted[pm.affix] then
-			B.pending_loose_move = nil
-		elseif elapsed >= 1.15 then
-			B.pending_loose_move = nil
-			B.bad_affix_fails = B.bad_affix_fails or {}
-			B.perm_bad_affixes = B.perm_bad_affixes or {}
-			local fc = (B.bad_affix_fails[pm.affix] or 0) + 1
-			B.bad_affix_fails[pm.affix] = fc
-			-- Track failing destination sockets too so a phantom/unusable socket index gets banned after 2 misses
-			if pm.slot ~= nil and pm.sock_idx ~= nil and not pm.guessed_sock then
-				local sk_key = tostring(pm.slot) .. ":" .. tostring(pm.sock_idx)
-				B.sock_slot_fails = B.sock_slot_fails or {}
-				local sf = (B.sock_slot_fails[sk_key] or 0) + 1
-				B.sock_slot_fails[sk_key] = sf
-				if sf >= 2 then
-					B.bad_sock_slots[sk_key] = true
-				end
-			end
-			if pm.is_hero or pm.queued then B.need_hud_loose_click = true end
-			if fc >= 2 then
-				B.perm_bad_affixes[pm.affix] = t
-				B.bad_affixes[pm.affix] = t
-				B.no_grid_sock_try = nil
-				if B.deferred_loose then B.deferred_loose[pm.affix] = nil end
-			elseif pm.guessed_sock then
-				B.no_grid_sock_try = B.no_grid_sock_try or {}
-				local nxt = (B.no_grid_sock_try[pm.affix] or 0) + 1
-				if nxt <= 1 then
-					B.no_grid_sock_try[pm.affix] = nxt
-				else
-					B.bad_affixes[pm.affix] = t
-					B.no_grid_sock_try[pm.affix] = nil
-				end
-			else
-				B.bad_affixes[pm.affix] = t
-				B.deferred_loose = B.deferred_loose or {}
-				if cur[pm.affix] and not B.slotted_affixes[pm.affix] then
-					B.deferred_loose[pm.affix] = true
-				end
-			end
-		else
-			return
-		end
-	end
-
-	-- Prune dead entries ONLY when affix entity disappeared (never expire perm_bad_affixes on a 45s timer,
-	-- which caused already-slotted affixes to spam move_affix -> moon_shard every 45s for the entire match!)
 	for idx in pairs(B.slotted_affixes) do if not cur[idx] then B.slotted_affixes[idx] = nil end end
 	for idx in pairs(B.bad_affixes) do if not cur[idx] then B.bad_affixes[idx] = nil end end
 	if B.perm_bad_affixes then
@@ -3471,9 +3449,7 @@ function B.try_auto_socket_loose(sync_only)
 	end
 	-- Panorama HUD fallback: cap to at most 2 clicks per (inv_sig + cur_count) so an empty socket on
 	-- an item with NO real loose augments waiting can NEVER spam "HUD-кнопку" every 8s for 30 minutes!
-	local cur_cnt = 0
-	for _ in pairs(cur) do cur_cnt = cur_cnt + 1 end
-	local hsig = cur_sig .. "#" .. tostring(cur_cnt)
+	local hsig = cur_sig
 	if B.hud_loose_sig ~= hsig then
 		B.hud_loose_sig = hsig
 		B.hud_loose_tries = 0

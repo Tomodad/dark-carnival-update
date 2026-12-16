@@ -11,17 +11,21 @@ end
 -- Keep one charge for the dodger. For the directional button, only the
 -- current facing can be used. Point variants may also sidestep the target.
 local function combat_leap(hero,ctx,allow,hx,hy)
-	if ctx.dodge_pending or ctx.no_dash or ctx.free_window or NPC.IsChannellingAbility(hero)
+	if ctx.dodge_pending or ctx.no_dash or ctx.free_window or ctx.dodge_only or ctx.spotlight
+		or ctx.exit_rush or ctx.kiting or ctx.trapped or ctx.leap_hold or ctx.hp<0.60
+		or NPC.IsChannellingAbility(hero)
 		or NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_ROOTED) then return false end
 	local leap=hb.find_ab(hero,{"mirana_leap_dc","mirana_leap"},allow)
 	if not leap or not hb.ready_ok(hero,leap,ctx) then return false end
 	local fx,fy=hb.hero_forward(hero)
 	if not fx then return false end
-	local escape=ctx.hp<0.55 and hb.enemies_in(ctx.units,hx,hy,320)>=2
+	-- Only the dodger may spend a charge to escape. Do not start a
+	-- second, independently aimed jump during retreat or recovery.
+	if ctx.danger_fn and (ctx.danger_fn(hx,hy) or 0)>0 then return false end
 	local n=Ability.GetCurrentCharges and Ability.GetCurrentCharges(leap)
-	if n==0 then return false end
-	if not escape and ((n or 0)<2 or has_leap_buff(hero) or ctx.hp<0.48
-		or NPC.GetMana(hero)<2*(Ability.GetManaCost(leap) or 0)) then return false end
+	if (n or 0)<2 or has_leap_buff(hero) or NPC.GetMana(hero)<2*(Ability.GetManaCost(leap) or 0) then return false end
+	local now=GameRules.GetGameTime()
+	if hb.leap_owner==hero and now>=hb.leap_at and now-hb.leap_at<2.0 then return false end
 	local len=special(leap,{"leap_distance","distance"})
 	if len<=0 then len=650 end
 	local speed=special(leap,{"leap_speed"})
@@ -34,20 +38,30 @@ local function combat_leap(hero,ctx,allow,hx,hy)
 	local function consider(dx,dy)
 		local lx,ly=hx+dx*len,hy+dy*len
 		local count,major,heavy=0,false,false
+		local crowd,keeps=0,not ctx.boss_fight and not ctx.focus
 		for _,u in ipairs(ctx.units) do
 			if u.visible~=false and not (u.decoy or u.immune or u.attack_only) and (u.hp or 0)>0
 				and u.npc and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) then
 				local dist=(lx-u.x-(u.vx or 0)*eta)^2+(ly-u.y-(u.vy or 0)*eta)^2
 				local elite=u.big or fight.elite(u)
-				if dist<(elite and 335 or 215)^2 then return end
+				local now_dist=(lx-u.x)^2+(ly-u.y)^2
+				local nearest=math.min(now_dist,dist)
+				if nearest<(elite and 365 or 275)^2 then return end
+				if nearest<425^2 then
+					crowd=crowd+1
+					if crowd>=3 then return end
+				end
 				if dist<=(reach-20)^2 then
+					local focus=ctx.boss_fight and ctx.boss_u or ctx.focus
+					if focus and u.npc==focus.npc then keeps=true end
 					count=count+1
 					major=major or elite
 					heavy=heavy or u.hp>attack_damage(hero)*4
 				end
 			end
 		end
-		local score=escape and 1 or (major and 4 or (count>=2 or heavy) and 2 or 0)
+		if not keeps then return end
+		local score=(major and 4 or (count>=2 or heavy) and 2 or 0)
 		if score==0 then return end
 		if saddle then
 			for _,ally in ipairs(Heroes.GetAll() or {}) do
@@ -60,9 +74,10 @@ local function combat_leap(hero,ctx,allow,hx,hy)
 		if score<=best then return end
 		-- Saddle protects the flight. The landing and recovery still have to be safe.
 		if saddle and ctx.landing_safe then
-			if not ctx.landing_safe(hero,lx,ly,eta,escape,true) then return end
+			if not ctx.landing_safe(hero,lx,ly,eta,false,true) then return end
 			if ctx.danger_fn and (ctx.danger_fn(lx,ly) or 0)>0.25 then return end
-		elseif not fight.safe_dash(ctx,lx,ly,escape,eta) then return end
+		elseif not fight.safe_dash(ctx,lx,ly,false,eta) then return end
+		if ctx.landing_safe and not ctx.landing_safe(hero,lx,ly,eta+0.38,false,true) then return end
 		best,x,y=score,lx,ly
 	end
 	consider(fx,fy)
@@ -73,8 +88,13 @@ local function combat_leap(hero,ctx,allow,hx,hy)
 		end
 	end
 	if not x then return false end
-	if point then return hb.cast_pos(leap,x,y,ctx) end
-	return hb.cast_nt(leap,ctx)
+	local ok,cp
+	if point then ok,cp=hb.cast_pos(leap,x,y,ctx) else ok,cp=hb.cast_nt(leap,ctx) end
+	if ok then
+		hb.leap_owner,hb.leap_at=hero,now
+		return true,math.max(cp or 0,eta),false
+	end
+	return false
 end
 
 function hb.mirana(hero, ctx, allow_fn)
@@ -87,10 +107,7 @@ function hb.mirana(hero, ctx, allow_fn)
 		end
 	end
 	if #units==0 or ctx.dodge_only or ctx.dodge_pending then return false end
-	if ctx.hp<0.55 then
-		local ok,cp,chain=combat_leap(hero,ctx,allow_fn,hx,hy)
-		if ok then return ok,cp,chain end
-	end
+	if ctx.mirana_threat then return false end
 
 	-- 1) Solar Flare (Dark Carnival team AS + dmg ultimate; Sunburst Quiver amps heavily!)
 	local flare = hb.find_ab(hero, {"mirana_solar_flare_dc","mirana_solar_flare"}, allow_fn)

@@ -3685,6 +3685,16 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		box_chaser=spot.box_chaser(hero,units,pos,range)
 		if box_chaser then target=box_chaser end
 	end
+	if run._is_troll and not (exit_rush or door_left or run.guard_zone or run.minigame or fight.brawl
+		or box_chaser or finish or (run.priority and not spot.cog_room()) or (target and target.prio_destroy) or (team_focus and team_focus.prio_destroy)) then
+		local sticky=fight.troll_focus(hero,units,run.focus,spot.cog_room())
+		if sticky then
+			team_focus=sticky
+			if fight.can_strike(hero,sticky,0.10) and clear_line(pos,Vector(sticky.x,sticky.y,pos.z)) then
+				target=sticky
+			elseif spot.cog_room() then target=nil end
+		end
+	end
 	local focus = target or team_focus or nearest
 	run.focus = focus and focus.npc
 	-- Team formation context (reused across all spot_cost evaluations this tick):
@@ -3728,6 +3738,48 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	local largo=hero_key(hero):gsub("_dc$","")=="largo"
 	local boxed=press>=2 and (stuck_bodies or (walls>=3 and blocked>=6)
 		or (press>=3 and blocked>=8 and (ranged or hp<0.75 or press>=4)))
+	-- Do not run the breakout planner between every swing while lifestealing.
+	-- The 60 Hz dodge pass, objective movement and threat checks still own movement.
+	if run._is_troll and target and not (exit_rush or door_left or (goal and (pull or 0)>=1.4) or retreat_hint or run.minigame or run.guard_zone or is_tethered
+		or fight.brawl or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending or box_chaser
+		or NPC.IsStunned(hero) or target.prio_destroy or fight.busy(hero) or run.survive_boss)
+		and t>=(shared.dodge_until or 0) and spot.point_hazard(hx,hy,t)<0.25
+		and (not shared.danger_at or (shared.danger_at(hx,hy) or 0)<=0.25)
+		and fight.can_strike(hero,target,0.12) and clear_line(pos,Vector(target.x,target.y,pos.z)) then
+		local active=fight.troll_trance(hero)
+		local finale=spot.cog_room() and spot.finale(target) and fight.boss_available(target)
+			and boss_attack_safe(hero,target,pos,active and 1 or hp,ranged)
+		if (active or boxed or finale) and (not spot.cog_room() or finale) then
+			local swing,ready=attack_clock(hero,t,hx,hy,range,attack_interval(hero))
+			if swing then return true end
+			if not active and run._ui_fight and t>=(run.next_order or 0) then
+				local ctx=fight.engagement(hero,units,target.npc,TAG)
+				ctx.focus,ctx.trapped,ctx.danger_fn=target,boxed,shared.danger_at
+				spot.boss_context(ctx,false)
+				local fired,cp=fight.troll_commit(hero,ctx,scope.spell_user_enabled)
+				if fired then
+					run.next_order=t+(cp or 0)+0.08
+					run.last_move=nil
+					log("Troll battle_trance",finale and "boss" or "pressure",target.name)
+					return true
+				end
+			end
+			if active or finale then
+				run.focus,run.breakout,run.flee_lock,run.mv,run.spot=target.npc,nil,nil,nil,nil
+				set_task(finale and "boss" or "fight","troll_contact")
+				if t<(run.next_order or 0) then return true end
+				if not ready then
+					if not active and finale and run.anim then
+						local left=math.max(0,run.anim.t+attack_interval(hero)-t)
+						fight_step(hero,units,false,true,{boss_uptime=true,next_attack_in=left,
+							no_dash=true,max_cp=math.max(0,left-0.15)})
+					end
+					return true
+				end
+				if start_swing(hero,target.npc,t,attack_point(hero),units) then return true end
+			end
+		end
+	end
 	if not (exit_rush or is_rooted or is_tethered or fight.brawl or NPC.IsStunned(hero))
 		and (boxed or (run.breakout and run.breakout.dest and t<run.breakout.until_t and press>0)) then
 		if boxed and hero_key(hero):gsub("_dc$","")=="gyrocopter" and not (shared.dc_dodger_pending
@@ -3985,7 +4037,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 				local psc = u.prio_destroy - pd * 0.12
 				if psc > prio_obj_sc then prio_obj, prio_obj_sc = u, psc end
 			end
-		elseif u.big and spot.is_boss_unit(u.name, u.npc) then
+		elseif u.big and spot.is_boss_unit(u.name, u.npc) and (not run._is_troll or fight.boss_available(u)) then
 			local bd = fight.dist(hx, hy, u.x, u.y)
 			local enr_b = (u.boss_state and u.boss_state.enraged and not u.rage_flank and bd<=(u.boss_state.extra_r or 0)) and -240 or 0
 			if bd + enr_b < boss_tgt_sc then boss_tgt, boss_tgt_sc = u, bd + enr_b end
@@ -5632,6 +5684,14 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	ctx.snap_in_range,ctx.snap_shot,ctx.snap_volley=opts.snap_in_range,opts.snap_shot,opts.snap_volley
 	ctx.dodge_pending = shared.dc_dodger_pending and true or false
 	ctx.no_dash = opts.no_dash
+	if run._is_mirana then
+		local t=now()
+		ctx.mirana_threat=spot.cog_room() and use("assets.dc_hazard").finale_channel_unsafe(hero,t)
+		ctx.leap_hold=opts.breakout or opts.local_defense or run.team_goal or run.task=="to_exit"
+			or run.task=="backstage" or run.task=="evade" or run.task=="regroup"
+			or t<(shared.dodge_until or 0)+0.4 or (shared.dodge_resume_at and t-shared.dodge_resume_at<0.65)
+			or (wants("Survive") and (phase_left() or 90)<=7)
+	end
 	local dd=run._dodger
 	if dd and dd.primal_close and dd.primal_close(hero,now()) then
 		ctx.max_cast_point=math.min(ctx.max_cast_point or 0.12,0.12)
