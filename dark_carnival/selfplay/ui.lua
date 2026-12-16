@@ -285,7 +285,7 @@ do
     end
 	ui.manual_dodge=switch(compat_g, "Dodge Without Autoplay", false, "\u{f3ed}",
 		ru and "Уклонение при ручной игре" or "Dodge without autoplay",
-		ru and "При ручной игре наш «Доджер» также временно выключает встроенные доджеры Umbrella." or "Using our Dodger during manual play also temporarily disables Umbrella’s built-in dodgers.")
+		ru and "Рядом с Рошаном ваши команды движения и остановки имеют приоритет. На время работы отключает встроенные доджеры Umbrella." or "Your move and stop orders take priority near Roshan. Temporarily disables Umbrella’s built-in dodgers.")
 	ui.manual_saves=switch(compat_g, "Manual Dodge Items", false, "\u{f132}",
 		ru and "Защитные предметы при ручной игре" or "Defensive items in manual play",
 		ru and "Разрешить доджеру использовать защитные предметы при ручной игре." or "Allow the manual dodger to use defensive items.")

@@ -2042,6 +2042,72 @@ function D.pugna_path(hero,p,def,pri,blocks,lag)
 	return {x=first.x,y=first.y,z=z,hold=best.first==0,safe=false,pugna_path=true,t_reach=best.travel}
 end
 
+-- Manual play has no exit navigator. Treat the grab as a constraint on
+-- every route, even while the primary threat is a pie or bubble.
+function D.manual_roshan(ctx,hx,hy,t)
+	if not (ctx and ctx.manual_play) then return end
+	local nearest,limit=nil,1250^2
+	for _,h in ipairs(HAZ.active_list()) do
+		if h.roshan_body and h.x and h.y and (not h.t_exp or t<h.t_exp) then
+			local d=(hx-h.x)^2+(hy-h.y)^2
+			if d<limit then nearest,limit=h,d end
+		end
+	end
+	return nearest
+end
+
+function D.roshan_path(def,hx,hy,x,y)
+	local h=def and def.manual_roshan
+	if not h then return true,0 end
+	local dx,dy=x-hx,y-hy
+	local len=math.sqrt(dx*dx+dy*dy)
+	if len<1 then return false,0 end
+	local rx,ry=hx-h.x,hy-h.y
+	local gap=math.sqrt(rx*rx+ry*ry)
+	local radius=(h.r or 540)+(def.hull or 24)+36
+	-- Check the whole segment against both the current body and the
+	-- moving grab zone. A distant endpoint can be on the opposite side.
+	local function closest(ux,uy)
+		local f=math.max(0,math.min(1,-(rx*ux+ry*uy)/math.max(1,ux*ux+uy*uy)))
+		return math.sqrt((rx+ux*f)^2+(ry+uy*f)^2)
+	end
+	local floor=math.min(radius,gap)
+	if closest(dx,dy)+0.01<floor then return false,0 end
+	local dt=math.min(h.lead or 0.45,len/math.max(1,def.ms))
+	local walked=math.min(len,dt*def.ms)/len
+	local vx,vy=(h.vx or 0)*dt,(h.vy or 0)*dt
+	local mx,my=dx*walked-vx,dy*walked-vy
+	-- If Roshan is already overtaking the player, allow an outward
+	-- step that improves on standing still.
+	if closest(mx,my)+0.01<math.min(floor,closest(-vx,-vy)) then return false,0 end
+	local gain=math.sqrt((rx+dx)^2+(ry+dy)^2)-gap
+	if gap<=radius and gain<math.min(16,len*0.25) then return false,0 end
+	return true,math.min(350,gain)*2
+end
+
+function D.yield_roshan(hero,ctx,def)
+	if not def.manual_roshan then return false end
+	local held=Input and Input.IsKeyDown and Enum.ButtonCode and Enum.ButtonCode.KEY_MOUSE2
+		and Input.IsKeyDown(Enum.ButtonCode.KEY_MOUSE2)
+	if not held then
+		if ctx.input_hero~=hero or not ctx.input_at then return false end
+		local age=def.gt-ctx.input_at
+		if age<0 or age>2.5 then ctx.input_at,ctx.input_hero=nil,nil;return false end
+		if age>0.55 and not (ctx.input_move and NPC.IsRunning(hero)) then return false end
+	end
+	if Log and Log.Write and (not ctx.last_yield or def.gt-ctx.last_yield>=1 or def.gt<ctx.last_yield) then
+		ctx.last_yield=def.gt
+		Log.Write(string.format("[DC-Dodger] manual_roshan t=%.2f control=%s",def.gt,
+			held and "held" or ctx.input_move and "move" or "stop"))
+	end
+	D.commit,D.volley_path,D.last_escape_step,D.last_preview=nil,nil,nil,nil
+	last_move_x,last_move_y,last_move_defer_t=nil,nil,0
+	stall_streak.n,stall_streak.yield_until,stall_streak.yield_hazard=0,0,nil
+	stall_dirs,detour_side,detour_until={},0,0
+	D.state,D.last_reason="idle","manual_roshan"
+	return true
+end
+
 local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	local hx, hy, hz_z = hpos.x, hpos.y, hpos.z or 0
 	local t = def.gt
@@ -2051,7 +2117,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	local flying_w, spawn_w, w_ax, w_ay = collect_wheels(t)
 	local has_wheels = (#flying_w > 0) or (#spawn_w > 0)
 	local enemies, blockers, close_m, tether_anchor, pack_info, enraged_boss = collect_enemies(hero, hpos, def.tethered, t,true)
-	if has_wheels and not (spot_sz or q.outside_safe or def.tethered or tether_anchor or q.spread) then
+	if has_wheels and not (def.manual_roshan or spot_sz or q.outside_safe or def.tethered or tether_anchor or q.spread) then
         local slot=D.wheel_gap(hero,hpos,def,filter_fn,flying_w,blockers,w_lag,q.primary)
         if slot then return slot,slot.t_reach end
     end
@@ -2136,11 +2202,21 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			end
 		end
 	end
+	if def.manual_roshan then
+		local r=def.manual_roshan
+		local dx,dy=hx-r.x,hy-r.y
+		local len=math.max(1,math.sqrt(dx*dx+dy*dy))
+		local stride=math.max(190,math.min(460,(r.r or 540)+def.hull+75-len))
+		for _,turn in ipairs({0,-0.83,0.83,-1.35,1.35}) do
+			local c,s=math.cos(turn)*stride/len,math.sin(turn)*stride/len
+			cands[#cands+1]={x=hx+c*dx-s*dy,y=hy+s*dx+c*dy,bonus=250}
+		end
+	end
 	local best, best_sc, best_t_reach = nil, -math.huge, 99
 	for i = 1, #cands do
 		local c = cands[i]
 		local cx, cy = c.x, c.y
-		local in_leash = true
+		local in_leash,roshan_bonus = D.roshan_path(def,hx,hy,cx,cy)
 		if tether_anchor then
 			local adx, ady = cx - tether_anchor.x, cy - tether_anchor.y
 			if adx * adx + ady * ady > tether_anchor.r * tether_anchor.r then
@@ -2176,7 +2252,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 			local strictly_safe = seg.end_danger == 0 and not seg.outside_safe and not seg.imminent_mid
 			local rank = strictly_safe and 3 or (seg.outside_safe and 0 or (seg.end_danger > 0 and 1 or 2))
 			local reach_w = radial and 750 or (spot_sz and q.danger <= 0) and 150 or (is_tether_break and 320 or ((is_wheel or has_wheels) and 520 or (multi_whip and 950 or 1850)))
-			local sc = bonus - t_reach*reach_w - seg.exposure*2000
+			local sc = bonus + roshan_bonus - t_reach*reach_w - seg.exposure*2000
 			if strictly_safe and q.primary and q.primary.cog_speed then
 				sc=sc-HAZ.escape.scuttle_risk(q.primary,hx,hy,dx,dy,t,ft+w_lag,dist/ms,def.hull)
 			end
@@ -2744,6 +2820,7 @@ function D.force_escape(hero,pos,def,q,lat,walk,walk_time,field)
 	local stuck=stall_streak.n>0 and t-stall_streak.last_t<0.45
 	if not stuck and walk and walk.safe and (walk_time or 99)+lat+0.08<=(eta>0 and eta or flight) then return false end
 	local x,y=pos.x+fx*length,pos.y+fy*length
+	if not D.roshan_path(def,pos.x,pos.y,x,y) then return false end
 	local traversable,clear=check_walkable(pos.x,pos.y,x,y,pos.z)
 	if not traversable or not clear then return false end
 	local function avoid(hz) return hz.sh~="tracking" end
@@ -3097,7 +3174,7 @@ local function try_defensive_escape(hero, hpos, def, q, best_pt, items_allowed)
                 for _,d in ipairs({first,first+260,first+500}) do
                     if d>limit then break end
                     local x,y=hpos.x-pri.ux*d,hpos.y-pri.uy*d
-                    if check_walkable(hpos.x,hpos.y,x,y,hpos.z) then
+                    if D.roshan_path(def,hpos.x,hpos.y,x,y) and check_walkable(hpos.x,hpos.y,x,y,hpos.z) then
                         local s=HAZ.eval_segment(x,y,x,y,def.gt,def.ms,nil,0,{look=WHEEL_HORIZON})
                         if s.end_danger==0 and not (s.outside_safe or s.imminent_mid or s.other_hit or s.guarded or s.wheel_now or s.wheel_direct)
                             and wheel_future_risk(x,y,def.gt,def.gt,def.hull,lanes,spawns)<100
@@ -3137,7 +3214,7 @@ local function try_defensive_escape(hero, hpos, def, q, best_pt, items_allowed)
 						local lx,ly = hpos.x+fx*d,hpos.y+fy*d
 						local clear = check_walkable(hpos.x,hpos.y,lx,ly,hpos.z or 0)
 						local land = HAZ.eval_segment(lx,ly,lx,ly,def.gt,def.ms)
-						if clear and land.end_danger == 0 and not land.outside_safe and not land.imminent_mid
+						if clear and D.roshan_path(def,hpos.x,hpos.y,lx,ly) and land.end_danger == 0 and not land.outside_safe and not land.imminent_mid
 							and cast(ab,Ability.CastNoTarget) then return true,name end
 					end
 				end
@@ -3263,6 +3340,10 @@ function D.try_shukuchi(hero,pt,hx,hy,def,q,ctx)
 end
 
 local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, forecast, ctx)
+	if def and def.manual_roshan and (hold or not D.roshan_path(def,hx,hy,pt.x,pt.y)) then
+		D.commit,D.last_preview=nil,nil
+		return false
+	end
 	if not hold and forecast and def and forecast.primary and not (forecast.primary.pulverize or forecast.primary.trample) then D.note_escape(forecast.primary,def) end
 	if forecast and forecast.primary and forecast.primary.chain_frost then HAZ.chain_hold=def.gt end
 	if ctx and ctx.exit_shot and ctx.exit_shot(hero,def.gt,"dc_selfplay") then
@@ -3335,7 +3416,11 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, for
 		local d = (hx and hy) and math.sqrt((pt.x - hx) ^ 2 + (pt.y - hy) ^ 2) or 0
 		local extra=""
 		local h=forecast and forecast.primary
-		if h and (h.cog_speed or h.unicycle) then
+		if def and def.manual_roshan then
+			local r=def.manual_roshan
+			extra=string.format(" manual=1 roshan=(%.0f,%.0f) gap=%.0f->%.0f",r.x,r.y,
+				math.sqrt((hx-r.x)^2+(hy-r.y)^2),math.sqrt((pt.x-r.x)^2+(pt.y-r.y)^2))
+		elseif h and (h.cog_speed or h.unicycle) then
 			extra=string.format(" source=%s origin=(%.0f,%.0f) v=(%.0f,%.0f) width=%.0f path=%s",
 				h.unicycle and "rider" or h.static_beam and "guide" or "released",h.x,h.y,
 				h.vx or h.ux*h.cog_speed,h.vy or h.uy*h.cog_speed,h.w or h.r or 225,pt.safe and "clear" or "partial")
@@ -3753,6 +3838,11 @@ function D.tick(hero, ctx)
 	if not (ok_p and hpos) then return false end
 	local hx, hy, hz_z = hpos.x, hpos.y, hpos.z or 0
 	local def = hero_defenses(hero)
+	def.manual_roshan=D.manual_roshan(ctx,hx,hy,def.gt)
+	if D.yield_roshan(hero,ctx,def) then return false end
+	if def.manual_roshan and D.commit and not D.roshan_path(def,hx,hy,D.commit.x,D.commit.y) then
+		D.commit,last_move_x,last_move_y=nil,nil,nil
+	end
 	local diff = (ctx and ctx.diff) or 3
 	D.difficulty=tonumber(diff)
 	local rush_door = ctx and ctx.rush_door == true
@@ -4329,7 +4419,7 @@ function D.tick(hero, ctx)
 	end
 	-- The old chase order can still be active when the salvo first appears.
 	-- Stop it only if standing here is safe and every reachable step is worse.
-	if predictive_intercept and q.primary and (q.primary.nether_pre or q.primary.guarded or q.primary.bounce or q.primary.landing or q.primary.wheel or (q.primary.sh == "capsule" and q.primary.t >= TIER_HEAVY))
+	if not def.manual_roshan and predictive_intercept and q.primary and (q.primary.nether_pre or q.primary.guarded or q.primary.bounce or q.primary.landing or q.primary.wheel or (q.primary.sh == "capsule" and q.primary.t >= TIER_HEAVY))
 		and not spotlight_drift and (not best_pt or not best_pt.safe) then
 		local stay = HAZ.eval_segment(hx,hy,hx,hy,def.gt,def.ms,filter_fn)
 		if not stay.outside_safe and not stay.imminent_mid and stay.end_danger == 0 then
@@ -4344,6 +4434,9 @@ function D.tick(hero, ctx)
 		or nearest_ally_dist(q.allies,best_pt.x,best_pt.y) <= nearest_ally_dist(q.allies,hx,hy)) then
 		D.state, D.commit, D.last_preview = "clear", nil, nil
 		return false
+	end
+	if best_pt and def.manual_roshan and (best_pt.hold or not D.roshan_path(def,hx,hy,best_pt.x,best_pt.y)) then
+		best_pt,t_reach,D.commit=nil,99,nil
 	end
 	if q.danger>0 and not finishing_commit and not predictive_intercept then
 		local walk=best_pt

@@ -12935,6 +12935,45 @@ local function regressions3862()
         world.t=world.t+0.15
         H.tick(hero)
         assert(H.query(0,0,world.t).primary.roshan_body and D.tick(hero,ctx),"Roshan before handoff")
+        do
+            D.reset()
+            local old=hero.move_to
+            local hand={manual_play=true,input_at=world.t,input_move=true,input_hero=hero,diff=5,items=false}
+            local h=D.manual_roshan(hand,0,0,world.t)
+            assert(h and not D.manual_roshan(ctx,0,0,world.t),"standalone guard leaked into autoplay")
+            local def={gt=world.t,ms=425,hull=24,manual_roshan=h}
+            assert(D.roshan_path(def,0,0,350,0) and D.roshan_path(def,0,0,0,250))
+            assert(not D.roshan_path(def,0,0,-170,0),"manual dodge closed grab distance")
+            assert(not D.roshan_path(def,0,0,-1100,0),"crossed through Roshan to a safe endpoint")
+            def.manual_roshan={x=705,y=-450,vx=0,vy=1000,r=540,lead=0.45}
+            assert(not D.roshan_path(def,0,0,180,0),"ignored approaching Roshan")
+            def.manual_roshan=h
+            hero.move_to=goal
+            D.commit={x=-100,y=0}
+            assert(not D.tick(hero,hand) and not D.commit and hero.move_to==goal and D.last_reason=="manual_roshan",
+                "manual exit click overridden")
+            hand.input_at=world.t-1
+            assert(not D.tick(hero,hand) and hero.move_to==goal and not D.issued_step,"stole active manual route")
+            hand.input_move=false
+            hand.input_at=world.t
+            hero.move_to=nil
+            assert(not D.tick(hero,hand) and not hero.move_to,"ignored stop")
+            hand.input_at=world.t-3
+            local keys=Input.IsKeyDown
+            Input.IsKeyDown=function(key) return key==Enum.ButtonCode.KEY_MOUSE2 end
+            assert(not D.tick(hero,hand) and not hero.move_to,"held movement overridden")
+            Input.IsKeyDown=keys
+            assert(D.tick(hero,hand) and D.last_preview and D.last_preview.gx>=0,"no outward step after timeout")
+            D.reset()
+            local hazards=H.active_list()
+            hazards[#hazards+1]={sh="circle",label="pie_catapult_arced",x=85,y=0,r=230,t=3,cc=true,
+                t_hit=world.t+0.38,t_exp=world.t+0.60,exact_tti=true,dmax=1500}
+            D.tick(hero,hand)
+            assert(not D.issued_step or (D.last_preview and D.last_preview.gx>=0),"pie sent player into grab")
+            hazards[#hazards]=nil
+            hero.move_to=old
+            io.stdout:write("4.0.6: manual movement, stop, stale commit and Roshan path OK\n")
+        end
         D.reset()
         r.roshan_at=world.t
         p.exit_dodge_ctx(ctx,hero,goal,r,world.t)
@@ -20261,6 +20300,21 @@ local function regressions3815()
     play.ui.manual_dodge:Set(true)
     play.selfplay.OnUpdate()
     assert(ticks==1 and not general:Get() and not native:Get(),"manual dodge idle")
+    do
+        assert(not run.on and run._manual_dctx.manual_play)
+        local click={order=Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,npc=hero,position=Vector(600,0,0)}
+        click.identifier="dc_dodger"
+        play.selfplay.OnPrepareUnitOrders(click)
+        assert(not run._manual_dctx.input_at,"own dodge classified as player input")
+        click.identifier,click.npc="",creep
+        play.selfplay.OnPrepareUnitOrders(click)
+        assert(not run._manual_dctx.input_at,"summon stole control")
+        click.npc=hero
+        assert(play.selfplay.OnPrepareUnitOrders(click) and run._manual_dctx.input_move and run._manual_dctx.input_at==world.t)
+        click.order=Enum.UnitOrder.DOTA_UNIT_ORDER_STOP
+        play.selfplay.OnPrepareUnitOrders(click)
+        assert(run._manual_dctx.input_hero==hero and not run._manual_dctx.input_move,"manual stop while autoplay off")
+    end
     hud.classes.Airlock=true
     run._manual_dctx.poll=0
     play.selfplay.OnUpdate()

@@ -2440,6 +2440,7 @@ local function manual_dodge()
 		if run._dodger and run._dodger.running then run._dodger.reset() end
 		return
 	end
+	ctx.manual_play=true
 	ctx.items=ui.manual_saves:Get()
 	ctx.attack_range=(NPC.GetAttackRange(hero) or 180)+(NPC.GetAttackRangeBonus(hero) or 0)
 	run._dodger=run._dodger or use("assets.dc_dodger")
@@ -3027,8 +3028,25 @@ function ext.external_order(data)
 	shared.dodge_until = math.max(shared.dodge_until or 0, run.external_until)
 end
 
+-- The standalone dodger also runs with run.on=false. Observe only the
+-- local player's untagged navigation commands, never our own dodge orders.
+function ext.manual_navigation(data)
+	if not data or not data.order or (data.identifier or "")~="" or data.queue==true then return end
+	local kind=data.order
+	local move=kind==ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION or kind==ORDER.DOTA_UNIT_ORDER_MOVE_TO_TARGET
+		or kind==ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE
+	if not move and kind~=ORDER.DOTA_UNIT_ORDER_STOP and kind~=ORDER.DOTA_UNIT_ORDER_HOLD_POSITION then return end
+	if ui.enable:Get() or not ui.native_dodge:Get() or not ui.manual_dodge:Get() or not in_mode() then return end
+	local hero=Heroes.GetLocal()
+	if not hero or (data.npc and data.npc~=hero) or (data.player and data.player~=Players.GetLocal()) then return end
+	local ctx=run._manual_dctx or {}
+	run._manual_dctx=ctx
+	ctx.input_at,ctx.input_move,ctx.input_hero=now(),move,hero
+end
+
 function selfplay.OnPrepareUnitOrders(data)
 	if in_mode() and side.block_dash(data) then return false end
+	ext.manual_navigation(data)
 	ext.external_order(data)
 	local w = side.uni_watch
 	if w and w.goal and run.on and ui.enable:Get() and ui.sideshows:Get()
