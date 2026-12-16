@@ -69,9 +69,20 @@ local function fit_for(hero)
 	return paths
 end
 
+-- Collection picks never use the permissive retry for an unknown unlock.
+-- A delayed event reply can still use unlocks saved for this account.
+local function souvenir_unlocked(name)
+	local hero=HEROES[name]
+	if not hero then return false end
+	if not hero.unlock or gc.known then return is_unlocked(name) end
+	return gc.account and ACH.account_id==gc.account
+		and (not gc.season or not ACH.gc_season or gc.season==ACH.gc_season)
+		and (tonumber(ACH.gc_actions[tostring(hero.unlock)]) or 0)>0
+end
+
 local function collection_order(names,mode)
 	if mode<4 or mode>6 then return names end
-	local ages,rank={},{}
+	local ages,rank,locked={},{},0
 	for i,n in ipairs(ACH.collection_recent) do ages[n]=i end
 	for i,hero in ipairs(names) do
 		local unique,rel,score=0,0,0
@@ -85,8 +96,12 @@ local function collection_order(names,mode)
 				if not ACH.has_relic(name) then rel=rel+1;score=score+w end
 			end
 		end
-		rank[#rank+1]={hero=hero,index=i,age=ages[hero] or 32,unique=unique,relics=rel,
-			score=unique*8+score,goals=(unique>0 and 1 or 0)+(rel>0 and 1 or 0)}
+		if mode~=4 or (unique>0 and souvenir_unlocked(hero)) then
+			rank[#rank+1]={hero=hero,index=i,age=ages[hero] or 32,unique=unique,relics=rel,
+				score=unique*8+score,goals=(unique>0 and 1 or 0)+(rel>0 and 1 or 0)}
+		elseif unique>0 then
+			locked=locked+1
+		end
 	end
 	table.sort(rank,function(a,b)
 		if (a.goals>0)~=(b.goals>0) then return a.goals>0 end
@@ -97,7 +112,7 @@ local function collection_order(names,mode)
 	end)
 	local out={}
 	for i,r in ipairs(rank) do out[i]=r.hero end
-	return out,rank
+	return out,rank,locked
 end
 
 local function diff5_active()
@@ -133,6 +148,8 @@ local function pool_status(text)
 end
 
 local function hero_order()
+	-- collection_order builds its own list, preserving ORDER and the saved checkboxes.
+	if ui.pick_mode:Get()==4 then return ORDER end
 	-- Respect exact order of enabled heroes in the MultiSelect widget (incl. drag-reordering if supported)
 	local out = {}
 	if ui.heroes and ui.heroes.ListEnabled then
@@ -173,9 +190,22 @@ local function affordable_levels(level, cogs)
 	return n
 end
 
+-- Event points (unlocks) and player stats (souvenirs) arrive separately.
+-- Wait for both before committing a hero or a hero-specific upgrade plan.
+local function souvenir_wait()
+	if ui.pick_mode:Get()~=4 or ACH.gc_ready.stats then return end
+	if now()-pick.select_started<4 then
+		return PAGES.is_ru and "Сувениры · обновляю коллекцию" or "Souvenirs · syncing collection"
+	end
+	if not gc.account or ACH.account_id~=gc.account or not next(ACH.souvenirs) then
+		return PAGES.is_ru and "Нет прогресса · обновите или выберите вручную" or "No collection data · refresh or pick manually"
+	end
+end
+
 local function chosen_hero()
 	if pick.done and pick.last_picked then return pick.last_picked end
 	if pick.current then return pick.current end
+	if souvenir_wait() then return nil end
 	local o = ranked(hero_order())
 	for _, name in ipairs(o) do
 		if is_unlocked(name) then return name end
@@ -358,6 +388,7 @@ local function diff5_fallback()
 end
 
 local function next_unlock(taken)
+	if ui.pick_mode:Get()==4 then return end
 	local d5=diff5_active()
 	local function permitted(name)
 		local h=HEROES[name]
@@ -657,6 +688,8 @@ local function try_pick()
 		end
 		return
 	end
+	local waiting=souvenir_wait()
+	if waiting then pool_status(waiting);return end
 	if event.waiting() then return end
 	local order,checked = hero_order()
 	-- User-configurable initial pick delay + per-slot party stagger so teammates don't collide on the same hero
@@ -714,8 +747,8 @@ local function try_pick()
 		order = rotated_order(order) or order
 		mode_tag = "rotate"
 	end
-	local detail
-	order,detail=ranked(order)
+	local detail,locked
+	order,detail,locked=ranked(order)
 	if mode_idx==7 then
 		-- The list is a separate tier. Re-ranking the merged list would put
 		-- an unchecked support ahead of an available favorite in a public team.
@@ -738,7 +771,7 @@ local function try_pick()
 			slot, team_sz, mode_tag, #order > 0 and table.concat(order, ",") or "(пусто)"))
 	end
 	local strict=diff5_rot or mode_idx>=4
-	for pass = 1, (diff5_rot or (strict and gc.known)) and 1 or 2 do
+	for pass = 1, (mode_idx==4 or diff5_rot or (strict and gc.known)) and 1 or 2 do
 		for index, name in ipairs(order) do
 			local hid = HEROES[name] and HEROES[name].id or 0
 			local by_ally = (hid > 0 and taken[hid] == true)
@@ -759,7 +792,17 @@ local function try_pick()
 			end
 		end
 	end
-	if strict then
+	if mode_idx==4 then
+		if #order>0 then
+			pool_status(PAGES.is_ru and "Нет свободных целей · выберите вручную" or "No eligible hero available · pick manually")
+		elseif locked==0 then
+			pool_status(PAGES.is_ru and "Все именные сувениры собраны" or "All hero-specific souvenirs collected")
+		elseif gc.known then
+			pool_status(PAGES.is_ru and "Остались только закрытые герои" or "Only locked heroes need souvenirs")
+		else
+			pool_status(PAGES.is_ru and "Жду данные об открытых героях" or "Waiting for hero unlocks")
+		end
+	elseif strict then
 		if diff5_rot and #order==0 and ((checked or 0)>0 or diff5_fallback()) then
 			pool_status(PAGES.is_ru and "5+ · все подходящие герои пройдены" or "5+ · all eligible heroes cleared")
 		elseif diff5_rot and #order>0 then
@@ -1015,6 +1058,7 @@ function autoplay.OnFrame()
 		gc.known, gc.saved, gc.pending = false, false, nil
 		gc.inventory, gc.tokens = nil, nil
 		ask_event_points()
+		if ui.auto_pick:Get() and ui.pick_mode:Get()==4 then ACH.request_gc_sync(false) end
 		pick.tried, pick.current, pick.since, pick.select_started, pick.done, pick.ready_sent, pick.ready_at, pick.ready_tries, pick.rot_order = {}, nil, 0, t, false, false, 0, 0, nil
 		pick.last_state = state
 	elseif selecting and pick.last_state ~= state then

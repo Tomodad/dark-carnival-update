@@ -19,7 +19,7 @@ local shared = use("assets.dc_shared")
 local TEXT = {
 	en = {
 		pick = "Hero Select", auto_pick = "Auto Pick", ready = "Auto Ready",
-		pick_tip = "Automatically picks an available unlocked hero from your checked list below.\nClick the gear icon to tune pick delay and party slot stagger.",
+		pick_tip = "Automatically picks a free, unlocked hero using the selected mode.\nClick the gear icon to tune pick delay and party slot stagger.",
 		pick_delay = "Pick Delay",
 		pick_delay_tip = "Seconds to wait after Hero Select opens before auto-picking (0 = instant).",
 		slot_stagger = "Party Slot Stagger",
@@ -28,7 +28,7 @@ local TEXT = {
 		pick_retry_tip = "Seconds to wait before trying the next hero if the previous pick didn't go through.",
 		pick_mode = "Pick Mode",
 		pick_modes = {"List Order", "Role-Balanced (Party)", "Rotate Checked", "Diff 5+ Heroes", "Souvenirs", "Relics", "Souvenirs + Relics", "5+ List + Auto"},
-		pick_mode_tip = "List order, party role or rotation use checked heroes. Both 5+ modes skip cleared heroes, even on retries. Souvenirs rotates heroes with missing unique souvenirs. Relics matches missing recipes to hero builds. Both combines those goals. 5+ List + Auto checks Hero Priority first, then uses a free unlocked hero suited to the team. Works in solo queue. Shop preferences remain separate.",
+		pick_mode_tip = "List order, party role or rotation use checked heroes. Both 5+ modes skip cleared heroes, even on retries. Souvenirs uses all unlocked heroes missing a hero-specific souvenir, regardless of Hero Priority. Relics matches missing recipes to hero builds. Both combines those goals. 5+ List + Auto checks Hero Priority first, then uses a free unlocked hero suited to the team. Works in solo queue. Shop preferences remain separate.",
 		ready_tip = "Clicks Ready once your hero is locked and upgrades are applied.",
 		heroes = "Hero Priority", heroes_tip = "Checked heroes form the pool for Auto Pick (order matters in 'List Order' mode).",
 		upgrades = "Upgrades", apply = "Auto-Spend Points",
@@ -41,7 +41,7 @@ local TEXT = {
 	},
 	ru = {
 		pick = "Выбор героя", auto_pick = "Автовыбор героя", ready = "Подтверждать готовность",
-		pick_tip = "Автоматически выбирает свободного открытого героя из отмеченных ниже.\nНажми на шестерёнку, чтобы настроить задержку выбора и сдвиг по слоту.",
+		pick_tip = "Автоматически выбирает свободного открытого героя по правилам выбранного режима.\nНажми на шестерёнку, чтобы настроить задержку выбора и сдвиг по слоту.",
 		pick_delay = "Задержка перед пиком",
 		pick_delay_tip = "Сколько секунд ждать после открытия экрана выбора героя перед авто-пиком (0 = сразу).",
 		slot_stagger = "Сдвиг по слоту (пати)",
@@ -50,7 +50,7 @@ local TEXT = {
 		pick_retry_tip = "Сколько секунд ждать перед переходом к следующему герою, если прошлый не пикнулся.",
 		pick_mode = "Порядок выбора",
 		pick_modes = {"По списку", "Ролевой (пати)", "Ротация из списка", "Герои 5+ (ачивка)", "Сувениры", "Реликвии", "Сувениры + реликвии", "5+ Список + авто"},
-		pick_mode_tip = "Список, роли и ротация работают с отмеченными героями. Оба режима 5+ пропускают героев с победой, в том числе при повторном выборе. Сувениры учитывают недостающие именные награды. Реликвии учитывают совместимость со сборкой. Можно совместить обе цели. В режиме «5+ Список + авто» сначала проверяется ваш список. Если все пройдены, заняты или закрыты, подбирается открытый герой без победы по роли. Работает и с рандомами.",
+		pick_mode_tip = "Список, роли и ротация работают с отмеченными героями. Оба режима 5+ пропускают героев с победой, в том числе при повторном выборе. «Сувениры» берут всех открытых героев с недостающими именными наградами независимо от отметок. Реликвии учитывают совместимость со сборкой. Можно совместить обе цели. В режиме «5+ Список + авто» сначала проверяется ваш список. Если все пройдены, заняты или закрыты, подбирается открытый герой без победы по роли. Работает и с рандомами.",
 		ready_tip = "Нажимает «Готов» после выбора героя и прокачки дерева.",
 		heroes = "Список героев", heroes_tip = "Отмеченные герои участвуют в авто-пике (порядок сверху вниз важен в режиме «По списку»).",
 		upgrades = "Дерево улучшений", apply = "Тратить очки",
@@ -114,13 +114,17 @@ ui.diff5_only=pick_group:Find("Diff 5+ Checked Only") or pick_group:Switch("Diff
 ui.diff5_only:ForceLocalization(PAGES.is_ru and "5+ · только из списка" or "5+ · Hero Priority only")
 ui.diff5_only:ToolTip(PAGES.is_ru and "Исключает неотмеченных героев из выбора и покупки за шестерёнки. Если никто из списка не доступен, выберите героя вручную."
 	or "Never select or unlock unchecked heroes for Diff 5+. If none are available, select manually.")
+ui.souvenir_pool=pick_group:Find("Souvenir Pool") or pick_group:Label("Souvenir Pool")
+ui.souvenir_pool:ForceLocalization(PAGES.is_ru and "Все открытые с неполной коллекцией" or "All unlocked heroes missing souvenirs")
+ui.souvenir_pool:ToolTip(PAGES.is_ru and "Отметки не нужны. Герои со всеми именными сувенирами исключены. Открытие героев за шестерёнки отключено. Для новых наград включите «Собирать сувениры» в достижениях. Для платных предложений также включите «Покупки для достижений» в автозакупке."
+	or "Hero Priority is ignored. Heroes with all their unique souvenirs are skipped. No cogs are spent unlocking heroes. For new rewards enable Farm Souvenirs in Achievements. Paid offers also need Achievement purchases in Auto Buy.")
 ui.pool_status=pick_group:Find("Pool Status") or pick_group:Label("Pool Status")
 ui.pool_status:Visible(false)
 local function sync_diff5_from_mode()
 	local mode=ui.pick_mode:Get()
 	local is_d5=mode==3 or mode==7
 	ACH.mode_diff5 = is_d5
-	ui.diff5_only:Visible(ui.auto_pick:Get()==true and mode==3)
+	if scope.sync_lobby_vis then scope.sync_lobby_vis() end
 	ui.pool_status:Visible(false)
 	if scope.pick then scope.pick.pool_status=nil end
 	local d5_sw = PAGES.find(PAGES.pick, "Achievements", "Diff 5 Hero Order")
@@ -164,7 +168,10 @@ local function sync_lobby_vis()
 	if ui.farm.Visible then ui.farm:Visible(ap_on) end
 	ui.diff5_only:Visible(ap_on and (ui.pick_mode:Get()==3 or (ui.pick_mode:Get()<3 and ACH.diff5_mode())))
 	if not ap_on then ui.pool_status:Visible(false) end
-	if ui.heroes and ui.heroes.Visible then pcall(ui.heroes.Visible, ui.heroes, ap_on) end
+	local souvenirs=ui.pick_mode:Get()==4
+	ui.souvenir_pool:Visible(ap_on and souvenirs)
+	if ui.heroes and ui.heroes.Visible then pcall(ui.heroes.Visible, ui.heroes, ap_on and not souvenirs) end
+	ui.unlock:Visible(not souvenirs)
 	local up_on = ui.apply and ui.apply:Get() == true
 	if ui.build and ui.build.Visible then pcall(ui.build.Visible, ui.build, up_on) end
 end

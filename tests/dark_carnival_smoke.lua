@@ -9672,6 +9672,8 @@ local function regressions3875()
         check("bex")
         pick.tried.bex=true
         assert(try() and pick.current~="bex","failed pick prevented auto fallback")
+        local stats_before=ach.gc_ready.stats
+        ach.gc_ready.stats=true
         ui.pick_mode:Set(4)
         assert(not ach.diff5_mode() and not ui.diff5_only:Visible())
         check("gyrocopter","lina","bex")
@@ -9698,6 +9700,86 @@ local function regressions3875()
         ach.pending_souvenirs[l.collection_souvenirs.lina[1]]=true
         check("gyrocopter","lina","bex")
         assert(try()=="bex","finished hero ranked ahead of the only collection target")
+        do
+            local progress,unlocks,acct,known=ach.souvenirs,gc.unlocked,ach.account_id,gc.known
+            local owner,actions,season,gcseason=gc.account,ach.gc_actions,ach.gc_season,gc.season
+            local opening=ui.unlock:Get()
+            ui.unlock:Set(true)
+            assert(ui.souvenir_pool:Visible() and not ui.heroes:Visible() and not ui.unlock:Visible())
+            check()
+            assert(try()=="bex" and not ui.heroes:Get("bex"),"empty favorites must allow open heroes")
+            check("gyrocopter")
+            assert(try()=="bex","completed favorite displaced unfinished hero")
+            Players.GetAll=function() return {world.player,other} end
+            taken=150
+            check("gyrocopter")
+            assert(not try() and ui.pool_status:Visible(),"all eligible heroes taken, no fallback to completed favorites")
+            taken=0
+            assert(try()=="bex","available again after ally changed hero")
+            Players.GetAll=function() return {world.player} end
+            check()
+            pick.tried.bex=true
+            assert(not try(),"failed attempt allowed a completed pick")
+            ach.souvenirs={}
+            for key,v in pairs(progress) do ach.souvenirs[key]=v end
+            ach.souvenirs[bex[1]],ach.souvenirs[bex[2]]=true,true
+            check("sniper")
+            assert(not try() and not r.chosen() and not r.next_unlock(),"all unique souvenirs collected")
+            local done=pick.pool_status
+            local sniper=l.collection_souvenirs.sniper[1]
+            ach.souvenirs[sniper]=nil
+            assert(not try() and not r.chosen() and not r.next_unlock() and pick.pool_status~=done,"locked-only pool")
+            gc.known,gc.account,ach.account_id,gc.season,ach.gc_season=false,42,42,2,2
+            ach.gc_actions={["12010"]=1}
+            check()
+            assert(try()=="sniper","valid same-account cached unlock")
+            check()
+            ach.gc_season=1
+            assert(not try(),"cached unlock from another season")
+            ach.gc_season,ach.account_id=2,43
+            assert(not try(),"cached unlock from another account")
+            gc.known,gc.unlocked,ach.account_id=true,{},42
+            assert(not try(),"known lock must overrule a stale unlock")
+            gc.unlocked[12010]=true
+            local prev=world.clock
+            world.clock=prev+10
+            ach.gc_ready.stats,pick.select_started=false,world.clock
+            assert(not try() and not r.chosen(),"picked or planned upgrades before the first collection snapshot")
+            world.clock=world.clock+5
+            ach.account_id=43
+            assert(not try() and not r.chosen(),"fallback used another account's collection")
+            ach.account_id=42
+            assert(try()=="sniper","same-account collection fallback failed")
+            check()
+            pick.select_started=world.clock
+            ach.gc_ready.stats=true
+            assert(try()=="sniper","newly opened hero ignored")
+            world.clock=prev
+            ach.souvenirs[sniper]=true
+            local n=0
+            for _,hero in ipairs(l.ORDER) do
+                local id=l.HEROES[hero].unlock
+                if id then gc.unlocked[id]=true end
+                for _,key in ipairs(l.collection_souvenirs[hero]) do
+                    check()
+                    local pending=ach.pending_souvenirs[key]
+                    ach.pending_souvenirs[key],ach.souvenirs[key]=nil,nil
+                    assert(try()==hero and r.chosen()==hero,"sole missing souvenir "..key)
+                    ach.pending_souvenirs[key],ach.souvenirs[key]=pending,true
+                    n=n+1
+                end
+            end
+            assert(n==125 and #l.ORDER==31)
+            check("lina")
+            assert(not try() and not r.chosen() and not r.next_unlock(),"completed roster must stop")
+            ui.pick_mode:Set(6)
+            assert(ui.heroes:Visible() and ui.heroes:Get("lina") and not ui.heroes:Get("bex")
+                and not ui.souvenir_pool:Visible() and ui.unlock:Visible() and ui.unlock:Get(),"saved priorities or unlock toggle lost")
+            ui.unlock:Set(opening)
+            ach.souvenirs,gc.unlocked,ach.gc_ready.stats,ach.account_id,gc.known=progress,unlocks,stats_before,acct,known
+            gc.account,ach.gc_actions,ach.gc_season,gc.season=owner,actions,season,gcseason
+            io.stdout:write("4.0.2: 31 heroes, 125 missing souvenirs, unlocks, retries, occupied last target, saved list OK\n")
+        end
         ui.pick_mode:Set(5)
         ach.relics,ach.pending_relics={},{}
         for name in pairs(ach.RELIC_ITEMS) do ach.relics[name]=true end
