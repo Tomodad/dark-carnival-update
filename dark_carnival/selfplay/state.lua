@@ -110,7 +110,24 @@ local TASK_WHY = {
 	idle = "ожидание",
 }
 
+-- Flush before the respawn instead of assigning the last hits to the next life.
+function scope.flush_hurt()
+	local hurt=run.hurt
+	if not hurt then return end
+	run.hurt=nil
+	local rows={}
+	for k,v in pairs(hurt) do rows[#rows+1]={k,v} end
+	table.sort(rows,function(a,b) return a[2]>b[2] or (a[2]==b[2] and a[1]<b[1]) end)
+	local parts={}
+	for i=1,math.min(4,#rows) do parts[i]=string.format("%s %.0f",rows[i][1],rows[i][2]) end
+	log("hurt",table.concat(parts,", "))
+end
+
 local function set_task(task, detail)
+	if task=="dead" then
+		scope.flush_hurt()
+		run.recent_dispatch=nil
+	end
 	if task ~= run.task or detail ~= run.detail then
 		local t_now = now()
 		local is_combat_flip = (task == "fight" or task == "approach" or task == "evade" or task == "kite" or task == "to_exit" or task == "retreat")

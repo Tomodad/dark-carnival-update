@@ -29,13 +29,15 @@ function F.step(t, money, key)
 	if not hero or not Entity.IsAlive(hero) then return false end
 	local lib = B.AUG or scope.use("assets.dc_augments")
 	local by_item,slotted,counts,ids=lib.read_affix_manager(B.game_mode())
-	local sig = B.inv_signature()
+	-- Backpack purchases never create a new equipped socket. Keep the
+	-- failure budget across backpack changes and short shop reopens.
+	local sig = B.inv_signature(true)
 	if not retry or retry.hero~=hero or retry.sig~=sig or t<retry.last or t-retry.last>35 then
 		retry={hero=hero,sig=sig,failed={},misses={},slots={}}
 	end
 	retry.last=t
 	local f = buyer.final
-	if not f or f.sig ~= sig then
+	if not f or f.sig ~= sig or f.misses~=retry.misses then
 		local same=f and f.hero==hero and t>=f.start
 		f = {hero=hero,sig=sig, start=t, misses=retry.misses, placed={},
 			pending=same and f.pending or nil,bought=same and f.bought or nil}
@@ -53,6 +55,7 @@ function F.step(t, money, key)
 			retry.stalls=0
 			retry.failed[pending.id]=nil
 			retry.slots[pending.slot]=nil
+			if retry.unplaced==pending.id then retry.unplaced=nil end
 			f.pending = nil
 			Log.Write("[Build] Финал — подтверждена вставка #" .. pending.id)
 		elseif slotted[pending.id] then
@@ -63,6 +66,7 @@ function F.step(t, money, key)
 			f.misses[pending.id] = (f.misses[pending.id] or 0)+1
 			retry.stalls=(retry.stalls or 0)+1
 			retry.failed[pending.id]=pending.slot
+			if pending.paid then retry.unplaced=pending.id end
 			retry.slots[pending.slot]=(retry.slots[pending.slot] or 0)+1
 			f.pending = nil
 			Log.Write("[Build] Финал — нет подтверждения вставки #" .. pending.id)
@@ -75,14 +79,15 @@ function F.step(t, money, key)
 		for _,sock in ipairs(cell.sockets) do if sock.empty then free=true;break end end
 		if free then break end
 	end
-	if not free or (retry.stalls or 0)>=3 then return false end
+	if not free then return false end
+	local stalled=(retry.stalls or 0)>=3
 	B.sockets_full_sig = nil
 	local v = B.stats_view()
 	local prof = scope.hero_profile(v)
 	local ctx = {affix_by_item=by_item, sock_counts=counts, keep_score=B.keep_score,
 		item_data=scope.ITEM_DATA, prof=prof, v=v, state=shop.state}
 	local blocked={}
-	for key,n in pairs(retry.slots) do if n>=2 then blocked[key]=true end end
+	for key,n in pairs(retry.slots) do if stalled or n>=2 then blocked[key]=true end end
 	ctx.bad_slots=blocked
 	local function target(aug, name, id)
 		if lib.classify(aug,name) == "curse" then return end
@@ -91,21 +96,27 @@ function F.step(t, money, key)
 		if avoid then blocked[previous]=true end
 		local adv=lib.best_socket(view,aug,name,hero,ctx)
 		if avoid then blocked[previous]=nil end
-		if adv and adv.kind=="place" then return adv.target end
+		if adv and adv.kind=="place" then
+			local dst=adv.target
+			-- After a series of timeouts never spend on a HUD-only socket.
+			if not stalled or (counts[Entity.GetIndex(dst.item)] or 0)>dst.sock.index then return dst end
+		end
 	end
 	local hk = scope.hero_key():lower()
-	local cur = scope.affix_set()
+	local cur = (not stalled or f.bought) and scope.affix_set() or {}
 	local candidates = {}
 	local managed = next(slotted) ~= nil and next(counts) ~= nil
 	local queued = {}
-	for _, list in ipairs({B.loose_queue or {}, B.shop_new_affixes or {}}) do
-		for _, id in ipairs(list) do queued[id]=true end
-	end
+	for _, id in ipairs(B.loose_queue or {}) do queued[id]=true end
 	for id,name in pairs(cur) do
 		local known = queued[id] or (B.deferred_loose and B.deferred_loose[id]) or id==f.bought
-		if allowed(name,hk,known) and not (B.perm_bad_affixes and B.perm_bad_affixes[id]) and not slotted[id] and not f.placed[id] and (f.misses[id] or 0)<2
+		-- The global ability list and shop_new_affixes include allies.
+		-- A generic affix seen there alone is not a placement candidate.
+		local own_skill=hk~="" and name:find("affix_"..hk.."_",1,true)
+		if (not stalled or id==f.bought) and (known or own_skill) and allowed(name,hk,known)
+			and not (B.perm_bad_affixes and B.perm_bad_affixes[id]) and not slotted[id] and not f.placed[id] and (f.misses[id] or 0)<2
 			and (managed or (known and not (B.slotted_affixes and B.slotted_affixes[id]))) then
-			local rank = id==f.bought and 4 or (name:find("affix_"..hk.."_",1,true) and 3 or (known and 2 or 1))
+			local rank = id==f.bought and 4 or (own_skill and 3 or 2)
 			candidates[#candidates+1] = {id=id,name=name,rank=rank-(f.misses[id] or 0)*5}
 		end
 	end
@@ -115,11 +126,15 @@ function F.step(t, money, key)
 		if dst and t-f.start < 12 then
 			local item=Entity.GetIndex(dst.item)
 			f.pending={id=c.id,item=item,socket=dst.sock.index,dest=item..":"..dst.sock.index,slot=dst.slot..":"..dst.sock.index,at=t}
+			f.pending.paid=c.id==f.bought
 			scope.net.send("dark_carnival_move_affix", {{"affix",c.id},{"dest_item",item},{"dest_slot",-1},{"dest_socket",dst.sock.index}})
 			Log.Write(string.format("[Build] Финал — вставляю #%d в %s, гнездо %d", c.id,Ability.GetName(dst.item),dst.sock.index))
 			return wake(t)
 		end
 	end
+	-- A failed purchase placement must not turn into a second purchase.
+	if retry.unplaced and not slotted[retry.unplaced] then return false end
+	retry.unplaced=nil
 	local best, score
 	for _,p in ipairs((shop.specials and shop.specials.scrolls) or {}) do
 		local cost = p.price or p.cost

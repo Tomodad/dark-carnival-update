@@ -17,7 +17,7 @@ local function order_interact(target)
 	if not hero or not player or not target then return false end
 	local t = now()
 	local cb = false
-	run.last_move = nil
+	run.last_move, run.recent_dispatch = nil, nil
 	-- Order 43 is specific to the event. Older hosts can reject it, so let callers use their fallback.
 	local ok, accepted = pcall(Player.PrepareUnitOrders, player, 43, target, Entity.GetAbsOrigin(target), nil,
 		Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_HERO_ONLY, hero, false, false, cb, true, TAG)
@@ -43,10 +43,42 @@ local function attackable(target)
 		and not scope.fight.transforming(target)
 end
 
+-- Only coalesce already accepted commands, after the safety filter. The timestamp
+-- is the actual dispatch, never the latest skipped attempt.
+local function pursuit(task)
+	return task=="approach" or task=="hunt" or task=="pull" or task=="boss"
+end
+
+local function can_keep(prev,hero,t,kind,target,from,pos)
+	if not prev or prev.hero~=hero or prev.kind~=kind or prev.room~=run.encounter
+		or t<prev.at or t-prev.at>=0.24 or run.in_airlock or run.backstage_since
+		or shared.dc_dodger_pending or shared.dc_spotlight_active or t<(shared.dodge_until or 0)
+		or t<(run.manual_until or 0) or run.task=="dc_dodge" or run.task=="dodge_manual" then return false end
+	if kind==ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET then
+		return target and prev.target==target and t-prev.at<0.08 and prev.id==Entity.GetIndex(target)
+	end
+	-- A distant chase point and a nearer path node can alternate on consecutive
+	-- updates. Let the accepted segment run briefly, never past a close waypoint.
+	if kind~=ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION or not from or not pos or not prev.pos
+		or not pursuit(prev.task) or not pursuit(run.task)
+		or (t-prev.at>=0.09 and not NPC.IsRunning(hero)) then return false end
+	local ax,ay=prev.pos.x-from.x,prev.pos.y-from.y
+	local bx,by=pos.x-from.x,pos.y-from.y
+	local aa,bb=ax*ax+ay*ay,bx*bx+by*by
+	if aa<180^2 or bb<180^2 or math.abs(prev.pos.z-pos.z)>96 then return false end
+	local dot=ax*bx+ay*by
+	-- A new lateral correction at similar distance must take effect immediately.
+	if dot<=0 or (aa<4*bb and bb<4*aa) then return false end
+	local cross=ax*by-ay*bx
+	local limit=(prev.task=="hunt" and run.task=="pull" or prev.task=="pull" and run.task=="hunt") and 0.25 or 0.10
+	return cross*cross<=limit*aa*bb
+end
+
 local function order(kind, target, pos, ability, skip_clip)
 	local hero, player = hero_and_player()
 	if not hero or not player then return false end
 	if kind==ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET and not skip_clip and not attackable(target) then
+		run.recent_dispatch=nil
 		if run.swing and run.swing.target==target then run.swing=nil end
 		if run.last_move and run.last_move.attack_target==target then run.last_move=nil end
 		return false,nil,false,"invalid_target"
@@ -82,6 +114,7 @@ local function order(kind, target, pos, ability, skip_clip)
 				run.next_order=t+0.045
 				return true,active.pos,true
 			elseif act == "block" then
+				run.recent_dispatch=nil
 				if NPC.IsRunning(hero) and t >= (run.hazard_hold or 0) then
 					run.hazard_hold = t + 0.15
 					Player.PrepareUnitOrders(player, ORDER.DOTA_UNIT_ORDER_HOLD_POSITION, nil, Vector(0,0,0), nil, ISSUER, hero, false, false, cb, true, TAG)
@@ -110,6 +143,23 @@ local function order(kind, target, pos, ability, skip_clip)
 			end
 		end
 	end
+	-- The body can disappear between the charge marker and the next entity update.
+	-- Keep the accepted sidestep long enough to begin moving. A new dodger
+	-- decision, safety redirect, defensive cast or manual order still wins.
+	local escape=run._dodger and run._dodger.last_escape_step
+	if escape and escape.label=="cog_unicycle" and escape.hero==hero and t>=escape.at and t-escape.at<0.18
+		and shared.dc_dodger_native_active and not run.in_airlock and not run.backstage_since
+		and run.encounter and run.encounter:find("cogliacci",1,true)
+		and (pursuit(run.task) or run.task=="fight") and not skip_clip and not redirected and not ability
+		and (walk or chase) and from and (from.x-escape.x)^2+(from.y-escape.y)^2>48^2 then
+		run.next_order=math.max(run.next_order or 0,math.min(escape.at+0.18,t+0.04))
+		return false,nil,false,"escape"
+	end
+	local prev=run.recent_dispatch
+	if not skip_clip and not redirected and not ability and can_keep(prev,hero,t,kind,target,from,pos) then
+		return true,prev.pos,false,"kept"
+	end
+	run.recent_dispatch=nil
 	if kind == ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION or kind == ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE then
 		if pos then
 			local d_go = (pos - from):Length2D()
@@ -133,6 +183,12 @@ local function order(kind, target, pos, ability, skip_clip)
 		run.last_move=nil
 		run.next_order=t+0.05
 		return false
+	end
+	if not skip_clip and not redirected and not ability and run.task~="dc_dodge" and run.task~="dodge_manual"
+		and not shared.dc_dodger_pending and not shared.dc_spotlight_active and t>=(shared.dodge_until or 0)
+		and (chase or (kind==ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION and pursuit(run.task))) then
+		run.recent_dispatch={hero=hero,at=t,kind=kind,room=run.encounter,task=run.task,pos=pos,
+			target=target,id=target and Entity.IsEntity(target) and Entity.GetIndex(target) or nil}
 	end
 	if kind == ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET and target and not skip_clip then
 		scope.routines.summonFocus = {npc=target, time=t}
@@ -209,8 +265,8 @@ local function move_to(pos, attack_move, skip_clip)
 		if NPC.IsStunned(hero) and t < (last.sent_t or 0) + 0.45 then return end
 		if (run.in_airlock or not shared.dc_dodger_native_active) and t < (last.sent_t or 0) + 0.35 then return end
 	end
-	local sent, actual, redirected = order(attack_move and ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE or ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, pos, nil, skip_clip)
-	if sent == false then return end
+	local sent, actual, redirected, reason = order(attack_move and ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE or ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, pos, nil, skip_clip)
+	if sent == false or reason=="kept" then return end
 	pos = actual or pos
 	run.last_move = {pos = pos, attack = attack_move, approach = approach and not redirected, sent_t = t, until_t = t + 1.5}
 	shared.goal = {x = pos.x, y = pos.y, until_t = t + 2}

@@ -647,6 +647,7 @@ function build.OnUpdate()
 	B.update_swap_ui(in_mode() and Heroes.GetLocal() or nil)
 	routines.unlock_parts(not ui.enable:Get() or not in_mode())
 	if not ui.enable:Get() or not in_mode() then
+		B.swap_observation=nil
 		if in_mode() and (B.box_layout or B.pending_swap) then B.try_swap_backpack(true) end
 		if shop.batch or shop.state then B.release_shop() end
 		return
@@ -668,7 +669,9 @@ function build.OnUpdate()
 	-- A background window can update just once per second. Give each callback
 	-- more work only when there is time, preserving small slices at normal FPS.
 	shop.frame_dt=(delta>0 and delta<=3.0) and delta or 0
-	B.observe_combat(Heroes.GetLocal(),t_upd)
+	local hero=Heroes.GetLocal()
+	B.observe_combat(hero,t_upd)
+	B.observe_swap(hero,pve_shared.run_stage,GameRules.GetGameTime())
 	local active_b = scope.dialog ~= nil or buyer.socket ~= nil or buyer.tool_job ~= nil or B.close_grid_plan ~= nil
 	if shop.batch and t_upd-shop.batch.started>B.scan_ttl(shop.batch) then
 		shop.batch=nil
@@ -793,6 +796,7 @@ function build.OnGameEnd()
 	B.shop_rerolls_done = 0
 	B.swap_hero,B.swap_origin,B.swap_retry,B.pending_swap=nil,nil,nil,nil
 	B.box_tracks,B.box_layout,B.box_until,B.box_recovery=nil,nil,nil,nil
+	B._hp_affixes,B.swap_observation,B.swap_report=nil,nil,nil
 	B.sockets_full_sig,B._swap_skip_sig=nil,nil
 	B.deferred_loose, B.last_inv_sig, B.inv_sig_changed_at = {}, nil, nil
 	B.bad_affix_fails, B.perm_bad_affixes, B.need_hud_loose_click, B.hud_loose_next = {}, {}, nil, 0

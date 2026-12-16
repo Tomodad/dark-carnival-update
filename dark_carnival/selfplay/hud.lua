@@ -729,7 +729,7 @@ end
 -- Track who recently damaged us (always active for real-time aggro detection) + debug hurt ledger.
 function selfplay.OnEntityHurt(data)
 	fight.kunkka_damage(data)
-	if not data or not data.target or not data.damage then return end
+	if not data or not data.target or not Entity.IsEntity(data.target) or type(data.damage)~="number" or data.damage<=0 then return end
 	local hidx = run._hero_idx
 	if not hidx or Entity.GetIndex(data.target) ~= hidx then return end
 	if data.source and Entity.IsEntity(data.source) and Entity.IsNPC(data.source) then
@@ -762,11 +762,25 @@ function selfplay.OnEntityHurt(data)
 		end
 	end
 	if not run._ui_debug then return end
-	local src = data.source and Entity.IsNPC(data.source) and NPC.GetUnitName(data.source) or "?"
-	src = src:gsub("^npc_dota_", ""):gsub("^dark_carnival_", "")
-	local key = data.ability and (src .. "/" .. Ability.GetName(data.ability):gsub("^dark_carnival_", "")) or src
+	local src=data.source and Entity.IsEntity(data.source) and Entity.IsNPC(data.source) and NPC.GetUnitName(data.source) or "?"
+	local key=src:gsub("^npc_dota_",""):gsub("^dark_carnival_","")
+	if data.ability then
+		local ok,name=pcall(Ability.GetName,data.ability)
+		key=key.."/"..(ok and type(name)=="string" and name:gsub("^dark_carnival_","") or "?")
+	end
 	run.hurt = run.hurt or {}
 	run.hurt[key] = (run.hurt[key] or 0) + data.damage
+	if run.encounter and run.encounter:find("cogliacci",1,true) and data.damage>=0.15*math.max(1,Entity.GetMaxHealth(data.target) or 0) then
+		local p=Entity.GetAbsOrigin(data.target)
+		local dd=run._dodger
+		log("boss_hit",string.format("t=%.3f %s amount=%.0f pos=%.0f,%.0f task=%s dodge=%s",now(),key,data.damage,
+			p and p.x or 0,p and p.y or 0,tostring(run.task),dd and dd.active and dd.last_reason or "-"))
+	end
+	if run.task=="dead" then scope.flush_hurt() end
+end
+
+function selfplay.OnNpcDying(npc)
+	if run.hurt and npc and npc==Heroes.GetLocal() then scope.flush_hurt() end
 end
 
 function selfplay.OnPostReceivedNetMessage(msg)

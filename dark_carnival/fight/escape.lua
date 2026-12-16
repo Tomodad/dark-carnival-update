@@ -95,6 +95,9 @@ function E.kidnap(active,hero,npc,idx,p,hpos,t,nearby)
 			exact_tti=false,t0=t,t_hit=0,label="kidnap_range"}
 		active[key]=h
 	end
+	if not h.sample then h.vx,h.vy,h.sx,h.sy,h.sample=0,0,p.x,p.y,t
+	else E.sample_motion(h,p,t) end
+	h.sh,h.lead,h.t0="moving_unit",0.34,t
 	h.r=melee and 348 or 288
 	h.x,h.y,h.z,h.t_exp=p.x,p.y,p.z or 0,t+0.17
 end
@@ -242,12 +245,16 @@ function E.burning(active,tracks,npc,idx,p,t)
     end
 end
 
-function E.jelly(active,idx,p,t)
+function E.jelly(active,idx,p,t,radius,delay)
 	local key="jelly:"..idx
 	local old=active[key]
 	if old and t>=old.t0 and t-old.t0<0.7 then return end
-	active[key]={id=key,layer="death",sh="circle",t=2,dt="magic",dmax=740,
-		r=345,x=p.x,y=p.y,z=p.z or 0,t0=t,t_hit=t+1.25,t_exp=t+2.18,
+	-- Earliest possible detonation, never the midpoint of the random range.
+	-- Keep the existing 15-unit buffer in addition to the hero hull.
+	radius=type(radius)=="number" and radius>=330 and radius<=3000 and radius or 330
+	delay=type(delay)=="number" and delay>0 and math.min(1.25,delay) or 1.25
+	active[key]={id=key,layer="death",sh="circle",t=2,dt="magic",dmax=740,jelly=true,
+		r=radius+15,x=p.x,y=p.y,z=p.z or 0,t0=t,t_hit=t+delay,t_exp=t+2.18,
 		exact_tti=false,guarded=true,acid=true,source_idx=idx,label="jelly_burst",
 		ability_name="dark_carnival_cosmic_jelly_acid_burst"}
 end
@@ -329,7 +336,7 @@ end
 function E.sample_motion(h,p,t)
 	local dt=t-h.sample
 	-- Duplicate origins in the same server update should not erase a rush.
-	if (h.trample or h.pulverize) and dt<0.105 and p.x==h.sx and p.y==h.sy then return end
+	if (h.trample or h.pulverize or h.kidnap) and dt<0.105 and p.x==h.sx and p.y==h.sy then return end
 	if dt>=0.033 then
 		local vx,vy=(p.x-h.sx)/dt,(p.y-h.sy)/dt
 		local speed2=vx*vx+vy*vy
@@ -880,6 +887,67 @@ function E.leap(H,active,npc,idx,p,t,casting)
 		s.z=z
 	end
 	s.t,s.x,s.y=t,p.x,p.y
+end
+
+-- No carryover from ordinary movement or the relocation into/out of a
+-- box. A valid range finder supplies the first heading. Later positions
+-- are authoritative even when the guide was never delivered.
+function E.ride_speed(npc)
+	local base=1800
+	if not npc or not Entity.IsEntity(npc) then return base end
+	local ok,ab=pcall(NPC.GetAbility,npc,"dark_carnival_cogliacci_unicycle_move")
+	if ok and ab then
+		local read,s=pcall(Ability.GetLevelSpecialValueFor,ab,"speed")
+		if read and type(s)=="number" and s>=1000 and s<=3000 then base=s
+		else
+			local got,lv=pcall(Ability.GetLevel,ab)
+			if got and type(lv)=="number" and lv>=1 and lv<=6 then base=1200+100*lv end
+		end
+	end
+	return base
+end
+
+function E.ride(active,m,p,t,fx,fy,known)
+	local s=m.ride
+	if not s or t<s.at or t-s.at>0.22 then
+		local speed=E.ride_speed(m.ent)
+		local axis,latest
+		for k,h in pairs(active) do
+			if h.cog_speed and (not h.src_ent or h.src_ent==m.ent or h.src_is_thinker) and h.beam_ready
+				and t<h.t_exp and t>=(h.static_beam and h.t_hit-0.30 or h.t0) then
+				local dx,dy=p.x-h.x,p.y-h.y
+				local a=dx*h.ux+dy*h.uy
+				if a>=-225 and a<=h.dist+225 and math.abs(dy*h.ux-dx*h.uy)<=225
+					and (not latest or h.t0>latest) then axis,latest=h,h.t0 end
+				-- The live modifier replaces its own old particle even if
+				-- emergence was on a different line than the old marker.
+				active[k]=nil
+			end
+		end
+		if axis then fx,fy,known=axis.ux,axis.uy,true end
+		s={x=p.x,y=p.y,at=t,base=speed}
+		m.ride=s
+		m.vx,m.vy=known and fx*speed or 0,known and fy*speed or 0
+		return
+	end
+	local dt=t-s.at
+	if dt<0.015 then return end
+	local dx,dy=p.x-s.x,p.y-s.y
+	local len=math.sqrt(dx*dx+dy*dy)
+	if len<4 and dt<0.105 then return end
+	if len>=4 and len<=dt*3850 then
+		-- Once a real displacement exists, never blend it with an old
+		-- heading. A repeated origin is a server sample, not a brake.
+		local speed=math.max(s.base,math.min(3350,len/dt))
+		if s.speed and dx*m.vx+dy*m.vy>0 then speed=math.max(s.base,0.65*speed+0.35*s.speed) end
+		s.speed=speed
+		m.vx,m.vy=dx*speed/len,dy*speed/len
+	elseif len<4 then
+		m.vx,m.vy=0,0
+	else
+		m.vx,m.vy=known and fx*s.base or 0,known and fy*s.base or 0
+	end
+	s.at,s.x,s.y=t,p.x,p.y
 end
 
 -- Only rank otherwise clear steps. The side daggers themselves are

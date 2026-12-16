@@ -897,6 +897,8 @@ local function rebuild_dense(t)
 		elseif hz.pending_shrapnel or (hz.shrapnel_end and H.shrapnel_ground(hz,t)) then
 		elseif hz.label=="razor_plasmafield" and H.escape.shock_ring(active,hz,t) then
 			-- Keep the source for updates but expose one route and damage estimate.
+		elseif hz.cog_speed and not hz.beam_ready then
+			-- The hidden owner's origin and a default axis are not a line.
 		elseif hz.sh == "spotlight_arena" then
 			-- Meta controller (its child "sp:<idx>:<1..6>" records populate safe_zones)
 		elseif hz.sh == "safe_zone" then
@@ -1443,10 +1445,18 @@ local function on_track_proj(data)
 	if hero_ref and tgt ~= hero_ref then
 		if not (Entity.IsHero(tgt) and is_ally_npc(tgt)) then return end
 	end
-	local spd = tonumber(data.moveSpeed) or 0
-	if spd < 50 then return end
-	local fn = tostring(data.fullName or data.name or "track")
-	local rule = match_rule(TRACK_RULES, fn:lower())
+	local spd=tonumber(data.moveSpeed) or 0
+	local fn=tostring(data.fullName or data.name or "track")
+	local rule=match_rule(TRACK_RULES,fn:lower())
+	local brood=safe_uname(data.source)=="npc_dota_dark_carnival_broodmother"
+	local named,ab=false,nil
+	if brood and data.ability then named,ab=pcall(Ability.GetName,data.ability) end
+	if not named then ab=nil end
+	if spd<50 and brood and (ab=="dark_carnival_broodmother_kidnap" or
+		(not ab and rule and rule.pat=="broodmother_kidnap")) then
+		spd=KV_ABILITIES.dark_carnival_broodmother_kidnap.spd
+	end
+	if not spd or spd<50 or spd~=spd then return end
 	local sx, sy, sz
 	if data.sourceLoc then
 		sx, sy, sz = data.sourceLoc.x or 0, data.sourceLoc.y or 0, data.sourceLoc.z or 0
@@ -1455,12 +1465,10 @@ local function on_track_proj(data)
 		if ok_p and p then sx, sy, sz = p.x, p.y, p.z end
 	end
 	if not sx or not sy then return end
-	if not rule and safe_uname(data.source)=="npc_dota_dark_carnival_broodmother" then
-		local ok,name=false,nil
-		if data.ability then ok,name=pcall(Ability.GetName,data.ability) end
+	if not rule and brood then
 		local pos=Entity.GetAbsOrigin(tgt)
-		if (ok and name=="dark_carnival_broodmother_kidnap") or
-			(not name and math.abs(spd-1200)<15 and pos and (pos.x-sx)^2+(pos.y-sy)^2<=315^2) then
+		if ab=="dark_carnival_broodmother_kidnap" or
+			(not ab and math.abs(spd-1200)<15 and pos and (pos.x-sx)^2+(pos.y-sy)^2<=315^2) then
 			rule=match_rule(TRACK_RULES,"broodmother_kidnap")
 			fn="broodmother_kidnap"
 		end
@@ -1940,7 +1948,11 @@ local function update_landing(hz, cp, p)
 		local d = p.x or 0
 		if d >= 0.1 and d <= 6 and math.abs(p.y or 0) <= 2 and math.abs(p.z or 0) <= 2 then
 			hz.marker_eta=hz.t0+d
-			hz.eta = math.max(hz.eta or 0, hz.marker_eta)
+			if hz.hammer then
+				-- The same earliest impact must win in both CP orders.
+				hz.eta=math.min(hz.eta or hz.marker_eta,hz.marker_eta)
+				hz.t_hit=hz.eta
+			else hz.eta=math.max(hz.eta or 0,hz.marker_eta) end
 		end
 	end
 	if hz.landing=="marker" and cp==1 then H.sven_mark(hz,t) end
@@ -2201,13 +2213,26 @@ function H.on_particle_create(data)
 		local h=active[id]
 		h.ability_name="dark_carnival_cogliacci_unicycle_move"
 		local kv=KV_ABILITIES[h.ability_name]
-		h.cog_speed,h.t_hit=kv.spd,t+kv.cp
-		if ent and Entity.IsEntity(ent) and Ability.GetLevelSpecialValueFor then
-			local ok,ab=pcall(NPC.GetAbility,ent,h.ability_name)
-			if ok and ab then
-				local read,s=pcall(Ability.GetLevelSpecialValueFor,ab,"speed")
-				if read and type(s)=="number" and s>=1000 and s<=3000 then h.cog_speed=s end
-			end
+		h.cog_speed,h.t_hit,h.w=H.escape.ride_speed(ent),t+kv.cp,kv.r
+		h.label="cog_unicycle_guide"
+		-- An owner can still be in the box. Never infer the start of
+		-- a line from its location before receiving a control point.
+		h.x,h.y,h.z=nil,nil,nil
+		if data.position and (data.position.x~=0 or data.position.y~=0) then
+			h.x,h.y,h.z=data.position.x,data.position.y,data.position.z or 0
+		end
+	elseif rule.pat=="cogliacci_unicycle_spawn" or (rule.pat=="ringmaster_wheel_aoe" and in_cogliacci()) then
+		local h=active[id]
+		h.wheel_ring=rule.pat=="ringmaster_wheel_aoe"
+		h.bike_spawn=not h.wheel_ring
+		if h.wheel_ring then
+			h.ability_name="dark_carnival_cogliacci_wheel_of_wonder"
+			h.r=KV_ABILITIES[h.ability_name].r
+		else h.r=KV_ABILITIES[h.ability_name].r end
+		-- A boss/target handle is not the ground effect centre.
+		if not h.src_is_thinker then h.x,h.y,h.z=nil,nil,nil end
+		if data.position and (data.position.x~=0 or data.position.y~=0) then
+			h.x,h.y,h.z=data.position.x,data.position.y,data.position.z or 0
 		end
 	end
 	if calling or shell or shrapnel then
@@ -2488,6 +2513,7 @@ local function on_pt_cp(data)
 	-- Position CP (usually cp0, or cp1 for cogliacci_whip_aoe & frog_mystic_bubble_lob)
 	if cp == (hz.cp_pos or 0) then
 		if hz.sh=="safe_zone" then light_motion(hz,p,t); return end
+		if hz.cog_speed or hz.bike_spawn or hz.wheel_ring then hz.world_origin=true end
 		hz.x, hz.y, hz.z = p.x, p.y, p.z or hz.z or 0
 		if hz.landing=="marker" and cp==0 then H.sven_mark(hz,t) end
 		if hz.label=="elite_meteoric_target" then meteor_marker(hz,t) end
@@ -2501,7 +2527,7 @@ local function on_pt_cp(data)
 	end
 
 	if hz.cp_end and cp == hz.cp_end then
-		hz.ex,hz.ey=p.x,p.y
+		hz.ex,hz.ey,hz.world_end=p.x,p.y,true
 		H.update_beam(hz)
 		return
 	end
@@ -2533,7 +2559,10 @@ local function on_pt_cp(data)
 		end
 		if nr then
 			-- Add edge clearance on Cogliacci Whip AoE (+18u), Cogliacci Bounce markers (+32u), and keep Pugna Decrepify >= 680u!
-			if hz.icicle_warning then
+			if hz.wheel_ring then
+				-- The VFX scale is not the hit radius of a saw.
+				nr=KV_ABILITIES.dark_carnival_cogliacci_wheel_of_wonder.r
+			elseif hz.icicle_warning then
 				nr=hz.icicle_burst and 275 or 655
 			elseif hz.lob then
 				nr=math.max(275,nr)
@@ -2608,6 +2637,20 @@ function H.on_particle_update_ent(data)
 	local hz = active["pt:" .. tostring(data.index)]
 	if not hz then return end
 	if data.entity and Entity.IsEntity(data.entity) then
+		if hz.cog_speed or hz.bike_spawn or hz.wheel_ring then
+			local cp=tonumber(data.controlPoint) or 0
+			local unit=safe_uname(data.entity)
+			local thinker=unit=="npc_dota_thinker"
+			if cp==0 and not hz.world_origin and thinker then
+				local p=Entity.GetAbsOrigin(data.entity)
+				if p then hz.x,hz.y,hz.z=p.x,p.y,p.z or 0 end
+			elseif cp==1 and hz.cog_speed and not hz.world_end and thinker then
+				local p=Entity.GetAbsOrigin(data.entity)
+				if p then hz.ex,hz.ey=p.x,p.y end
+			end
+			if hz.cog_speed then H.update_beam(hz) end
+			return
+		end
 		if hz.wheel then return end
 		if hz.landing=="marker" and safe_uname(data.entity)=="npc_dota_cogliacci_bounce_ball" then
 			hz.ball_index=Entity.GetIndex(data.entity)
@@ -3063,6 +3106,7 @@ function H.lich_shield(ent)
 	return NPC.HasModifier(ent,"modifier_lich_frost_shield")
 		or NPC.HasModifier(ent,"modifier_dark_carnival_lich_automaton_lich_frost_shield")
 end
+MOVING_UNITS.npc_dota_practice_cogliacci=MOVING_UNITS.npc_dota_boss_cogliacci
 MOVING_UNITS.npc_dota_lich_automaton={t=TIER_LETHAL,dt="magic",r=430,lead=0.58,
 	dmax=825,frost_aura=true,ability="dark_carnival_lich_automaton_lich_frost_shield"}
 
@@ -3709,7 +3753,17 @@ function H.on_npc_dying(npc)
 	if recent_area and recent_area.idx==idx then recent_area=nil end
 	if safe_uname(npc)=="npc_dota_dark_carnival_cosmic_jelly" and not is_ally_npc(npc) then
 		local ok,p=pcall(Entity.GetAbsOrigin,npc)
-		if ok and p then H.escape.jelly(active,idx,p,gt_now()) end
+		if ok and p then
+			local got,ab=pcall(NPC.GetAbility,npc,"dark_carnival_cosmic_jelly_acid_burst")
+			local radius,delay
+			if got and ab then
+				local read,v=pcall(Ability.GetLevelSpecialValueFor,ab,"radius")
+				if read then radius=v end
+				read,v=pcall(Ability.GetLevelSpecialValueFor,ab,"min_delay_time")
+				if read then delay=v end
+			end
+			H.escape.jelly(active,idx,p,gt_now(),radius,delay)
+		end
 	end
 	moving_ents[idx] = nil
 	active["unit:" .. tostring(idx)] = nil
@@ -4099,7 +4153,11 @@ local function scan_casts_and_units(hero, t)
 					H.onslaught(npc,idx,np,t)
 					H.escape.trample(active,npc,idx,np,t,false)
 						local grab=active["grab:"..idx]
-						if not (cast_hit and grab and grab.t0==t) then H.escape.pulverize(active,npc,idx,np,t,false) end
+						if not (cast_hit and grab and grab.t0==t) then
+							local observed=grab and grab.src_ent==npc and grab.slam_at and t>=grab.slam_at
+								and t-grab.slam_at<=0.91 and NPC.IsChannellingAbility(npc)
+							H.escape.pulverize(active,npc,idx,np,t,observed)
+						end
 				end
 				-- Lifestealer Automaton Infest host detector on enemy creeps/partner Lifestealer (450u 685..750 dmg explosion!)
 				local boss_nm = shared.boss_active_name
@@ -4230,7 +4288,12 @@ local function update_moving_units(t)
 			local ok_p, p = pcall(Entity.GetAbsOrigin, ent)
 			if ok_p and p then
 				local dt = t - (m.pt or t)
-				if dt >= 0.04 then
+				local riding=m.spec.unicycle and NPC.HasModifier(ent,"modifier_dark_carnival_cogliacci_unicycle_move")
+				if m.spec.unicycle then
+					if riding then H.escape.ride(active,m,p,t,ent_forward(ent))
+					else m.ride,m.vx,m.vy=nil,0,0 end
+					m.px,m.py,m.pt=p.x,p.y,t
+				elseif dt >= 0.04 then
 					local vx = (p.x - m.px) / dt
 					local vy = (p.y - m.py) / dt
 					if m.spec.ground_only then
@@ -4246,7 +4309,7 @@ local function update_moving_units(t)
 				local sp = m.spec
 				local spd2 = m.vx * m.vx + m.vy * m.vy
 				local suppress = ((sp.spire or sp.frost_aura) and not H.lich_shield(ent))
-				or (sp.unicycle and not NPC.HasModifier(ent,"modifier_dark_carnival_cogliacci_unicycle_move"))
+				or (sp.unicycle and not riding)
 				if sp.ground_only then
 					-- The ball estimator resets the rolling clock on each bounce.
 					suppress = not m.ground_since or spd2<100^2 or math.abs((p.z or 0)-hero_z)>38
@@ -4282,8 +4345,8 @@ local function update_moving_units(t)
 						r = sp.r or 180,
 						src_ent = ent,
 						t0 = t, t_hit = 0, t_exp = t + 0.5,
-						label = sp.unicycle and "cog_unicycle" or (sp.spire or sp.frost_aura) and "lich_frost_shield" or short_label(m.name), bounce = sp.ground_only,
-						spire=sp.spire, frost_aura=sp.frost_aura, source_idx=idx, guarded=sp.spire or sp.frost_aura or sp.ground_only, roshan_body=sp.roshan_body,
+						unicycle=sp.unicycle,label = sp.unicycle and "cog_unicycle" or (sp.spire or sp.frost_aura) and "lich_frost_shield" or short_label(m.name), bounce = sp.ground_only,
+						spire=sp.spire, frost_aura=sp.frost_aura, source_idx=idx, guarded=sp.spire or sp.frost_aura or sp.ground_only or sp.unicycle, roshan_body=sp.roshan_body,
 						ability_name = sp.ability,
 					}
 				end
@@ -4402,6 +4465,7 @@ function H.tick(hero)
 
 	if shared.in_airlock then
 		H.light_retry,H.light_damage,H.light_note=nil,nil,nil
+		H.clear_hit_history()
 		H.chain_hold,H.gaze_at=nil,nil
 		H.last_ravage,H.hw_launched=nil,nil
 		if next(H.infest.zones) then H.infest.reset() end
@@ -4459,6 +4523,7 @@ function H.tick(hero)
 				active[id]=nil
 			else
 				hz.x,hz.y,hz.z=p.x,p.y,p.z
+				if hz.kidnap then hz.t0=t end
 			end
 		elseif hz.slide then H.track_slide(hz,t)
 		elseif hz.layer=="song" then
@@ -4758,6 +4823,10 @@ local function eval_one(hz, px, py, t_eval, hull)
 		if perp > half_w or (perp == half_w and not hz.wheel) then return false, 99, 0 end
 		local tti
 		if is_static then
+			if hz.cog_speed then
+				local over=math.max(0,-proj,proj-rem)
+				if over*over+perp*perp>half_w*half_w then return false,99,0 end
+			end
 			tti = (hz.t_hit and hz.t_hit > 0) and math.max(0, hz.t_hit - t_eval) or 0
 		else
 			local chord = math.sqrt(math.max(0, half_w * half_w - perp * perp))
@@ -4930,6 +4999,7 @@ function H.query(px, py, t_eval, filter_fn, extra_pad, unit_hull)
 	local danger, max_tier, min_tti, max_dout = 0, 0, 99, 0
 	local primary, has_cc, count, wheel_count = nil, false, 0, 0
 	local tracking_soon,escape,precautions,stomp = nil,nil,0,nil
+	local live_lane,lane_t
 	local all_exact_tti = true
 
 	for i = 1, #active_list do
@@ -4948,7 +5018,10 @@ function H.query(px, py, t_eval, filter_fn, extra_pad, unit_hull)
 				if hz.precaution then precautions=precautions+1 end
 				if hz.trample then stomp=hz end
 				if H.escape.urgent(hz) then escape=hz end
-				if hz.wheel and hz.sh == "capsule" then wheel_count = wheel_count+1 end
+				if hz.wheel and hz.sh == "capsule" then
+					wheel_count=wheel_count+1
+					if not lane_t or tti<lane_t then live_lane,lane_t=hz,tti end
+				elseif hz.unicycle and (not lane_t or tti<lane_t) then live_lane,lane_t=hz,tti end
 				if ((hz.ability_name==GUSH or hz.slide) and tti<1.35) or not (hz.exact_tti == true and tti > 0) then
 					all_exact_tti = false
 				end
@@ -4968,6 +5041,11 @@ function H.query(px, py, t_eval, filter_fn, extra_pad, unit_hull)
 			end
 		end
 	end
+
+	-- A stationary wheel decal has no travel axis. Keep the immediate
+	-- deadline and its exclusion area, but use the approaching saw or
+	-- rider for directional candidates during the actual crossing.
+	if primary and primary.wheel_ring and lane_t and lane_t<=0.45 then primary=live_lane end
 
 	-- Inverted safe-zone constraint (Cogliacci Spotlight)
 	-- Keep the earliest deadline for all threats, but steer relative to the
@@ -5292,6 +5370,19 @@ local function area_contact(h,x,y,dx,dy,t,turn,walk,hull,lag)
 		enter,leave = math.max(0,(-b-root)/a),math.min(1,(-b+root)/a)
 		if enter >= leave then return end
 	end
+	-- A confirmed pool has no safe transit window. Only allow complete
+	-- crossings of a predicted burst, including the far edge and latency.
+	if h.jelly and h.t_hit and t<h.t_hit then
+		local finish=turn+walk*leave
+		local reaction=0.07
+		if GlobalVars and GlobalVars.GetAbsFrameTime then
+			local ok,dt=pcall(GlobalVars.GetAbsFrameTime)
+			if ok and type(dt)=="number" and dt>0 then reaction=math.max(reaction,2*dt) end
+		end
+		local slack=h.t_hit-t-finish-math.max(0.09,lag)-reaction
+		if leave<1 and slack>0 then return nil,false,nil,slack end
+		return math.max(0,h.t_hit-t),leave==1
+	end
 	-- Do not cut across another delayed strike while leaving the first one.
 	if h.guarded and c >= 0 and (not h.t_exp or t < h.t_exp) then
 		return turn+walk*enter, leave == 1
@@ -5417,8 +5508,14 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 					if g then seg.bounce_gap=math.min(seg.bounce_gap or 128,g) end
 				end
 				local spare
-				impact,at_end,exposure,spare = area_contact(h,x0,y0,dx,dy,t0,turn,walk,hull,lag)
-				if spare and (not filter_fn or filter_fn(h,h.t_hit-t0)) then
+				local travel=walk
+				if h.jelly and wheels and wheels.other_ms and wheels.other_ms>0 then
+					travel=math.max(walk,dist/wheels.other_ms)
+				end
+				impact,at_end,exposure,spare = area_contact(h,x0,y0,dx,dy,t0,turn,travel,hull,lag)
+				if h.jelly and spare then
+					seg.jelly_slack=math.min(seg.jelly_slack or math.huge,spare)
+				elseif spare and (not filter_fn or filter_fn(h,h.t_hit-t0)) then
 					seg.blast_slack=math.min(seg.blast_slack or math.huge,spare)
 				end
 			elseif h.sh == "moving_unit" or (h.sh == "capsule" and (h.layer ~= "cast" or h.windup) and not h.static_beam) then
@@ -5477,7 +5574,7 @@ function H.eval_segment(x0, y0, x1, y1, t0, ms, filter_fn, turn, wheels)
 						end
 					end
 				end
-			elseif (h.acid or h.burn or h.gaoler or (h.bounce and h.landing)) and (not h.t_exp or t0<h.t_exp) then
+			elseif ((h.acid and (not h.jelly or impact or t0>=h.t_hit)) or h.burn or h.gaoler or (h.bounce and h.landing)) and (not h.t_exp or t0<h.t_exp) then
 				local dist2=(x1-h.x)^2+(y1-h.y)^2
 				local r=h.gaoler and H.escape.shock_radius(h,t0+arrive) or h.r
 				if dist2<(r+hull+150)^2 then clearance=math.sqrt(dist2)-r-hull end
@@ -5622,12 +5719,23 @@ end
 -- OnEntityHurt event. Never use truncated overlay labels for ability IDs.
 local shadow = {}
 function H._reset_shadow()
-	shadow = {detected=0, missed=0, late=0, ambiguous=0, missed_src={}, hist={}, probes={}, next_hist_t=0, next_log_t=0}
+	shadow = {detected=0, missed=0, late=0, ambiguous=0, missed_src={}, hist={}, cursor=0,
+		probes={}, next_hist_t=0, next_log_t=0, series={},
+		detail={arena=0,instant=0,repeat_hit=0,warning=0,timing=0,proxy=0,raw=0}}
+end
+
+-- Keep match totals across rooms, never evidence from another life/room.
+function H.clear_hit_history()
+	if shadow.cursor==0 and not next(shadow.series) then return end
+	shadow.cursor,shadow.probes,shadow.hist,shadow.series=0,{},{},{}
+	shadow.next_hist_t,shadow.last_t,shadow.hero=0,nil,nil
 end
 H._reset_shadow()
 
 local function hit_key(h)
 	if h.ability_name then return h.ability_name end
+	if h.kidnap then return "dark_carnival_broodmother_kidnap" end
+	if h.roshan_body then return "dark_carnival_roshan_grab_and_throw" end
 	if h.whip then return "dark_carnival_cogliacci_whip" end
 	if h.wheel then return "dark_carnival_cogliacci_wheel_of_wonder" end
 	if h.pie_size then return "pie_catapult_pie_launch" end
@@ -5639,58 +5747,109 @@ local function hit_key(h)
 	return label
 end
 
-function H.shadow_tick(hero)
-	if not (hero and Entity.IsEntity(hero) and Entity.IsAlive(hero)) then return end
-	local t = gt_now()
-	if t < shadow.next_hist_t then return end
-	shadow.next_hist_t = t + 0.05
-	local ok,p = pcall(Entity.GetAbsOrigin,hero)
-	if not (ok and p) then return end
-	local sample,probes = {t=t},{}
-	-- Casts and auras may be rebuilt every scan. Keep the warning clock
-	-- across refreshed records, but never across a gap, source or spell change.
-	local function probe(id,key,source,impact)
-		if not key or key=="" then return end
-		local old=shadow.probes[id]
-		local same=old and old.name==key and old.source==source and t-old.at<=0.15
-		local e={name=key,source=source,at=t,first=same and old.first or t,impact=impact}
-		probes[id]=e
-		sample[#sample+1]=e
-	end
-	for i=1,#active_list do
-		local h = active_list[i]
-		local inside,tti = eval_one(h,p.x,p.y,t,hero_hull or 24)
-		if inside then probe(h.id or h,hit_key(h),h.source_idx,t+tti) end
-	end
-	if #safe_zones>0 and not in_light(p.x,p.y,0) then
-		probe("spotlight","dark_carnival_cogliacci_spotlight",nil,t)
-	end
-	shadow.probes=probes
-	shadow.hist[#shadow.hist+1] = sample
-	if #shadow.hist>12 then table.remove(shadow.hist,1) end
+-- Reuse twelve samples. A record describes a prior warning at the
+-- hero's actual location, never a post-hit reconstruction of a threat.
+function H.record_probe(sample,t,id,key,source,impact,warning,proxy)
+	if not key or key=="" then return end
+	local old=shadow.probes[id]
+	local same=old and old.name==key and old.source==source and old.warning==warning and t-old.at<=0.15
+	local n=sample.n+1
+	local e=sample[n]
+	if not e then e={};sample[n]=e end
+	e.name,e.source,e.at,e.first,e.impact=key,source,t,same and old.first or t,impact
+	e.warning,e.proxy=warning,proxy
+	sample.n,sample.by_id[id]=n,e
 end
 
-local function match_hit(name, source, t)
-	local first, fallback, candidate, ambiguous
-	for i=#shadow.hist,1,-1 do
-		local sample = shadow.hist[i]
-		if t-sample.t>0.45 then break end
-		for j=1,#sample do
-			local e = sample[j]
-			if e.name==name and e.impact<=t+0.25 then
-				if source and e.source==source then
-					first = math.min(first or t, e.first)
-				elseif not source or not e.source then
-					if candidate and e.source and candidate~=e.source then ambiguous=true end
-					candidate = candidate or e.source
-					fallback = math.min(fallback or t,e.first)
+function H.shadow_tick(hero)
+	if not (hero and Entity.IsEntity(hero) and Entity.IsAlive(hero)) or shared.in_airlock then
+		H.clear_hit_history()
+		return
+	end
+	local t=gt_now()
+	if shadow.last_t and (t<shadow.last_t or shadow.hero~=hero) then H.clear_hit_history() end
+	if t<shadow.next_hist_t then return end
+	shadow.last_t,shadow.hero,shadow.next_hist_t=t,hero,t+0.05
+	if #active_list==0 and #safe_zones==0 and not next(shadow.probes) then return end
+	-- H.tick already read the hero position immediately before this callback.
+	local x,y=hero_x,hero_y
+	if hero~=hero_ref then return end
+	local i=shadow.cursor%12+1
+	shadow.cursor=i
+	local sample=shadow.hist[i]
+	if not sample then
+		sample={by_id={}}
+		shadow.hist[i]=sample
+	else
+		for k in pairs(sample.by_id) do sample.by_id[k]=nil end
+	end
+	sample.t,sample.n=t,0
+	for j=1,#active_list do
+		local h=active_list[j]
+		local inside,tti=eval_one(h,x,y,t,hero_hull or 24)
+		if inside then
+			-- A ball entity is a projectile. Damage is attributed to the
+			-- boss. Keep its index and only accept the specific owner pair.
+			local proxy=h.bounce and h.layer=="unit" and h.ability_name=="dark_carnival_cogliacci_bounce_attack"
+			local warning=(h.precaution or h.roshan_body or h.predicted) and true or false
+			H.record_probe(sample,t,h.id or h,hit_key(h),h.source_idx,t+tti,warning,proxy)
+		end
+	end
+	if #safe_zones>0 and not in_light(x,y,0) then
+		H.record_probe(sample,t,"spotlight","dark_carnival_cogliacci_spotlight",nil,t,false)
+	end
+	shadow.probes=sample.by_id
+end
+
+local function match_hit(name, source, t, unit)
+	local first,fallback,candidate,ambiguous,warning,timing,proxy
+	for offset=0,#shadow.hist-1 do
+		local sample=shadow.hist[(shadow.cursor-1-offset)%12+1]
+		if not sample or t-sample.t>0.45 or sample.t>t then break end
+		for j=1,sample.n do
+			local e=sample[j]
+			if e.name==name then
+				local owned=e.proxy and (unit=="npc_dota_boss_cogliacci" or unit=="npc_dota_practice_cogliacci")
+				if not source or not e.source or source==e.source or owned then
+					if e.warning then warning=true
+					elseif e.impact>t+0.25 then timing=true
+					elseif source and source==e.source then
+						first=math.min(first or t,e.first)
+					elseif owned then
+						proxy=math.min(proxy or t,e.first)
+					else
+						if candidate and e.source and candidate~=e.source then ambiguous=true end
+						candidate=candidate or e.source
+						fallback=math.min(fallback or t,e.first)
+					end
 				end
 			end
 		end
 	end
 	if first then return first end
+	if proxy then return proxy,false,"proxy" end
 	if ambiguous then return nil,true end
-	return fallback
+	if fallback then return fallback end
+	return nil,false,timing and "timing" or warning and "warning" or nil
+end
+
+-- A Kidnap drag or a Pulverize channel can generate several damage
+-- callbacks for one grab. Count every tick in raw damage events, but
+-- first-contact recognition only once within the observed cadence.
+function H.repeated_hit(name,src,idx,t)
+	if not idx then return false end
+	local step,duration
+	if name=="dark_carnival_broodmother_kidnap" then step,duration=0.50,3
+	elseif name=="dark_carnival_primal_beast_pulverize" then step,duration=0.75,4
+	else return false end
+	local s=shadow.series[idx]
+	if s and s.src==src and s.name==name and t>=s.last and t-s.start<=duration+0.12
+		and math.abs(t-s.last-step)<=0.16 then
+		s.last=t
+		return true
+	end
+	shadow.series[idx]={src=src,name=name,last=t,start=t}
+	return false
 end
 
 -- Darkness ticks every 0.1s, while a hook is a single heavy hit.
@@ -5739,6 +5898,16 @@ function H.on_entity_hurt(data)
 		if ok_a and type(nm) == "string" and nm ~= "" then ab_n = nm end
 	end
 	if not ab_n then return end
+	if ab_n=="dark_carnival_primal_beast_pulverize" and safe_uname(data.source)=="npc_dota_creature_primal_beast"
+		and not is_ally_npc(data.source) and Entity.IsAlive(data.source) and NPC.IsChannellingAbility(data.source) then
+		-- Some clients expose the channel but miss Ability.IsChannelling.
+		-- A confirmed pulse protects against the next one, never itself.
+		local p=Entity.GetAbsOrigin(data.source)
+		local idx,t=Entity.GetIndex(data.source),gt_now()
+		if p and H.escape.pulverize(active,data.source,idx,p,t,true) then
+			active["grab:"..idx].slam_at=t
+		end
+	end
 	if ab_n==MORPH.."sniper_shrapnel" then H.shrapnel_confirm(gt_now()) end
 	if ab_n=="dark_carnival_cogliacci_spotlight" then
 		H.check_light(hero_ref,gt_now(),data.damage)
@@ -5761,15 +5930,31 @@ function H.on_entity_hurt(data)
 			end
 		end
 	end
-	if data.damage<40 then return end
-	-- Skip non-spatial cast-backlash damage (e.g. Pugna Nether Ward zap) from Shadow AoE-dodge miss count
-	if ab_n == "dark_carnival_pugna_automaton_summon_wards" or ab_n == "pugna_nether_ward" then return end
-	local src_u = (data.source and safe_uname(data.source)) or "unknown"
-	local key = src_u:gsub("^npc_dota_", "") .. "/" .. ab_n:gsub("^dark_carnival_", "")
-
-	local t = gt_now()
-	local src_idx = data.source and Entity.IsEntity(data.source) and Entity.GetIndex(data.source) or nil
-	local first,ambiguous = match_hit(ab_n,src_idx,t)
+	if data.damage<40 or data.source==hero_ref then return end
+	local t=gt_now()
+	local src_u=(data.source and safe_uname(data.source)) or "unknown"
+	local detail=shadow.detail
+	-- An actual player battle has different attacks and settings from the
+	-- automaton rooms. Never infer PvP just from a hero-like unit name.
+	if shared.run_stage=="bonus_player_battle" and src_u:find("^npc_dota_hero_") then
+		detail.arena,detail.raw=detail.arena+1,detail.raw+1
+		return
+	end
+	if data.source and is_ally_npc(data.source) then return end
+	detail.raw=detail.raw+1
+	-- Vermillion Robe damages by an aura or an immediate nuke. Neither
+	-- is a missed ground marker. Do not blanket-exclude enemy items.
+	if ab_n=="item_dc_vermillion_robe" or ab_n=="dark_carnival_pugna_automaton_summon_wards" or ab_n=="pugna_nether_ward" then
+		detail.instant=detail.instant+1
+		return
+	end
+	local src_idx=data.source and Entity.IsEntity(data.source) and Entity.GetIndex(data.source) or nil
+	if H.repeated_hit(ab_n,data.source,src_idx,t) then
+		detail.repeat_hit=detail.repeat_hit+1
+		return
+	end
+	local first,ambiguous,why=match_hit(ab_n,src_idx,t,src_u)
+	if why then detail[why]=detail[why]+1 end
 	local stats=shared.boss_hazards
 	if stats then
 		local field=ambiguous and "ambiguous" or (first and "detected" or "missed")
@@ -5787,6 +5972,8 @@ function H.on_entity_hurt(data)
 		if t-first<0.10 then shadow.late=shadow.late+1 end
 		shadow.detected = shadow.detected + 1
 	else
+		local key=src_u:gsub("^npc_dota_", "").."/"..ab_n:gsub("^dark_carnival_", "")
+		if why then key=key.."["..why.."]" end
 		shadow.missed = shadow.missed + 1
 		shadow.missed_src[key] = (shadow.missed_src[key] or 0) + 1
 	end
@@ -5798,8 +5985,8 @@ function H.on_entity_hurt(data)
 		for k, c in pairs(shadow.missed_src) do mparts[#mparts + 1] = k .. "(" .. c .. ")" end
 		table.sort(mparts)
 		if Log and Log.Write then
-			Log.Write(string.format("[DC-Shadow] Coverage: %.1f%% (det=%d, miss=%d)%s",
-				pct, shadow.detected, shadow.missed,
+			Log.Write(string.format("[DC-Shadow] Coverage: %.1f%% (det=%d, miss=%d) raw=%d arena=%d instant=%d repeat=%d warningOnly=%d earlyHit=%d proxy=%d%s",
+				pct,shadow.detected,shadow.missed,detail.raw,detail.arena,detail.instant,detail.repeat_hit,detail.warning,detail.timing,detail.proxy,
 				#mparts > 0 and (" | missed: " .. table.concat(mparts, ", ")) or ""))
 		end
 	end
@@ -5808,10 +5995,10 @@ end
 function H.shadow_stats()
 	local tot = shadow.detected + shadow.missed
 	local pct = tot > 0 and (shadow.detected * 100 / tot) or nil
-	return shadow.detected, shadow.missed, pct, shadow.late, shadow.ambiguous
+	return shadow.detected, shadow.missed, pct, shadow.late, shadow.ambiguous, shadow.detail
 end
 
--- ===== Zero-Alloc World Debug Overlay (OnDraw ONLY) =====
+-- ===== World Debug Overlay (OnDraw ONLY) =====
 local function tier_color(hz)
 	if hz.sh == "safe_zone" then return COL_SAFE end
 	if hz.t == TIER_LETHAL then return COL_LETHAL end
@@ -5836,6 +6023,70 @@ local function draw_world_circle(wx, wy, wz, rad, col, thick, stride)
 	end
 end
 
+-- The rider's collision circle sweeps a corridor. Show the complete
+-- centre exclusion, including hull, circular ends and the remaining path.
+-- A moving-unit arrow alone misses both flanks of the charge.
+function H.draw_charge(h,t,col)
+	local x,y,r=h.x,h.y,h.r or 225
+	local dx,dy
+	if h.wheel then
+		local spd,dist=h.spd or 1000,h.dist or 1200
+		local travel=math.max(0,t-(h.t0 or t))*spd
+		if travel>dist then return end
+		local ux,uy=h.ux or 1,h.uy or 0
+		x,y=x+ux*travel,y+uy*travel
+		-- Always show the full incoming path that can reach us. Short,
+		-- amber previews of unrelated saws leave a dense volley readable.
+		local threat=eval_one(h,hero_x,hero_y,t,hero_hull or 24)
+		if not threat then
+			if (x-hero_x)^2+(y-hero_y)^2>1650^2 then return end
+			col=COL_HEAVY
+		end
+		local left=math.min(dist-travel,spd*(threat and H.WHEEL_LOOK or 0.22))
+		dx,dy=ux*left,uy*left
+		r=H.line_radius(h,travel)+H.WHEEL_PAD
+	elseif h.unicycle then
+		local vx,vy=h.vx or 0,h.vy or 0
+		local age=math.max(0,t-h.t0)
+		x,y=x+vx*age,y+vy*age
+		dx,dy=vx*h.lead,vy*h.lead
+	else
+		local past=h.static_beam and 0 or math.max(0,t-h.t0)*h.spd
+		if past>h.dist+120 then return end
+		local lag=h.static_beam and 0 or math.min(75,h.spd*0.16)
+		x,y=x+h.ux*(past-lag),y+h.uy*(past-lag)
+		local left=math.max(0,h.dist-past)+lag
+		dx,dy=h.ux*left,h.uy*left
+		r=h.w+18
+	end
+	r=r+(hero_hull or 24)
+	local d=math.sqrt(dx*dx+dy*dy)
+	local z=h.z or 0
+	if d<1 then draw_world_circle(x,y,z,r,col,2.4,2); return end
+	local ux,uy=dx/d,dy/d
+	local pts={}
+	local visible=false
+	for side=-1,1,2 do
+		local a,b=x,y
+		if side==1 then a,b=x+dx,y+dy end
+		for i=1,13,2 do
+			local along,across=SEG_SIN[i]*r*side,SEG_COS[i]*r*side
+			local v,ok=Render.WorldToScreen(Vector(a+ux*along-uy*across,b+uy*along+ux*across,z))
+			if v then pts[#pts+1]=v; visible=visible or ok end
+		end
+	end
+	-- A long lane can cross the screen with both caps off-screen.
+	if not visible then
+		local k=math.max(0,math.min(1,((hero_x-x)*ux+(hero_y-y)*uy)/d))
+		local _,ok=Render.WorldToScreen(Vector(x+dx*k,y+dy*k,z))
+		visible=ok
+	end
+	if visible and #pts==14 then
+		pts[15]=pts[1]
+		Render.PolyLine(pts,col,2.4)
+	end
+end
+
 local function draw_world_capsule(hz, t, col)
 	local ux, uy = hz.ux or 1, hz.uy or 0
 	local px, py = -uy, ux
@@ -5847,11 +6098,6 @@ local function draw_world_capsule(hz, t, col)
 	if traveled > total_d + 80 then return end
 	local rem = math.max(40, math.min(is_static and total_d or 900, total_d - traveled))
 	local x0, y0 = hz.x + ux * traveled, hz.y + uy * traveled
-	if hz.wheel then
-		if (x0-hero_x)^2+(y0-hero_y)^2 > 1650^2 then return end
-		rem = math.min(rem,spd*0.22)
-		if not eval_one(hz,hero_x,hero_y,t,hero_hull or 24) then col = COL_HEAVY end
-	end
 	local hw,ew = H.line_radius(hz,traveled),H.line_radius(hz,traveled+rem)
 	if hz.depth then rem=hz.depth end
 	local x1, y1 = x0 + ux * rem, y0 + uy * rem
@@ -5867,7 +6113,7 @@ local function draw_world_capsule(hz, t, col)
 		Render.PolyLine({c1, c2, c3, c4, c1}, col, is_static and 2.2 or 1.6)
 	end
 	if not is_static and not hz.depth then
-		draw_world_circle(x0, y0, z, hw, col, 2.6)
+		draw_world_circle(x0,y0,z,hw,col,2.6,hw<=145 and 2 or 1)
 	end
 end
 
@@ -5898,10 +6144,10 @@ end
 
 function H.draw(show_overlay)
 	if not show_overlay or shared.in_airlock then return end
-	local t = gt_now()
-	local n_act = #active_list
+	local n_act,n_sz=#active_list,#safe_zones
+	if n_act+n_sz==0 and shadow.detected+shadow.missed==0 then return end
+	local t=gt_now()
 	local ball_ms
-	local n_sz = #safe_zones
 
 	-- Draw safe zones first (Spotlight)
 	for i = 1, n_sz do
@@ -5924,11 +6170,15 @@ function H.draw(show_overlay)
 		if hz.x and hz.y and (not hz.bounce or H.escape.show_ball(hz,hero_x,hero_y,t,ball_ms)) then
 			local col = tier_color(hz)
 			local z = hz.z or 0
-			if hz.sh == "circle" or hz.sh == "zone" or hz.sh == "moving_unit" or hz.sh == "wheel_proj" then
+			if hz.unicycle or hz.cog_speed or (hz.wheel and hz.sh=="capsule") then
+				H.draw_charge(hz,t,col)
+			elseif hz.sh == "circle" or hz.sh == "zone" or hz.sh == "moving_unit" or hz.sh == "wheel_proj" then
 				local r=hz.r or 200
 				-- The Void field is a square with 45° yaw. Use the same edges as time_gap.
 				local stride=1
-				if hz.time_field then
+				if hz.wheel_ring then
+					r,stride=r+(hero_hull or 24)+H.WHEEL_PAD,2
+				elseif hz.time_field then
 					r,stride=r*math.sqrt(2),6
 				elseif r<=145 or (n_act>=10 and r<=340) then
 					stride=2
@@ -5977,17 +6227,30 @@ function H.draw(show_overlay)
 
 	-- Compact HUD pill (top-center under main status bar)
 	if font and (n_act > 0 or n_sz > 0 or shadow.detected + shadow.missed > 0) then
-		local det, miss, pct = H.shadow_stats()
-		local ru=use("assets.dc_menu").is_ru
-        local mtag = shared.dc_dodger_native_active and (ru and "Доджер" or "Dodger")
-            or (ru and "Карта угроз" or "Threat map")
-		local txt = string.format("%s · hz=%d sz=%d · cov=%s (%d/%d)", mtag, n_act, n_sz, pct and string.format("%.0f%%",pct) or "N/A", det, det + miss)
-		local scr = Render.ScreenSize()
-		local sz_t = Render.TextSize(font, 12, txt)
-		local bx = math.floor(scr.x * 0.5 - sz_t.x * 0.5 - 10)
-		local by = 118
-		Render.FilledRect(Vec2(bx, by), Vec2(bx + sz_t.x + 20, by + sz_t.y + 8), COL_BG, 5, Enum.DrawFlags.RoundCornersAll)
-		Render.Text(font, 12, txt, Vec2(bx + 10, by + 4), (miss == 0 or pct >= 95) and COL_GOOD or COL_WARN)
+		local hud=shadow.hud
+		local mode=shared.dc_dodger_native_active
+		if not hud or hud.a~=n_act or hud.z~=n_sz or hud.mode~=mode
+			or hud.det~=shadow.detected or hud.miss~=shadow.missed then
+			local det,miss,pct=H.shadow_stats()
+			local ru=use("assets.dc_menu").is_ru
+			local tag=mode and (ru and "Доджер" or "Dodger") or (ru and "Карта угроз" or "Threat map")
+			local txt=string.format("%s · hz=%d sz=%d · cov=%s (%d/%d)",tag,n_act,n_sz,pct and string.format("%.0f%%",pct) or "N/A",det,det+miss)
+			hud={a=n_act,z=n_sz,mode=mode,det=det,miss=miss,text=txt,
+				size=Render.TextSize(font,12,txt),color=(miss==0 or pct>=95) and COL_GOOD or COL_WARN}
+			shadow.hud=hud
+		end
+		if not hud.at or t<hud.at or t-hud.at>=0.25 then
+			local screen=Render.ScreenSize()
+			if not screen then return end
+			if screen.x~=hud.width then
+				local x=math.floor((screen.x-hud.size.x)*0.5-10)
+				hud.bg,hud.edge,hud.pos=Vec2(x,118),Vec2(x+hud.size.x+20,126+hud.size.y),Vec2(x+10,122)
+				hud.width=screen.x
+			end
+			hud.at=t
+		end
+		Render.FilledRect(hud.bg,hud.edge,COL_BG,5,Enum.DrawFlags.RoundCornersAll)
+		Render.Text(font,12,hud.text,hud.pos,hud.color)
 	end
 end
 

@@ -1605,9 +1605,12 @@ local function start_swing(hero,target,t,point,units,tide_only,basic_only)
 		end
 		if alt then
 			target=alt
-			sent,_,redirected=order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET,target)
+			sent,_,redirected,reason=order(ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET,target)
 		end
 	end
+	-- The previous order is still active. Its original acknowledgement
+	-- and release deadline must survive both direct and fallback attempts.
+	if reason=="kept" then return true end
 	if sent and not redirected then
 		local protected=NPC.GetUnitName(target)=="npc_dota_lich_ice_spire" or NPC.IsBoss(target)
 		local ack=t+face_time(hero,target)+(protected and math.min(0.34,point+0.07) or 0.18)
@@ -2202,7 +2205,7 @@ end
 -- Count blocked directions before casting. This coarse ring detects pressure,
 -- not collisions. For each escape ray test the whole path with actual hulls.
 local function pressure_ring(pos,units)
-	local close,press,shut,walls={},0,0,0
+	local close,press={},0
 	for _,u in ipairs(units) do
 		local d2=(u.x-pos.x)^2+(u.y-pos.y)^2
 		if d2<(350+(u.hull or 24))^2 and u.visible~=false and not u.decoy then
@@ -2214,6 +2217,13 @@ local function pressure_ring(pos,units)
 			end
 		end
 	end
+	return close,press
+end
+
+-- Terrain is irrelevant for the early breakout decision with fewer than
+-- two blockers. Movement later in this tick still gets a complete scan.
+local function ring_terrain(pos,close)
+	local shut,walls=0,0
 	for i=1,#RING do
 		local x,y=pos.x+RING.cos[i]*150,pos.y+RING.sin[i]*150
 		if not plates.grid_ok(x,y,pos.z) or plates.tree_blocked_pt(x,y,62) then
@@ -2224,7 +2234,7 @@ local function pressure_ring(pos,units)
 			end
 		end
 	end
-	return close,press,shut,walls
+	return shut,walls
 end
 
 local function breakout_lane(pos,dest,near,hull,can_phase)
@@ -2561,11 +2571,11 @@ function plates.evade_at_gate(hero,pos,units,hold,left,distance,speed,hp,t)
 	return scope.peel(hero,pos,units,units,t,hp,hold,false,{threats=threats,left=left,speed=speed})
 end
 
-function scope.peel(hero,pos,units,near,t,hp,goal,retreat,gate)
+function scope.peel(hero,pos,units,near,t,hp,goal,retreat,gate,box_chaser)
 	local old=run.peel
-	if old and (t<old.at or t>old.until_t or old.room~=run.encounter) then run.peel=nil;old=nil end
+	if old and (t<old.at or t>old.until_t or old.room~=run.encounter or (old.box and not box_chaser)) then run.peel=nil;old=nil end
 	local burst=burst_pressure(t,hp)
-	if (hp>0.53 and not burst and not old) or fight.brawl or run.minigame or run.guard_zone or spot.active or shared.dc_spotlight_active
+	if (hp>0.53 and not burst and not old and not box_chaser) or fight.brawl or run.minigame or run.guard_zone or spot.active or shared.dc_spotlight_active
 		or shared.dc_dodger_pending or t<(shared.dodge_until or 0) or NPC.IsStunned(hero)
 		or NPC.HasModifier(hero,"modifier_item_satanic_unholy") or NPC.HasModifier(hero,"modifier_item_satanic_active")
 		or fight.busy(hero) then run.peel=nil;return false end
@@ -2573,11 +2583,12 @@ function scope.peel(hero,pos,units,near,t,hp,goal,retreat,gate)
 	local danger=run.heavy_melee
 	if danger and not (danger.room==run.encounter and t>=danger.t and t-danger.t<2.9
 		and NPC.IsRanged(hero) and Entity.GetHealth(hero)<=danger.amount*1.14) then danger=nil end
-	local chaser
+	local chaser=box_chaser
+	if box_chaser then pursued=true end
 	for _,u in ipairs(units) do
 		if u.visible~=false and not (u.decoy or u.prio_destroy or u.caster_boss) then
 			local d2=(pos.x-u.x)^2+(pos.y-u.y)^2
-			if danger and u.npc==danger.npc and d2<610^2 and not NPC.IsStunned(u.npc)
+			if not box_chaser and danger and u.npc==danger.npc and d2<610^2 and not NPC.IsStunned(u.npc)
 				and (u.hp or 0)>math.max(50,(NPC.GetMinDamage(hero) or 0)+(NPC.GetBonusDamage(hero) or 0)) then
 				local reach=math.min(490,math.max(155,NPC.GetAttackRange(u.npc) or 0)+(u.hull or 24)+(NPC.GetHullRadius(hero) or 24)+218)
 				if math.min(d2,(u.x-pos.x+(u.vx or 0)*0.46)^2+(u.y-pos.y+(u.vy or 0)*0.46)^2)<reach^2 then
@@ -2678,7 +2689,7 @@ function scope.peel(hero,pos,units,near,t,hp,goal,retreat,gate)
 			local sent,actual,redirected=order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,p)
 			if not sent then return false end
 			local dest=actual or p
-			if not redirected then run.peel={dest=dest,pos=pos,at=t,until_t=t+0.71,room=run.encounter,gate=gate~=nil} end
+			if not redirected then run.peel={dest=dest,pos=pos,at=t,until_t=t+0.71,room=run.encounter,gate=gate~=nil,box=box_chaser~=nil} end
 			run.flee_lock,run.mv,run.spot,run.swing=nil,nil,nil,nil
 			run.last_move={pos=dest,attack=false,sent_t=t,until_t=t+0.67}
 			shared.kiting_until=t+0.32
@@ -2910,6 +2921,52 @@ end
 -- `exit_rush`: true once backstage gate is OPEN — bias strongly toward entering instead of kiting away forever.
 -- Rhapsody replaces attacks. Stay in song range and leave room for the
 -- next dodge. Never wait for an attack animation that cannot start.
+-- A box clown is a melee unit (150 reach, 800 base damage in the event
+-- KV), not a revival coffin. Only those that can connect shortly count.
+-- Rows away from the party carry no priority once the gap has opened.
+function spot.box_chaser(hero,units,pos,range)
+	local pick,score,count,urgent,boss=nil,nil,0,false,nil
+	local hull=NPC.GetHullRadius(hero) or 24
+	local reach=math.max(1,range-hull-8)
+	for _,u in ipairs(units) do
+		if u.prio_destroy and u.visible~=false and not u.decoy then return end
+		if spot.finale(u) then boss=u end
+		if u.name=="npc_dota_cogliacci_box_clown" and not u.ally_engaged and u.los_me~=false
+			and u.npc and u.visible~=false and not u.decoy then
+			local dx,dy=u.x-pos.x,u.y-pos.y
+			local d2=dx*dx+dy*dy
+			if d2<=math.min(520,reach)^2 and fight.volley_target(u,true) and not NPC.IsStunned(u.npc) then
+				local r=math.max(150,NPC.GetAttackRange(u.npc) or 0)+hull+(u.hull or 24)
+				local px,py=dx+(u.vx or 0)*0.46,dy+(u.vy or 0)*0.46
+				local next_d2=px*px+py*py
+				if next_d2<=(r+56)^2 and (u.on_me or u.closing or d2<=r*r or next_d2<d2*0.80)
+					and (d2<=185^2 or clear_line(pos,Vector(u.x,u.y,pos.z))) then
+					count=count+1
+					local attack=NPC.IsAttacking(u.npc) and d2<=(r+36)^2
+					local dmg=math.max(1,(NPC.GetMinDamage(u.npc) or 0)+(NPC.GetBonusDamage(u.npc) or 0))
+					local armor=NPC.GetArmorDamageMultiplier and NPC.GetArmorDamageMultiplier(hero) or 1
+					local danger=dmg*armor>=Entity.GetHealth(hero)*0.22
+					if attack or danger then urgent=true end
+					local rank=(attack and 4 or 0)+(danger and 2 or 0)-math.min(8,u.hits_to_kill or 8)*0.45
+						-math.sqrt(next_d2)/420+(run.focus==u.npc and 0.6 or 0)
+					if not score or rank>score then pick,score=u,rank end
+				end
+			end
+		end
+	end
+	if not pick or (count<2 and not urgent) then return end
+	-- Do not abandon a safe last shot for a surviving add.
+	local hit=math.max(1,(NPC.GetMinDamage(hero) or 0)+(NPC.GetBonusDamage(hero) or 0))
+	if boss and (boss.hp or 0)>1 and boss.hp<=hit
+		and (boss.x-pos.x)^2+(boss.y-pos.y)^2<=reach^2 and fight.boss_available(boss)
+		and fight.volley_target(boss,true) and clear_line(pos,Vector(boss.x,boss.y,pos.z)) then
+		local armor=NPC.GetArmorDamageMultiplier and NPC.GetArmorDamageMultiplier(boss.npc) or 1
+		if Entity.GetHealth(boss.npc)<=hit*math.min(1,armor)
+			and Entity.GetHealth(hero)>Entity.GetMaxHealth(hero)*0.60 then return end
+	end
+	return pick
+end
+
 function spot.clown_overrun(units,x,y,hp)
 	if hp>0.60 or #units<2 then return false end
 	local count=0
@@ -3282,6 +3339,10 @@ function spot.follow_cog(hero,boss,inv,units,pos,t)
 		run.cog_chase=nil
 		return
 	end
+	if NPC.IsRanged(hero) and spot.box_chaser(hero,units,pos,range+(NPC.GetHullRadius(hero) or 24)) then
+		run.cog_chase=nil
+		return
+	end
 	local nearby=0
 	for _,u in ipairs(units) do
 		if u.npc~=boss and u.visible~=false and (u.hp or 0)>0 and not u.decoy then
@@ -3617,6 +3678,13 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			end
 		end
 	end
+	local box_chaser
+	if ranged and spot.cog_room() and not (fight.brawl or run.minigame or run.guard_zone or goal or exit_rush
+		or door_left or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending or run.survive_boss)
+		and t>=(shared.dodge_until or 0) then
+		box_chaser=spot.box_chaser(hero,units,pos,range)
+		if box_chaser then target=box_chaser end
+	end
 	local focus = target or team_focus or nearest
 	run.focus = focus and focus.npc
 	-- Team formation context (reused across all spot_cost evaluations this tick):
@@ -3654,7 +3722,9 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			return true
 		end
 	end
-	local close_u,press,blocked,walls=pressure_ring(pos,units)
+	local close_u,press=pressure_ring(pos,units)
+	local blocked,walls
+	if press>=2 or is_rooted then blocked,walls=ring_terrain(pos,close_u) end
 	local largo=hero_key(hero):gsub("_dc$","")=="largo"
 	local boxed=press>=2 and (stuck_bodies or (walls>=3 and blocked>=6)
 		or (press>=3 and blocked>=8 and (ranged or hp<0.75 or press>=4)))
@@ -3732,7 +3802,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			return true
 		end
 	end
-	local kiting_now = (not trapped) and (exit_rush or (hp < (run.frontline and 0.40 or 0.64) and close_melee > 0) or close_melee > engage_limit(hero, hp) * (run.frontline and 1.15 or 0.78) or t < (shared.kiting_until or 0))
+	local kiting_now = (not trapped) and (box_chaser~=nil or exit_rush or (hp < (run.frontline and 0.40 or 0.64) and close_melee > 0) or close_melee > engage_limit(hero, hp) * (run.frontline and 1.15 or 0.78) or t < (shared.kiting_until or 0))
 	local cast_max_cp
 	if not trapped then
 		cast_max_cp = exit_rush and 0.22 or ((kiting_now and close_melee >= 2.5 and hp < 0.50) and 0.28 or nil)
@@ -3755,6 +3825,17 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		and not (exit_rush or goal or trapped or is_tethered or run.guard_zone or fight.brawl)
 		and hp>=0.40 and not (target and target.prio_destroy) then
 		local hit = solo_boss and target or nil
+		if ranged and not (box_chaser or spot.active or shared.dc_spotlight_active or shared.dc_dodger_pending
+			or kiting_now or run.survive_boss or run.minigame or door_left or is_rooted)
+			and spot.cog_room() and t>=(shared.dodge_until or 0) and spot.point_hazard(hx,hy,t)<0.25 then
+			local reach=range-(NPC.GetHullRadius(hero) or 24)-8
+			for _,u in ipairs(units) do
+				if u.prio_destroy then hit=nil;break end
+				if spot.finale(u) and (u.hp or 0)>1 and fight.boss_available(u)
+					and fight.volley_target(u,true) and boss_attack_safe(hero,u,pos,hp,true)
+					and fight.dist(hx,hy,u.x,u.y)<=reach and clear_line(pos,Vector(u.x,u.y,pos.z)) then hit=u end
+			end
+		end
 		if not ranged then
 			for _,u in ipairs(units) do
 				if u.prio_destroy then hit=nil; break end
@@ -3849,8 +3930,9 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		no_dash=is_tethered or is_rooted or exit_rush, chain_escape=kiting_now and not spot.active}) then return true end
 	-- Step away between swings, keeping ready attacks in reach unless contact is lethal.
 	if not (exit_rush or is_rooted or is_tethered or shield or (target and target.prio_destroy))
-		and (burst_pressure(t,hp) or (not trapped and (hp<0.49 or run.peel)))
-		and scope.peel(hero,pos,units,close_u,t,hp,goal or anchor or goal_final or retreat_hint,retreat_hint~=nil) then return true end
+		and (burst_pressure(t,hp) or (not trapped and (hp<0.49 or run.peel or box_chaser)))
+		and scope.peel(hero,pos,units,close_u,t,hp,goal or anchor or goal_final or retreat_hint,retreat_hint~=nil,nil,
+			not trapped and box_chaser or nil) then return true end
 	if largo and not (shield or exit_rush or door_left or trapped or is_tethered or run.guard_zone
 		or fight.brawl or shared.dc_dodger_pending or NPC.IsStunned(hero) or (target and target.prio_destroy))
 		and close_melee>0 and (hp<0.50 or (close_melee>=2.5 and hp<0.80) or (not ready and close_melee>=2))
@@ -4159,7 +4241,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	end
 	-- The order filter uses attack range without either hull for ranged
 	-- attacks. A target just beyond it needs a walk, not another HOLD.
-	if ranged and boss_fight_mode and boss_tgt and shared.dc_dodger_native_active
+	if ranged and not box_chaser and boss_fight_mode and boss_tgt and shared.dc_dodger_native_active
 		and run._dodger and run._dodger.boss_approach and not spot.active and not shared.dc_spotlight_active
 		and not (evade or pinched or trapped or is_tethered or is_rooted or shield or prio_obj
 			or goal or door_left or run.guard_zone or run.minigame or fight.brawl or run.survive_boss
@@ -4455,7 +4537,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			end
 		end
 		set_task(fight.brawl and "arena" or "boss")
-		start_swing(hero,pump_target.npc,t,point,units)
+		if ready then start_swing(hero,pump_target.npc,t,point,units) end
 		run.spot, run.mv = nil, nil
 		return true
 	end
@@ -4587,6 +4669,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			end
 		end
 	end
+	if not blocked then blocked,walls=ring_terrain(pos,close_u) end
 	run.dbg = (run.dbg or "") .. string.format(" allow %.1f shut %d%s%s", allowance, blocked, evade and " EVADE" or "", trapped and " TRAPPED" or "")
 	-- No safe lane and no usable phasing. Open a gap by killing a blocker.
 	if trapped and not fight.brawl and not NPC.IsStunned(hero) and not (target and target.prio_destroy) then

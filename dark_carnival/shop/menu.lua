@@ -163,8 +163,8 @@ do
 	ui.swap_hint=ui.swap_rules:Find("Swap Rules Hint") or ui.swap_rules:Label("Swap Rules Hint")
 	ui.swap_plan=ui.swap_rules:Find("Swap Preview") or ui.swap_rules:Label("Swap Preview")
 	ui.swap_risk=ui.swap_rules:Find("HP at Risk") or ui.swap_rules:Label("HP at Risk")
-	ui.swap_risk:ToolTip(ru and "Если спрятать эти слоты, максимальное HP может снизиться. Бонусы могут вернуться примерно через 6 с после возврата предмета. Учитываются известные бонусы вещи без примочек."
-		or "Hiding these slots can lower maximum HP. Bonuses may take about 6 s after the item returns. Based on recognized item bonuses, excluding augments.")
+	ui.swap_risk:ToolTip(ru and "Макс. HP может снизиться до возврата бонусов примерно через 6 с. Учтены известные бонусы вещей, примочки Tiny и Splashy на HP и силу, возможная сила Power Treads."
+		or "Max HP may drop until bonuses return after about 6 s. Includes known item bonuses, Tiny and Splashy HP or strength augments and possible Power Treads strength.")
 	ui.swap_result=ui.swap_rules:Find("Last Box Pass") or ui.swap_rules:Label("Last Box Pass")
 	ui.swap_lock=ui.swap_rules:Find("Swap Delay") or ui.swap_rules:Label("Swap Delay")
 	ui.swap_lock:ToolTip(ru and "Показывает время оглушения или поддержания способности во время возврата. Если задержки не было, показывает, сколько раз новая угроза прервала возврат."
@@ -391,6 +391,11 @@ do
 			end
 		end
 		local hint
+		local o=B.swap_observation
+		if not show and B.swap_native and o and o.hero==hero and o.mode=="Umbrella" and o.before
+			and o.hp<o.before and GameRules.GetGameTime()<=o.until_t then
+			hint=string.format(ru and "Umbrella · макс. HP %d из %d до свапа" or "Umbrella · max HP %d of %d before swap",o.hp,o.before)
+		end
 		if show then
 			local check=B.box_recovery
 			local hp=hero and hero==B.swap_hero and check and ui.box_swap:Get() and not B.box_layout
@@ -555,6 +560,7 @@ do
 		local ours=mode==custom and not on
 		if ours~=B.swap_custom then invalidate() end
 		B.swap_custom=ours
+		B.swap_native=on==true
 		local text
 		if B.box_layout and not (ours and ui.box_swap:Get()) and (B.box_until or 0)>GameRules.GetGameTime() then
 			text=ru and "Ждём проезда ящика" or "Waiting for box to pass"

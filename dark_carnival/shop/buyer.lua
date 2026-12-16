@@ -73,11 +73,11 @@ local function affix_set()
 	return set
 end
 
-function B.inv_signature()
+function B.inv_signature(equipped_only)
 	local hero = Heroes.GetLocal()
 	if not hero then return "" end
 	local parts = {}
-	for slot = 0, 8 do
+	for slot = 0, equipped_only and 5 or 8 do
 		local it = NPC.GetItemByIndex(hero, slot)
 		parts[#parts + 1] = it and (slot .. ":" .. Entity.GetIndex(it) .. ":" .. (Ability.GetName(it) or "")) or ""
 	end
@@ -359,22 +359,98 @@ end
 -- Cache by active slot only. The preview and the actual move use the
 -- same result without retaining past items or game objects.
 local hp_slots={}
-local hp_keys={"bonus_health","bonus_hp","bonus_strength","bonus_all_stats","bonus_str"}
+local hp_keys={"bonus_health","bonus_hp","bonus_strength","bonus_all_stats","bonus_str","strength","bonus_health_pct"}
 local health_gear={item_octarine_core=true,item_bloodstone=true,item_heart=true,item_dc_trident=true,
-	item_ultimate_scepter=true,item_skadi=true,item_satanic=true,item_black_king_bar=true}
+	item_ultimate_scepter=true,item_skadi=true,item_satanic=true,item_black_king_bar=true,
+	item_hydras_breath=true,item_power_treads=true}
+-- Socket contents can change without changing an item's name or level.
+-- One manager snapshot per interval, shared by preview and order selection.
+local function hp_affix(idx)
+	local hero,t=Heroes.GetLocal(),os.clock()
+	local cache=B._hp_affixes
+	local ttl=(B.swap_observation or B.box_layout) and 1.5 or 10
+	if not cache or cache.hero~=hero or cache.changed~=B.socket_changed_at or t<cache.at or t-cache.at>=ttl then
+		cache={hero=hero,changed=B.socket_changed_at,at=t}
+		B._hp_affixes=cache
+		local gm=B.game_mode()
+		if gm then
+			local by=(B.AUG or use("assets.dc_augments")).read_affix_manager(gm)
+			for item,sockets in pairs(by) do
+				for _,raw in pairs(sockets) do
+					if raw=="item_dark_carnival_affix_event_npc_tiny_grow"
+						or raw:match("^item_dark_carnival_affix_event_npc_splashy_plunge_str_")
+						or raw:match("^item_dark_carnival_affix_event_npc_splashy_splash_str_") then
+						cache[item]=true
+						break
+					end
+				end
+			end
+		end
+	end
+	return cache[idx]==true
+end
 function B.swap_hp_bonus(slot,item,name)
 	if health_gear[name] then return true end
+	local stats=ITEM_DATA[name] and ITEM_DATA[name].s
+	if stats and ((stats.str or 0)>0 or (stats.hp or 0)>0 or (stats.all or 0)>0) then return true end
 	local idx=Entity.GetIndex(item)
 	local entry=hp_slots[slot]
 	local level=math.max(0,(Ability.GetLevel(item) or 1)-1)
-	if entry and entry.id==idx and entry.name==name and entry.level==level then return entry.hp end
+	if entry and entry.id==idx and entry.name==name and entry.level==level then return entry.hp or hp_affix(idx) end
 	local hp=false
 	for _,key in ipairs(hp_keys) do
 		local ok,v=pcall(Ability.GetLevelSpecialValueFor,item,key,level)
 		if ok and type(v)=="number" and v>0 then hp=true;break end
 	end
 	hp_slots[slot]={id=idx,name=name,hp=hp,level=level}
-	return hp
+	return hp or hp_affix(idx)
+end
+
+-- A controller setting is not proof of who issued an order. Observe actual
+-- changes separately, including inventory managed outside this script.
+function B.observe_swap(hero,stage,t)
+	if not hero or (stage~="combat_15_cogliacci" and stage~="combat_16_cogliacci_transformed") then
+		B.swap_observation=nil
+		return
+	end
+	local mode=B.swap_native and "Umbrella" or (B.swap_custom and ui.box_swap:Get() and "custom" or "off")
+	local o=B.swap_observation
+	if not o or o.hero~=hero or o.stage~=stage or t<o.at or mode~=o.mode then
+		o={hero=hero,stage=stage,mode=mode}
+		B.swap_observation=o
+	elseif t-o.at<0.12 then return end
+	o.at=t
+	local hp=Entity.GetMaxHealth(hero) or 0
+	-- The HP update can precede the inventory update by a few frames.
+	if o.hp and hp<o.hp and (not o.drop_at or t-o.drop_at>0.6) then
+		o.pre_drop,o.drop_at=o.hp,t
+	end
+	local changed,pack=false,false
+	for i=0,8 do
+		local item=NPC.GetItemByIndex(hero,i)
+		local id=item and Entity.GetIndex(item)
+		if id~=o[i] then
+			changed=true
+			if i>=6 then pack=true end
+			o[i]=id
+		end
+	end
+	if o.before and t>o.until_t then o.before=nil end
+	if pack and o.hp and o.hp>0 then
+		local recent=o.drop_at and t-o.drop_at<=0.6 and o.pre_drop or 0
+		o.before,o.until_t=math.max(o.before or 0,o.hp,recent),t+9
+	end
+	if not o.hp or changed or math.abs(hp-o.logged)>=100 then
+		local slots={}
+		for i=0,8 do
+			local item=NPC.GetItemByIndex(hero,i)
+			slots[i+1]=item and Ability.GetName(item) or "-"
+		end
+		Log.Write(string.format("[Build] %.2f %s · режим %s · макс. HP %d · 1–6, Р1–3 [%s]",
+			t,stage,mode,hp,table.concat(slots,",")))
+		o.logged=hp
+	end
+	o.hp=hp
 end
 
 function B.box_plan(hero,layout,t)

@@ -1320,6 +1320,663 @@ local function run(ru)
     return second_orders
 end
 
+local function coreChecks401()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,122.6
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local p,run,hero,H=api.play,api.match,world.hero,api.haz
+    local O=Enum.UnitOrder
+    local mv,atk=O.DOTA_UNIT_ORDER_MOVE_TO_POSITION,O.DOTA_UNIT_ORDER_ATTACK_TARGET
+    run.on,run.in_airlock,run.encounter=true,false,"combat_1_bubble_frogs"
+    hero.name,hero.hp,hero.max_hp,hero.level="npc_dota_hero_sniper",563,563,1
+    p.ui.enable:Set(true)
+    local D=p.use("assets.dc_dodger")
+    do
+        -- Last known Sniper positions with the missing two frames held constant.
+        for i,k in ipairs({{122.6,5250,-12831},{123.0,5264,-12734},{123.2,5264,-12734},{123.3,5264,-12734},{123.4,5274,-12601}}) do
+            world.t,hero.pos=k[1],Vector(k[2],k[3],128)
+            local a=i%2==1
+            p.set_task(a and "pull" or "hunt")
+            p.move_to(a and Vector(5318,-12384,128) or Vector(4536,-10448,128),false)
+        end
+        assert(orders[mv]==3,"ABABA pursuit "..tostring(orders[mv]))
+        world.t=123.41
+        p.move_to(Vector(6400,-12700,128),false)
+        assert(orders[mv]==4,"lateral change ignored")
+        local boss=npc("npc_dota_boss_cogliacci",3,-9199,-3270,{hp=15000,max_hp=100000})
+        hero.pos=Vector(-9071,-3331,128)
+        run.encounter="combat_16_cogliacci_transformed"
+        run.task,world.t="boss",2629.1
+        assert(p.order(atk,boss))
+        world.t=2629.12
+        local ok,_,_,reason=p.order(atk,boss)
+        assert(ok and reason=="kept" and orders[atk]==1,"duplicate attack")
+        world.t=2629.20
+        p.shared.dc_dodger_native_active=true
+        run._dodger={last_escape_step={at=2629.13,hero=hero,label="cog_unicycle",x=-8939,y=-3102}}
+        run.task="approach"
+        local dest=Vector(-9244,-3267,128)
+        local sent,_,_,why=p.order(mv,nil,dest)
+        assert(not sent and why=="escape" and orders[mv]==4,"discarded Unicycle escape")
+        assert(not p.order(atk,boss),"attack interrupted step")
+        run._dodger.filter_order=function() return "redirect",Vector(-8600,-2890,128) end
+        local moved,_,rerouted=p.order(mv,nil,dest)
+        assert(moved and rerouted and orders[mv]==5,"new threat must override")
+        run._dodger.filter_order=nil
+        world.t=2629.32
+        assert(p.order(atk,boss) and orders[atk]==2,"attack did not resume")
+        run._dodger=nil
+        world.t=2630
+        local send=Player.PrepareUnitOrders
+        Player.PrepareUnitOrders=function() return false end
+        assert(not p.order(atk,boss))
+        Player.PrepareUnitOrders=send
+        assert(p.order(atk,boss) and orders[atk]==3,"failed order was cached")
+        run._hero_idx,run._ui_debug=Entity.GetIndex(hero),true
+        p.selfplay.OnEntityHurt({source=boss,target=hero,ability=boss,damage=892})
+        assert(run.hurt["boss_cogliacci/?"]==892,"invalid ability was not handled")
+        p.set_task("dead")
+        assert(not run.hurt and not run.recent_dispatch,"stale damage or dispatch after death")
+        p.selfplay.OnEntityHurt({source=boss,target=hero,ability=ability("dark_carnival_cogliacci_unicycle_move"),damage=892})
+        assert(not run.hurt,"late damage in respawn window")
+    end
+    do
+        local before=order_count
+        local old=Modifier.GetRemainingTime
+        Modifier.GetRemainingTime=nil
+        run.encounter="bonus_tight_rope"
+        hero.abilities,hero.mods={},{}
+        p.ui.debug:Set(true)
+        local rope=p.sready.rope_riding
+        hero.mods.modifier_dark_carnival_walking_tight_rope=true
+        for _=1,30 do assert(rope(hero)) end
+        assert(run.rope_reported and p.phase_left()==45)
+        hero.mods={modifier_dark_carnival_tight_rope_walking=true}
+        assert(rope(hero))
+        hero.mods={}
+        hero.abilities.dark_carnival_tight_rope_jump=hero
+        assert(not rope(hero),"stale rope ability counted")
+        hero.abilities.dark_carnival_tight_rope_shield=ability("dark_carnival_tight_rope_shield")
+        assert(rope(hero) and not Modifier.GetRemainingTime and before==order_count,"rope ownership")
+        hero.abilities={}
+        Modifier.GetRemainingTime=old
+        p.ui.debug:Set(false)
+    end
+    do
+        local l=api.inspect
+        local r,ui,ach,gc,pick=l.collection,l.ui,l.ACH,l.gc,l.pick
+        local old,all,save=Player.GetTeamData,Players.GetAll,ach.save
+        local oldclock,oldstate,oldsend=world.clock,world.state,GC.SendMessage
+        local chosen=0
+        Players.GetAll=function() return {world.player} end
+        Player.GetTeamData=function() return {selected_hero_id=chosen} end
+        ach.save=function() end
+        world.clock,world.state=oldclock+40,Enum.GameState.DOTA_GAMERULES_STATE_HERO_SELECTION
+        local sent={}
+        GC.SendMessage=function(_,id) sent[id]=(sent[id] or 0)+1;return true end
+        l.routines.play_switch:Set(true)
+        ui.auto_pick:Set(true);ui.pick_mode:Set(3);ui.diff5_only:Set(true)
+        ui.unlock:Set(false);ui.farm:Set(false);ui.buy_points:Set(true)
+        ui.apply:Set(false);ui.pick_delay:Set(0);ui.ready:Set(false)
+        ach.mode_diff5_autobuy=true
+        for _,n in ipairs(l.ORDER) do ui.heroes:Set(n,n=="axe" or n=="crystal_maiden") end
+        ach.diff5_heroes={crystal_maiden=true}
+        l.autoplay.OnFrame()
+        l.account_id()
+        gc.known,gc.cogs,gc.level,gc.pending,gc.unlocked=true,98,67,nil,{}
+        gc.points,gc.inventory=nil,nil
+        local function tick() world.clock=world.clock+0.25;l.autoplay.OnFrame() end
+        tick()
+        assert(not sent[l.MSG.unlock] and not sent[l.MSG.buy_level] and r.saving() and
+            pick.pool_status:find("98/100",1,true) and not pick.current,"98 cogs must show shortage")
+        gc.cogs=100
+        tick();tick()
+        assert(sent[l.MSG.unlock]==1 and pick.unlock_sent=="axe" and not pick.current,"100 cogs unlock once")
+        gc.pending,gc.known,gc.cogs,gc.unlocked=nil,true,190,{[12012]=true}
+        tick()
+        assert(pick.current=="axe" and not sent[l.MSG.buy_level],"level bought before 5 clear")
+        chosen=l.HEROES.axe.id
+        tick()
+        assert(not sent[l.MSG.buy_level] and r.saving(),"manual pick consumed reserve")
+        ach.diff5_heroes.axe=true
+        tick()
+        assert(not r.saving() and sent[l.MSG.buy_level]==1,"level purchase not restored")
+        world.clock,world.state,GC.SendMessage=oldclock,oldstate,oldsend
+        Player.GetTeamData,Players.GetAll,ach.save=old,all,save
+    end
+    io.stdout:write("4.0.1: dispatch, unicycle handoff, death logs, rope API and 98/100 cogs OK\n")
+end
+
+local function acidChecks401()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,5100
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local p,run,hero,H=api.play,api.match,world.hero,api.haz
+    local D=p.use("assets.dc_dodger")
+    p.ui.enable:Set(true)
+    run.on,run.in_airlock,run.encounter=true,false,"combat_12_cosmic_voids"
+    p.shared.run_stage,p.shared.in_airlock,p.shared.dc_dodger_native_active=run.encounter,false,true
+    hero.items,hero.mods,hero.speed,hero.pos={},{},440,Vector(-190,342,128)
+    local oldFace,oldHull=NPC.GetTimeToFacePosition,NPC.GetHullRadius
+    NPC.GetTimeToFacePosition=function() return 0.03 end
+    NPC.GetHullRadius=function() return 24 end
+    H.reset();D.reset();H.tick(hero)
+    local function death(x,y)
+        local jelly=npc("npc_dota_dark_carnival_cosmic_jelly",3,x,y)
+        H.on_npc_dying(jelly);jelly.alive=false
+        world.t=world.t+0.04;H.tick(hero)
+    end
+    death(0,0)
+    local function path(speed,turn,lag,y,last,other)
+        return H.eval_segment(-190,y or 342,last or 240,y or 342,world.t,speed,nil,turn,{lag=lag,hull=24,other_ms=other})
+    end
+    local fast=path(440,0.03,0.09)
+    assert(fast.jelly_slack and fast.jelly_slack>0.20 and not fast.guarded and not fast.imminent_mid,"early passage blocked")
+    local oldFrame=GlobalVars.GetAbsFrameTime
+    GlobalVars.GetAbsFrameTime=function() return 0.21 end
+    assert(path(440,0.03,0.09).guarded,"stalled frame window ignored")
+    GlobalVars.GetAbsFrameTime=oldFrame
+    assert(path(255,0,0.09).guarded and path(440,0.03,0.09,342,240,240).guarded,"slow hero crossed")
+    assert(path(440,0.35,0.15).guarded and path(440,0.05,0.40).guarded,"turn/lag not considered")
+    assert(path(440,0,0.09,342,0).end_danger>0,"stopped inside predicted pool")
+    assert(path(440,0,0.09,0,500).guarded,"chord through centre")
+    assert(not path(440,0,0.09,380).guarded,"clear path")
+    local target=Vector(240,342,128)
+    local kind=Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION
+    local ctx={diff=5,items=false}
+    local gate=D.filter_order(hero,kind,nil,target,5,ctx)
+    assert(gate=="allow","short preview vetoed valid through path "..tostring(gate))
+    world.t=5100.41
+    hero.pos,hero.move_to=Vector(-36,342,128),target
+    p.shared.goal={x=240,y=342,until_t=5102}
+    H.tick(hero)
+    assert(D.tick(hero,ctx) and D.last_reason=="jelly_cross","reversed safe crossing "..tostring(D.last_reason))
+    hero.speed=170
+    world.t=5100.52;H.tick(hero)
+    D.tick(hero,ctx)
+    assert(D.last_reason~="jelly_cross","unexpected slow ignored")
+    hero.speed=440
+    death(230,342)
+    assert(path(1000,0,0.09).guarded,"overlap not checked")
+    world.t=5101.32
+    H.on_particle_create({index=89001,fullName="particles/alchemist_acid_spray.vpcf"})
+    H.on_particle_update({index=89001,controlPoint=0,position=Vector(0,0,128)})
+    H.on_particle_update({index=89001,controlPoint=1,position=Vector(330,0,0)})
+    H.tick(hero)
+    local live=H.eval_segment(-480,0,480,0,world.t,1700,nil,0,{lag=0.09,hull=24})
+    assert(live.guarded and not live.jelly_slack,"crossed active acid")
+    NPC.GetTimeToFacePosition,NPC.GetHullRadius=oldFace,oldHull
+    H.reset();D.reset()
+    io.stdout:write("4.0.1: jelly transit, approach, turn, latency, slow, overlap and pool OK\n")
+end
+
+local function bossChecks401()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,4600
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local p,run,hero=api.play,api.match,world.hero
+    local f,hb,spot,shared=p.fight,api.axe,p.spot,p.shared
+    local first,last="combat_15_cogliacci","combat_16_cogliacci_transformed"
+    local function unit(name,x,hp,damage)
+        local e=npc(name,3,x,0,{hp=hp,max_hp=hp,damage=damage or 40})
+        return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,max_hp=hp,visible=true,hull=24,weight=1}
+    end
+    run.on,run.encounter,run.objectives=true,last,{DefeatBoss=false}
+    p.ui.enable:Set(true)
+    p.ui.fight:Set(true)
+    p.ui.formation:Set(false)
+    p.ui.items:Set(false)
+    hero.name,hero.hp,hero.max_hp,hero.damage,hero.attack_range="npc_dota_hero_sniper",2778,2778,720,1050
+    hero.items,hero.abilities={},{}
+    local boss=unit("npc_dota_boss_cogliacci",940,104810)
+    boss.big,boss.weight=true,5
+    local function clown(x)
+        local u=unit("npc_dota_cogliacci_box_clown",x,4750,800)
+        u.on_me,u.closing,u.vx=true,true,-250
+        return u
+    end
+    local near,other=clown(305),clown(356)
+    do
+        local function press(list)
+            if spot.box_chaser then return spot.box_chaser(hero,list,hero.pos,1074) end
+        end
+        assert(press({boss,near,other})==near,"missed approaching 800-damage clown")
+        near.ally_engaged,other.ally_engaged=true,true
+        assert(not press({near,other}),"pursued ally's attackers")
+        near.ally_engaged,other.ally_engaged=false,false
+        other.vx,near.vx=250,250
+        assert(not press({near,other}),"retreating clowns kept focus")
+        near.vx,other.vx=-250,-250
+        local box=unit("npc_dota_cogliacci_summon_box",225,9)
+        box.prio_destroy=1500
+        assert(not press({near,other,box}),"clowns stole rescue")
+        box.npc.alive=false
+        boss.hp,boss.npc.hp=125,125
+        assert(not press({boss,near,other}),"ignored safe last shot")
+        boss.hp,boss.npc.hp=104810,104810
+        other.visible=false
+        near.los_me=false
+        assert(not press({near,other}),"hidden or blocked clown counted")
+        other.visible,near.los_me=true,true
+    end
+    do
+        local function publish(t)
+            if spot.publish_boss then spot.publish_boss(t) else shared.boss_active_name=nil end
+        end
+        local function wait(t) return spot.final_quiet and spot.final_quiet(hero,t) end
+        local old,lookup=f.enemies,spot.find_any_boss
+        f.enemies=function() return {} end
+        spot.find_any_boss=function() return nil end
+        spot.boss=boss.npc
+        publish(world.t)
+        spot.boss,spot.active=nil,true
+        publish(world.t+4)
+        assert(shared.boss_active_name==boss.name and not shared.stage_boss,"spotlight split stats or exposed hidden handle")
+        spot.active=false
+        publish(world.t+5)
+        assert(not shared.boss_active_name and not wait(world.t+5),"full-health teleport ended combat")
+        boss.hp,boss.npc.hp=1605,1605
+        spot.boss=boss.npc
+        publish(world.t+6)
+        boss.npc.alive,spot.boss=false,nil
+        publish(world.t+8)
+        assert(wait(world.t+8) and wait(world.t+14),"quiet finale caused repeated arena march")
+        assert(not shared.match_final_clear and not run.boss_killed,"inferred victory on disappearance")
+        run.encounter=first
+        assert(not wait(world.t+8),"final hold leaked to first form")
+        run.encounter=last
+        f.enemies=function() return {near} end
+        assert(not wait(world.t+8),"hold suppressed living adds")
+        f.enemies=function() return {} end
+        assert(not wait(world.t+16),"unbounded finale hold")
+        boss.npc.alive=true
+        assert(not wait(world.t+8),"live boss ignored after reappearance")
+        boss.hp,boss.npc.hp=104810,104810
+        publish(world.t+16)
+        f.enemies,spot.find_any_boss=old,lookup
+        world.t=world.t+18
+    end
+    do
+        local gren=ability("sniper_concussive_grenade",{behavior=B_POINT,cast_point=0.1,
+            specials={knockback_distance=475,knockback_duration=0.4,radius=375}})
+        hero.abilities={[0]=gren,[gren.name]=gren}
+        local ctx=f.context(hero,{near,boss},boss,"dc_selfplay",false)
+        ctx.boss_fight,ctx.boss_u,ctx.final_boss=true,boss,true
+        local eta
+        ctx.landing_safe=function(_,_,_,t,escape) if escape then eta=t end;return false end
+        assert(not hb.sniper(hero,ctx) and eta and math.abs(eta-0.5)<0.001,"lost Grenade landing time")
+        hero.abilities={}
+    end
+    do
+        local function step(list)
+            run.next_think,run.next_order,run.last_move,run.swing,run.anim=0,0,nil,nil,nil
+            run.peel,run.peel_retry,run.last_shot,run.flee_lock=nil,nil,nil,nil
+            shared.last_attack_t,shared.kiting_until,shared.dodge_until=nil,nil,nil
+            hero.attack,hero.move_to=nil,nil
+            p.combat_step(hero,list)
+        end
+        local old_grid=p.plates.grid_ok
+        local calls=0
+        p.plates.grid_ok=function(...) calls=calls+1;return old_grid(...) end
+        shared.dodge_resume_at=world.t-0.05
+        step({boss})
+        assert(hero.attack==boss.npc and calls==0,"ranged resume sampled unnecessary terrain")
+        p.plates.grid_ok=old_grid
+        world.t=world.t+1
+        shared.dodge_resume_at=world.t-0.05
+        step({near,other,boss})
+        assert(hero.attack~=boss.npc and (hero.move_to or hero.attack==near.npc or hero.attack==other.npc),
+            "boss resume ignored melee clowns")
+        world.t=world.t+1
+        shared.dodge_resume_at=world.t-0.05
+        near.x,near.npc.pos,near.vx=700,Vector(700,0,128),80
+        step({near,boss})
+        assert(hero.attack==boss.npc,"failed to resume with distant add")
+        world.t=world.t+1
+        shared.dodge_resume_at=nil
+        run.swing,run.next_order,run.anim,hero.attack=nil,0,{t=world.t-0.35,point=0.12},nil
+        p.combat_step(hero,{near})
+        assert(hero.attack==nil,"easy boss pump issued attack before cooldown")
+    end
+    do
+        local function event(who,id)
+            run.recent_dispatch={t=world.t}
+            p.selfplay.OnPrepareUnitOrders({npc=who,identifier=id,order=Enum.UnitOrder.DOTA_UNIT_ORDER_ATTACK_TARGET})
+            return run.recent_dispatch
+        end
+        assert(event(hero,"dc_selfplay") and event(world.allies[1],"dc_combo"),"other unit invalidated dispatch")
+        assert(not event(hero,"dc_combo") and not event(hero,"dc_dodger") and not event(hero,""),"external order left stale dispatch")
+        run.recent_dispatch={}
+        p.ext.dodge_step(world.t,true)
+        assert(not run.recent_dispatch,"dodge kept stale dispatch")
+        run.recent_dispatch,run.hurt={},{}
+        p.selfplay.OnGameEnd()
+        assert(not run.recent_dispatch and not run.hurt and not run.cog_identity,"session leak")
+    end
+    io.stdout:write("Boss 4.0.1: clown pressure, attack timing, resume, landing, spotlight, final quiet and dispatch OK\n")
+end
+
+local function shopChecks401()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,200
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local s,B,hero=api.storefront,api.B,world.hero
+    local prefix="item_dark_carnival_affix_"
+    hero.name,hero.items,hero.mods="npc_dota_hero_sniper",{},{}
+    local main=ability("item_desolator")
+    hero.items[0]=main
+    local old,gm,grid,send,read=B.AUG,B.game_mode,s.read_grid,s.net.send,s.affix_set
+    local scans,by,ids,filled=0,{},{},{[567]=true}
+    B.game_mode=function() return 1 end
+    B.AUG=setmetatable({read_affix_manager=function()
+        scans=scans+1
+        return {[main.idx]=by},filled,{[main.idx]=4},{[main.idx]=ids}
+    end},{__index=s.use("assets.dc_augments")})
+    do
+        assert(B.swap_hp_bonus(4,ability("item_aeon_disk"),"item_aeon_disk"))
+        assert(B.swap_hp_bonus(1,ability("item_hydras_breath"),"item_hydras_breath"))
+        assert(B.swap_hp_bonus(2,ability("item_power_treads"),"item_power_treads"))
+        assert(B.swap_hp_bonus(3,ability("item_dummy",{specials={strength=15}}),"item_dummy"))
+        by[0]=prefix.."event_npc_tiny_grow"
+        s.ui.swap_health:Set(true)
+        assert(B.swap_hp_bonus(0,main,main.name) and #B.box_plan(hero)==0)
+        for i=1,20 do assert(B.swap_hp_bonus(0,main,main.name)) end
+        assert(scans==1,"shop: manager queried on every item preview")
+        B.swap_rows[main.name].w:Set(2)
+        assert(B.box_plan(hero)[1].item==main,"shop: ignored explicit hide rule")
+        B.swap_rows[main.name].w:Set(0)
+        by[0],B.socket_changed_at=prefix.."event_npc_splashy_plunge_str_int",1
+        assert(B.swap_hp_bonus(0,main,main.name))
+        by[0],B.socket_changed_at=prefix.."event_npc_splashy_splash_str_agi",2
+        assert(B.swap_hp_bonus(0,main,main.name))
+        by[0],B.socket_changed_at=prefix.."event_npc_splashy_splash_agi_str",3
+        assert(not B.swap_hp_bonus(0,main,main.name),"shop: lost strength classified as gain")
+        by[0],B.socket_changed_at=nil,4
+        assert(not B.swap_hp_bonus(0,main,main.name) and scans==5,"shop: stale socket HP risk")
+        s.ui.swap_health:Set(false)
+    end
+    do
+        local native=Menu.Create("Miscellaneous","Other","Dark Carnival","Main","Final Boss"):Switch("The Box Inventory Shuffle",false)
+        native:Set(true)
+        B.update_swap_ui(hero,world.t)
+        local before=#orders
+        local stage="combat_15_cogliacci"
+        local function observe(hp)
+            world.t=world.t+0.6
+            hero.max_hp,hero.hp=hp,hp
+            B.observe_swap(hero,stage,world.t)
+            B.update_swap_ui(hero,world.t)
+        end
+        observe(2778)
+        hero.items[6],hero.items[0]=main,nil
+        observe(1838)
+        assert(B.swap_native and not B.swap_custom and s.ui.swap_hint:Visible() and s.ui.swap_hint.text:find("1838",1,true))
+        hero.items[6],hero.items[0]=nil,main
+        observe(2478)
+        assert(B.swap_observation.before==2778 and s.ui.swap_hint.text:find("2478",1,true))
+        observe(3138)
+        assert(not s.ui.swap_hint:Visible())
+        stage="combat_16_cogliacci_transformed"
+        observe(2778)
+        assert(B.swap_observation.stage==stage and not B.swap_observation.before)
+        observe(2138)
+        world.t=world.t-0.25
+        hero.items[6],hero.items[0]=main,nil
+        observe(1838)
+        assert(B.swap_observation.before==2778 and native:Get() and #orders==before and not B.pending_swap)
+        hero.items[6],hero.items[0]=nil,main
+        stage="combat_01"
+        observe(2778)
+        assert(not B.swap_observation and not s.ui.swap_hint:Visible())
+    end
+    do
+        s.read_grid=function() end
+        local moves,reads={},0
+        local pool={[61]=prefix.."item_stat_bonus",[62]=prefix.."item_stat_bonus",[63]=prefix.."item_stat_bonus"}
+        s.affix_set=function() reads=reads+1;return pool end
+        s.net.send=function(name,args)
+            assert(name=="dark_carnival_move_affix")
+            moves[#moves+1]=args[1][2]
+        end
+        local function step(t) return s.final_shop.step(t,1027,function(p) return tostring(p.index) end) end
+        B.shop_new_affixes={61,62,63}
+        assert(not step(1) and #moves==0,"shop: globally visible generic affix treated as ours")
+        B.loose_queue={61,62,63}
+        assert(step(2) and step(3.2) and step(4.4) and #moves==3)
+        local card={kind="scroll",index=3,price=500,aug={ability="sniper_assassinate_dc",rarity=3,worth=760}}
+        s.shop.specials={scrolls={card}}
+        assert(select(2,step(5.6))==card,"shop: three stale candidates blocked a fresh socket")
+        local count=reads
+        s.buyer.final=nil
+        hero.items[6]=ability("item_helm_of_iron_will")
+        assert(select(2,step(7))==card)
+        hero.items[6]=nil
+        assert(select(2,step(9))==card and reads==count and #moves==3,"shop: backpack movement reset failure budget")
+        pool[64]=prefix.."sniper_assassinate_dc"
+        s.buyer.final.bought=64
+        assert(step(10) and moves[4]==64,"shop: confirmed purchase was not placed")
+        local at=s.buyer.final.pending.socket
+        by[at],ids[at],filled[64]=pool[64],64,true
+        B.loose_queue={}
+        step(10.3)
+        assert(B.slotted_affixes[64] and not s.buyer.final.pending)
+        s.buyer.final.bought=65
+        pool[65]=prefix.."sniper_assassinate_dc"
+        assert(step(11) and moves[5]==65)
+        step(12.2)
+        assert(select(2,step(13.4))==nil,"shop: another scroll offered after failed paid placement")
+    end
+    B.AUG,B.game_mode,s.read_grid,s.net.send,s.affix_set=old,gm,grid,send,read
+    s.build.OnGameEnd()
+    io.stdout:write("4.0.1: shop HP affixes, native inventory observation, final placement and retry budget OK\n")
+end
+
+local function dodgeChecks401()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,2950
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,H=api.play,world.hero,api.haz
+    local D=play.use("assets.dc_dodger")
+    local npcs,shots=NPCs.InRadius,LinearProjectiles.GetAll
+    NPCs.InRadius=function() return {} end
+    LinearProjectiles.GetAll=function() return {} end
+    hero.items,hero.abilities,hero.pos={},{},Vector(0,0,128)
+    local stage=play.shared.run_stage
+    play.shared.run_stage="combat_16_cogliacci_transformed"
+    local function clear()
+        D.reset(); H.reset()
+        world.t=world.t+5
+        hero.move_to=nil
+        H.tick(hero)
+        return H.active_list()
+    end
+    local function cp(i,k,x,y,z)
+        H.on_particle_update({index=i,controlPoint=k,position=Vector(x,y or 0,z or 0)})
+    end
+    local function particle(i,label,source)
+        H.on_particle_create({index=i,fullName="particles/"..label..".vpcf",entity=source})
+    end
+    local function get(field,value)
+        H.tick(hero)
+        for _,h in ipairs(H.active_list()) do if h[field]==value then return h end end
+    end
+    local boss=npc("npc_dota_boss_cogliacci",3,800,1020)
+    local mod="modifier_dark_carnival_cogliacci_unicycle_move"
+    local bike=ability("dark_carnival_cogliacci_unicycle_move",{specials={speed=1300}})
+    boss.abilities={[0]=bike,[bike.name]=bike}
+    local kid="dark_carnival_broodmother_kidnap"
+    local brood=npc("npc_dota_dark_carnival_broodmother",3,-230,0)
+    local grab=ability(kid)
+    brood.abilities={[0]=grab,[kid]=grab}
+    local function hurt(src,name)
+        H.on_entity_hurt({source=src,target=hero,ability=ability(name),damage=250})
+    end
+    do
+        clear()
+        particle(401,"primal_beast_onslaught_range_finder",boss)
+        cp(401,1,1000,0,128)
+        H.tick(hero)
+        assert(not H.query(0,0,world.t).primary,"owner in box is not the start")
+        cp(401,0,-900,0,128)
+        H.on_particle_update_ent({index=401,controlPoint=0,entity=boss})
+        local h=get("id","pt:401")
+        assert(h and h.x==-900 and h.ux==1 and h.dist==1900 and h.beam_ready and h.w==225,"late CP0 or stale entity moved charge lane")
+        assert(H.query(0,266,world.t).primary and not H.query(0,268,world.t).primary,"KV radius + hero hull + line margin")
+        assert(not H.query(1200,200,world.t).primary,"rounded endpoint")
+        local draw=Render.PolyLine
+        local low,high,bottom=9999,0,0
+        Render.PolyLine=function(points,...)
+            if #points==15 then
+                for _,p in ipairs(points) do low=math.min(low,p.x);high=math.max(high,p.x);bottom=math.max(bottom,p.y) end
+            end
+            return draw(points,...)
+        end
+        H.draw(true)
+        Render.PolyLine=draw
+        assert(math.abs(low-843.3)<0.01 and math.abs(high-1086.7)<0.01 and math.abs(bottom-566.7)<0.01,"overlay extent disagrees with charge")
+        boss.pos=Vector(-570,0,128)
+        H.on_entity_create(boss)
+        boss.mods[mod]=true
+        world.t=world.t+1.18
+        local rider=get("label","cog_unicycle")
+        assert(rider and rider.vx>=1300 and #H.active_list()==1,"rider must replace old guide")
+        world.t=world.t+0.05;boss.pos=Vector(-498,0,128)
+        rider=get("label","cog_unicycle")
+        assert(rider and math.abs(rider.vx-1440)<1,"observed charge speed")
+        world.t=world.t+0.05
+        rider=get("label","cog_unicycle")
+        assert(math.abs(rider.vx-1440)<1,"repeated server position braked charge")
+        particle(402,"ringmaster_wheel_aoe",boss)
+        cp(402,0,0,0,128);cp(402,1,1200,0,0)
+        particle(403,"cogliacci_wheel_projectile_linear",boss)
+        cp(403,0,0,-450,128);cp(403,1,0,992)
+        local ring=get("id","pt:402")
+        local q=H.query(0,0,world.t)
+        assert(ring and ring.r==70 and q.min_tti==0 and q.count==3 and q.wheel_count==1 and q.primary.unicycle,"decal displaced moving boss during overlap")
+        local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+        Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+        Humanizer.IsSafeToCastOrder=function() return true end
+        D.tick(hero,{items=false,diff=5,is_boss=true,encounter=play.shared.run_stage})
+        Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+        local step=D.last_escape_step
+        assert(step and step.hero==hero and step.at==world.t and step.label=="cog_unicycle" and step.x and step.y,"accepted emergency step")
+        D.reset()
+        assert(not D.last_escape_step,"stale emergency step")
+        boss.mods[mod]=nil
+        world.t=world.t+0.04;H.tick(hero)
+        q=H.query(0,0,world.t)
+        assert(q.count==2 and q.primary.sh=="capsule" and q.primary.wheel and not H.query(240,0,world.t).primary,"stationary ring hid live wheel")
+    end
+    do
+        local list=clear()
+        local ball="dark_carnival_cogliacci_bounce_attack"
+        list[1]={sh="moving_unit",layer="unit",id="ball",x=0,y=0,z=128,t=3,dt="magic",r=210,t0=world.t,t_exp=world.t+1,
+            source_idx=boss.idx+100,bounce=true,lead=0.85,vx=0,vy=0,ability_name=ball}
+        H.shadow_tick(hero);world.t=world.t+0.16;hurt(boss,ball)
+        local det,miss,_,late,_,d=H.shadow_stats()
+        assert(det==1 and late==0 and miss==0 and d.proxy==1,"ball damage credited to its boss")
+        local axe=npc("npc_dota_hero_axe",3,0,0)
+        play.shared.run_stage="bonus_player_battle"
+        hurt(axe,"axe_counter_helix_dc")
+        play.shared.run_stage="combat_16_cogliacci_transformed"
+        hurt(boss,"item_dc_vermillion_robe")
+        hurt(axe,"axe_counter_helix_dc")
+        det,miss,_,late,_,d=H.shadow_stats()
+        assert(det==1 and miss==1 and d.raw==4 and d.arena==1 and d.instant==1,"PvP stage and immediate effects")
+        play.shared.in_airlock=true;H.shadow_tick(hero);play.shared.in_airlock=false
+        hurt(boss,ball)
+        det,miss=H.shadow_stats()
+        assert(det==1 and miss==2,"stale sample across airlock")
+    end
+    do
+        local list=clear()
+        list[1]={sh="zone",r=288,kidnap=true,precaution=true,id="brood",x=0,y=0,t=2,t0=world.t,t_exp=world.t+1,source_idx=brood.idx}
+        H.shadow_tick(hero);world.t=world.t+0.1;hurt(brood,kid)
+        world.t=world.t+0.5;hurt(brood,kid)
+        local det,miss,_,_,_,d=H.shadow_stats()
+        assert(det==0 and miss==1 and d.warning==1 and d.repeat_hit==1 and d.raw==2,"one grab, two hits, warning only")
+    end
+    do
+        clear()
+        H.on_projectile({source=brood,target=hero,ability=grab,handle=89,isAttack=false,dodgeable=true})
+        H.tick(hero)
+        assert(H.query(0,0,world.t).tracking_soon,"named Kidnap with absent speed")
+        NPCs.InRadius=function() return {brood} end
+        brood.pos=Vector(-470,0,128);hero.ranged=true;clear()
+        world.t=world.t+0.10;brood.pos=Vector(-420,0,128);H.tick(hero)
+        local q=H.query(0,0,world.t)
+        NPCs.InRadius=function() return {} end
+        assert(q.primary and q.primary.kidnap and q.primary.vx>0 and q.precaution_only,"approaching Brood, no actual cast yet")
+    end
+    do
+        clear()
+        local primal=npc("npc_dota_creature_primal_beast",3,-502,0)
+        local slam=ability("dark_carnival_primal_beast_pulverize",{cd=world.t+5})
+        primal.abilities={[0]=slam,[slam.name]=slam}
+        NPCs.InRadius=function() return {primal} end
+        local chan=NPC.IsChannellingAbility
+        NPC.IsChannellingAbility=function(n) return n==primal end
+        hurt(primal,slam.name)
+        world.t=world.t+0.12
+        local h=get("label","pulverize")
+        NPC.IsChannellingAbility=chan
+        NPCs.InRadius=function() return {} end
+        local det,miss=H.shadow_stats()
+        assert(h and h.r==600 and h.slam_at and det==0 and miss==1,"first actual slam may only protect against the next pulse")
+    end
+    do
+        clear()
+        local sven=npc("npc_dota_sven_automaton",3,-900,0)
+        local hammer=ability("dark_carnival_sven_automaton_storm_hammer",{phase=true})
+        sven.abilities={[0]=hammer,[hammer.name]=hammer}
+        local name,room=play.shared.boss_active_name,play.shared.run_stage
+        play.shared.boss_active_name,play.shared.run_stage=sven.name,"combat_9_sven_automaton"
+        H.on_unit_animation({unit=sven})
+        particle(404,"calldown_marker",sven)
+        cp(404,0,0,0,128);cp(404,1,275,-275,-275);cp(404,2,2.50)
+        local h=get("hammer",true)
+        play.shared.boss_active_name,play.shared.run_stage=name,room
+        assert(h and math.abs(h.eta-world.t-1.40)<0.001,"late marker cannot postpone Sven impact")
+    end
+    do
+        local list=clear()
+        for i=1,20 do
+            list[i]={wheel=true,layer="lin",sh="capsule",x=-500,y=20*i-210,z=128,ux=1,uy=0,vx=992,vy=0,spd=992,
+                dist=3000,w=70,r=70,t=3,dt="pure",label="wheel",t0=world.t,t_exp=world.t+4}
+        end
+        local w,m=Render.WorldToScreen,Render.TextSize
+        local count,measures,right,top=0,0,0,0
+        Render.WorldToScreen=function(v)
+            count=count+1;right=math.max(right,v.x);top=math.max(top,v.y)
+            return w(v)
+        end
+        Render.TextSize=function(...) measures=measures+1;return m(...) end
+        H.draw(true);H.draw(true)
+        Render.WorldToScreen,Render.TextSize=w,m
+        assert(math.abs(right-(-500+992*1.6+128))<0.01 and top==318,"saw contours, horizon and hero clearance")
+        assert(count==560 and measures<=1,"overlay for 20 lanes, two draws: "..count.." / "..measures)
+    end
+    clear()
+    NPCs.InRadius,LinearProjectiles.GetAll=npcs,shots
+    play.shared.run_stage=stage
+    io.stdout:write("4.0.1: overlapping rider, wheel, shadow classification and overlay cost OK\n")
+end
+
 local function bossChecks3898()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -21016,6 +21673,7 @@ end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
 if not profile or profile == "features" then
+    coreChecks401(); acidChecks401(); bossChecks401(); shopChecks401(); dodgeChecks401()
     bossChecks3898(); dodgeChecks3898(); heroChecks3898(); shopChecks3898()
     finaleChecks3897(); dodgeChecks3897(); heroChecks3897(); shopChecks3897()
     coreChecks3896(); dodgeChecks3896(); heroChecks3896(); shopChecks3896()

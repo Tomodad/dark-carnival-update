@@ -3141,6 +3141,11 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, for
 		if D.commit.sent then D.commit.retried=true end
 		D.commit.sent=true
 	end
+	-- Only an accepted move can own the next few frames. A hold, another
+	-- threat, a suppressed retry or a rejected order cannot renew this.
+	if not hold and def and hz and (hz.cog_speed or hz.unicycle) then
+		D.last_escape_step={hero=hero,at=def.gt,label="cog_unicycle",x=pt.x,y=pt.y}
+	else D.last_escape_step=nil end
 	D.issued_step = true
 	last_hold = hold == true
 	last_move_t = t
@@ -3150,7 +3155,11 @@ local function issue_dodge_move(hero, pt, hx, hy, why, hold, def, filter_fn, for
 		local d = (hx and hy) and math.sqrt((pt.x - hx) ^ 2 + (pt.y - hy) ^ 2) or 0
 		local extra=""
 		local h=forecast and forecast.primary
-		if h and (h.trample or h.pulverize or h.kick) and def and hx and hy then
+		if h and (h.cog_speed or h.unicycle) then
+			extra=string.format(" source=%s origin=(%.0f,%.0f) v=(%.0f,%.0f) width=%.0f path=%s",
+				h.unicycle and "rider" or h.static_beam and "guide" or "released",h.x,h.y,
+				h.vx or h.ux*h.cog_speed,h.vy or h.uy*h.cog_speed,h.w or h.r or 225,pt.safe and "clear" or "partial")
+		elseif h and (h.trample or h.pulverize or h.kick) and def and hx and hy then
 			extra=string.format(" src=(%.0f,%.0f) v=(%.0f,%.0f) r=%.0f path=%s",
 				h.x,h.y,h.vx or 0,h.vy or 0,h.r or 0,pt.primal_step and "gap" or (pt.safe and "clear" or "partial"))
 		elseif h and (h.landing=="smash" or h.landing=="frog") and def and hx and hy then
@@ -3282,6 +3291,22 @@ function D.keep_sidestep(prev,hero,p,dest_x,dest_y,def,blockers,filter)
 		or s.wheel_hits or s.bounce or s.blast_hit or s.landing)
 end
 
+-- Check the whole chord, not the short preview point inside it. Only a
+-- movement order can guarantee passage to the far edge. Attack-move can stop.
+function D.jelly_path(hero,p,x,y,def,filter_fn)
+	local dx,dy=x-p.x,y-p.y
+	local len=math.sqrt(dx*dx+dy*dy)
+	if len<1 or def.ms<=0 then return false end
+	local look=math.min(len,def.ms*1.25+32)
+	local a,b=p.x+dx*look/len,p.y+dy*look/len
+	local seg=HAZ.eval_segment(p.x,p.y,a,b,def.gt,def.ms,filter_fn,face_time(hero,a,b,p.z),
+		{lag=math.max(WHEEL_DELAY,auto_latency()+0.05),hull=def.hull,other_ms=def.other_ms})
+	if not seg.jelly_slack or seg.other_hit or seg.imminent_mid or seg.guarded or seg.wheel_hits
+		or seg.end_danger>0 or seg.outside_safe or seg.exposure>0 then return false end
+	local ok,direct=check_walkable(p.x,p.y,a,b,p.z)
+	return ok and direct
+end
+
 function D.filter_order(hero, kind, target, pos, diff, context, active)
 	if shared.auto_dodge_v4 and not shared.auto_dodge_v4:Get() then return 'allow',pos end
 	if not check_context(hero, context) then return "allow", pos end
@@ -3364,9 +3389,17 @@ function D.filter_order(hero, kind, target, pos, diff, context, active)
 	local cx, cy = hx + (dx / dl) * check_d, hy + (dy / dl) * check_d
 	local seg = HAZ.eval_segment(hx, hy, cx, cy, def.gt, def.ms, filter_fn, face_time(hero,cx,cy,hz_z), WHEEL_ORDER)
 	local imminent = seg.blast_hit or (kind == ORDER_ATK and seg.other_hit) or seg.bounce or seg.guarded or seg.wheel_hits or seg.outside_safe or seg.imminent_mid or (seg.end_danger > 0 and (seg.end_tti or 0) <= 0.55)
+	if seg.jelly_slack then
+		-- An attack-move can stop before it reaches the opposite edge.
+		if kind~=ORDER_MOVE then return "block",nil end
+		if not imminent and not D.jelly_path(hero,hpos,dest_x,dest_y,def,filter_fn) then return "block",nil end
+	end
 	if not imminent or (kind ~= ORDER_ATK and dl < 30 and not seg.blast_hit and not seg.bounce and not seg.guarded and not seg.landing and not seg.wheel_hits) then
 		return "allow", pos
 	end
+
+	if kind==ORDER_MOVE and seg.first_hit and seg.first_hit.jelly and not light and
+		D.jelly_path(hero,hpos,dest_x,dest_y,def,filter_fn) then return "allow",pos end
 
 	-- Order would walk straight into an imminent hazard! Slide laterally around it if a clear, crowd-safe detour exists.
 	local ux, uy = dx / dl, dy / dl
@@ -3547,7 +3580,7 @@ function D.tick(hero, ctx)
 	local light=#HAZ.safe_zones()>0 or (not rush_door and HAZ.light_handoff(def.gt))
 	local intent=light and "light" or (ctx and ctx.exit_x and "exit" or "fight")
 	if D.intent and D.intent~=intent then
-		D.commit,D.volley_path=nil,nil
+		D.commit,D.volley_path,D.last_escape_step=nil,nil,nil
 		last_move_x,last_move_y,last_move_defer_t=nil,nil,0
 		stall_streak.n,stall_streak.yield_until,stall_streak.yield_hazard=0,0,nil
 		stall_dirs,detour_side,detour_until={},0,0
@@ -3720,6 +3753,20 @@ function D.tick(hero, ctx)
 				q.max_tier, q.has_cc, q.all_exact_tti = route.max_tier, hit.cc, false
 				predictive_intercept = true
 			end
+		end
+	end
+
+	-- While already running a verified crossing, let the accepted move finish.
+	-- Re-evaluate every tick so slows, new pools and intersecting shots win.
+	if can_walk and not (track or spot_sz or q.outside_safe or q.spread) and q.primary and q.primary.jelly
+		and shared.goal and shared.goal.until_t and shared.goal.until_t>=def.gt and NPC.IsRunning(hero) then
+		local goal=shared.goal
+		local dx,dy=goal.x-hx,goal.y-hy
+		local fx,fy=hero_forward(hero)
+		if fx and dx*fx+dy*fy>0.94*math.sqrt(dx*dx+dy*dy)
+			and D.jelly_path(hero,hpos,goal.x,goal.y,def,filter_fn) then
+			D.commit,D.active,D.state,D.last_reason=nil,true,"step","jelly_cross"
+			return true
 		end
 	end
 
@@ -4282,6 +4329,7 @@ function D.draw_preview()
 end
 
 function D.reset()
+	D.last_escape_step=nil
 	D.intent=nil
 	D.difficulty,WHEEL_ORDER.lag,lat_cache.t=nil,WHEEL_DELAY,-1
 	D.motion_sample,WHEEL_ORDER.other_ms,D.turn_checked=nil,nil,nil

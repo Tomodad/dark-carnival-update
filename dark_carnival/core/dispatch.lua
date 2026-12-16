@@ -68,7 +68,7 @@ for name in pairs(__names) do
 				local t = os.clock()
 				if t >= (__err_at[pair[1]] or 0) then
 					__err_at[pair[1]] = t + 5
-					Log.Write("[DarkCarnival] Error in " .. pair[1] .. ": " .. tostring(r))
+					Log.Write("[DarkCarnival] Error in " .. pair[1] .. " [int3re " .. tostring(scope.DC_VERSION) .. "] " .. tostring(r))
 				end
 			elseif r == false then
 				result = false

@@ -36,16 +36,26 @@ local function grenade(hero,ctx,allow,hx,hy,near,d)
 	if not ab or not hb.ready_ok(hero,ab,ctx) then return false end
 	local push=scope.special(ab,{"knockback_distance"})
 	if push<=0 then push=475 end
+	local duration=scope.special(ab,{"knockback_duration"})
+	local cp=Ability.GetCastPoint(ab,false) or 0.1
+	local eta=cp+(duration>0 and duration or 0.4)
 	local ux,uy=(near.x-hx)/d,(near.y-hy)/d
 	local best,gain
 	for _,a in ipairs({0,0.54,-0.54,0.98,-0.98}) do
 		local dx,dy=ux*math.cos(a)-uy*math.sin(a),uy*math.cos(a)+ux*math.sin(a)
 		local x,y=hx-push*dx,hy-push*dy
 		local tx,ty=hx+dx*d*0.5,hy+dy*d*0.5
-		if dist(tx,ty,near.x,near.y)<=hb.radius(ab,375)-12 and fight.safe_dash(ctx,x,y,true)
+		if dist(tx,ty,near.x,near.y)<=hb.radius(ab,375)-12 and fight.safe_dash(ctx,x,y,true,eta)
 			and not (GridNav and GridNav.IsTraversable and not GridNav.IsTraversable(Vector(x,y,Entity.GetAbsOrigin(hero).z))) then
-			local n=hb.future_hits(ctx.units,x,y,310,0.48)
-			local score=hb.future_hits(ctx.units,tx,ty,360,0.15)-n*4-math.abs(a)
+			local n=hb.future_hits(ctx.units,x,y,310,eta)
+			local score=hb.future_hits(ctx.units,tx,ty,360,cp)-n*4-math.abs(a)
+			-- Among equally clear landings retain attack range on the boss.
+			local b=ctx.final_boss and ctx.boss_u
+			if b and fight.boss_available(b) then
+				local reach=(NPC.GetAttackRange(hero) or 550)+(NPC.GetAttackRangeBonus(hero) or 0)-8
+				local gap=dist(x,y,b.x+(b.vx or 0)*eta,b.y+(b.vy or 0)*eta)
+				if gap>reach then score=score-math.min(1.7,(gap-reach)/200) end
+			end
 			if n==0 and (not gain or gain<score) then best,gain={tx,ty},score end
 		end
 	end

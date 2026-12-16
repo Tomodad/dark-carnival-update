@@ -44,7 +44,7 @@ function side.reset_fx()
 	side.live_enc = nil
 	side.mbox_tries, side.mbox_bad, side.mbox_pos, side.mbox_last_move, side.mbox_saw_move = nil, nil, nil, nil, nil
 	side.mbox_started, side.mbox_saw_boxes, side.mbox_done, side.mbox_wait, side.mbox_mode, side.mbox_saw_spell, side.mbox_spell_has_charges = false, false, false, nil, nil, false, false
-	run.rope_fresh = true
+	run.rope_fresh,run.rope_reported = true,nil
 	run.had_crystal_at, run.crystal_yield_until = nil, nil
 	run.mbox_picking = false
 	shared.mbox_pick_phase = nil
@@ -714,6 +714,39 @@ end
 local rope = {logic = nil, surveyed = false, ready_logged = false, start_seen = nil, curtain_open = nil, on_since = nil, was_ready = nil, ready_pos = nil, ready_last_t = nil, enter_since = nil, prev_scan_pos = nil, open_logged = nil, exit_seen = nil, axis = nil, daggers = {}, last_pos = nil, still_since = nil, logged = {}}
 local ROPE_WALKING = "modifier_dark_carnival_walking_tight_rope"
 local ROPE_READY = "modifier_dark_carnival_tight_rope_ready"
+
+-- Only read the host widget. The crossing helper is a separate callback.
+-- The local phase clock is m_nPhaseTimeLeft; no global API patches.
+local function rope_helper_status()
+	if Menu and Menu.Find then
+		for _,tab in ipairs({"Main",""}) do
+			local ok,w=pcall(Menu.Find,"Miscellaneous","Other","Dark Carnival",tab,"Minigames Helpers","Tightrope Helper")
+			if ok and w and w.Get then
+				local read,enabled=pcall(w.Get,w)
+				if read and type(enabled)=="boolean" then return enabled and "on" or "off" end
+			end
+		end
+	end
+	return "unknown"
+end
+
+local function rope_button(hero,name)
+	local button=NPC.GetAbility(hero,name)
+	if not button or not Ability or not Ability.IsHidden then return false end
+	local ok,hidden=pcall(Ability.IsHidden,button)
+	return ok and hidden==false
+end
+
+function sready.rope_riding(hero)
+	local active=NPC.HasModifier(hero,ROPE_WALKING) or NPC.HasModifier(hero,"modifier_dark_carnival_tight_rope_walking")
+		or rope_button(hero,"dark_carnival_tight_rope_jump") or rope_button(hero,"dark_carnival_tight_rope_shield")
+	if active and not run.rope_reported and ui.debug:Get() then
+		run.rope_reported=true
+		log("rope", "int3re",scope.DC_VERSION,"input=yield","helper="..rope_helper_status(),
+			"phase="..tostring(phase_left()),"clock=m_nPhaseTimeLeft")
+	end
+	return active
+end
 
 
 -- start pad relative to the rope's logic unit, learned from the first walk
@@ -4858,11 +4891,7 @@ local function sideshow_step(hero, forced_kind)
 			plates.clear_nav_cache()
 			run.wall_cells = nil
 		end
-		local jump_ab = NPC.GetAbility(hero, "dark_carnival_tight_rope_jump")
-		local shield_ab = NPC.GetAbility(hero, "dark_carnival_tight_rope_shield")
-		local on_rope = NPC.HasModifier(hero, ROPE_WALKING)
-			or (jump_ab ~= nil and not Ability.IsHidden(jump_ab))
-			or (shield_ab ~= nil and not Ability.IsHidden(shield_ab))
+		local on_rope = sready.rope_riding(hero)
 		local is_ready = NPC.HasModifier(hero, ROPE_READY)
 		-- 1) Round is OVER: grab nearby post-round coins/drops first, then hand straight back to stage_step!
 		if backstage_open() and not on_rope then

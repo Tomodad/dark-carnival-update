@@ -47,11 +47,13 @@ local function active_ok()
 end
 
 local M = {}
+local overlay
 
 function M.OnUpdate()
 	DODGER.retry_umbrella_restore()
 	if not in_carnival() then return end
-	DODGER.set_preview(ui_overlay:Get() == true)
+	overlay=ui_overlay:Get()==true
+	DODGER.set_preview(overlay)
 	HAZ.enable_bus(true)
 	local hero = Heroes and Heroes.GetLocal and Heroes.GetLocal() or nil
 	if not hero then return end
@@ -90,7 +92,7 @@ local function draw_notice()
     if not card or card.ev~=ev then
         card={ev=ev,lines=notice_lines(ev),until_t=now+(ev.mask==0 and 3 or 10)}
     end
-    if now>=card.until_t then return end
+    if now>=card.until_t then card.expired=true; return end
     notice_font=notice_font or Render.LoadFont("Inter",Enum.FontCreate.FONTFLAG_ANTIALIAS,600)
     if not notice_font then return end
     local screen=Render.ScreenSize()
@@ -121,9 +123,11 @@ local function draw_notice()
 end
 
 function M.OnDraw()
+	local ev=DODGER.umbrella_notice
+	if not overlay and (not ev or (card and card.ev==ev and card.expired)) then return end
 	if not active_ok() then return end
-    draw_notice()
-	if ui_overlay:Get() ~= true then return end
+	if ev then draw_notice() end
+	if not overlay then return end
 	HAZ.draw(true)
 	DODGER.draw_preview()
 end
@@ -232,15 +236,16 @@ function M.OnPreReload()
 end
 
 function M.OnGameEnd()
-	local det, miss, pct, late, ambiguous = HAZ.shadow_stats()
+	local det, miss, pct, late, ambiguous, detail = HAZ.shadow_stats()
 	if Log and Log.Write then
-		Log.Write(string.format("[DC-Shadow] Match summary: Coverage=%s (detected=%d, under100ms=%d, missed=%d, ambiguous=%d)",
-			pct and string.format("%.1f%%",pct) or "N/A", det, late, miss, ambiguous))
+		Log.Write(string.format("[DC-Shadow] Match summary: Coverage=%s (detected=%d, under100ms=%d, missed=%d, ambiguous=%d) raw=%d arena=%d instant=%d repeat=%d warningOnly=%d earlyHit=%d proxy=%d",
+			pct and string.format("%.1f%%",pct) or "N/A",det,late,miss,ambiguous,
+			detail.raw,detail.arena,detail.instant,detail.repeat_hit,detail.warning,detail.timing,detail.proxy))
 	end
 	HAZ.reset()
 	HAZ.enable_bus(false)
 	DODGER.release()
-    card=nil
+    card,overlay=nil,nil
 	in_mode_v, in_mode_t = false, 0
 end
 

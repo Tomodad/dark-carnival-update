@@ -390,6 +390,38 @@ local function diff5_purchase()
 	return next_unlock(taken)
 end
 
+-- Spending permission and pick availability are different. A teammate can
+-- temporarily occupy a hero, and a manual selection can end this draft.
+-- Neither completes a missing Difficulty 5 victory.
+local function saving_for_diff5()
+	if not (diff5_active() and (ui.unlock:Get() or ACH.mode_diff5_autobuy)) then return false end
+	if not gc.known then return true end
+	local names=diff5_fallback() and ORDER or hero_order()
+	for _,n in ipairs(names) do
+		if HEROES[n] and not ACH.has_diff5(n) and (ui.pick_mode:Get()~=7 or ui.heroes:Get(n) or is_unlocked(n)) then
+			return true
+		end
+	end
+	return false
+end
+
+local function unlock_status(taken)
+	if pick.unlock_sent then
+		return (PAGES.is_ru and "5+ · жду подтверждения открытия " or "5+ · awaiting unlock confirmation for ")..pick.unlock_sent
+	end
+	local name=next_unlock(taken)
+	if not name then return end
+	if not (ui.unlock:Get() or ACH.mode_diff5_autobuy) then
+		return (PAGES.is_ru and "5+ · автооткрытие выключено · " or "5+ · auto-unlock disabled · ")..name
+	end
+	local balance=math.floor(tonumber(gc.cogs) or 0)
+	if balance<UNLOCK_COST then
+		return string.format(PAGES.is_ru and "5+ · %s · шестерёнки %d/%d · не хватает %d · выберите героя вручную"
+			or "5+ · %s · cogs %d/%d · need %d more · pick manually",name,balance,UNLOCK_COST,UNLOCK_COST-balance)
+	end
+	return (PAGES.is_ru and "5+ · открытие доступно · " or "5+ · unlock available · ")..name
+end
+
 local function upgrade_step()
 	if not protobuf then return end
 	if not account_id() then return end
@@ -416,7 +448,7 @@ local function upgrade_step()
 		end
 		return
 	end
-	if not (d5 and name) and ui.buy_points:Get() then
+	if ui.buy_points:Get() and gc.level<LEVEL_MAX and gc.cogs>=level_cost(gc.level) and not saving_for_diff5() then
 		local n = affordable_levels(gc.level, gc.cogs)
 		if n > 0 then
 			send_gc("CMsgClientToGCDarkCarnivalPurchaseBlessingLevel", {current_level = gc.level, num_levels = n},
@@ -731,7 +763,7 @@ local function try_pick()
 		if diff5_rot and #order==0 and ((checked or 0)>0 or diff5_fallback()) then
 			pool_status(PAGES.is_ru and "5+ · все подходящие герои пройдены" or "5+ · all eligible heroes cleared")
 		elseif diff5_rot and #order>0 then
-			pool_status(PAGES.is_ru and "5+ · нет свободных героев без победы" or "5+ · no available uncleared heroes")
+			pool_status(unlock_status(taken) or (PAGES.is_ru and "5+ · нет свободных героев без победы" or "5+ · no available uncleared heroes"))
 		elseif #order==0 and mode_idx~=7 then
 			pool_status(PAGES.is_ru and "Отметьте героев в списке" or "Check heroes in Hero Priority")
 		else
@@ -741,7 +773,7 @@ local function try_pick()
 end
 
 scope.collection={rank=collection_order,remember=remember_selection,pick=try_pick,next_unlock=next_unlock,
-	order=hero_order,chosen=chosen_hero,fit=fit_for,purchase=diff5_purchase}
+	order=hero_order,chosen=chosen_hero,fit=fit_for,purchase=diff5_purchase,saving=saving_for_diff5}
 
 local READY_BTN_JS = [[
 (function(){

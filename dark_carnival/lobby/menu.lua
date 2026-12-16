@@ -145,7 +145,9 @@ ui.apply:ToolTip(S.apply_tip)
 local upg_gear = ui.apply:Gear("Upgrade Settings")
 ui.buy_points = upg_gear:Find("Buy Points With Cogs") or upg_gear:Switch("Buy Points With Cogs", false, "\u{f013}")
 ui.buy_points:ForceLocalization(S.buy_points)
-ui.buy_points:ToolTip(S.buy_tip)
+ui.buy_points:ToolTip(S.buy_tip..(PAGES.is_ru
+	and " При включённом автооткрытии в режиме 5+ сначала завершите прохождения за подходящих героев. До этого шестерёнки сохраняются."
+	or " With 5+ auto-unlock enabled, cogs are saved until all eligible heroes have a Difficulty 5 clear."))
 ui.apply_now = upg_gear:Find("Apply Now") or upg_gear:Button("Apply Now", function() end)
 ui.apply_now:ForceLocalization(S.apply_now)
 

@@ -512,10 +512,10 @@ local function stage_step(hero)
 	if not run.safe then run.safe = pos end
 	-- Never interrupt an active outpost/objective channel (unless spotlight forces moving, the door is open,
 	-- a washout crowd is closing in, or we're critically hurt — then the channel is over, run!)
-	local ch_foes = ui.fight:Get() and fight.enemies(hero, pos, 520) or {}
 	local unsafe_loot = ext.loot_unsafe(hero,fight.enemies(hero,pos,650))
 	if __hero_channel_like(hero)
-		and not spot.active and not backstage_open() and hp_frac(hero) >= 0.24 and #ch_foes < 6 then
+		and not spot.active and not backstage_open() and hp_frac(hero) >= 0.24
+		and (not ui.fight:Get() or #fight.enemies(hero,pos,520)<6) then
 		set_task("optional", "channel")
 		return true
 	end
@@ -1818,7 +1818,7 @@ local function stage_step(hero)
 		end
 		-- If a boss/penultimate room hasn't started yet (0 enemies, gate closed) and buttons are still ahead in fog,
 		-- step forward toward the arena center / hint instead of idling at the entrance!
-		if not open and not is_brawl and #fight.enemies(hero, pos, 3200) == 0 and (wants("DefeatBoss") or wants("StandOnPressurePlate") or is_boss_enc) then
+		if not open and not is_brawl and quiet_no_enemies and (wants("DefeatBoss") or wants("StandOnPressurePlate") or is_boss_enc) then
 			local amid = hint_spot(hero) or spot.arena_center(hero, pos)
 			if amid and (amid - pos):Length2D() > 280 then
 				set_task(wants("StandOnPressurePlate") and "plate_go" or "approach")
@@ -1833,7 +1833,7 @@ local function stage_step(hero)
 	-- (`next(run.objectives) == nil`) and `left == nil`, `exit == nil` until heroes step onto the stage!
 	-- NEVER stand idle behind an open curtain: follow forward allies, enter arena center, or push along
 	-- the longest open GridNav ray into the boss room immediately!
-	local curtain_quiet = (not open) and (not is_brawl) and (#fight.enemies(hero, pos, 3200) == 0)
+	local curtain_quiet = (not open) and (not is_brawl) and quiet_no_enemies
 		and (wants("DefeatBoss") or is_boss_stage or (next(run.objectives or {}) == nil)
 			or ((shared.round_num or 0) >= 13)
 			or (run.curtain_opened_at ~= nil and (now() - run.curtain_opened_at) <= 30.0))
@@ -2166,6 +2166,21 @@ function ext.control_locked(hero)
 		or (ms.MODIFIER_STATE_TAUNTED and NPC.HasState(hero,ms.MODIFIER_STATE_TAUNTED))
 end
 
+-- The transformed boss can leave the map several seconds before POST_GAME.
+-- A quiet arena is not a new entrance in this brief gap. Never declare a
+-- kill here, and release the hold immediately if a target becomes available.
+function spot.final_quiet(hero,t)
+	local id=run.cog_identity
+	if not id or not id.low or id.room~="combat_16_cogliacci_transformed" or id.room~=run.encounter
+		or t<id.at or t-id.at>9 or run.in_airlock or run.backstage_open or run.in_vestibule
+		or run.boss_killed or run.minigame or run.dialog or spot.active or shared.dc_spotlight_active
+		or shared.dc_dodger_pending or not ui.fight:Get() or backstage_open() then return false end
+	if id.npc and Entity.IsEntity(id.npc) and Entity.IsAlive(id.npc) and not Entity.IsDormant(id.npc) then return false end
+	local p=Entity.GetAbsOrigin(hero)
+	if not p or #fight.enemies(hero,p,3400)>0 or spot.find_any_boss(hero,p) then return false end
+	return true
+end
+
 local function think(hero)
 	if not Entity.IsAlive(hero) then
 		set_task("dead")
@@ -2186,6 +2201,11 @@ local function think(hero)
 		if recalled then log("recall chakram", name, reason); return end
 	end
 	if handle_dialog(hero) then return end
+	if spot.final_quiet(hero,now()) then
+		run.cog_chase,run.boss_path=nil,nil
+		set_task("hold","final result")
+		return
+	end
 	-- Quiet boss/curtain room watchdog: curtain already open, boss hasn't spawned (or HUD objectives went empty),
 	-- yet NOTHING got ordered for 2s. Force an immediate entry step into the arena!
 	-- NEVER fire once the exit gate is open, boss is dead, hero is waiting in backstage vestibule,
@@ -2283,6 +2303,7 @@ end
 -- A step before the attack point cancels the windup. A shot already
 -- released still has its normal cooldown. A deferred order cancels neither.
 function ext.dodge_step(t,issued)
+	run.recent_dispatch=nil
 	run.redirect_move=nil
 	run.largo_walk=nil
 	run.breakout=nil
@@ -2402,6 +2423,45 @@ end
 
 function scope.routines.autoplay_state()
     return ui.enable:Get() and (not run.armed or run.on),ui.fight:Get(),ui.native_dodge
+end
+
+-- Keep the phase identity during a short spotlight visibility gap. The
+-- old handle must never be published as a combat target while hidden.
+function spot.publish_boss(t)
+	local boss=spot.boss
+	if not (run.in_airlock or run.boss_killed or run.backstage_open) and boss
+		and Entity.IsEntity(boss) and Entity.IsAlive(boss) and not Entity.IsDormant(boss)
+		and spot.is_stage_boss(boss) then
+		local ok,name=pcall(NPC.GetUnitName,boss)
+		if ok and type(name)=="string" and name~="" then
+			shared.stage_boss,shared.is_stage_boss,shared.boss_active_name=boss,spot.is_stage_boss,name
+			if spot.cog_room() and (name=="npc_dota_boss_cogliacci" or name=="npc_dota_practice_cogliacci") then
+				local id=run.cog_identity or {}
+				if id.room~=run.encounter or id.npc~=boss or t<id.at then id.light=nil end
+				id.room,id.name,id.at,id.npc=run.encounter,name,t,boss
+				local hp,cap=Entity.GetHealth(boss),Entity.GetMaxHealth(boss)
+				id.low=hp and cap and cap>0 and hp>0 and hp<=cap*0.05
+				run.cog_identity=id
+			else run.cog_identity=nil end
+			return
+		end
+	end
+	shared.stage_boss=nil
+	local id=run.cog_identity
+	if id and id.room==run.encounter and t>=id.at and t-id.at<=9
+		and not (run.in_airlock or run.boss_killed or run.backstage_open or run.final_transition) then
+		if spot.active or shared.dc_spotlight_active then
+			id.light=t
+			shared.boss_active_name=id.name
+			return
+		end
+		-- Let the next scheduled boss scan run after the lights go out.
+		if id.light and t>=id.light and t-id.light<=0.85 then
+			shared.boss_active_name=id.name
+			return
+		end
+	else run.cog_identity=nil end
+	shared.boss_active_name=nil
 end
 
 local function selfplay_on_update_body()
@@ -2700,15 +2760,7 @@ local function selfplay_on_update_body()
 	if not polled then read_hud() end
 	survey_optional(hero)
 	if Entity.IsAlive(hero) then spot.scan(hero, t) else spot.active, spot.aim, spot.best = false, nil, nil end
-	-- Publish active stage-boss name for Boss DPS/Dodge Telemetry (`tg_party`)
-	if not run.in_airlock and spot.boss and Entity.IsEntity(spot.boss) and Entity.IsAlive(spot.boss)
-		and spot.is_stage_boss(spot.boss) then
-		shared.stage_boss, shared.is_stage_boss = spot.boss, spot.is_stage_boss
-		local ok_bn, bnm = pcall(NPC.GetUnitName, spot.boss)
-		shared.boss_active_name = (ok_bn and type(bnm) == "string" and bnm ~= "") and bnm or shared.boss_active_name
-	else
-		shared.boss_active_name,shared.stage_boss = nil,nil
-	end
+	spot.publish_boss(t)
 	if side.uni_unstick(hero, t) then return end
 	if t >= (run.next_beat or 0) and Entity.IsAlive(hero) then
 		run.next_beat = t + 1
@@ -2723,15 +2775,7 @@ local function selfplay_on_update_body()
 				Entity.GetAbsOrigin(hero).x, Entity.GetAbsOrigin(hero).y) or "-")..shield)
 		log("combat", string.format("think %.1fms swings %d xp %.0f ", run.think_ms or 0, run.attacks or 0, Hero.GetCurrentXP(hero)) .. (run.dbg or ""))
 		run.think_ms, run.dbg, run.attacks = 0, nil, 0
-		if run.hurt then
-			local rows = {}
-			for k, v in pairs(run.hurt) do rows[#rows + 1] = {k, v} end
-			table.sort(rows, function(a, b) return a[2] > b[2] end)
-			local parts = {}
-			for i = 1, math.min(4, #rows) do parts[i] = string.format("%s %.0f", rows[i][1], rows[i][2]) end
-			log("hurt", table.concat(parts, ", "))
-			run.hurt = nil
-		end
+		scope.flush_hurt()
 	end
 	if t >= (run._obj_log_next or 0) then
 		run._obj_log_next = t + 0.25
@@ -2940,9 +2984,11 @@ function selfplay.OnPrepareUnitOrders(data)
 		and not Input.IsKeyDown(Enum.ButtonCode.KEY_MOUSE2) then return false end
 	if not data or not run.on or not in_mode() then return true end
 	local id = data.identifier or ""
-	if id == TAG or id == "dc_dodger" or id == "dc_combo" then return true end
+	if id == TAG then return true end
 	if data.npc and data.npc ~= Heroes.GetLocal() then return true end
 	if data.player and data.player ~= Players.GetLocal() then return true end
+	run.recent_dispatch=nil
+	if id == "dc_dodger" or id == "dc_combo" then return true end
 	if data.ability and fight.manual_chakram then fight.manual_chakram(data.ability) end
 	if data.order == ORDER.DOTA_UNIT_ORDER_CAST_TOGGLE and data.ability then
 		local ok, name = pcall(Ability.GetName, data.ability)
@@ -3071,7 +3117,7 @@ function selfplay.OnGameEnd()
 	run.interaction, run.interact_retry = nil, nil
 	run.outposts_cleared,run.outpost_room,run.obj_done=nil,nil,nil
 	run.sb_exit_cast,run.sb_check,run.hit_at,run.peel,run.peel_retry=nil,nil,nil,nil,nil
-	run.final_transition,run.boss_path = nil,nil
+	run.final_transition,run.boss_path,run.recent_dispatch,run.cog_identity,run.hurt=nil,nil,nil,nil,nil
 	run.last_combat_room,run.cog_wait_objective,run.boss_dps_t=nil,nil,nil
 	run.minigame, run.external_until, run.pt_cycle, run.pt_next = false, nil, nil, 0
     run.pt_press,run.pt_scan=nil,nil
