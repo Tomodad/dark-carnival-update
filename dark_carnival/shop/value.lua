@@ -1357,7 +1357,8 @@ local function augment_worth(aug, host, prof, v, state)
 	-- otherwise overpriced junk looks "valuable"! Compare real tier worth against offer price instead.
 	local base = is_scroll and math.max(aug.scroll_price * 0.72, tier_g) or tier_g
 	local id = (aug.ability or ""):gsub("^item_dark_carnival_affix_","")
-	base=base*hw_affix(id)
+	local synergy=B.affix_fit(id,prof,v,host)
+	base=base*hw_affix(id)*synergy
 	local pct = 0
 	for _, line in ipairs(aug.lines) do pct = math.max(pct, tonumber(line:match("(%d+)%%")) or 0) end
 
@@ -1482,7 +1483,7 @@ local function augment_worth(aug, host, prof, v, state)
 		return base * stat_mult * (0.76 + 0.24 * heur), main, top_scroll
 	end
 	if is_scroll then
-		local sc_base = math.max(aug.scroll_price * 0.64, tier_g)*hw_affix(id)
+		local sc_base = math.max(aug.scroll_price * 0.64, tier_g)*hw_affix(id)*synergy
 		return sc_base * f * kinds, main, (main and kinds >= 1.25)
 	end
 	-- Item-attached augment: apply both ability/line fit AND dc-build-brain stat_mult!

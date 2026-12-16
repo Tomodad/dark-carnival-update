@@ -195,7 +195,8 @@ function B.purchase_block(name,refresh)
 	if B.largo_crit(name) then return "largo_crit" end
 	if type(name)~="string" then return end
 	if name:sub(1,12)=="item_recipe_" then name="item_"..name:sub(13) end
-    if B.skip_souvenir(name) then return "skip_souvenir" end
+	if B.excluded and B.excluded(name) then return "user_ban" end
+	if B.skip_souvenir(name) then return "skip_souvenir" end
 	if name=="item_mask_of_madness" or name=="item_dc_mask_of_madness"
 		or name=="item_slippers_of_the_abyss" or name=="item_dc_slippers_of_the_abyss" then
 		local key=hero_key()
@@ -375,9 +376,9 @@ function B.run_vector(by_item)
 	local c = B._run_vec_c
 	local hero = Heroes.GetLocal()
 	if not by_item and c and c.hero==hero and c.changed==B.socket_changed_at and t < c.until_t then return c.vec end
-	local vec = {spell = 0, phys = 0, tank = 0, summon = 0}
+	local vec = {spell = 0, phys = 0, tank = 0, summon = 0,held={},affixes={}}
 	if hero and Entity.IsEntity(hero) then
-		local held={}
+		local held=vec.held
 		local function classify_text(s)
 			if not s or s == "" then return end
 			local ls = s:lower():gsub("^item_dark_carnival_affix_","")
@@ -389,8 +390,10 @@ function B.run_vector(by_item)
 				return
 			end
 			local key=ls:match("^modifier_item_dark_carnival_relic_(.+)$") or ls:match("^modifier_dark_carnival_relic_(.+)$")
+				or ls:match("^modifier_item_dark_carnival_souvenir_(.+)$")
 			if key then
-				if not scope.ITEM_IDS["item_dark_carnival_relic_"..key] or held[key] or B.skip_souvenir(key) then return end
+				if not scope.ITEM_IDS["item_dark_carnival_relic_"..key] or held[key] then return end
+				if B.skip_souvenir(key) then held[key]=true;return end
 				held[key]=true
 				if relic_role[key] then
 					local role=relic_role[key]
@@ -439,7 +442,12 @@ function B.run_vector(by_item)
 				local item=NPC.GetItemByIndex(hero,slot)
 				local row=item and by_item[Entity.GetIndex(item)]
 				if row then
-					for _,nm in pairs(row) do classify_text(nm) end
+					for _,nm in pairs(row) do
+						if type(nm)=="string" then
+							classify_text(nm)
+							vec.affixes[#vec.affixes+1]=nm:lower():gsub("^item_dark_carnival_affix_","")
+						end
+					end
 				end
 			end
 		end
@@ -454,7 +462,7 @@ function B.run_synergy_mult(name, mult)
 	local vec = B.run_vector()
 	local best_v = 1
 	for k, v in pairs(vec) do
-		if v>best_v and B.SYNERGY_ITEMS[k] and B.SYNERGY_ITEMS[k][name] then best_v=v end
+		if type(v)=="number" and v>best_v and B.SYNERGY_ITEMS[k] and B.SYNERGY_ITEMS[k][name] then best_v=v end
 	end
 	if best_v>=2 then
 		local bonus = math.min(0.14, 0.04 + (best_v - 2) * 0.025)

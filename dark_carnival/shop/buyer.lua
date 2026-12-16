@@ -1742,7 +1742,7 @@ function B.manage_pins(money,reserve)
 				local gain_ok = started_craft or (o.gain == nil) or (o.gain > 0)
 				local is_good_part = c_parent ~= nil and c_depth == 1 and (o.mult or 0) >= 0.90 and not B.is_raw_component(o.item)
 				local is_good_upg = (o.is_upgrade and owned_real > 0 and (o.mult or 0) >= 0.85) or is_guided_boot
-				local is_wanted = started_craft
+				local is_wanted = started_craft or (gain_ok and B.wanted(o.item))
 					or is_ach_relic
 					or is_ach_part
 					or (gain_ok and (
@@ -1755,6 +1755,7 @@ function B.manage_pins(money,reserve)
 					))
 				if is_wanted then
 					local pri = (started_craft and 5000 or 0) + (paid and 12000 or 0)
+						+ (B.wanted(o.item) and 4200 or 0)
 						+ (is_ach_relic and 4200 or 0)
 						+ (is_ach_part and (ach_rp_sib_pin > 0 and 2700 or 1900) or 0)
 						+ (o.is_core and 2900 or 0)

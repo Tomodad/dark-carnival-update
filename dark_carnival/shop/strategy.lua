@@ -68,6 +68,18 @@ function B.observe_combat(hero,t)
 	local enemies=use("assets.dc_fight").enemies(hero,Entity.GetAbsOrigin(hero),1000)
 	if #enemies==0 then return end
 	r.n=r.n+1
+	r.seconds=r.n*0.5
+	r.foes=(r.foes or 0)+#enemies
+	B.confirm_loadout(hero)
+	if (r.n-1)%10==0 then
+		r.mana_cycle=0
+		for i=0,5 do
+			local ab=NPC.GetAbilityByIndex(hero,i)
+			if ab and (Ability.GetLevel(ab) or 0)>0 and not Ability.IsHidden(ab) then
+				r.mana_cycle=r.mana_cycle+math.max(0,Ability.GetManaCost(ab) or 0)
+			end
+		end
+	end
 	if #enemies>=5 then r.crowd=r.crowd+1 end
 	if NPC.IsAttacking(hero) then r.attacks=r.attacks+1 end
 	r.max_hp=Entity.GetMaxHealth(hero)
@@ -284,6 +296,7 @@ function B.prepare_route(c,st)
 	local prof=c.prof
 	c.income,c.sampled=B.shop_budget(c.round,st.money)
 	prof.fill_budget=fill_budget(c,st,st.money)
+	if prof.bias then B.history_for(c,st); B.adapt_route(c,st,B.boss_hint(c)) end
 	local boots,damage,speed,cores,aoe,_,_,spell=equipped_roles(st)
 	local hero=Heroes.GetLocal()
 	c.jaw=hero and use("assets.dc_fight").has_relic(hero,"jaw_of_the_vile")
@@ -462,7 +475,7 @@ function B.strategy_gain(o,base,st,c)
 	end
 	local synergy=standout and 1 or o.aug_fit=="good" and 0.75 or 0.35
 	for k,n in pairs(c.vector) do
-		if n>=2 and B.SYNERGY_ITEMS[k] and B.SYNERGY_ITEMS[k][id] then synergy=math.max(synergy,0.85) end
+		if type(n)=="number" and n>=2 and B.SYNERGY_ITEMS[k] and B.SYNERGY_ITEMS[k][id] then synergy=math.max(synergy,0.85) end
 	end
 	local row=B.item_stat(c.view,id)
 	local confidence=0.5
@@ -523,6 +536,7 @@ end
 -- Keep offer metadata from speculative purchases out of pinning and
 -- the live buyer. A trial receives a shallow copy_shop_table and an isolated inventory.
 function B.shop_gain(o,st,ctx,trial)
+	if B.excluded(o.item) or B.excluded(o.part_item) then return -9999 end
 	local raw,rep=o.worth(st,trial and o or nil)
 	if not raw then return -9999,rep end
 	-- The achievement bonus must never pay for displacing a finished core.
@@ -532,6 +546,11 @@ function B.shop_gain(o,st,ctx,trial)
 	end
 	local value,defer,why=B.strategy_gain(o,raw,st,ctx)
 	o.defer,o.strategy=defer,why
+	if ctx.metrics then value=B.adaptive_gain(o,value,rep,st,ctx) end
+	if not defer and value>0 and not ctx.spike and (B.wanted(o.item) or B.wanted(o.parent_item)) then
+		value=value+math.max(value*0.45,700)
+		o.strategy="priority"
+	end
 	return value,rep
 end
 
@@ -671,6 +690,7 @@ function build.OnUpdate()
 	-- more work only when there is time, preserving small slices at normal FPS.
 	shop.frame_dt=(delta>0 and delta<=3.0) and delta or 0
 	local hero=Heroes.GetLocal()
+	if hero then B.preview_hero() end
 	B.observe_combat(hero,t_upd)
 	B.observe_swap(hero,pve_shared.run_stage,GameRules.GetGameTime())
 	local active_b = scope.dialog ~= nil or buyer.socket ~= nil or buyer.tool_job ~= nil or B.close_grid_plan ~= nil
@@ -744,7 +764,7 @@ function build.OnUpdate()
 	end
 	-- auto_buy reads the current offers on every decision. The periodic
 	-- reader is for browsing only, never simulate purchases twice.
-	if is_shop and (not buying or buyer.done) then refresh_shop(false) end
+	if is_shop and (not buying or buyer.done) then refresh_shop(not buying and ui.adaptive:Get()) end
 	if buying then
 		auto_buy()
 		-- Never click sockets or send Cancel/CloseGrid from loose auto-socketing while shop is open
@@ -777,6 +797,7 @@ function build.OnDraw()
 end
 
 function build.OnGameEnd()
+	B.reset_forecast()
 	B.clear_box_eul()
 	B.release_shop()
 	routines.unlock_parts(true)

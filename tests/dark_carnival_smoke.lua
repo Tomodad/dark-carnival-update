@@ -3377,6 +3377,81 @@ local function shopChecks3898()
         B.room,B.route,B._run_vec_c=nil,nil,nil
     end
     reset()
+    do
+        local n,r,a=0,0,0
+        for key,path in pairs(B.offline_core) do
+            n=n+1
+            assert(#path>0,key)
+            local prof={hero=key}
+            B.sync_core(prof,nil)
+            assert(prof.bias.core==path and not prof.bias.live)
+            for _,id in ipairs(path) do assert(s.ITEM_DATA[id],id) end
+        end
+        for key,rule in pairs(B.relic_builds) do
+            r=r+1
+            local b=B.build_bias("mirana",{held={[key]=true},affixes={}})
+            if rule[1]~="neutral" then assert(b.weights[rule[1]],key) end
+        end
+        local prof={hero="mirana",primary="agi"}
+        B.sync_core(prof,{data={games=60,build_path={{item="item_mjollnir",share=0.65}}}})
+        assert(prof.bias.live and prof.bias.core[1]=="item_mjollnir")
+        prof.bias=B.build_bias("mirana",{held={moonstrider_saddle=true},affixes={"mirana_leap_additional_charges"}})
+        prof.bias.core=B.offline_core.mirana
+        assert(prof.bias.weights.run>1 and B.affix_fit("mirana_leap_additional_charges",prof)>1)
+        for id in pairs(s.ITEM_IDS) do
+            if id:find("^item_dark_carnival_affix_") then
+                a=a+1
+                assert(B.affix_fit(id,prof)>=1)
+                B.build_bias("mirana",{held={},affixes={id:sub(#prefix+1):lower()}})
+            end
+        end
+        assert(n==31 and r==186 and a>=832,n.."/"..r.."/"..a)
+        local c={prof=prof,preferred={},round=8,dmg=165,aps=1.6,packs=true}
+        local st={counts={},equipped={},money=1600}
+        B.adapt_route(c,st,"morphling")
+        local o={item="item_mjollnir",cost=5500}
+        assert(B.adaptive_gain(o,1000,nil,st,c)>1000 and o.per1000>0)
+        assert(o.projection.wave10>o.projection.wave5 and o.projection.wave5>o.projection.boss)
+        assert(c.edges.item_force_staff>=0.16 and B.estimate(c,"item_mjollnir",{"item_maelstrom"}).phys<o.projection.phys)
+        hero.name="npc_dota_hero_mirana_dc"
+        B.preview_hero()
+        local prefs=B.build_rules()
+        assert(prefs and prefs.hero=="mirana")
+        prefs.want:Set("Mjollnir",true)
+        assert(B.wanted(o.item) and not B.excluded(o.item))
+        prefs.ban:Set("Mjollnir",true)
+        assert(B.excluded(o.item) and not B.wanted(o.item) and B.purchase_block(o.item)=="user_ban")
+        assert(B.shop_gain(o,st,c)<0)
+        hero.name="npc_dota_hero_lina"
+        B.preview_hero()
+        assert(not B.excluded(o.item) and not B.wanted(o.item))
+        hero.name="npc_dota_hero_mirana"
+        B.preview_hero()
+        assert(B.excluded(o.item))
+        prefs.ban:Set("Mjollnir",false)
+        B.show_plan({ctx=c,state=st,money=1600,picked={},save_target=o})
+        local mid,auto=GameRules.GetMatchID,s.selfplay_on
+        GameRules.GetMatchID=function() return 900042 end
+        s.selfplay_on=function() return true end
+        B.history_for(c,st)
+        B.finish_history(900043,"win")
+        B.finish_history(900042,"unknown")
+        assert(not c.history.total)
+        B.finish_history(900042,"win")
+        B.history_for(c,st)
+        B.finish_history(900042,"loss")
+        assert(c.history.total[1]==1 and c.history.total[2]==1)
+        s.ui.history:Set(false)
+        c.history=nil
+        B.history_for(c,st)
+        assert(not c.history)
+        s.ui.history:Set(true)
+        s.selfplay_on,GameRules.GetMatchID=auto,mid
+        prefs.want:Set("Mjollnir",false)
+        reset()
+        B.reset_forecast()
+        io.stdout:write(("4.0.4: %d heroes, %d relics, %d affixes, live/offline plan and upgrades OK\n"):format(n,r,a))
+    end
     do -- owners
         assert(B.skip_souvenir("monkeys_paw") and B.skip_souvenir("item_dark_carnival_relic_riftshadow_crystal"),"shop: disabled drop")
         assert(not B.skip_souvenir("seed_repeater") and not B.skip_souvenir("side_gunner"))
@@ -13000,6 +13075,33 @@ local function regressions3862()
         assert(step({mob(720,100),mob(735,-70)})==star and where and where.x>400,"Mirana: no area cast")
         assert(not step({mob(720,100),mob(735,-70),mob(65,0)}),"Mirana: unsafe channel")
         hb.reset()
+        do
+            local charges,rotation=Ability.GetCurrentCharges,Entity.GetRotation
+            local leap=ability("mirana_leap_dc",{cast_point=0,charges=2,specials={leap_distance=650,leap_speed=1300}})
+            equip("mirana",leap)
+            relic("moonstrider_saddle")
+            Ability.GetCurrentCharges=function(a) return a.charges end
+            Entity.GetRotation=function() return {GetForward=function() return Vector(1,0,0) end} end
+            local pack={mob(1090,0,3100,true)}
+            assert(step(pack)==leap,"Mirana: offensive Leap")
+            relic(nil)
+            assert(step(pack)==leap and not step(pack,{no_dash=true}),"Mirana: normal Leap")
+            relic("moonstrider_saddle")
+            leap.charges=1
+            assert(not step(pack),"Mirana: reserve last charge")
+            leap.charges=2
+            assert(not step({mob(660,0,3000,true)}) and not step({mob(1450,0,3000,true)}),"Mirana: landing distance")
+            assert(not step(pack,{landing_safe=function() return false end}) and not step(pack,{dodge_pending=true}))
+            hero.mods.modifier_mirana_leap_buff=true
+            assert(not step(pack),"Mirana: overlapping Leap")
+            local flare=ability("mirana_solar_flare_dc")
+            equip("mirana",flare)
+            relic("sunburst_quiver")
+            assert(not step({mob(500,0,5),mob(620,0,5)}) and step({mob(500,0,2100),mob(620,0,1200)})==flare)
+            Ability.GetCurrentCharges,Entity.GetRotation=charges,rotation
+            hb.reset()
+            io.stdout:write("4.0.4: Mirana DPS Leap, charge reserve, landing, buffs and Sunburst OK\n")
+        end
         local blast=ability("snapfire_scatterblast",{behavior=B_POINT,range=800,cast_point=0.12})
         equip("snapfire",blast)
         relic("dragon_shells")
@@ -15525,6 +15627,29 @@ local function regressions3849()
         local list=reset()
         local def={gt=world.t,hull=24}
         local q={primary=list[1],min_tti=0.52,count=1}
+        do
+            local leap=ability("mirana_leap",{cast_point=0,specials={leap_distance=650,leap_speed=1300}})
+            local abilities,mods,chan,nt=hero.abilities,hero.mods,NPC.IsChannellingAbility,Ability.CastNoTarget
+            hero.abilities,hero.mods={mirana_leap=leap,[0]=leap},{modifier_dark_carnival_relic_moonstrider_saddle=true}
+            NPC.IsChannellingAbility=function() return false end
+            Ability.CastNoTarget=function(a) last=a;return true end
+            local function allow(a) return a==leap end
+            assert(not D.mirana_escape(hero,hero.pos,def,q,0.04,{safe=true},0.12,allow))
+            list[2]={sh="circle",label="unsafe",x=650,y=0,r=200,t=3,cc=true,dt="magic",
+                t_hit=world.t+0.54,t_exp=world.t+0.85,exact_tti=true,dmax=1500}
+            assert(not D.mirana_escape(hero,hero.pos,def,q,0.04,nil,0.8,allow),"Mirana: unsafe landing")
+            list[2]=nil
+            assert(not D.mirana_escape(hero,hero.pos,def,q,0.04,nil,0.8,function() return false end))
+            assert(D.mirana_escape(hero,hero.pos,def,q,0.04,nil,0.8,allow) and last==leap,"Mirana: evasive Leap")
+            hero.mods={}
+            list=reset()
+            def.gt,q.primary=world.t,list[1]
+            assert(D.mirana_escape(hero,hero.pos,def,q,0.04,nil,0.8,allow) and last==leap,"Mirana: evade without saddle")
+            hero.abilities,hero.mods,NPC.IsChannellingAbility,Ability.CastNoTarget=abilities,mods,chan,nt
+            list=reset()
+            def.gt,q.primary=world.t,list[1]
+            io.stdout:write("4.0.4: evasive Leap, landing, walking and disable OK\n")
+        end
         assert(not D.force_escape(hero,hero.pos,def,q,0.04,{safe=true},0.12,true) and not last,"keep staff for real emergencies")
         list[2]={sh="circle",label="bad_landing",x=600,y=0,r=125,t=3,cc=true,dt="magic",t_hit=world.t+0.52,t_exp=world.t+1.25,exact_tti=true}
         assert(not D.force_escape(hero,hero.pos,def,q,0.04,nil,0.85,true) and not last,"unsafe staff landing")

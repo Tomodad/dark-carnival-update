@@ -942,6 +942,7 @@ local function publish_shop(job)
 		B.route=job.ctx.route
 		if job.ctx.sampled then B.income,B.departure=job.ctx.income,nil end
 		shop.picked,shop.left,shop.lambda=job.picked,job.left,job.lambda
+		B.show_plan(job)
 	end
 end
 
@@ -964,6 +965,8 @@ end
 local function scan_inventory(job)
 	local v=B.stats_view()
 	local prof=hero_profile(v)
+	B.build_rules()
+	if scope.ui.adaptive:Get() then B.sync_core(prof,v) end
 	local state=inventory_state(prof,v,job.plan)
 	job.view,job.prof,job.state=v,prof,state
 	job.phase="specials"

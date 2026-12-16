@@ -2560,6 +2560,7 @@ local function selfplay_on_update_body()
 		run._is_sb = hkl:gsub("_dc$","")=="spirit_breaker"
 		run._is_axe = hkl:gsub("_dc$","")=="axe"
 		run.axe_exit_until=nil
+		run._is_mirana = support=="mirana"
 		run._is_snapfire = hkl:gsub("_dc$","")=="snapfire"
 		run._is_legion = hkl:find("legion_commander", 1, true) ~= nil
 		run._is_largo = hkl:find("largo", 1, true) ~= nil
@@ -2654,6 +2655,7 @@ local function selfplay_on_update_body()
 			dctx.shukuchi = combat_saves and dctx.items and fight.shukuchi or nil
 			dctx.cm_enabled = run._is_cm and combat_saves and scope.spell_user_enabled or nil
 			dctx.cm_escape = dctx.cm_enabled and fight.cm_escape or nil
+			dctx.mirana_enabled = run._is_mirana and combat_saves and scope.spell_user_enabled or nil
 			dctx.cookie_enabled = run._is_snapfire and combat_saves and scope.spell_user_enabled or nil
 			dctx.encounter = run.encounter
 			dctx.in_airlock = run.in_airlock

@@ -98,6 +98,9 @@ return {
 			"shop/buyer",
 			"shop/final",
 			"shop/team",
+			"shop/synergies",
+			"shop/adaptive",
+			"shop/forecast",
 			"shop/strategy",
 		},
 		["party"] = {

@@ -2874,9 +2874,81 @@ local function cm_evade(hero,pos,def,q,ctx,lat,walk,walk_time)
 	return true
 end
 
+-- Leap is directional. Evaluate the actual forward landing independently
+-- of the walking destination. A rejected order must leave walking available.
+function D.mirana_escape(hero,pos,def,q,lat,walk,walk_time,allow)
+	local h=q.primary
+	if not allow or not h or h.sh=="tracking" or h.self_host or h.infest or def.tethered
+		or q.tracking_soon or NPC.IsChannellingAbility(hero)
+		or NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_SILENCED)
+		or NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_ROOTED) then return false end
+	local fx,fy=hero_forward(hero)
+	if not fx then return false end
+	local t=os.clock()
+	if last_escape_t>0 and t-last_escape_t<0.20 then return false end
+	local ab
+	for _,key in ipairs({"mirana_leap_dc","mirana_leap"}) do
+		local a=NPC.GetAbility(hero,key)
+		if a and Entity.IsAbility(a) and not Ability.IsHidden(a) and Ability.GetLevel(a)>0
+			and (not Ability.IsActivated or Ability.IsActivated(a)~=false) then ab=a;break end
+	end
+	if not ab or not allow(ab) or not can_cast_ab(ab,NPC.GetMana(hero),t) or D.ward_fatal(hero,ab) then return false end
+	local start=lat+math.max(0,Ability.GetCastPoint(ab,false) or 0)
+	local len=cookie_value(ab,"leap_distance",650)
+	local speed=cookie_value(ab,"leap_speed",1300)
+	local flight=len/speed
+	if len<100 or len>1800 or flight<0.05 or flight>1.3 then return false end
+	local eta=q.min_tti or 0
+	if h.landing and h.eta and q.count==1 then eta=math.max(eta,h.eta-def.gt) end
+	local dot=h.sh=="zone" or h.trample or h.burn or h.flame or h.acid
+	if not dot and (eta<=start or eta>1.35) then return false end
+	if walk and walk.safe and (walk_time or 99)+lat+0.10<(eta>0 and eta or flight)
+		and not (stall_streak.n>0 and t-stall_streak.last_t<0.45) then return false end
+	local x,y=pos.x+fx*len,pos.y+fy*len
+	local arrival=def.gt+start+flight
+	local function avoid(hz) return hz.sh~="tracking" end
+	if not check_walkable(pos.x,pos.y,x,y,pos.z) or not HAZ.landing_in_light(x,y,start+flight)
+		or (shared.blocked_at and shared.blocked_at(x,y,def.gt)) then return false end
+	for _,dt in ipairs({0,0.24,math.max(0,eta-start-flight)}) do
+		local land=HAZ.query(x,y,arrival+dt,avoid,24)
+		if land.danger>0 or land.outside_safe then return false end
+	end
+	local saddle=NPC.HasModifier(hero,"modifier_item_dark_carnival_relic_moonstrider_saddle")
+		or NPC.HasModifier(hero,"modifier_dark_carnival_relic_moonstrider_saddle")
+		or NPC.GetItem(hero,"item_dark_carnival_relic_moonstrider_saddle",true)
+	if not saddle then
+		local seg=HAZ.eval_segment(pos.x,pos.y,x,y,def.gt,speed,avoid,start)
+		if seg.imminent_mid or seg.end_danger>0 or seg.outside_safe or seg.meteor_late or seg.wheel_hits then return false end
+		if eta>0 and eta<start+flight then
+			local f=math.max(0,(eta-start-0.035)/flight)
+			local at=HAZ.query(pos.x+fx*len*f,pos.y+fy*len*f,def.gt+eta,avoid,15)
+			if at.danger>0 or at.outside_safe then return false end
+		end
+	end
+	local enemies,blocks=collect_enemies(hero,pos,false,def.gt,true)
+	if segment_bodyblocked(x-fx*22,y-fy*22,x,y,def.hull,blocks) then return false end
+	local near=0
+	for _,u in ipairs(enemies or {}) do
+		if (x-u.x)^2+(y-u.y)^2<190^2 then near=near+1 end
+	end
+	if near>=3 then return false end
+	local sent
+	if (Ability.GetBehavior(ab,false) or 0) & 16 ~=0 then
+		sent=Ability.CastPosition(ab,Vector(x,y,pos.z),false,false,true,DODGER_TAG)
+	else sent=Ability.CastNoTarget(ab,false,false,true,DODGER_TAG) end
+	if sent==false then return false end
+	mark_sent(ab,t)
+	D.cm_until,D.cm_probe=arrival+0.035,nil
+	D.commit,D.pending,D.active,D.issued_step,D.state=nil,nil,true,true,"escape"
+	D.last_reason="mirana_leap"
+	D.last_preview={hx=pos.x,hy=pos.y,hz=pos.z,gx=x,gy=y,gz=pos.z,tag=D.last_reason,col=COL_ESC,t=t}
+	last_move_x,last_move_y=nil,nil
+	if Log and Log.Write then Log.Write(string.format("[DC-Dodger] mirana_leap why=%s eta=%.0fms saddle=%s",h.label or h.sh,eta*1000,tostring(not not saddle))) end
+	return true
+end
+
 local forward_escapes = {
 	{"item_dc_force_boots","push_length"}, {"item_force_boots","push_length"},
-	{"mirana_leap","leap_distance"}, {"mirana_leap_dc","leap_distance"},
 }
 
 -- An arriving command needs a network round trip, cast point, a render
@@ -3028,7 +3100,7 @@ local function try_defensive_escape(hero, hpos, def, q, best_pt, items_allowed)
 			for i=1,#forward_escapes do
 				local name,key = table.unpack(forward_escapes[i])
 				local ab
-				if i <= 2 then if items_allowed then ab = NPC.GetItem(hero,name,false) end else ab = NPC.GetAbility(hero,name) end
+				if items_allowed then ab = NPC.GetItem(hero,name,false) end
 				if can_cast_ab(ab,mana,t) then
 					local ok,d = pcall(Ability.GetLevelSpecialValueFor,ab,key)
 					if ok and type(d) == "number" and d > 0 then
@@ -4259,6 +4331,8 @@ function D.tick(hero, ctx)
 			if blocked or q.min_tti<t_reach+live_lat+0.26 then walk=nil end
 		end
 		local walk_only=q.precaution_only and not q.outside_safe
+		if not walk_only and ctx and ctx.mirana_enabled and can_walk and not rush_door and ctx_reason=="ok"
+			and D.mirana_escape(hero,hpos,def,q,live_lat,walk,t_reach,ctx.mirana_enabled) then return true end
 		if not walk_only and cm and cm_evade(hero,hpos,def,q,ctx,live_lat,walk,t_reach) then return true end
 		if not walk_only and items_allowed and can_walk and not rush_door and ctx_reason=="ok"
 			and D.force_escape(hero,hpos,def,q,live_lat,walk,t_reach,mobile_field) then return true end

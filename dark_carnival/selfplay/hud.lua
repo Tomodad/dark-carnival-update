@@ -244,7 +244,9 @@ local function read_hud()
 	local need_hud_poll = (run.in_airlock ~= was_airlock) or (t_hud >= (run._obj_hud_next or 0))
 	if need_hud_poll then
 		run.encounter = ""
+		shared.next_boss_stage=nil
 		for _, class in ipairs(game_hud and game_hud:GetClassList() or {}) do
+			if class:find("^next_combat_") or class:find("^upcoming_combat_") then shared.next_boss_stage=class end
 			if class:find("^combat_") or class:find("^bonus_") or class:find("^sideshow_") or class:find("^minigame_") then
 				run.encounter = class
 				if class=="combat_16_cogliacci_transformed" then break end

@@ -2,25 +2,125 @@ return function(scope)
 local hb, origin, precious_ok, fight = scope.hb, scope.origin, scope.precious_ok, scope.fight
 local has, attack_damage, B_POINT, special = scope.has, scope.attack_damage, scope.B_POINT, scope.special
 
--- =============================================================================
--- MIRANA: Celestial Quiver autocast -> Solar Flare -> Sacred Arrow ->
---         Starstorm (+ Starcaller!) -> Safe Leap (+ Moonstrider Saddle!)
--- =============================================================================
+local function has_leap_buff(hero)
+	return NPC.HasModifier(hero,"modifier_mirana_leap")
+		or NPC.HasModifier(hero,"modifier_mirana_leap_buff")
+		or NPC.HasModifier(hero,"modifier_mirana_leap_dc_buff")
+end
+
+-- Keep one charge for the dodger. For the directional button, only the
+-- current facing can be used. Point variants may also sidestep the target.
+local function combat_leap(hero,ctx,allow,hx,hy)
+	if ctx.dodge_pending or ctx.no_dash or ctx.free_window or NPC.IsChannellingAbility(hero)
+		or NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_ROOTED) then return false end
+	local leap=hb.find_ab(hero,{"mirana_leap_dc","mirana_leap"},allow)
+	if not leap or not hb.ready_ok(hero,leap,ctx) then return false end
+	local fx,fy=hb.hero_forward(hero)
+	if not fx then return false end
+	local escape=ctx.hp<0.55 and hb.enemies_in(ctx.units,hx,hy,320)>=2
+	local n=Ability.GetCurrentCharges and Ability.GetCurrentCharges(leap)
+	if n==0 then return false end
+	if not escape and ((n or 0)<2 or has_leap_buff(hero) or ctx.hp<0.48
+		or NPC.GetMana(hero)<2*(Ability.GetManaCost(leap) or 0)) then return false end
+	local len=special(leap,{"leap_distance","distance"})
+	if len<=0 then len=650 end
+	local speed=special(leap,{"leap_speed"})
+	local eta=(Ability.GetCastPoint(leap,false) or 0)+len/(speed>0 and speed or 1300)
+	local reach=(NPC.GetAttackRange(hero) or 0)+(NPC.GetAttackRangeBonus(hero) or 0)
+	if reach<=0 then reach=600 end
+	local saddle=fight.has_relic(hero,"moonstrider_saddle")
+	local point=has(hb.ab_beh(leap),B_POINT)
+	local best,x,y=0
+	local function consider(dx,dy)
+		local lx,ly=hx+dx*len,hy+dy*len
+		local count,major,heavy=0,false,false
+		for _,u in ipairs(ctx.units) do
+			if u.visible~=false and not (u.decoy or u.immune or u.attack_only) and (u.hp or 0)>0
+				and u.npc and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) then
+				local dist=(lx-u.x-(u.vx or 0)*eta)^2+(ly-u.y-(u.vy or 0)*eta)^2
+				local elite=u.big or fight.elite(u)
+				if dist<(elite and 335 or 215)^2 then return end
+				if dist<=(reach-20)^2 then
+					count=count+1
+					major=major or elite
+					heavy=heavy or u.hp>attack_damage(hero)*4
+				end
+			end
+		end
+		local score=escape and 1 or (major and 4 or (count>=2 or heavy) and 2 or 0)
+		if score==0 then return end
+		if saddle then
+			for _,ally in ipairs(Heroes.GetAll() or {}) do
+				if ally~=hero and Entity.IsAlive(ally) and Entity.IsSameTeam(ally,hero) and not Entity.IsDormant(ally) then
+					local ax,ay=origin(ally)
+					if (ax-lx)^2+(ay-ly)^2<=300^2 then score=score+2 end
+				end
+			end
+		end
+		if score<=best then return end
+		-- Saddle protects the flight. The landing and recovery still have to be safe.
+		if saddle and ctx.landing_safe then
+			if not ctx.landing_safe(hero,lx,ly,eta,escape,true) then return end
+			if ctx.danger_fn and (ctx.danger_fn(lx,ly) or 0)>0.25 then return end
+		elseif not fight.safe_dash(ctx,lx,ly,escape,eta) then return end
+		best,x,y=score,lx,ly
+	end
+	consider(fx,fy)
+	if point then
+		for _,angle in ipairs({0.82,-0.82,1.42,-1.42,3.14159}) do
+			local c,s=math.cos(angle),math.sin(angle)
+			consider(fx*c-fy*s,fy*c+fx*s)
+		end
+	end
+	if not x then return false end
+	if point then return hb.cast_pos(leap,x,y,ctx) end
+	return hb.cast_nt(leap,ctx)
+end
+
 function hb.mirana(hero, ctx, allow_fn)
 	local hx, hy = origin(hero)
-	local units = ctx.units
+	local units={}
+	for _,u in ipairs(ctx.units) do
+		if u.npc and Entity.IsAlive(u.npc) and not Entity.IsDormant(u.npc) and u.visible~=false
+			and not (u.decoy or u.immune or u.attack_only or u.prio_destroy) and (u.hp or 0)>0 then
+			units[#units+1]=u
+		end
+	end
+	if #units==0 or ctx.dodge_only or ctx.dodge_pending then return false end
+	if ctx.hp<0.55 then
+		local ok,cp,chain=combat_leap(hero,ctx,allow_fn,hx,hy)
+		if ok then return ok,cp,chain end
+	end
 
 	-- 1) Solar Flare (Dark Carnival team AS + dmg ultimate; Sunburst Quiver amps heavily!)
-	local flare = hb.find_ab(hero, {"mirana_solar_flare"}, allow_fn)
-	if flare and hb.ready_ok(hero, flare, ctx) and (precious_ok(ctx) or fight.has_relic(hero,"sunburst_quiver")) then
+	local flare = hb.find_ab(hero, {"mirana_solar_flare_dc","mirana_solar_flare"}, allow_fn)
+	if flare and not NPC.HasModifier(hero,"modifier_mirana_solar_flare") and not NPC.HasModifier(hero,"modifier_mirana_solar_flare_buff") and hb.ready_ok(hero, flare, ctx) and (precious_ok(ctx) or fight.has_relic(hero,"sunburst_quiver")) then
 		local sunb = fight.has_relic(hero,"sunburst_quiver")
-		if hb.enemies_in(units, hx, hy, 1050) >= (sunb and 2 or 3) or ctx.big then
+		local n=hb.future_hits(units,hx,hy,1050,0.5)
+		local sustained=false
+		for _,u in ipairs(units) do
+			if (u.x-hx)^2+(u.y-hy)^2<=1050^2 and u.hp>attack_damage(hero)*2 then sustained=true;break end
+		end
+		local support=false
+		if sunb and n>0 and sustained then
+			for _,ally in ipairs(fight.heroes() or {}) do
+				if ally~=hero and Entity.IsAlive(ally) and Entity.IsSameTeam(ally,hero)
+					and not Entity.IsDormant(ally) and NPC.IsAttacking(ally) then
+					local ax,ay=origin(ally)
+					if (ax-hx)^2+(ay-hy)^2<=1000^2 then support=true;break end
+				end
+			end
+		end
+		if sustained and (n >= (sunb and 2 or 3) or (n>0 and ctx.big) or support) then
 			return hb.cast_nt(flare, ctx)
 		end
 	end
 
+	local leap,cp,chain=combat_leap(hero,ctx,allow_fn,hx,hy)
+	if leap then return leap,cp,chain end
+
 	-- 2) Sacred Arrow
-	local arr = hb.find_ab(hero, {"mirana_arrow"}, allow_fn)
+	local arr = hb.find_ab(hero, {"mirana_arrow_dc","mirana_arrow"}, allow_fn)
 	if arr and hb.ready_ok(hero, arr, ctx) and not ctx.dodge_pending then
 		local speed=special(arr,{"arrow_speed"})
 		if speed<=0 then speed=900 end
@@ -69,6 +169,7 @@ function hb.mirana(hero, ctx, allow_fn)
 					if u.major or (ctx.mana>=0.35 and u.hp>attack_damage(hero)) then worth=true end
 				end
 			end
+			if finish and (pierce or first==finish) then return hb.cast_pos(arr,x,y,ctx) end
 			if (pierce and (hits>=2 or worth)) or (not pierce and first and
 				(first.major or (hits==1 and not ctx.big and worth))) then return hb.cast_pos(arr,x,y,ctx) end
 		end
@@ -80,7 +181,7 @@ function hb.mirana(hero, ctx, allow_fn)
 		local beh = hb.ab_beh(star)
 		if has(beh, B_POINT) or fight.has_relic(hero,"starcallers_sight") then
 			if ctx.hp>=0.48 and hb.can_channel(ctx,300) then
-				local rng = hb.ab_range(hero, star, 800)
+				local rng = math.max(800,hb.ab_range(hero, star, 800))
 				local radius=special(star,{"aoe_radius","radius","starfall_radius"})
 				if radius<=0 then radius=450 end
 				local x,y,sc,hits=fight.best_circle(hx,hy,units,radius,rng,0.82,ctx.focus,true)
@@ -91,36 +192,12 @@ function hb.mirana(hero, ctx, allow_fn)
 			end
 		else
 			local n_s, sc_s = hb.future_hits(units,hx,hy,math.max(hb.radius(star,620),special(star,{"starfall_radius"})),Ability.GetCastPoint(star,false) or 0)
-			if n_s >= 2 or sc_s >= 2.4 or (n_s >= 1 and ctx.mana >= 0.35) then
+			if n_s >= 2 or sc_s >= 2.4 or (n_s >= 1 and ctx.mana >= 0.35 and units[1].hp>attack_damage(hero)) then
 				return hb.cast_nt(star, ctx)
 			end
 		end
 	end
 
-	-- 4) Safe Leap (escape if swarmed at low HP, or Moonstrider Saddle invuln + team buff!)
-	local leap = hb.find_ab(hero, {"mirana_leap"}, allow_fn)
-	if leap and hb.ready_ok(hero, leap, ctx) then
-		local fx, fy = hb.hero_forward(hero)
-		if fx then
-			local length=scope.special(leap,{"leap_distance"})
-			if length<=0 then length=650 end
-			local speed=scope.special(leap,{"leap_speed"})
-			local eta=(Ability.GetCastPoint(leap,false) or 0)+length/(speed>0 and speed or 1300)
-			local lx,ly=hx+fx*length,hy+fy*length
-			local land_n = hb.future_hits(units,lx,ly,300,eta)
-			local close_n = hb.enemies_in(units, hx, hy, 320)
-			local moon = fight.has_relic(hero,"moonstrider_saddle")
-			local ally=moon and hb.aid_target(hero,ctx,length+300,0.50,false)
-			local help=false
-			if ally and ally~=hero and close_n>0 then
-				local ax,ay=origin(ally)
-				help=(lx-ax)^2+(ly-ay)^2<=300^2
-			end
-			if land_n == 0 and fight.safe_dash(ctx, lx, ly, true,eta) and (help or (close_n >= 2 and ctx.hp < 0.55) or (moon and ctx.big and close_n >= 1)) then
-				return hb.cast_nt(leap, ctx)
-			end
-		end
-	end
 	return false
 end
 

@@ -706,7 +706,8 @@ end
 local function hero_key()
 	local hero = Heroes.GetLocal()
 	local key=hero and NPC.GetUnitName(hero):gsub("^npc_dota_hero_", "") or ""
-	return key=="hoodwink_dc" and "hoodwink" or key
+	local base=key:gsub("_dc$","")
+	return (base=="hoodwink" or HERO_PLAN[base]) and base or key
 end
 
 local function plan()
