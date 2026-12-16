@@ -2250,6 +2250,31 @@ local function combo_held()
 end
 
 -- Called both in-game AND on the main menu (unlike OnUpdate which only runs inside a match!)
+function shared.box_items_allowed(t)
+	return (run.encounter=="combat_15_cogliacci" or run.encounter=="combat_16_cogliacci_transformed")
+		and run.encounter==shared.run_stage and run.on and ui.enable:Get() and ui.fight:Get() and ui.items:Get()
+		and not (run.in_airlock or run.in_vestibule or run.dialog or run.interaction or run.minigame
+			or run.backstage_since or run.backstage_open or run.boss_killed or run.final_transition)
+		and t>=(run.manual_until or 0) and t>=(run.external_until or 0)
+		and not combo_held() and not backstage_open()
+end
+
+function ext.cyclone_order(t,reason)
+	run.anim,run.swing,run.last_move,run.cog_chase=nil,nil,nil,nil
+	run.next_think,run.next_order=t,t
+	set_task("dc_dodge",reason)
+end
+
+function ext.reactive_tick(hero)
+	if not run._ui_fight or not fight.reactive_defense_tick then return false end
+	local ro=run._rd_opts
+	if not ro then ro={};run._rd_opts=ro end
+	ro.items=run._ui_items and not run.minigame
+	ro.in_airlock=run.in_airlock
+	ro.enabled,ro.minigame=scope.spell_user_enabled,run.minigame
+	return fight.reactive_defense_tick(hero,TAG,false,ro)
+end
+
 function selfplay.OnUpdateEx()
 	ext.tick_session()
 end
@@ -2586,6 +2611,14 @@ local function selfplay_on_update_body()
 		run._dodger.reset()
 		ext.resume_after_dodge(t)
 	end
+	-- Do not overwrite an accepted targeted cast while the server is processing it.
+	if shared.cyclone_until and shared.cyclone_until-t>0.16 then shared.cyclone_until=nil end
+	if shared.ally_cyclone_until and shared.ally_cyclone_until-t>0.72 then shared.ally_cyclone_until=nil end
+	if t<(shared.cyclone_until or 0) or t<(shared.ally_cyclone_until or 0) then return end
+	if Entity.IsAlive(hero) and shared.box_self_save and shared.box_self_save(hero,t) then
+		ext.cyclone_order(t,"box_cyclone")
+		return
+	end
 	ext.pt_tick(hero)
 	if not run.in_airlock and t < (run.external_until or 0) then set_task("dodge_ext"); return end
 	if not combo_held() then
@@ -2599,16 +2632,11 @@ local function selfplay_on_update_body()
 	end
 	local largo_paused=run._is_largo and fight.largo_between_rounds(run)
 	if Entity.IsAlive(hero) and not combo_held() then
-		-- 60 Hz Reactive Defense: runs BEFORE 0.1s think throttle and even while Dodger owns movement.
-		if run._ui_fight and fight.reactive_defense_tick then
-			local ro = run._rd_opts
-			if not ro then ro = {}; run._rd_opts = ro end
-			ro.items = run._ui_items and not run.minigame
-			ro.in_airlock = run.in_airlock
-				ro.enabled,ro.minigame=scope.spell_user_enabled,run.minigame
-			fight.reactive_defense_tick(hero, TAG, false, ro)
-		end
-		if ui.native_dodge:Get() and not run.minigame and not run.in_airlock then
+		-- On the final boss a last-frame self-lift has priority over ordinary saves.
+		local dodge=ui.native_dodge:Get() and not run.minigame and not run.in_airlock
+		local after_dodge=dodge and spot.cog_room()
+		local defended=not after_dodge and ext.reactive_tick(hero)
+		if dodge then
 			local dd = run._dodger
 			if not dd then dd = use("assets.dc_dodger"); run._dodger = dd end
 			local dctx = run._dctx
@@ -2669,6 +2697,19 @@ local function selfplay_on_update_body()
 				dctx.target_x, dctx.target_y = nil, nil
 			end
 			local took = dd.tick(hero, dctx)
+			if took and dd.cyclone_until and t<dd.cyclone_until then
+				ext.cyclone_order(t,dd.last_reason)
+				run._was_dc_dodge=true
+				return
+			end
+			if after_dodge then
+				if not took and ui.ally_wind:Get() and shared.box_items_allowed(t) and not spot.active
+					and fight.wind_ally(hero,t,TAG) then
+					ext.cyclone_order(t,"wind_ally")
+					return
+				end
+				defended=ext.reactive_tick(hero)
+			end
 			if not took and dd.last_reason=="disabled" and ext.control_locked(hero) and Entity.IsAlive(hero) then
 				run.swing,run.last_move,run.cog_chase=nil,nil,nil
 				run.next_think=t
@@ -2687,6 +2728,11 @@ local function selfplay_on_update_body()
 				end
 				run._was_dc_dodge = true
 				set_task("dc_dodge", dd.last_reason)
+				if not defended and not dd.issued_step and t>=(run.next_dodge_cast or 0)
+					and NPC.IsRunning(hero) and run._ui_fight and run._ui_items and scope.guard_step(hero,t) then
+					run.next_dodge_cast=t+0.16
+					return
+				end
 				if run._is_largo and ui.fight:Get() and not largo_paused and not dd.issued_step and not fight.busy(hero)
 					and fight.largo_beat_tick(hero,TAG,false,true,run.task=="backstage",scope.spell_user_enabled) then return end
 				-- Cast-While-Stepping: fire instant no-turn items/spells only once moving (never race frame-0 move!)
@@ -2701,6 +2747,7 @@ local function selfplay_on_update_body()
 				ext.resume_after_dodge(t)
 			end
 		end
+		if not defended and run._ui_fight and run._ui_items and scope.guard_step(hero,t) then return end
 		if fight.meteor_wait(hero,t) and not (run.in_airlock or run.minigame or backstage_open()) then return end
 		if run._is_sniper and fight.sniper_recheck(hero,t,TAG) then
 			run.next_order,run.next_think,run.swing=t,t,nil
@@ -3108,6 +3155,7 @@ function selfplay.OnDraw()
 end
 
 function selfplay.OnGameEnd()
+	shared.cyclone_until,shared.ally_cyclone_until=nil,nil
 	release_manual()
 	fight.kunkka_results(true)
 	fight.largo_results(true)

@@ -645,6 +645,7 @@ end
 
 function build.OnUpdate()
 	B.update_swap_ui(in_mode() and Heroes.GetLocal() or nil)
+	if B.box_eul_hero then B.check_box_hold(in_mode() and Heroes.GetLocal() or nil,GameRules.GetGameTime()) end
 	routines.unlock_parts(not ui.enable:Get() or not in_mode())
 	if not ui.enable:Get() or not in_mode() then
 		B.swap_observation=nil
@@ -776,6 +777,7 @@ function build.OnDraw()
 end
 
 function build.OnGameEnd()
+	B.clear_box_eul()
 	B.release_shop()
 	routines.unlock_parts(true)
 	if shop.profile.read_count + shop.profile.draw_count > 0 then shop.report_perf("end") end
@@ -825,6 +827,6 @@ function build.OnGameEnd()
 	Config.WriteString("dc_shared", "shop_done", "")
 end
 
-function build.OnPreReload() B.release_shop(); routines.unlock_parts(true) end
+function build.OnPreReload() B.clear_box_eul(); B.release_shop(); routines.unlock_parts(true) end
 return build
 end

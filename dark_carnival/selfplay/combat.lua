@@ -3964,6 +3964,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		or (NPC.GetItem(hero, "item_vladmir", true) ~= nil)
 		or (NPC.GetItem(hero, "item_eternal_shroud", true) ~= nil)
 		or (NPC.GetItem(hero, "item_crimson_guard", true) ~= nil)
+		or (NPC.GetItem(hero, "item_dc_vermillion_robe", true) ~= nil)
 		or (NPC.GetItem(hero, "item_ristuls_devotion", true) ~= nil)
 		or (NPC.GetItem(hero, "item_berserkers_sabatons", true) ~= nil)
 		or (not ranged and spot.is_melee_brawler(hero) and (
@@ -5765,7 +5766,6 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 			local move_ok = role == "heal" or role == "buff" or role == "self"
 				or iname == "item_shivas_guard" or iname == "item_veil_of_discord" or iname == "item_crellas_crozier"
 				or iname == "item_phase_boots" or iname == "item_blade_mail"
-				or iname == "item_crimson_guard" or iname == "item_pipe"
 			local aw_skip = (is_arc and fight.aw_item_managed and fight.aw_item_managed(iname))
 				or (is_lc and fight.lc_item_managed and fight.lc_item_managed(iname))
 			if role and early and not aw_skip and (role=="heal" or not fight.ship_pending(hero,TAG)) and (not on_the_move or move_ok) and fight.use_item(item, ctx) then
@@ -5862,8 +5862,7 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 			local spec, iname = fight.item_spec(item)
 			local role = spec and spec.role
 			local is_instant_aoe = role == "heal" or role == "buff" or role == "self"
-				or iname == "item_shivas_guard" or iname == "item_blade_mail"
-				or iname == "item_crimson_guard" or iname == "item_pipe" or iname == "item_guardian_greaves"
+				or iname == "item_shivas_guard" or iname == "item_blade_mail" or iname == "item_guardian_greaves"
 				or iname == "item_veil_of_discord" or iname == "item_crellas_crozier"
 			local aw_skip = (is_arc and fight.aw_item_managed and fight.aw_item_managed(iname))
 				or (is_lc and fight.lc_item_managed and fight.lc_item_managed(iname))

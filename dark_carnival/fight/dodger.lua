@@ -2879,6 +2879,82 @@ local forward_escapes = {
 	{"mirana_leap","leap_distance"}, {"mirana_leap_dc","leap_distance"},
 }
 
+-- An arriving command needs a network round trip, cast point, a render
+-- sample and a small server/input allowance. Keep the deadline bounded
+-- even when a paused frame or an invalid latency sample is reported.
+function D.cyclone_window(ab)
+	local frame=1/30
+	if GlobalVars and GlobalVars.GetAbsFrameTime then
+		local ok,dt=pcall(GlobalVars.GetAbsFrameTime)
+		if ok and type(dt)=="number" and dt>0 then frame=math.min(0.10,dt) end
+	end
+	local cp=ab and Ability.GetCastPoint(ab,false) or 0
+	return math.max(0.12,math.min(0.35,auto_latency()+math.max(0,cp)+frame+0.055))
+end
+
+local function cyclone_self(hero,def,ab,eta)
+	local gt,t=def.gt,os.clock()
+	if not ab or (last_escape_t>0 and t-last_escape_t<0.20)
+		or (shared.ally_cyclone_until and gt<shared.ally_cyclone_until)
+		or (shared.cyclone_until and gt<shared.cyclone_until)
+		or not can_cast_ab(ab,NPC.GetMana(hero) or 0,t)
+		or (Ability.IsHidden and Ability.IsHidden(ab))
+		or (Ability.IsActivated and not Ability.IsActivated(ab))
+		or (Enum.ModifierState.MODIFIER_STATE_MUTED and NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_MUTED))
+		or (shared.item_buff_active and shared.item_buff_active(hero,ab))
+		or (eta and eta>D.cyclone_window(ab))
+		or NPC.HasModifier(hero,"modifier_eul_cyclone")
+		or NPC.HasModifier(hero,"modifier_wind_waker_cyclone") then return false end
+	-- A swap may leave a named item in the backpack between updates.
+	local active=false
+	for i=0,5 do if NPC.GetItemByIndex(hero,i)==ab then active=true;break end end
+	if not active then return false end
+	D.cyclone_attempted=true
+	local ok,accepted=pcall(Ability.CastTarget,ab,hero,false,false,true,DODGER_TAG)
+	if not ok or accepted==false then return false end
+	mark_sent(ab,t)
+	D.cyclone_until,shared.cyclone_until=gt+0.15,gt+0.15
+	D.commit,D.last_escape_step,D.volley_path=nil,nil,nil
+	last_move_x,last_move_y=nil,nil
+	D.issued_step=true
+	return true
+end
+
+function D.wheel_lift(hero,p,def,q,walk)
+	if (walk and walk.safe) or not q.wheel_count or q.wheel_count<1 or q.min_tti>0.35 then return false end
+	local gt,hull=def.gt,def.hull
+	local eta=HAZ.wheel_impact(p.x,p.y,gt,hull,0,0,0.35)
+	if not eta then return false end
+	if walk and not walk.hold then
+		-- An unsafe route may merely graze the buffer or intersect a later
+		-- row. Re-evaluate the actual first contact along the chosen step.
+		local dx,dy=walk.x-p.x,walk.y-p.y
+		local len=math.sqrt(dx*dx+dy*dy)
+		if len>1 then
+			local ux,uy=dx/len,dy/len
+			local delay=face_time(hero,walk.x,walk.y,p.z or 0)+WHEEL_ORDER.lag
+			if NPC.IsRunning(hero) then
+				local fx,fy=hero_forward(hero)
+				if fx and fx*ux+fy*uy>0.98 then delay=0 end
+			end
+			local ms=math.max(1,def.ms)
+			eta=HAZ.wheel_impact(p.x,p.y,gt,hull,ux*ms,uy*ms,0.35,delay,len/ms)
+			if not eta then return false end
+		end
+	end
+	-- Preserve Wind Waker for an ally when the cheaper item can save us.
+	local name
+	if cyclone_self(hero,def,NPC.GetItem(hero,"item_cyclone",false),eta) then name="Eul"
+	elseif cyclone_self(hero,def,NPC.GetItem(hero,"item_wind_waker",false),eta) then name="WindWaker"
+	else return false end
+	D.state,D.last_reason,D.active="escape",name,true
+	D.last_preview={hx=p.x,hy=p.y,hz=p.z,tag="ESCAPE: "..name,col=COL_ESC,t=os.clock()}
+	if Log and Log.Write then
+		Log.Write(string.format("[DC-Dodger] %s self wheel t=%.2f contact=%.0fms",name,gt,eta*1000))
+	end
+	return true
+end
+
 -- Last-Millisecond Defensive Escape (when walking out is impossible or hero is rooted/boxed in)
 local function try_defensive_escape(hero, hpos, def, q, best_pt, items_allowed)
 	if q.precaution_only and not q.outside_safe then return false end
@@ -2974,7 +3050,9 @@ local function try_defensive_escape(hero, hpos, def, q, best_pt, items_allowed)
 			if cast(NPC.GetAbility(hero,name),Ability.CastNoTarget) then return true,name end
 		end
 		if items_allowed and cast(NPC.GetItem(hero,"item_book_of_shadows",false),Ability.CastTarget,hero) then return true,"BookShadows" end
-		if items_allowed and cast(NPC.GetItem(hero,"item_wind_waker",false),Ability.CastTarget,hero) then return true,"WindWaker" end
+		-- Wheel forecasts and ground effects have their own physical deadline.
+		if items_allowed and not (pri and (pri.wheel or pri.wheel_warning))
+			and cyclone_self(hero,def,NPC.GetItem(hero,"item_wind_waker",false)) then return true,"WindWaker" end
 		if pri and pri.dt == "magic" and not pri.bkb and (q.max_tier >= TIER_LETHAL or q.has_cc or def.hp_frac < 0.55)
 			and items_allowed and cast(NPC.GetItem(hero,"item_black_king_bar",false),Ability.CastNoTarget) then return true,"BKB" end
 		if pri and pri.dt == "phys" and not pri.cc and (q.max_tier >= TIER_LETHAL or def.hp_frac < 0.50)
@@ -3540,6 +3618,7 @@ function D.light_entry(hero,p,sz,def,filter_fn)
 end
 
 function D.tick(hero, ctx)
+	D.cyclone_attempted=nil
 	enemy_snapshot=nil
 	D.issued_step = false
 	shared.dc_dodger_native_active = D.sync_umbrella(true)
@@ -3586,6 +3665,14 @@ function D.tick(hero, ctx)
 		stall_dirs,detour_side,detour_until={},0,0
 	end
 	D.intent=intent
+	if D.cyclone_until then
+		if def.gt<D.cyclone_until and def.gt>=D.cyclone_until-0.151 then
+			D.state,D.active="escape",true
+			return true
+		end
+		if shared.cyclone_until==D.cyclone_until then shared.cyclone_until=nil end
+		D.cyclone_until=nil
+	end
 	local live_lat = auto_latency()
 	local margin_s = math.max(0.13, math.min(0.26, live_lat + 0.08))
 	WHEEL_ORDER.lag = math.max(WHEEL_DELAY, math.min(0.18, live_lat + 0.05))
@@ -4175,6 +4262,7 @@ function D.tick(hero, ctx)
 		if not walk_only and cm and cm_evade(hero,hpos,def,q,ctx,live_lat,walk,t_reach) then return true end
 		if not walk_only and items_allowed and can_walk and not rush_door and ctx_reason=="ok"
 			and D.force_escape(hero,hpos,def,q,live_lat,walk,t_reach,mobile_field) then return true end
+		if not walk_only and items_allowed and D.wheel_lift(hero,hpos,def,q,walk) then return true end
 		if mobile_field and steering and should_break_channel(q,def) and (blocked or not walk or not walk.safe)
 			and D.end_field(hero,ctx,q) then return true end
 	elseif mobile_field and steering and q.outside_safe and D.end_field(hero,ctx,q) then
@@ -4301,6 +4389,10 @@ function D.tick(hero, ctx)
                 if not NPC.IsRunning(hero) then return true end
             end
             D.active = issue_dodge_move(hero, best_pt, hx, hy, D.last_reason, best_pt.hold, def, filter_fn, q, ctx)
+			-- A physically clear path only helps if the movement order was
+			-- accepted. Do not retry a denied item here or interrupt a runner.
+			if not D.active and items_allowed and not D.cyclone_attempted and not NPC.IsRunning(hero)
+				and D.wheel_lift(hero,hpos,def,q,nil) then return true end
 			return D.active
 		end
 	end
@@ -4329,6 +4421,9 @@ function D.draw_preview()
 end
 
 function D.reset()
+	D.cyclone_attempted=nil
+	if shared.cyclone_until==D.cyclone_until then shared.cyclone_until=nil end
+	D.cyclone_until=nil
 	D.last_escape_step=nil
 	D.intent=nil
 	D.difficulty,WHEEL_ORDER.lag,lat_cache.t=nil,WHEEL_DELAY,-1

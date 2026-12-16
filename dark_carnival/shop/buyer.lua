@@ -240,11 +240,12 @@ local function box_clearance(t)
 	return 0.27
 end
 
-local function box_near(hero,t)
+local function box_near(hero,t,query)
 	local h=Entity.GetAbsOrigin(hero)
 	local team=Entity.GetTeamNum(hero)
 	local units=NPCs.InRadius(h,1050,team,Enum.TeamType.TEAM_ENEMY)
-	local tracks=B.box_tracks
+	local tracks=query or B.box_tracks
+	local eta,box,distance
 	local near,threat=false,false
 	for key,w in pairs(tracks) do
 		if t-w.seen>4 then tracks[key]=nil end
@@ -260,30 +261,41 @@ local function box_near(hero,t)
 			local key=Entity.GetIndex(u)
 			local w=tracks[key]
 			if not w or w.npc~=u then
-				w={npc=u,start=t,x=p.x,y=p.y,at=t,speed=0,closing=0}
+				w={npc=u,start=t,x=p.x,y=p.y,d=d,at=t,speed=0,closing=0}
 				tracks[key]=w
 			end
 			w.seen=t
 			local dt=t-w.at
-			if dt>=0.075 then
+			if dt>=(query and 0.035 or 0.075) then
 				local dx,dy=p.x-w.x,p.y-w.y
 				w.speed=math.sqrt(dx*dx+dy*dy)/dt
 				w.closing=(dx*(h.x-p.x)+dy*(h.y-p.y))/math.max(1,d*dt)
+				w.relative,w.d=(w.d-d)/dt,d
 				w.x,w.y,w.at=p.x,p.y,t
 			end
 			if d<=125 then w.hit=w.hit or t end
 			local chasing=w.closing>80 and w.closing>w.speed*0.68
 			local live=(not w.hit or t-w.hit<=0.55) and t-w.start<3.6
 				and (t-w.start<1.28 or w.speed>60) and (d<=215 or w.closing>=-60)
-			if live and d<=math.min(1000,math.max(720,w.closing*0.65+160)) then
+			if live and (query or d<=math.min(1000,math.max(720,w.closing*0.65+160))) then
 				local mine=true
-				if d>215 then
+				if d>215 or query then
 					for _,ally in ipairs(Heroes.InRadius(p,d,team,Enum.TeamType.TEAM_FRIEND,true,true) or {}) do
 						if ally~=hero and Entity.IsAlive(ally) and not NPC.IsIllusion(ally)
 							and (Entity.GetAbsOrigin(ally)-p):Length2D()+40<d then mine=false; break end
 					end
 				end
-				if mine and (d<=720 or chasing) then
+				if query then
+					if mine then threat=true end
+					-- The target can move too. Direction is checked on the box
+					-- itself so running toward a stationary prop never triggers Eul.
+					local rate=w.relative or 0
+					local close=d<=215 and not w.relative
+					if mine and (close or chasing and rate>40) and (not w.hit or t-w.hit<=0.10) then
+						local left=close and 0 or math.max(0,d-100)/rate
+						if not eta or left<eta then eta,box,distance=left,u,d end
+					end
+				elseif mine and (d<=720 or chasing) then
 					w.mine_at=t
 					if not w.reported or t-w.reported>0.5 then
 						Log.Write(string.format("[Build] %.2f угроза ящика #%d, дистанция %.0f, сближение %.0f, возраст %.2f с",t,key,d,w.closing,t-w.start))
@@ -300,7 +312,145 @@ local function box_near(hero,t)
 		end
 		::next_box::
 	end
-	return near,threat
+	return near,threat,eta,box,distance
+end
+
+do
+	local sh=use("assets.dc_shared")
+	local samples={}
+	local function final()
+		return sh.run_stage=="combat_15_cogliacci" or sh.run_stage=="combat_16_cogliacci_transformed"
+	end
+	function sh.box_eta(unit,t)
+		if not final() or not unit or not Entity.IsAlive(unit) then return end
+		local id=Entity.GetIndex(unit)
+		local s=samples[id]
+		if not s or s.unit~=unit or s.stage~=sh.run_stage or t<s.t then
+			s={unit=unit,tracks={},stage=sh.run_stage}
+			samples[id]=s
+		elseif t-s.t<0.03 then return s.eta,s.box,s.d,s.threat end
+		local _,threat,eta,box,d=box_near(unit,t,s.tracks)
+		s.t,s.eta,s.box,s.d,s.threat=t,eta,box,d,threat
+		return eta,box,d,threat
+	end
+	local function ready(hero,t)
+		if NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero)
+			or NPC.HasModifier(hero,"modifier_dark_carnival_mystery_box_in_box") then return end
+		local ms=Enum.ModifierState
+		if (ms.MODIFIER_STATE_MUTED and NPC.HasState(hero,ms.MODIFIER_STATE_MUTED))
+			or (ms.MODIFIER_STATE_HEXED and NPC.HasState(hero,ms.MODIFIER_STATE_HEXED))
+			or (ms.MODIFIER_STATE_INVULNERABLE and NPC.HasState(hero,ms.MODIFIER_STATE_INVULNERABLE))
+			or (ms.MODIFIER_STATE_COMMAND_RESTRICTED and NPC.HasState(hero,ms.MODIFIER_STATE_COMMAND_RESTRICTED))
+			or (ms.MODIFIER_STATE_OUT_OF_GAME and NPC.HasState(hero,ms.MODIFIER_STATE_OUT_OF_GAME)) then return end
+		local wind,found
+		for slot=0,5 do
+			local item=NPC.GetItemByIndex(hero,slot)
+			local name=item and Ability.GetName(item)
+			if name=="item_cyclone" or name=="item_wind_waker" then
+				found=true
+				if Ability.IsActivated(item) and not Ability.IsHidden(item) and Ability.IsCastable(item,NPC.GetMana(hero)) then
+					if name=="item_cyclone" then return item end
+					wind=item
+				end
+			end
+		end
+		if not found then B.no_box_eul_until=t+0.18 end
+		return wind
+	end
+	local function airborne(hero)
+		if NPC.HasModifier(hero,"modifier_eul_cyclone") or NPC.HasModifier(hero,"modifier_wind_waker_cyclone") then return true end
+		local ms=Enum.ModifierState
+		if NPC.IsStunned(hero) or (ms.MODIFIER_STATE_INVULNERABLE and NPC.HasState(hero,ms.MODIFIER_STATE_INVULNERABLE)) then
+			for _,mod in ipairs(NPC.GetModifiers(hero) or {}) do
+				if (Modifier.GetName(mod) or ""):find("cyclone",1,true) then return true end
+			end
+		end
+		return false
+	end
+	local function lead()
+		local lag=0
+		if NetChannel and NetChannel.GetAvgLatency then
+			for i=0,1 do
+				local ok,n=pcall(NetChannel.GetAvgLatency,i)
+				if ok and type(n)=="number" and n>0 then lag=lag+n end
+			end
+		end
+		-- Leave time for the 150 ms cast receipt and the first fallback move.
+		return 0.43+math.min(lag,0.22)
+	end
+	local function release()
+		B.box_eul_hold=nil
+		B.hold_box_native(false)
+	end
+	local function failed(t)
+		B.box_eul_failed,B.box_eul_pending=t+0.9,nil
+		B.swap_next,B._upd_next=0,0
+		release()
+	end
+	function B.clear_box_eul()
+		samples={}
+		if B.box_eul_pending and sh.cyclone_until==B.box_eul_pending then sh.cyclone_until=nil end
+		B.box_eul_pending,B.box_eul_failed,B.box_eul_hero,B.box_eul_at,B.no_box_eul_until=nil,nil,nil,nil,nil
+		release()
+	end
+	function sh.box_self_save(hero,t)
+		if final() and hero and hero==B.box_eul_hero and t>=B.box_eul_at and t<(B.no_box_eul_until or 0)
+			and not B.box_eul_hold and not airborne(hero) then return false end
+		if not final() or sh.in_airlock or not hero or not Entity.IsAlive(hero) or not ui.box_eul:Get()
+			or not sh.box_items_allowed or not sh.box_items_allowed(t) then
+			if B.box_eul_hero or B.box_eul_hold then B.clear_box_eul() end
+			return false
+		end
+		if hero~=B.box_eul_hero or t<(B.box_eul_at or -1) then B.clear_box_eul() end
+		B.box_eul_hero,B.box_eul_at=hero,t
+		-- A successful API call or cooldown alone does not prove a self-lift.
+		local lifted=airborne(hero)
+		if lifted then
+			if B.box_eul_pending then Log.Write("[Build] Ящик · подтверждён циклон на себе") end
+			B.box_eul_pending,B.box_eul_failed=nil,nil
+		elseif B.box_eul_pending and t>=B.box_eul_pending then
+			Log.Write("[Build] Ящик · циклон не подтверждён, возвращаем выбранный свапер")
+			failed(t)
+			return false
+		end
+		if lifted or B.box_eul_pending then
+			B.box_eul_hold=true
+			B.hold_box_native(true)
+			return true
+		end
+		if t<(B.box_eul_failed or 0) or t<(sh.cyclone_until or 0) or t<(sh.ally_cyclone_until or 0)
+			or B.pending_swap or B.box_layout then release();return false end
+		local item=ready(hero,t)
+		if not item then release();return false end
+		local eta,box,d,threat=sh.box_eta(hero,t)
+		if not threat then release();return false end
+		-- Reserve only the shuffle. Movement and the dodger remain available.
+		B.box_eul_hold=true
+		B.hold_box_native(true)
+		if B.swap_native or not eta or eta>lead() then return false end
+		local ok,result=pcall(Ability.CastTarget,item,hero,false,false,true,"dc_selfplay")
+		if not ok or result==false then failed(t);return false end
+		B.box_eul_pending=t+0.15
+		sh.cyclone_until=B.box_eul_pending
+		Log.Write(string.format("[Build] %.2f ящик #%d · %s на себя · дистанция %.0f · до контакта %.2f с",
+			t,Entity.GetIndex(box),Ability.GetName(item),d,eta))
+		return true
+	end
+	B.box_self_save=sh.box_self_save
+	-- The combat controller may stop ticking while the hero is dead, under
+	-- manual control, or outside the encounter. Never strand a paused widget.
+	function B.check_box_hold(hero,t)
+		if not B.box_eul_hero then return end
+		if not final() or hero~=B.box_eul_hero or not Entity.IsAlive(hero) or sh.in_airlock or t<B.box_eul_at
+			or B.box_eul_hold and (not ui.box_eul:Get() or not sh.box_items_allowed or not sh.box_items_allowed(t)) then
+			B.clear_box_eul()
+		elseif B.box_eul_pending and t>=B.box_eul_pending or t-B.box_eul_at>0.3 then
+			if B.box_eul_hold and airborne(hero) then
+				B.box_eul_at,B.box_eul_pending=t,nil
+			elseif B.box_eul_pending then failed(t)
+			else B.clear_box_eul() end
+		end
+	end
 end
 
 local function retry_swap(ps,t)
@@ -413,7 +563,7 @@ function B.observe_swap(hero,stage,t)
 		B.swap_observation=nil
 		return
 	end
-	local mode=B.swap_native and "Umbrella" or (B.swap_custom and ui.box_swap:Get() and "custom" or "off")
+	local mode=B.box_native_paused and "Umbrella/Eul" or B.swap_native and "Umbrella" or (B.swap_custom and ui.box_swap:Get() and "custom" or "off")
 	local o=B.swap_observation
 	if not o or o.hero~=hero or o.stage~=stage or t<o.at or mode~=o.mode then
 		o={hero=hero,stage=stage,mode=mode}
@@ -671,6 +821,9 @@ function B.try_swap_backpack(drain_only)
 		return
 	end
 	local t=GameRules.GetGameTime()
+	if enabled and not B.pending_swap and not B.box_layout then
+		if B.box_self_save(hero,t) or B.box_eul_hold then return end
+	end
 	if hero~=B.swap_hero or t<(B.swap_last or -1) then
 		B.swap_hero,B.swap_origin,B.swap_retry,B.box_layout=hero,{},{},nil
 		B.pending_swap,B._swap_skip_sig,B.swap_next,B.box_until=nil,nil,0,nil

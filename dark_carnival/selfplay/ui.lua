@@ -187,6 +187,10 @@ do
 	ui.items = switch(tasks, "Use Items", true, "\u{f290}", S.items, S.items_tip)
 
 	local ru = PAGES.is_ru
+	ui.ally_wind = switch(fight_gear, "Wind Waker for Allies", true, "\u{f72e}",
+		ru and "Wind Waker для союзников" or "Wind Waker for Allies",
+		ru and "С автододжем и предметами спасает союзника от пилы или ящика Кольяччи. При угрозе своему герою оставляет предмет для себя."
+			or "With dodge and items enabled, save a teammate from a wheel or box. Reserve Wind Waker for yourself when threatened.")
 	ui.pt_abuse = switch(tasks, "Power Treads Abuse", true, "\u{f362}",
 		ru and "Переключать Power Treads" or "Switch Power Treads",
 		ru and "Поддерживает основной атрибут героя. На время подготовки заклинания переключает на интеллект. Отключите для ручного управления или переключения через Umbrella."

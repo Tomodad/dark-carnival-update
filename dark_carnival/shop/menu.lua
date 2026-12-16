@@ -134,6 +134,10 @@ do
 	ui.swap_mode:ToolTip(ru and "Umbrella управляет только защитой от ящика. В этом режиме обе наши функции свапа отключены."
 		or "Umbrella controls the box shuffle only. Both custom swaps are disabled in this mode.")
 	ui.swap_status=inventory:Find("Swap Status") or inventory:Label("Swap Status")
+	ui.box_eul=inventory:Find("Eul Before Box") or inventory:Switch("Eul Before Box",true,"\u{f72e}")
+	ui.box_eul:ForceLocalization(ru and "Еул на себя перед ящиком" or "Self-cyclone before a box")
+	ui.box_eul:ToolTip(ru and "В автоигре с применением предметов используем Еул или Wind Waker до кражи. Если предмет готов, временно приостанавливаем штатный свапер Umbrella с уведомлением. При неудаче возвращаем выбранный свапер. Выключение свапа не отключает Еул."
+		or "During autoplay with items enabled, use Eul's or Wind Waker before theft. While ready, temporarily pause Umbrella's box shuffle with a notice. Restore the selected swapper on failure. Turning swaps off still permits self-cyclone.")
 	ui.auto_swap = inventory:Find("Auto Swap Backpack") or inventory:Switch("Auto Swap Backpack", true, "\u{f362}")
 	ui.auto_swap:ForceLocalization(language_code=="ru" and "Автосвап из рюкзака" or "Auto swap backpack")
 	ui.auto_swap:ToolTip(language_code=="ru" and "В автоигре заполняет пустые слоты и возвращает более сильные вещи из рюкзака. Защита от кражи настраивается отдельно."
@@ -532,29 +536,48 @@ do
 			if ok and type(on)=="boolean" then return w,on end
 		end
 	end
+	local prefer_eul,paused,manual
 	local function sync_mode(changed)
 		if busy then return end
 		busy=true
 		local widget,on=native_widget()
 		local mode=ui.swap_mode:Get()
 		local restoring=B.box_layout or B.pending_swap
+		-- An explicit change in either menu supersedes a temporary pause.
+		if paused and (on or changed and mode~=native) then
+			paused=nil
+			manual=on and prefer_eul
+		end
 		-- An existing or manually enabled native helper owns the inventory.
-		if widget and not changed and not waiting and on~=last_native then
+		if widget and not changed and not waiting and not paused and on~=last_native then
 			if on then mode=native
 			elseif initialized and last_native==true and mode==native then mode=disabled end
 			if ui.swap_mode:Get()~=mode then ui.swap_mode:Set(mode) end
 		end
 		-- A user can also toggle the built-in switch on its own page, mid-return.
 		waiting=mode==native and not not restoring
-		local desired=mode==native and not waiting
-		if widget and on~=desired and (changed or desired or waiting) then
+		local pause=mode==native and prefer_eul and not manual and not waiting and (paused or on)
+		local desired=mode==native and not waiting and not pause
+		if pause and on then
+			routines.notice("box_eul","Готов Еул · временно отключаем свап Umbrella, затем восстановим",
+				"Cyclone ready · temporarily pausing Umbrella box shuffle, then restoring it")
+		end
+		if widget and on~=desired and (changed or desired or waiting or pause) then
 			pcall(widget.Set,widget,desired)
 			widget,on=native_widget()
-			if on==desired then
+			if pause and on==false then
+				paused=true
+			elseif pause and on then
+				manual=true
+				routines.notice("box_eul","Не удалось приостановить свап Umbrella · контроль остаётся у Umbrella",
+					"Could not pause Umbrella shuffle · Umbrella retains control")
+			elseif on==desired then
+				paused=nil
 				routines.notice("swap",desired and "Umbrella · автосвап финала включён" or "Umbrella · автосвап финала выключен",
 					desired and "Umbrella · final boss swap enabled" or "Umbrella · final boss swap disabled")
 			end
 		end
+		B.box_native_paused=paused
 		last_native=on
 		initialized=true
 		local ours=mode==custom and not on
@@ -566,6 +589,7 @@ do
 			text=ru and "Ждём проезда ящика" or "Waiting for box to pass"
 		elseif waiting or (B.box_layout and not (ours and ui.box_swap:Get())) then text=ru and "Сначала вернём вещи" or "Restoring items first"
 		elseif mode==native and not widget then text=ru and "Umbrella недоступна" or "Umbrella unavailable"
+		elseif paused and pause then text=ru and "Сначала Еул · свап Umbrella на паузе" or "Cyclone first · Umbrella shuffle paused"
 		elseif (on==true)~=desired then text=ru and "Проверьте Main → Final Boss" or "Check Main → Final Boss"
 		elseif on then text=ru and "Ящик · Umbrella включена" or "Box · Umbrella enabled"
 		elseif ours then text=ru and "Работает в автоигре" or "Runs during autoplay"
@@ -583,6 +607,13 @@ do
 		end
 		busy=false
 	end
+	function B.hold_box_native(want)
+		want=want==true
+		if prefer_eul==want then return end
+		prefer_eul=want
+		if not want then manual=nil end
+		if paused or ui.swap_mode:Get()==native then sync_mode(false) end
+	end
 	function B.update_swap_ui(hero,now)
 		now=now or os.clock()
 		if now>=next_read or waiting and not (B.pending_swap or B.box_layout) then
@@ -595,6 +626,9 @@ do
 		end
 	end
 	ui.swap_mode:SetCallback(function() sync_mode(true) end)
+	ui.box_eul:SetCallback(function()
+		if not ui.box_eul:Get() then B.hold_box_native(false) end
+	end)
 	local function visibility()
 		ui.swap_limit:Visible(B.swap_custom and ui.box_swap:Get())
 		ui.swap_only:Visible(B.swap_custom and ui.box_swap:Get())

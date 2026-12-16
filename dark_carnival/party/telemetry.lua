@@ -60,6 +60,7 @@ local match = {
 
 local DIAG_SAVE_ITEMS = {
 	item_black_king_bar = true, item_satanic = true, item_manta = true,
+	item_cyclone = true, item_dc_vermillion_robe = true, item_dc_arcanists_armor = true,
 	item_ghost = true, item_wind_waker = true, item_book_of_shadows = true,
 	item_dc_force_boots = true, item_force_boots = true, item_crimson_guard = true,
 	item_pipe = true, item_guardian_greaves = true, item_mekansm = true,

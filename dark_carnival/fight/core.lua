@@ -102,7 +102,7 @@ end
 --         hero   only on heroes
 --   panic_save: reserved for the 60 Hz reactive defense layer (not spent casually in regular combos)
 --   dodge_only: offensive enemy cast reserved for the dodger / manual play
----@type table<string, {role: string, when?: string, key?: string, dodge?: boolean, panic_save?: boolean, dodge_only?: boolean}>
+---@type table<string, {role: string, when?: string, key?: string, dodge?: boolean, panic_save?: boolean, dodge_only?: boolean, guard?: string, flame?: boolean}>
 fight.ITEMS = {
 	item_blink = {role = "blink"},
 	item_arcane_blink = {role = "blink"},
@@ -116,8 +116,10 @@ fight.ITEMS = {
 	item_dc_force_boots = {role = "buff", when = "chase", panic_save = true},
 	item_force_boots = {role = "buff", when = "chase", panic_save = true},
 
-	item_crimson_guard = {role = "buff", when = "danger"},
-	item_pipe = {role = "buff", when = "danger"},
+	item_crimson_guard = {role = "buff", when = "danger", guard = "attack"},
+	item_dc_vermillion_robe = {role = "buff", when = "danger", guard = "attack", flame = true},
+	item_pipe = {role = "buff", when = "danger", guard = "magic"},
+	item_dc_arcanists_armor = {role = "buff", when = "danger", guard = "pure"},
 	item_blade_mail = {role = "buff", when = "close_danger"},
 	item_glimmerdark_shield = {role = "buff", when = "danger"},
 	item_eternal_shroud = {role = "buff", when = "danger"},

@@ -45,6 +45,8 @@ function rd.reset()
 	rd.armlet_toggle_t = -99
 	rd.next_cycle,rd.rearm=0,nil
 	rd.hist = {}
+	rd.wind_owner,rd.wind_at,rd.wind_next=nil,nil,nil
+	rd.shared.ally_cyclone_until=nil
 	rd.spell_c = nil
 end
 
@@ -316,6 +318,100 @@ function rd.try_item_ally(hero, inv, name, ally, t, mana, tag, push, reason)
 	end
 	return false
 end
+
+-- Reserve the ally cast for an impending capture or an unavoidable wheel.
+-- The two item names have different target rules even at higher item levels.
+local function unavailable(unit)
+	return NPC.HasState(unit,INVULNERABLE) or NPC.HasState(unit,OUT_OF_GAME)
+		or (UNTARGETABLE and NPC.HasState(unit,UNTARGETABLE))
+		or NPC.HasModifier(unit,"modifier_eul_cyclone") or NPC.HasModifier(unit,"modifier_wind_waker_cyclone")
+		or NPC.HasModifier(unit,"modifier_dark_carnival_mystery_box_in_box")
+end
+
+local function wheel_risk(field,unit,pos,t,horizon,own)
+	local hull=NPC.GetHullRadius(unit) or 24
+	local stuck=NPC.IsStunned(unit) or NPC.HasState(unit,rd.ROOTED)
+	local speed=not stuck and NPC.GetMoveSpeed(unit) or 0
+	local vx,vy=0,0
+	if speed>0 and NPC.IsRunning(unit) then
+		local rotation=Entity.GetRotation(unit)
+		local f=rotation and rotation:GetForward()
+		if f then vx,vy=f.x*speed,f.y*speed end
+	end
+	local eta,blade=field.wheel_impact(pos.x,pos.y,t,hull,vx,vy,horizon)
+	if own then
+		-- Turning to cast also stops our current movement.
+		return eta or ((vx~=0 or vy~=0) and field.wheel_impact(pos.x,pos.y,t,hull,0,0,horizon))
+	end
+	if not eta then return end
+	-- Even a perfectly timed sidestep could cover speed * eta.
+	-- Avoid lifting teammates who can still walk clear of the lane.
+	local lateral=math.abs((pos.x-blade.x)*blade.vy-(pos.y-blade.y)*blade.vx)/blade.spd
+	if stuck or lateral+speed*eta<(blade.w or 70)+hull then return eta end
+end
+
+function fight.wind_ally(hero,t,tag)
+	local sh=rd.shared
+	if sh.dc_dodger_pending or sh.dc_spotlight_active or t<(sh.cyclone_until or 0)
+		or t<(sh.ally_cyclone_until or 0) or not Entity.IsAlive(hero) then return false end
+	if rd.wind_owner==hero and t>=(rd.wind_at or 0) and t<(rd.wind_next or 0) then return false end
+	rd.wind_owner,rd.wind_at,rd.wind_next=hero,t,t+0.12
+	local item=NPC.GetItem(hero,"item_wind_waker",false)
+	if not item then return false end
+	local active=false
+	for i=0,5 do if NPC.GetItemByIndex(hero,i)==item then active=true;break end end
+	if not active then return false end
+	rd.wind_next=t+0.03
+	local ok,beh=rd.item_ready(hero,item,t,NPC.GetMana(hero))
+	if not ok or not has(beh,B_UNIT) or NPC.HasState(hero,MUTED) or NPC.HasState(hero,HEXED)
+		or NPC.IsStunned(hero) or unavailable(hero) or Entity.GetHealth(hero)<0.35*Entity.GetMaxHealth(hero) then return false end
+	local targets=Ability.GetTargetTeam(item)
+	if targets and targets~=0 and not has(targets,scope.TEAM_FRIENDLY_BIT) then return false end
+	local range=Ability.GetCastRange(item) or 0
+	if range<=0 then return false end
+	range=range+(NPC.GetCastRangeBonus(hero) or 0)-12
+	local field=use("assets.dc_hazard")
+	local p,team=Entity.GetAbsOrigin(hero),Entity.GetTeamNum(hero)
+	if sh.box_eta then
+		local box,_,_,watch=sh.box_eta(hero,t)
+		if (box and box<=1.1) or (not box and watch) then return false end
+	end
+	if wheel_risk(field,hero,p,t,0.85,true) then return false end
+	local lead=use("assets.dc_dodger").cyclone_window(item)
+	local best,score,reason,hit,turn
+	for _,a in ipairs(fight.heroes()) do
+		if a~=hero and Entity.IsAlive(a) and not Entity.IsDormant(a) and Entity.GetTeamNum(a)==team
+			and not NPC.IsIllusion(a) and not unavailable(a) and not NPC.IsChannellingAbility(a) then
+			local ap=Entity.GetAbsOrigin(a)
+			local d=dist(p.x,p.y,ap.x,ap.y)
+			if d<=range then
+				local face=NPC.GetTimeToFacePosition and NPC.GetTimeToFacePosition(hero,ap)
+					or (NPC.GetTimeToFace and NPC.GetTimeToFace(hero,a)) or 0
+				face=math.max(0,math.min(0.36,face))
+				local eta=wheel_risk(field,a,ap,t,lead+face,false)
+				local grab=sh.box_eta and sh.box_eta(a,t)
+				-- Require measured approach. An unidentified prop in first sight has ETA zero.
+				if not grab or grab<=0 or grab>lead+face+0.15 then grab=nil end
+				local hp=Entity.GetHealth(a)/math.max(1,Entity.GetMaxHealth(a))
+				local when=eta or grab
+				if when and when>face+(Ability.GetCastPoint(item,false) or 0)
+					and d+face*(NPC.IsRunning(a) and NPC.GetMoveSpeed(a) or 0)<=range then
+					local value=(eta and 2 or 1)+(1-hp)-when
+					if not score or value>score then
+						best,score,reason,hit,turn=a,value,eta and "wheel" or "box",when,face
+					end
+				end
+			end
+		end
+	end
+	if not best or fight.busy(hero) then return false end
+	local success,accepted=pcall(rd.cast_item,hero,item,beh,best,tag,false)
+	if not success or not accepted then rd.wind_next=t+0.09;return false end
+	sh.ally_cyclone_until=t+turn+math.max(0.15,lead)
+	log("reactive","wind_ally",reason,string.format("target=%d eta=%.3f",Entity.GetIndex(best),hit))
+	return true
+end
+
 
 --- Frame-accurate 60 Hz reactive defense tick (dispels, anti-oneshot, team anti-wipe, smart toggle-off).
 ---@param hero CHero
@@ -598,8 +694,8 @@ function fight.reactive_defense_tick(hero, tag, push, opts)
 		end
 		-- 2d) Team-radius defensive items that also protect us immediately
 		if allow_items and inv and not self_muted then
-			if rd.try_item_self(hero, inv, "item_crimson_guard", t, mana, tag, push, reason) then return true end
-			if rd.try_item_self(hero, inv, "item_pipe", t, mana, tag, push, reason) then return true end
+			if tag~="dc_selfplay" and rd.try_item_self(hero, inv, "item_crimson_guard", t, mana, tag, push, reason) then return true end
+			if tag~="dc_selfplay" and rd.try_item_self(hero, inv, "item_pipe", t, mana, tag, push, reason) then return true end
 			if rd.try_item_self(hero, inv, "item_guardian_greaves", t, mana, tag, push, reason) then return true end
 			if rd.try_item_self(hero, inv, "item_mekansm", t, mana, tag, push, reason) then return true end
 			if rd.try_item_self(hero, inv, "item_caduceus", t, mana, tag, push, reason) then return true end
@@ -635,8 +731,8 @@ function fight.reactive_defense_tick(hero, tag, push, opts)
 			local treason = string.format("team_save ally_hp=%.2f b=%.2f d=%.0f", top_a.hp, top_a.burst, top_a.d)
 			-- 3a) Team AoE defense / heal items
 			if allow_items and inv and not self_muted then
-				if rd.try_item_self(hero, inv, "item_crimson_guard", t, mana, tag, push, treason) then return true end
-				if rd.try_item_self(hero, inv, "item_pipe", t, mana, tag, push, treason) then return true end
+				if tag~="dc_selfplay" and rd.try_item_self(hero, inv, "item_crimson_guard", t, mana, tag, push, treason) then return true end
+				if tag~="dc_selfplay" and rd.try_item_self(hero, inv, "item_pipe", t, mana, tag, push, treason) then return true end
 				if rd.try_item_self(hero, inv, "item_guardian_greaves", t, mana, tag, push, treason) then return true end
 				if rd.try_item_self(hero, inv, "item_mekansm", t, mana, tag, push, treason) then return true end
 				if top_a.d <= 1000 and rd.try_item_self(hero, inv, "item_caduceus", t, mana, tag, push, treason) then return true end

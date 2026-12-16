@@ -1320,6 +1320,667 @@ local function run(ru)
     return second_orders
 end
 
+local function allyChecks403()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,3000
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local p,run,hero,H=api.play,api.match,world.hero,api.haz
+    local f,sh,D=p.fight,p.shared,p.use("assets.dc_dodger")
+    local a,b=world.allies[1],world.allies[2]
+    a.pos,b.pos=Vector(0,320,128),Vector(0,-320,128)
+    local ww=ability("item_wind_waker",{behavior=B_UNIT,target_team=3,cast_point=0,range=600})
+    local eul=ability("item_cyclone",{behavior=B_UNIT,target_team=3,cast_point=0})
+    run.encounter="combat_16_cogliacci_transformed"
+    run.on,run.armed,run.in_airlock,run.in_vestibule,sh.run_stage=true,true,false,false,run.encounter
+    p.ui.enable:Set(true)
+    p.ui.fight:Set(true)
+    p.ui.native_dodge:Set(true)
+    p.ui.items:Set(true)
+    assert(p.ui.ally_wind:Get() and sh.box_items_allowed(world.t),"autoplay saves disabled")
+    run.manual_until=world.t+0.5
+    assert(not sh.box_items_allowed(world.t),"manual takeover")
+    run.manual_until=nil
+    p.ui.items:Set(false)
+    assert(not sh.box_items_allowed(world.t),"items disabled")
+    p.ui.items:Set(true)
+    local cast,chan,face=Ability.CastTarget,NPC.IsChannellingAbility,NPC.GetTimeToFacePosition
+    local calls,reject={},false
+    Ability.CastTarget=function(it,unit,queue,push,effects,tag)
+        assert(it==ww and not queue and not push and tag=="dc_selfplay")
+        calls[#calls+1]=unit
+        if reject then return false end
+    end
+    NPC.GetTimeToFacePosition=function() return 0.02 end
+    local active=H.active_list()
+    local function step(y,delay,own)
+        world.t=world.t+0.5
+        for i=#active,1,-1 do active[i]=nil end
+        local function saw(line,at)
+            active[#active+1]={wheel=true,sh="capsule",x=-94-1000*at,y=line,t0=world.t,vx=1000,vy=0,spd=1000,dist=3000,w=70}
+        end
+        if y then saw(y,delay or 0.105) end
+        if own then saw(0,0.40) end
+    end
+    local function try() return f.wind_ally(hero,world.t,"dc_selfplay") end
+    hero.items={[0]=eul,item_cyclone=eul}
+    step(320);assert(not try(),"ordinary Eul on ally")
+    hero.items={[6]=ww,item_wind_waker=ww}
+    step(320);assert(not try(),"backpack")
+    hero.items[0],hero.items[6]=ww,nil
+    step(320,0.7);assert(not try(),"premature ally lift")
+    step(320,0.10,true);assert(not try(),"own wheel takes priority")
+    step(385);assert(not try(),"ally can walk clear")
+    a.move_to=Vector(100,320,128)
+    step(320,0.125);assert(not try(),"ally running out of wave")
+    a.move_to=nil
+    ww.range=200
+    step(320);assert(not try(),"cannot approach to cast")
+    ww.range=600
+    a.mods.modifier_eul_cyclone=true
+    step(320);assert(not try(),"already lifted")
+    a.mods.modifier_eul_cyclone=nil
+    NPC.IsChannellingAbility=function(u) return u==a end
+    step(320);assert(not try(),"ally channel")
+    NPC.IsChannellingAbility=chan
+    hero.mana=1
+    step(320);assert(not try(),"no mana")
+    hero.mana=900
+    hero.hp=300
+    step(320);assert(not try(),"self emergency")
+    hero.hp=2400
+    ww.target_team=2
+    step(320);assert(not try(),"enemy targets only")
+    ww.target_team=3
+    assert(#calls==0,"unexpected early orders")
+    reject=true
+    step(320);assert(not try() and #calls==1 and not sh.ally_cyclone_until,"rejection must not lock")
+    assert(not try() and #calls==1,"rejection flood")
+    reject=false
+    step(320);assert(try() and calls[2]==a and sh.ally_cyclone_until>world.t,"missed trapped ally")
+    assert(not try() and #calls==2,"duplicate ally order")
+    local box_eta=sh.box_eta
+    sh.box_eta=function(unit) if unit==b then return 0.21 elseif unit==hero then return 0.77 end end
+    step();assert(not try(),"own approaching box")
+    sh.box_eta=function(unit) if unit==b then return 0.21 elseif unit==hero then return nil,nil,nil,true end end
+    step();assert(not try(),"own first sight of box")
+    sh.box_eta=function(unit) if unit==b then return 0.21 end end
+    step();assert(try() and calls[3]==b,"ally box")
+    local before,checks,guard=sh.box_self_save,0,p.guard_step
+    sh.box_self_save=function() checks=checks+1;return true end
+    p.guard_step=function() error("shield overwrote lift") end
+    run.next_think=world.t+20
+    p.selfplay.OnUpdate()
+    assert(checks==0 and not run.err_seen,"pending ally order overwritten")
+    step()
+    p.selfplay.OnUpdate()
+    assert(checks==1 and run.task=="dc_dodge" and not run.err_seen,"box cast priority")
+    run.next_think=world.t+20
+    local tick,react,wind=D.tick,f.reactive_defense_tick,f.wind_ally
+    local guards,lifts,saves=0,0,0
+    sh.box_self_save=function() return false end
+    p.guard_step=function() guards=guards+1;return true end
+    f.wind_ally=function() lifts=lifts+1;return true end
+    f.reactive_defense_tick=function() saves=saves+1;return false end
+    D.tick=function() return false end
+    p.ui.ally_wind:Set(false)
+    step()
+    p.selfplay.OnUpdate()
+    assert(lifts==0 and guards==1 and saves==1 and not run.err_seen,"ally toggle or guard order")
+    p.ui.ally_wind:Set(true)
+    step()
+    p.selfplay.OnUpdate()
+    assert(lifts==1 and guards==1 and saves==1 and not run.err_seen,"ally cast overridden")
+    run.next_think=world.t+20
+    D.tick=function() D.cyclone_until=world.t+0.15;D.last_reason="Eul";return true end
+    step()
+    p.selfplay.OnUpdate()
+    assert(lifts==1 and guards==1 and saves==1 and not run.err_seen,"self cast overridden")
+    D.tick,f.reactive_defense_tick,f.wind_ally=tick,react,wind
+    sh.box_self_save,sh.box_eta,p.guard_step=before,box_eta,guard
+    Ability.CastTarget,NPC.IsChannellingAbility,NPC.GetTimeToFacePosition=cast,chan,face
+    io.stdout:write("4.0.3: ally Wind Waker, self priority, command locks and settings OK\n")
+end
+
+local function shopChecks403()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,200
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local s,B,hero,sh=api.storefront,api.B,world.hero,api.play.shared
+    local ui=s.ui
+    local native=Menu.Create("Miscellaneous","Other","Dark Carnival","Main","Final Boss"):Switch("The Box Inventory Shuffle",false)
+    local radius,friends,cast,panel,js=NPCs.InRadius,Heroes.InRadius,Ability.CastTarget,Panorama.GetPanelByName,Engine.RunScript
+    local events,swaps,allowed,denied={},0,true,false
+    local eul=ability("item_cyclone",{mana_cost=175,behavior=B_UNIT})
+    local wind=ability("item_wind_waker",{mana_cost=175,behavior=B_UNIT})
+    local core=ability("item_assault")
+    local box=npc("npc_dota_cogliacci_summon_box",3,700,0)
+    local ally=npc("npc_dota_hero_sniper",2,1200,0,{is_hero=true})
+    local nearby={}
+    local function step(dt,x)
+        world.t=world.t+dt
+        box.pos=Vector(x,0,128)
+        return sh.box_self_save(hero,world.t)
+    end
+    NPCs.InRadius=function() return {box} end
+    Heroes.InRadius=function() return nearby end
+    Panorama.GetPanelByName=function() return {IsValid=function() return true end} end
+    Engine.RunScript=function() swaps=swaps+1;return true end
+    Ability.CastTarget=function(it,dst,q,p,show,tag)
+        assert(dst==hero and q==false and tag=="dc_selfplay")
+        events[#events+1]=it
+        if denied then return false end
+    end
+    hero.items,hero.pos,hero.mods,hero.mana={[0]=core,[1]=eul,[2]=wind},Vector(0,0,128),{},500
+    sh.run_stage="combat_15_cogliacci"
+    sh.box_items_allowed=function() return allowed end
+    api.play.ui.enable:Set(true)
+    ui.auto_swap:Set(false)
+    ui.box_swap:Set(true)
+    ui.swap_mode:Set(0)
+    B.update_swap_ui(hero,world.t)
+    B.try_swap_backpack()
+    assert(swaps==0 and not B.pending_swap,"shop: first box sighting displaced a ready Eul")
+    assert(not step(0.10,700) and not step(0.10,760) and #events==0,"shop: stationary or receding box")
+    assert(not step(0.10,690),"shop: premature cast blocked the dodger")
+    assert(step(0.20,420) and events[1]==eul and sh.cyclone_until==world.t+0.15)
+    B.try_swap_backpack()
+    assert(step(0.08,310) and #events==1 and swaps==0)
+    hero.mods.modifier_eul_cyclone=true
+    eul.cd=world.t+8
+    assert(step(0.10,180) and #events==1)
+    B.try_swap_backpack()
+    assert(not B.pending_swap and swaps==0)
+    hero.mods.modifier_eul_cyclone=nil
+    sh.run_stage="combat_16_cogliacci_transformed"
+    box.mods.modifier_dark_carnival_cogliacci_respawn_box=true
+    assert(not step(1,155) and #events==1)
+    box.mods.modifier_dark_carnival_cogliacci_respawn_box=nil
+    nearby={hero,ally}
+    assert(not step(0.5,750))
+    assert(not sh.box_eta(ally,world.t))
+    assert(not step(0.10,890))
+    local eta,target,d=sh.box_eta(ally,world.t)
+    assert(target==box and d==310 and math.abs(eta-0.15)<0.001 and #events==1,"shop: ally ETA crossed self tracking")
+    nearby={}
+    ui.swap_mode:Set(1)
+    B.update_swap_ui(hero,world.t+0.5)
+    assert(native:Get(),"shop: ally box paused native shuffle")
+    assert(not step(0.10,890))
+    assert(not native:Get() and B.box_native_paused and ui.swap_mode:Get()==1)
+    local warned=false
+    for _,v in ipairs(api.notices) do if v.key=="box_eul" then warned=true end end
+    assert(warned,"shop: native shuffle paused silently")
+    assert(step(0.25,435) and events[2]==wind)
+    B.update_swap_ui(hero,world.t+1)
+    assert(not native:Get() and B.box_native_paused)
+    wind.cd=world.t+10
+    B.check_box_hold(hero,world.t+0.16)
+    assert(not step(0.16,235) and native:Get() and not B.box_native_paused and swaps==0,"shop: cooldown alone confirmed a lift")
+    assert(not step(0.2,175) and #events==2)
+    wind.cd=0
+    box=npc("npc_dota_cogliacci_summon_box",3,720,0)
+    assert(not step(1.0,720) and not native:Get())
+    allowed=false
+    B.check_box_hold(hero,world.t)
+    assert(native:Get() and not B.box_native_paused,"shop: manual control did not restore native")
+    allowed=true
+    assert(not step(0.10,700) and not native:Get())
+    native:Set(true)
+    B.update_swap_ui(hero,world.t+2)
+    assert(native:Get() and not B.box_native_paused,"shop: manual native reenable lost")
+    allowed=false
+    assert(not step(0.20,195) and #events==2)
+    allowed=true
+    ui.swap_mode:Set(2)
+    assert(not native:Get())
+    hero.items[2],hero.items[6]=nil,wind
+    assert(not step(0.5,200) and #events==2,"shop: cast from backpack")
+    hero.items[2],hero.items[6],hero.mana=wind,nil,0
+    assert(not step(0.20,180) and #events==2)
+    hero.mana=500
+    sh.ally_cyclone_until=world.t+0.3
+    assert(not step(0.1,170) and #events==2,"shop: interrupted a teammate save")
+    denied=true
+    assert(not step(0.3,160) and events[3]==wind)
+    B.try_swap_backpack()
+    assert(swaps==0 and not B.pending_swap and not native:Get(),"shop: disabled fallback")
+    denied=false
+    ui.swap_mode:Set(0)
+    B.update_swap_ui(hero,world.t+3)
+    B.swap_rule(core.name)
+    B.swap_rows[core.name].w:Set(2)
+    ui.swap_only:Set(true)
+    assert(not step(1.0,700))
+    assert(step(0.20,385))
+    assert(not step(0.16,190))
+    B.try_swap_backpack()
+    assert(swaps==1 and B.pending_swap and B.pending_swap.src==0,"shop: missing selected fallback after timeout")
+    s.build.OnGameEnd()
+    ui.swap_mode:Set(1)
+    assert(not step(3,700) and not native:Get())
+    s.build.OnPreReload()
+    assert(native:Get() and not B.box_native_paused,"shop: reload left native disabled")
+    assert(not step(1,700) and not native:Get())
+    ui.box_eul:Set(false)
+    assert(native:Get() and not step(0.2,190))
+    ui.box_eul:Set(true)
+    sh.run_stage="combat_16_cogliacci_transformed"
+    local ms=Enum.ModifierState
+    local prev={ms.MODIFIER_STATE_MUTED,ms.MODIFIER_STATE_HEXED,ms.MODIFIER_STATE_OUT_OF_GAME,ms.MODIFIER_STATE_INVULNERABLE}
+    ms.MODIFIER_STATE_MUTED,ms.MODIFIER_STATE_HEXED,ms.MODIFIER_STATE_OUT_OF_GAME,ms.MODIFIER_STATE_INVULNERABLE=890,891,892,893
+    local now=#events
+    for i=890,892 do
+        hero.states[i]=true
+        assert(not step(0.20,174) and #events==now and native:Get(),"shop: mute, hex or disappearance")
+        hero.states[i]=nil
+    end
+    hero.states[893],hero.mod_list=true,{{name="modifier_other_cyclone"}}
+    assert(step(0.1,164) and #events==now and not native:Get(),"shop: external cyclone overwritten")
+    world.t=world.t+0.4
+    B.check_box_hold(hero,world.t)
+    assert(not native:Get(),"shop: missed combat tick released shuffle mid-cyclone")
+    hero.states[893],hero.mod_list=nil,{}
+    ms.MODIFIER_STATE_MUTED,ms.MODIFIER_STATE_HEXED,ms.MODIFIER_STATE_OUT_OF_GAME,ms.MODIFIER_STATE_INVULNERABLE=prev[1],prev[2],prev[3],prev[4]
+    sh.in_airlock=true
+    B.check_box_hold(hero,world.t)
+    assert(native:Get() and not B.box_native_paused,"shop: stale stage retained pause")
+    sh.in_airlock=false
+    hero.mods.modifier_dark_carnival_mystery_box_in_box=true
+    assert(not step(1.0,170) and #events==now,"already caught by a box")
+    hero.mods.modifier_dark_carnival_mystery_box_in_box=nil
+    hero.items={[0]=core}
+    local get,n=NPC.GetItemByIndex,0
+    NPC.GetItemByIndex=function(h,i) n=n+1;return get(h,i) end
+    for i=1,10 do assert(not step(0.015,195)) end
+    NPC.GetItemByIndex=get
+    assert(n==6 and native:Get() and #events==now,"shop: repeated equipment scan without Eul")
+    hero.items[1]=wind
+    assert(not step(0.25,700) and not native:Get())
+    s.build.OnGameEnd()
+    assert(native:Get() and not B.box_native_paused)
+    NPCs.InRadius,Heroes.InRadius,Ability.CastTarget,Panorama.GetPanelByName,Engine.RunScript=radius,friends,cast,panel,js
+    io.stdout:write("4.0.3: self cyclone, box ETA, native pause, recovery and custom fallback OK\n")
+end
+
+local function dodgeChecks403()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,3040
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local play,hero,H=api.play,world.hero,api.haz
+    local D=play.use("assets.dc_dodger")
+    local npcs,shots=NPCs.InRadius,LinearProjectiles.GetAll
+    local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
+    local cast,latency,dt=Ability.CastTarget,NetChannel.GetAvgLatency,GlobalVars.GetAbsFrameTime
+    local stage=play.shared.run_stage
+    play.shared.run_stage="combat_16_cogliacci_transformed"
+    NPCs.InRadius=function() return {} end
+    LinearProjectiles.GetAll=function() return {} end
+    Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
+    Humanizer.IsSafeToCastOrder=function() return true end
+    local eul=ability("item_cyclone",{behavior=B_UNIT,cast_point=0,mana_cost=100})
+    local upgraded=ability("item_wind_waker",{behavior=B_UNIT,cast_point=0,mana_cost=100})
+    hero.name="npc_dota_hero_axe"
+    local issued,reply,used,target,tag
+    local function clear(item,rooted,rtt,fps)
+        world.t=world.t+5
+        D.reset(); H.reset()
+        NetChannel.GetAvgLatency=function() return (rtt or 0.05)/2 end
+        GlobalVars.GetAbsFrameTime=function() return 1/(fps or 60) end
+        hero.move_to,hero.pos,hero.hp,hero.speed,hero.mana=nil,Vector(0,0,128),3663,390,500
+        hero.states,hero.mods,hero.abilities={},{},{}
+        if rooted then hero.states[Enum.ModifierState.MODIFIER_STATE_ROOTED]=true end
+        item=item or eul
+        hero.items={[1]=item,[item.name]=item}
+        play.shared.ally_cyclone_until=nil
+        eul.cd,upgraded.cd=0,0
+        issued,reply,used,target,tag=0,true,nil,nil,nil
+        Ability.CastTarget=function(ab,unit,queue,show,instant,id)
+            issued,used,target,tag=issued+1,ab,unit,id
+            if reply=="error" then error("temporary order failure") end
+            return reply
+        end
+        H.tick(hero)
+        return H.active_list()
+    end
+    local function wheel(eta,off,vertical,speed)
+        speed=speed or 927
+        local x,y=-94-speed*eta,off or 0
+        return {wheel=true,id="saw"..tostring(eta),layer="pt",sh="capsule",x=vertical and y or x,y=vertical and x or y,
+            z=128,ux=vertical and 0 or 1,uy=vertical and 1 or 0,vx=vertical and 0 or speed,vy=vertical and speed or 0,
+            spd=speed,dist=speed*4,w=70,r=70,t=3,dt="pure",bkb=true,dmax=2000,label="cog_wheel_projectile_l",
+            t0=world.t,t_exp=world.t+4,exact_tti=true}
+    end
+    local function tick(items)
+        return D.tick(hero,{items=items~=false,diff=5,is_boss=true,encounter=play.shared.run_stage})
+    end
+    do
+        local list=clear()
+        list[1],list[2]=wheel(0.088),wheel(0.121,0,true)
+        local took=tick()
+        assert(took and issued==1 and used==eul and target==hero and tag=="dc_dodger","boxed-in Axe needs self Eul on the first blade")
+        assert(D.issued_step and D.state=="escape" and D.last_reason=="Eul" and not D.commit and not hero.move_to,"movement replaced cyclone")
+        assert(play.shared.cyclone_until==world.t+0.15,"missing accepted-cast lock")
+        world.t=world.t+0.033
+        assert(tick() and issued==1 and not hero.move_to and not D.issued_step,"same frame attempted another order")
+        D.reset()
+        assert(not D.cyclone_until and not play.shared.cyclone_until,"cyclone lock survived reset")
+    end
+    do
+        local list=clear(upgraded,true)
+        list[1]=wheel(0.09)
+        assert(tick() and used==upgraded and target==hero and D.last_reason=="WindWaker","self Wind Waker while rooted")
+        list=clear(eul,true)
+        hero.items[3],hero.items[upgraded.name]=upgraded,upgraded
+        list[1],list[2]=wheel(-0.02),wheel(0.09,0,true)
+        tick()
+        assert(issued==1 and used==eul,"current overlap masked the next row or spent ally save")
+    end
+    do
+        local list=clear()
+        list[1]=wheel(0.88)
+        tick()
+        assert(issued==0 and hero.move_to and D.commit and D.commit.wheel_until,"prefer clear sidestep")
+        list=clear(upgraded,true)
+        list[1]={sh="circle",wheel=true,wheel_ring=true,t=3,dt="pure",label="ringmaster_wheel_aoe",
+            x=0,y=0,r=70,t0=world.t,t_hit=world.t,t_exp=world.t+1}
+        list[2]=wheel(0.41)
+        tick()
+        assert(issued==0,"early cyclone on decal instead of physical contact")
+        list=clear(upgraded,true)
+        list[1]=wheel(0.04,104)
+        tick()
+        assert(issued==0,"planning margin is not a hit")
+        list=clear(upgraded,true)
+        list[1]=wheel(0.08)
+        list[1].predicted=true
+        tick()
+        assert(issued==0,"forecasted lane spent Wind Waker")
+        list=clear(upgraded,true)
+        list[1]=wheel(-0.035)
+        tick()
+        assert(issued==0,"reacted after impact")
+    end
+    do
+        local list=clear()
+        list[1]=wheel(0.125)
+        list[2]=wheel(0.07,0,true)
+        local eta,h=H.wheel_impact(0,0,world.t,24)
+        assert(math.abs(eta-0.07)<0.00001 and h==list[2],"first physical contact without planning padding")
+        assert(not H.wheel_impact(0,0,world.t,24,0,0,0.06),"short forecast")
+        list[2]=nil
+        eta=H.wheel_impact(0,0,world.t,24,227,0)
+        assert(math.abs(eta-0.125*927/700)<0.00001,"moving ally ETA")
+        assert(not H.wheel_impact(0,0,world.t,24,927,0),"matching velocity")
+        assert(not H.wheel_impact(0,0,world.t,24,0,900),"ally already leaving lane")
+        list[1].t_exp=world.t+0.07
+        assert(not H.wheel_impact(0,0,world.t,24),"expired before arrival")
+        list[1]=wheel(0.1)
+        list[1].dist=78
+        assert(not H.wheel_impact(0,0,world.t,24),"beyond projectile range")
+    end
+    do
+        -- Relative start, velocity and proposed step from the late Axe volley.
+        -- The last saw's 34-unit buffer overlaps the hero even though the
+        -- projectile is already moving away. The next lane is still live.
+        local list=clear(eul,true,0.12,30)
+        local boss=npc("npc_dota_boss_cogliacci",3,800,1020)
+        local function shot(id,x,y,vx,vy)
+            H.on_particle_create({index=id,fullName="particles/cogliacci_wheel_projectile_linear.vpcf",entity=boss})
+            H.on_particle_update({index=id,controlPoint=0,position=Vector(x,y,128)})
+            if vx then H.on_particle_update({index=id,controlPoint=1,position=Vector(vx,vy,0)}) end
+            H.tick(hero)
+        end
+        shot(4011,115,-23,-40,-927)
+        shot(4012,28,8)
+        tick()
+        assert(issued==0,"a receding blade or spawn held Eul")
+        shot(4013,-1,241,-40,-927)
+        local eta,h=H.wheel_impact(0,0,world.t,24)
+        assert(eta and math.abs(eta-0.159)<0.002 and h.id=="pt:4013","diagonal first contact")
+        tick()
+        assert(issued==1 and used==eul,"late-row release from actual particle callbacks")
+    end
+    do
+        local list=clear()
+        list[1]=wheel(0.055,83)
+        local def={gt=world.t,hull=24,ms=500}
+        local q=H.query(0,0,def.gt)
+        local face,turn=Entity.GetRotation,NPC.GetTimeToFace
+        Entity.GetRotation=function() return {GetForward=function() return Vector(0,-1,0) end} end
+        NPC.GetTimeToFace=function() return 0 end
+        hero.move_to=Vector(0,-150,128)
+        local walk={x=0,y=-150,safe=false}
+        assert(not D.wheel_lift(hero,hero.pos,def,q,walk),"running clear of actual collision despite warning margin")
+        hero.move_to=nil
+        assert(D.wheel_lift(hero,hero.pos,def,q,walk),"stationary hero must account for order delay")
+        Entity.GetRotation,NPC.GetTimeToFace=face,turn
+    end
+    do
+        local list=clear()
+        list[1]=wheel(0.205,86)
+        local move,turn=Player.PrepareUnitOrders,NPC.GetTimeToFace
+        hero.speed,eul.cast_point=550,0.18
+        local tried=0
+        NPC.GetTimeToFace=function() return 0 end
+        Player.PrepareUnitOrders=function() tried=tried+1;return false end
+        tick()
+        Player.PrepareUnitOrders,NPC.GetTimeToFace=move,turn
+        eul.cast_point=0
+        assert(tried==1 and used==eul,"failed safe movement did not hand off to Eul: "..tried.." / "..issued)
+    end
+    do
+        for _,fail in ipairs({false,"error"}) do
+            local list=clear()
+            list[1]=wheel(0.09)
+            reply=fail
+            tick()
+            assert(issued==1 and not D.cyclone_until and not play.shared.cyclone_until and hero.move_to,"rejected cast swallowed movement")
+            world.t=world.t+0.03
+            reply=true
+            tick()
+            assert(issued==2 and D.cyclone_until and D.state=="escape","rejected cast locked the next attempt")
+        end
+    end
+    do
+        local list=clear(eul,true)
+        list[1]=wheel(0.08)
+        tick(false)
+        hero.mana=99;tick()
+        hero.mana=110;eul.cd=world.t+1;tick()
+        eul.cd=0
+        hero.items[1],hero.items[6]=nil,eul;tick()
+        hero.items[1],hero.items[6]=eul,nil
+        eul.hidden=true;tick()
+        eul.hidden=false
+        local active=Ability.IsActivated
+        Ability.IsActivated=function() return false end;tick()
+        Ability.IsActivated=active
+        hero.mods.modifier_eul_cyclone=true;tick()
+        hero.mods.modifier_eul_cyclone=nil
+        hero.states[Enum.ModifierState.MODIFIER_STATE_MUTED]=true;tick()
+        hero.states[Enum.ModifierState.MODIFIER_STATE_MUTED]=nil
+        play.shared.ally_cyclone_until=world.t+0.1;tick()
+        assert(issued==0,"item toggle, mana, cooldown, inactive slot, hidden item, mute or ally lock")
+        play.shared.ally_cyclone_until=nil
+        reply=nil
+        tick()
+        assert(issued==1 and D.state=="escape","nil return from accepted order")
+        play.shared.cyclone_until=world.t+0.2
+        D.reset()
+        assert(play.shared.cyclone_until==world.t+0.2,"dodge reset cleared box save")
+        play.shared.cyclone_until=nil
+    end
+    do
+        for _,fps in ipairs({15,30,60,120}) do
+            for _,rtt in ipairs({0.02,0.12,0.22}) do
+                local list=clear(eul,true,rtt,fps)
+                local start=world.t
+                list[1]=wheel(0.475)
+                local deadline=D.cyclone_window(eul)
+                for frame=0,math.ceil(0.475*fps) do
+                    world.t=start+frame/fps
+                    tick()
+                    if issued>0 then break end
+                end
+                local left=0.475-(world.t-start)
+                assert(issued==1 and left>rtt and left<=deadline+0.0001 and deadline<=0.35,
+                    "wheel timing at "..fps.." fps and RTT "..rtt)
+            end
+        end
+    end
+    clear()
+    NPCs.InRadius,LinearProjectiles.GetAll=npcs,shots
+    Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder=budget,safe
+    Ability.CastTarget,NetChannel.GetAvgLatency,GlobalVars.GetAbsFrameTime=cast,latency,dt
+    play.shared.run_stage=stage
+    io.stdout:write("4.0.3: self cyclone on imminent wheel contact, safe movement, denial and ally ETA OK\n")
+end
+
+local function itemChecks403()
+    language_ru=false
+    widgets,orders,commands,config,requests={},{},{},{},{}
+    world.in_game,world.level,world.hud,world.t=true,"camp",nil,4600
+    world.state=Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+    build_match()
+    local _,api=inspected_session()
+    local p,run,hero=api.play,api.match,world.hero
+    local f,H,ally=p.fight,p.use("assets.dc_hazard"),world.allies[1]
+    run.on,run.encounter,run.objectives=true,"combat_16_cogliacci_transformed",{DefeatBoss=false}
+    p.ui.enable:Set(true)
+    p.ui.fight:Set(true)
+    p.ui.items:Set(true)
+    hero.name,hero.hp,hero.max_hp,hero.attack_range="npc_dota_hero_axe",3663,3663,150
+    hero.items,hero.abilities={},{}
+    local function shield(name,mana)
+        return ability(name,{behavior=B_NO_TARGET+2048,mana_cost=mana,cast_point=0,range=1200,
+            specials={duration=7,barrier_duration=8,bonus_aoe_radius=1200,barrier_radius=1200}})
+    end
+    local crimson,robe=shield("item_crimson_guard",75),shield("item_dc_vermillion_robe",75)
+    local pipe,armor=shield("item_pipe",150),shield("item_dc_arcanists_armor",150)
+    local old,old_enemies=Ability.CastNoTarget,f.enemies
+    local used,refuse,units,scans=nil,false,{},0
+    f.enemies=function() scans=scans+1;return units end
+    Ability.CastNoTarget=function(it,queue,push,fast,tag)
+        assert(not used and not queue and not push and fast and tag==p.TAG,"unexpected team guard order")
+        used=it
+        return not refuse
+    end
+    local function step(dt)
+        world.t=world.t+(dt or 0.1)
+        used=nil
+        local sent=p.guard_step(hero,world.t)
+        assert(sent==not not (used and not refuse),"rejected team item credited as spent")
+        return used
+    end
+    local function enemy(name,x)
+        local e=npc(name,3,x,0,{hp=20000,max_hp=20000,damage=450})
+        return {npc=e,name=name,x=x,y=0,z=128,hp=20000,visible=true}
+    end
+    local boss=enemy("npc_dota_boss_cogliacci",1160)
+    boss.big=true
+    units={boss}
+    hero.items={[6]=robe}
+    assert(not step() and scans==0,"backpack or absent team item triggered an enemy scan")
+    hero.items={[0]=robe}
+    assert(not p.allowed_item(robe.name) and not p.allowed_item(crimson.name)
+        and not p.allowed_item(armor.name) and not p.allowed_item(pipe.name),"ordinary rotation can spend team item")
+    p.ui.items:Set(false)
+    assert(not step(),"items disabled")
+    p.ui.items:Set(true)
+    p.ui.fight:Set(false)
+    assert(not step(),"fight disabled")
+    p.ui.fight:Set(true)
+    run.manual_until=world.t+0.2
+    assert(not step(),"manual order lost priority")
+    run.manual_until=nil
+    p.shared.ally_cyclone_until=world.t+0.2
+    assert(not step(),"team shield stole emergency Wind Waker frame")
+    p.shared.ally_cyclone_until=nil
+    p.shared.cyclone_until=world.t+0.2
+    assert(not step(),"team shield stole emergency cyclone frame")
+    p.shared.cyclone_until=nil
+    hero.mana=74
+    assert(not step(),"missing mana")
+    hero.mana=900
+    hero.states[Enum.ModifierState.MODIFIER_STATE_MUTED]=true
+    assert(not step(),"muted hero cast a team item")
+    hero.states[Enum.ModifierState.MODIFIER_STATE_MUTED]=nil
+    boss.immune=true
+    assert(not step(),"True Flame spent on a distant magic immune target")
+    boss.immune=false
+    hero.move_to=Vector(0,500,128)
+    robe.charges=2
+    refuse=true
+    assert(step()==robe,"no True Flame attempt on a live boss at 1160")
+    refuse=false
+    assert(step()==robe and hero.move_to,"rejected order locked a charge or stopped movement")
+    robe.charges=1
+    assert(not step(1),"confirmed second charge spent during active True Flame")
+    assert(step(6.1)==robe,"charge still reserved after True Flame ended")
+    assert(not step(0.1),"repeated unconfirmed order immediately")
+    assert(step(0.75)==robe,"unconfirmed attempt reserved whole aura")
+    units={}
+    hero.items={[0]=crimson,[1]=pipe,[2]=armor}
+    ally.pos,ally.hp=Vector(1155,0,128),500
+    assert(not step(8),"low HP alone spent a guard")
+    local hitter=enemy("npc_dota_cogliacci_box_clown",1030)
+    hitter.npc.attack=ally
+    units={hitter}
+    ally.mods.modifier_item_crimson_guard_extra=true
+    assert(not step(),"recast active Crimson on threatened ally")
+    ally.mods.modifier_item_crimson_guard_extra=nil
+    ally.pos=Vector(1201,0,128)
+    assert(not step(),"outside Crimson radius")
+    ally.pos=Vector(1155,0,128)
+    assert(step()==crimson,"unprotected ally under attack outside owner's attack range")
+    local list=H.active_list()
+    local function incoming(target,kind)
+        if kind=="magic" then
+            list[1]={t=3,sh="circle",dt=kind,whip=true,x=target.pos.x,y=target.pos.y,r=360,t_hit=world.t+0.32,
+                ability_name="dark_carnival_cogliacci_whip"}
+        else
+            list[1]={t=3,sh="capsule",dt=kind,wheel=true,x=target.pos.x-350,y=target.pos.y,w=70,dist=1000,
+                vx=800,vy=0,ux=1,uy=0,spd=800,t0=world.t,ability_name="dark_carnival_cogliacci_wheel_of_wonder"}
+        end
+    end
+    assert(step(8)==crimson,"normal attack should not consume an unrelated barrier")
+    world.t=world.t+1
+    incoming(ally,"magic")
+    assert(step(0.11)==pipe,"incoming magic damage did not preempt physical buffs")
+    hero.items={[0]=armor}
+    units={}
+    incoming(ally,"magic")
+    assert(not step(),"Arcanist's Armor used as a magic barrier")
+    incoming(ally,"pure")
+    ally.mods.modifier_item_dc_arcanists_armor_barrier=true
+    assert(not step(),"Mega Shield renewed on covered ally")
+    ally.mods.modifier_item_dc_arcanists_armor_barrier=nil
+    ally.mod_list={{name="consecrated",ability=armor,duration=5}}
+    incoming(ally,"pure")
+    assert(step()==armor,"pure threat ignored when attacker was not targetable")
+    ally.mod_list=nil
+    list[1]=nil
+    hero.items={[0]=pipe}
+    local zones=H.safe_zones()
+    zones[1]={x=0,y=0,r=305}
+    ally.pos,world.allies[2].pos=Vector(280,0,128),Vector(20,0,128)
+    assert(not step(9),"used Pipe within actual spotlight radius")
+    ally.pos=Vector(340,0,128)
+    assert(step()==pipe,"ally outside spotlight received no barrier")
+    zones[1]=nil
+    Ability.CastNoTarget,f.enemies=old,old_enemies
+    io.stdout:write("Items 4.0.3: team shields, True Flame, manual control, charges and priority OK\n")
+end
+
 local function coreChecks401()
     language_ru=false
     widgets,orders,commands,config,requests={},{},{},{},{}
@@ -21755,6 +22416,7 @@ end
 assert(not profile or profile == "game" or profile == "features", "DC_TEST must be game or features")
 if not profile or profile == "game" then run_profile(run) end
 if not profile or profile == "features" then
+    allyChecks403(); shopChecks403(); dodgeChecks403(); itemChecks403()
     coreChecks401(); acidChecks401(); bossChecks401(); shopChecks401(); dodgeChecks401()
     bossChecks3898(); dodgeChecks3898(); heroChecks3898(); shopChecks3898()
     finaleChecks3897(); dodgeChecks3897(); heroChecks3897(); shopChecks3897()
