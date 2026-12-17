@@ -1206,7 +1206,12 @@ B.read_hud_lives = read_hud_lives
 
 function B.read_lives(specials,verify)
 	local life = find("LifeItem")
-	if life and life:IsVisible() and not life:HasClass("AtMaxLives") and not life:HasClass("MaxLives") and not life:HasClass("Purchased") then
+	if not life or not life:IsVisible() then return end
+	if life:HasClass("AtMaxLives") or life:HasClass("MaxLives") then
+		specials.life_max_observed=true
+		return
+	end
+	if not life:HasClass("Purchased") then
 		-- 1) Read real entity lives field FIRST (instant C++ read, 0 Panorama/JS cost!).
 		--    Accept 1..4 directly; never let an unused/default 0 field blindly zero out real UI hearts.
 		local filled, total, ent_lives, life_src = 0, 0, nil, "lua"
@@ -1358,6 +1363,8 @@ try {
 			local ok,hf,ht=pcall(read_hud_lives)
 			if ok then sample(hf,ht,"hud") end
 		end
+		-- Purchase receipts must never use our own optimistic display floor.
+		if total>0 and not js_fading and not settling then specials.measured_hearts=filled end
 		-- Enforce monotonic floor for hearts already bought during this shop visit (protects against Panorama transition lag!)
 		if B._life_visit_id == opened_lp and (B._life_visit_floor or 0) > filled then
 			filled = B._life_visit_floor
@@ -1376,6 +1383,7 @@ try {
 		end
 		price = price or fallback_price
 		local at_max = saw_max_lbl or life:HasClass("FullLives")
+		if at_max and not js_fading and not settling then specials.life_max_observed=true end
 		if filled>=4 or (total>0 and filled>=total and life:HasClass("Disabled")
 			and not life:HasClass("CannotAfford")) then at_max=true end
 		-- Skip emitting a transient 0/4 offer while LifeItem is still fading in or laying out

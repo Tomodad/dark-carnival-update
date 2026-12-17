@@ -3677,6 +3677,9 @@ local function shopChecks3898()
                     assert(boots<=1 and hits>=2,why.." meta "..hits)
                     assert(p.flexible==(index<=2),why)
                     if p.flexible then
+                        for id,n in pairs(p.required) do
+                            assert(B.plan_keep(c,id,{[id]=n}),why.." unprotected "..id)
+                        end
                         local hero_items,branch={},{}
                         for _,path in ipairs(paths) do
                             if path.boot then hero_items[path.boot]=true end
@@ -3721,6 +3724,8 @@ local function shopChecks3898()
                 local c=context("ursa",path,bag)
                 assert(c.six.required.item_wraith_band==2 and B.plan_allows(c,band),"Treads via Vambrace")
                 assert(B.needs_copy(c,band.item)==(k==1) and B.plan_covered(c,band)==(k==2),"band #"..k)
+                assert(B.plan_keep(c,band.item,{item_wraith_band=2}))
+                assert(not B.plan_keep(c,band.item,{item_wraith_band=3}),"excess Band cannot be released")
                 if k>0 then assert(not B.plan_allows(c,{item="item_bracer"}),"mixed Vambrace") end
             end
             local bag={counts={item_treads_of_ermacor=1},equipped={},money=3800,free=5,backpack={}}
@@ -3794,6 +3799,47 @@ local function shopChecks3898()
             for mode=0,1 do
                 s.ui.build_mode:Set(mode)
                 local r=B.meta_routes.techies[1]
+                do
+                    local bag={counts={item_yasha_and_kaya=1,item_sange=1},equipped={},money=1800,free=4,backpack={}}
+                    local ctx=context("techies",r,bag,12)
+                    local row=assert(ctx.six.by.item_dc_trident)
+                    assert(#row.missing==1 and row.missing[1]=="item_recipe_dc_trident","Trident tooltip")
+                    local rec={item="item_dc_trident",kind="craft",cost=2000,gain=3700}
+                    local scroll={kind="scroll",cost=500,gain=8000,apply=function() error("spent reserve") end}
+                    local job={ctx=ctx,specials={scrolls={scroll}}}
+                    local step=B.plan_shop({rec,scroll},1800,B.sim_state(bag),ctx.prof,job)
+                    for i=1,15 do if step() then break end end
+                    assert(job.save_target==rec and #job.picked==0,"reserve spent on scroll")
+                    local keep=assert(ctx.six.finish)
+                    assert(keep.amount==1700 and keep.id==rec.item)
+                    local wasBoss,wasFinal=B.is_pre_boss_shop,B.is_final_shop
+                    B.is_pre_boss_shop,B.is_final_shop=function() return false end,function() return false end
+                    local life={kind="life",filled=1,price=800}
+                    assert(not B.spend_allowed(ctx,life,1800))
+                    assert(B.spend_allowed(ctx,life,2600))
+                    life.filled=0
+                    assert(B.spend_allowed(ctx,life,1800))
+                    life.filled=1
+                    B.is_pre_boss_shop=function() return true end
+                    assert(B.spend_allowed(ctx,life,1800))
+                    B.is_pre_boss_shop,B.is_final_shop=wasBoss,wasFinal
+                    assert(not B.spend_allowed(ctx,{item="item_dark_carnival_socket_tool_upgrade",cost=1200},1800))
+                    assert(not B.spend_allowed(ctx,{item="item_kaya",cost=1000},1800))
+                    assert(B.spend_allowed(ctx,rec,2000))
+                    assert(B.spend_allowed(ctx,scroll,1500,nil,{item_dc_trident=1}),"simulated purchase still locked")
+                    assert(not B.partial_useful(ctx,{item="item_wind_waker",cost=6000},1800,false))
+                    assert(B.partial_useful(ctx,{item="item_wind_waker",cost=3000},1800,false))
+                    assert(not B.partial_useful(ctx,{item="item_wind_waker",cost=3000},1800,true))
+                    assert(not B.finish_reserve(ctx,{rec},1800,true))
+                    local started={item="item_wind_waker",cost=2100,gain=2800,pinned=true,parts={
+                        {item="item_cyclone",owned=true},{item="item_mystic_staff"}}}
+                    assert(B.finish_reserve(ctx,{started},1800,false))
+                    assert(B.spend_allowed(ctx,{item="item_mystic_staff",cost=1500},1800))
+                    assert(not B.spend_allowed(ctx,scroll,1800))
+                    started.defer="horizon"
+                    assert(not B.finish_reserve(ctx,{started},1800,false))
+                    assert(B.spend_allowed(ctx,scroll,1800))
+                end
                 local c=context("techies",r,st)
                 assert(c.six.by.item_guardian_greaves and c.six.by.item_octarine_core and c.six.by.item_wind_waker)
                 for _,id in ipairs(r.items) do
@@ -5389,6 +5435,10 @@ local function shopChecks3897()
         local gem=ability(prefix.."item_stat_bonus")
         local slots,slotted,by={[0]=712},{[712]=true},{[0]="item_stat_bonus"}
         local moves,trace=0,""
+        assert(B.socket_capacity(hero,{},{},{})=="unknown")
+        assert(B.socket_capacity(hero,{[id]=1},{},{[id]=by})=="full")
+        assert(B.socket_capacity(hero,{[id]=1},{},{})=="free")
+        assert(B.socket_capacity(hero,{[id]=2},{[id]=slots},{[id]=by})=="free")
         io.open=function(path,mode)
             assert(path:find("dc_sockets.log",1,true))
             return {read=function() return trace end,write=function(_,...) trace=table.concat({...}) end,close=function() end}
@@ -5410,6 +5460,11 @@ local function shopChecks3897()
         B.try_auto_socket_loose(false)
         assert(moves==0 and B.sockets_full_sig and B.loose_queue[1]==gem.idx)
         by[0],slots[0],slotted[712]=nil,nil,nil
+        B.bad_sock_slots["0:0"]=true
+        world.clock=world.clock+3
+        B.try_auto_socket_loose(false)
+        assert(moves==0 and not B.sockets_full_sig and B.loose_queue[1]==gem.idx,"blocked socket marked full")
+        B.bad_sock_slots["0:0"]=nil
         world.clock=world.clock+3
         B.try_auto_socket_loose(false)
         assert(moves==1 and B.pending_loose_move and not B.slotted_affixes[gem.idx])
@@ -14010,6 +14065,11 @@ local function regressions3862()
         shop.strategy=B.shop_context(s.hero_profile())
         B.prepare_route(shop.strategy,st)
         s.buyer.next_swap_t,s.buyer.swaps,sold=nil,0,nil
+        assert(B.plan_keep(shop.strategy,"item_ogre_axe",st.counts,shop.offers),"CM needs Ogre Axe")
+        assert(not B.try_swap_weak_slot(5941,false,world.t) and not sold,"CM sold future Scepter component")
+        hero.items[3]=ability("item_broadsword")
+        st.counts.item_ogre_axe,st.counts.item_broadsword=nil,1
+        B.prepare_route(shop.strategy,st)
         local lock=Item.IsCombineLocked
         Item.IsCombineLocked=function(it) return it==hero.items[3] end
         assert(not B.try_swap_weak_slot(5941,false,world.t),"CM sold a locked component")
@@ -19028,9 +19088,18 @@ local function regressions3838()
     display(1,nil,nil)
     buy(offer(1))
     assert(sent==1 and s.buyer.gold,"needed heart was not bought")
-    s.shop.money,s.buyer.next=2200,0
-    s.auto_buy()
-    assert(B._life_visit_floor==2,"no confirmed minimum")
+    local function settle(cash,dt)
+        world.clock=world.clock+dt
+        s.shop.money,s.buyer.next=cash,0
+        s.auto_buy()
+    end
+    settle(2200,0.75)
+    settle(2200,0.3)
+    assert(B._life_visit_floor==0 and s.buyer.gold,"gold alone credited a heart")
+    display(2,2,2)
+    settle(2200,0.3)
+    assert(B._life_visit_floor==2 and not s.buyer.gold,"no confirmed minimum")
+    display(1,nil,nil)
     B._life_probe_ready_at=0
     assert(not B.want_life_priority(offer(1)),"ignored confirmed life after settle")
     buy(offer(1),offer(1))
@@ -19042,6 +19111,22 @@ local function regressions3838()
     assert(B.want_life_priority(offer(2)) and not B.want_life_priority(offer(3)))
     buy(offer(2))
     assert(sent==2,"separate boss target ignored")
+    settle(2900,0.8)
+    settle(2900,0.3)
+    settle(2900,2.0)
+    assert(B._life_visit_floor==0 and s.buyer.life_blocked and not s.buyer.gold,"unrelated debit")
+    s.buyer.skip={}
+    buy(offer(2))
+    assert(sent==2,"reroll reset an unconfirmed heart")
+    s.buyer.life_blocked=nil
+    buy(offer(2))
+    assert(sent==3)
+    settle(2200,0.8)
+    assert(s.find("LifeItem")).classes.AtMaxLives=true
+    settle(2200,0.3)
+    assert(B._life_visit_floor==3 and not s.buyer.life_job,"max lives receipt")
+    B._life_visit_floor=0
+    io.stdout:write("4.1.3: delayed heart, unrelated debit, blocked retry and max lives OK\n")
     shared.round_num,shared.run_stage=13,"combat_13_wave"
     assert(B.want_life_priority(offer(2)))
     shared.round_num,shared.run_stage=1,"combat_1_wave"

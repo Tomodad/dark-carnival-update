@@ -288,6 +288,19 @@ local function reason(code)
 	local pair=reasons[code]
 	return pair and tr(pair[1],pair[2]) or code or ""
 end
+local function missing_parts(row)
+	local order,counts={},{}
+	for _,id in ipairs(row.missing or {}) do
+		if not counts[id] then order[#order+1]=id end
+		counts[id]=(counts[id] or 0)+1
+	end
+	local list={}
+	for _,id in ipairs(order) do
+		local name=id:find("^item_recipe_") and tr("Рецепт","Recipe") or title(id)
+		list[#list+1]=(counts[id]>1 and counts[id].." × " or "")..name
+	end
+	return table.concat(list,", ")
+end
 local function details(job)
 	local six=job.ctx.six
 	local orders={}
@@ -299,12 +312,27 @@ local function details(job)
 			local state=s.done and tr("готово","done") or s.paid>0 and ("~"..math.min(99,math.floor(100*s.paid/items[s.id].c)).."%") or reason(s.reason)
 			label=i..". "..title(s.id).." · "..state
 			tip=reason(s.reason)..string.format(tr(" · осталось ~%.0f золота"," · ~%.0f gold left"),s.cost)
+			if not s.done and s.missing and #s.missing>0 then
+				tip=tip..tr("\nНе хватает · ","\nMissing · ")..missing_parts(s)
+			end
 			if not s.done then tip=tip..string.format(tr("\nПо порядку плана ~%d раунд. Осталось %d","\nIn plan order ~%d rounds. Remaining %d"),s.visits,six.visits) end
 		end
 		show(i+11,label,tip)
 	end
-	show(18,six and string.format(tr("Резерв ~%.0f · бюджет ~%.0f","Reserve ~%.0f · budget ~%.0f"),six.reserve,six.budget),
-		six and ((six.next and title(six.next.id) or "—")..string.format(tr("\nПлан ~%.0f · замен бесплатно %d","\nPlan ~%.0f · free rolls %d"),six.forecast,job.specials and job.specials.free_left or 0)))
+	local r=six and six.finish
+	local label,tip
+	if six then
+		local saved=math.max(six.reserve,r and r.amount or 0)
+		label=string.format(tr("Резерв ~%.0f · бюджет ~%.0f","Reserve ~%.0f · budget ~%.0f"),saved,six.budget)
+		tip=string.format(tr("План ~%.0f · замен бесплатно %d","Plan ~%.0f · free rolls %d"),six.forecast,job.specials and job.specials.free_left or 0)
+		if r then
+			label=string.format(tr("Для %s · %.0f золота","For %s · %.0f gold"),title(r.id),r.amount)
+			tip=tip..string.format(tr("\nБюджет ~%.0f · резерв на обновления %.0f","\nBudget ~%.0f · reroll reserve %.0f"),six.budget,saved)
+				..(r.craft and tr("\nГотов крафт","\nReady to craft") or tr("\nНачатая сборка","\nStarted item"))
+				..string.format(tr(" · цена %.0f · не хватает %.0f"," · cost %.0f · short %.0f"),r.price,math.max(0,r.price-job.money))
+		elseif six.next and saved>0 then tip=tip.."\n"..title(six.next.id) end
+	end
+	show(18,label,tip)
 	for i=1,4 do
 		local o=six and job.offers and job.offers[i]
 		local label,tip

@@ -894,6 +894,7 @@ function build.OnUpdate()
 	end
 	if buying and scope.dialog then
 		if buyer.visit ~= scope.dialog.opened then
+			buyer.life_job,buyer.life_blocked=nil,nil
 			buyer.final = nil
 			buyer.visit, buyer.done, buyer.gold, buyer.key, buyer.misses, buyer.way, buyer.skip = scope.dialog.opened, false, nil, nil, 0, 1, {}
 			buyer.bought_at = {}
@@ -957,6 +958,7 @@ function build.OnGameEnd()
 	if shop.profile.read_count + shop.profile.draw_count > 0 then shop.report_perf("end") end
 	for k in pairs(shop.profile) do shop.profile[k] = 0 end
 	shop.specials, shop.prof, shop.counts, shop.read_counts = {scrolls = {}, offers = {}}, nil, nil, nil
+	buyer.life_job,buyer.life_blocked=nil,nil
 	shop.visit, shop.plan_visit, shop.plan_tick, shop.next, buyer.visit = nil, nil, nil, 0, nil
 	B._gs_val, B._gs_next = nil, nil
 	scope.sizes, scope.sizes_n = {}, 0

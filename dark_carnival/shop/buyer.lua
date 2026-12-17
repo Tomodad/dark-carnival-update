@@ -2083,7 +2083,7 @@ function B.pick_partial_craft(money)
 	local best_offer, best_part, best_score
 	for _, o in ipairs(shop.offers or {}) do
 		local k = (o.item or "?") .. ":" .. tostring(o.slot or 0)
-		if not o.defer and o.parts and #o.parts>=2 and o.slot~=nil and B.can_reserve_part(o,shop.offers,final_s) and not buyer.skip[k] and not B.purchase_block(o.item) and B.allow_partial_aura(o,money) and not already_owned(o) then
+		if not o.defer and o.parts and #o.parts>=2 and o.slot~=nil and B.partial_useful(shop.strategy,o,money,final_s) and B.can_reserve_part(o,shop.offers,final_s) and not buyer.skip[k] and not B.purchase_block(o.item) and B.allow_partial_aura(o,money) and not already_owned(o) then
 			local owned_n, owned_real, _, non_rec_miss = B.card_part_counts(o)
 			local is_curse_noncore = (o.aug_fit == "curse") and not o.is_core
 			local is_save_card = (st_item ~= nil and o.item == st_item) or (active_started ~= nil and o.item == active_started.item)
@@ -2141,7 +2141,7 @@ function B.pick_partial_craft(money)
 						local clogs_6th_slot = (owned_real == 0) and (not o.is_boots_upgrade) and (not is_ach_any) and (cur_cap >= cap - 1) and (pt.price or 0) < 1200
 						local too_broke_new = (owned_real == 0) and (not o.is_boots_upgrade) and (not is_ach_any) and (not final_s) and money < need_all * 0.36 and (pt.price or 0) < 1200
 						local pk = k .. ":p" .. tostring(pt.index)
-						if (not pt_is_tiny_raw or pinned_step) and not clogs_6th_slot and not too_broke_new and not buyer.skip[pk] then
+						if B.spend_allowed(shop.strategy,o,money,pt.price) and (not pt_is_tiny_raw or pinned_step) and not clogs_6th_slot and not too_broke_new and not buyer.skip[pk] then
 							local sc = (is_ach_r_pc and 4200 or 0)
 								+ (ach_rp_pc and (ach_rp_sib_pc > 0 and 2600 or 1600) or 0)
 								+ (is_save_card and 2600 or 0)
@@ -2221,7 +2221,7 @@ function B.try_swap_weak_slot(money, final_s, t)
 				and not B.purchase_block(o.item) and not B.excluded(o.item) and (shop.state.free or 0)==0
 			local qual_ok = is_ach_r or (full_c >= 3800 and mult >= (final_s and 0.95 or 1.05)
 				and (money >= (final_s and 4000 or 6500) or route_upgrade))
-			if (not is_dup_boot) and (not curse_bad) and qual_ok and need_g > 0 and money >= need_g and B.all_parts_buyable(o) then
+			if B.spend_allowed(ctx,o,money,need_g) and (not is_dup_boot) and (not curse_bad) and qual_ok and need_g > 0 and money >= need_g and B.all_parts_buyable(o) then
 				local _, _, _, non_rec_miss = B.card_part_counts(o)
 				local req_slots = math.max(1, non_rec_miss or 1)
 				if (free_now + 1) >= req_slots then
@@ -2303,7 +2303,8 @@ function B.try_swap_weak_slot(money, final_s, t)
 				if filled==nil then filled=counts[idx]==0 and 0 or 99 end
 				if lock or (filled==0 and ids[idx] and next(ids[idx])) then filled=99 end
 				local max_victim_c = swapping_for_relic and 2900 or (endgame_swap and 3600 or (final_s and 2900 or 2400))
-				if (not is_boot) and (not used_by_card) and oc < max_victim_c and filled <= 1 then
+				if (not is_boot) and (not used_by_card) and oc < max_victim_c and filled <= 1
+					and not B.plan_keep(ctx,nm,shop.counts,shop.offers) then
 					local wrong_boot = B.is_wrong_boot_sibling(nm, boot_br, shop.counts)
 					local dup_base = B.has_finished_parent_of and (B.has_finished_parent_of(nm, shop.counts) ~= nil)
 					local is_raw = B.is_raw_component(nm)
@@ -2350,7 +2351,7 @@ function B.try_swap_weak_slot(money, final_s, t)
 		local dest=B.extract_destination(hero,item_idx,gview,counts,ids)
 		if not dest then return false end
 		for _, lto in ipairs(shop.specials.offers) do
-			if lto.item == "item_dark_carnival_socket_tool_extract" and lto.price and money >= lto.price + math.max(best_card.cost or 0,best_card.parts_sum or 0) then
+			if lto.item == "item_dark_carnival_socket_tool_extract" and lto.price and B.spend_allowed(ctx,lto,money,lto.price) and B.spend_allowed(ctx,best_card,money-lto.price,math.max(best_card.cost or 0,best_card.parts_sum or 0)) and money >= lto.price + math.max(best_card.cost or 0,best_card.parts_sum or 0) then
 				if ui.auto_pin and ui.auto_pin:Get() and not best_card.pinned and best_card.slot ~= nil then
 					if B.send_lock_item(best_card.slot, best_card.item, true) then best_card.pinned = true end
 				end
@@ -2552,8 +2553,11 @@ function B.can_reroll(money, life, want_max_life)
 	-- Phase 5 (Build Brain 4.0): in the FINAL pre-boss shop, convert ~90% of spare gold into S-augments/Tools/consumables!
 	buyer.visit_money = math.max(buyer.visit_money or 0, money)
 	local reserve = 0
-	if life and life.price and B.want_life_priority and (B.want_life_priority(life)) then reserve = life.price end
-	if not final_s and shop.strategy and shop.strategy.six then reserve=reserve+shop.strategy.six.reserve end
+	if life and life.price and not buyer.life_blocked and B.want_life_priority(life) and B.spend_allowed(shop.strategy,life,money,life.price) then reserve = life.price end
+	if not final_s and shop.strategy and shop.strategy.six then
+		local p=shop.strategy.six
+		reserve=reserve+math.max(p.reserve or 0,p.finish and p.finish.amount or 0)
+	end
 	local budget = math.max(final_s and 1200 or 500, buyer.visit_money * (final_s and 0.90 or 0.14))
 	if (buyer.reroll_spent or 0) + cost > budget or (money - cost) < reserve then
 		return false, nil
@@ -2957,21 +2961,34 @@ end
 -- An occupied socket can become free without changing the item handle.
 -- Stale panels, a rejected click or an incompatible scroll are not evidence
 -- that the entire inventory is full.
-function B.recheck_sockets(t,cur,slotted,counts,ids,hero)
-	local free,known=false,false
+-- A missing row is not evidence that all slots are occupied. An affix
+-- name without a resolved entity id is still an occupied socket.
+function B.socket_capacity(hero,counts,ids,by)
+	local known,partial=false,false
 	for slot=0,5 do
 		local it=NPC.GetItemByIndex(hero,slot)
-		local ix=it and Entity.GetIndex(it)
-		local n=ix and counts[ix]
-		if n and n>0 and Ability.GetName(it)~="item_moon_shard" then
-			known=true
-			for i=0,math.min(6,n)-1 do
-				if not (ids[ix] and ids[ix][i]) then free=true end
+		if it and Ability.GetName(it)~="item_moon_shard" then
+			local ix=Entity.GetIndex(it)
+			local n=ix and counts[ix]
+			if not n or n<0 or n>7 then partial=true
+			else
+				for i=0,n-1 do
+					known=true
+					if not ((ids[ix] and ids[ix][i]) or (by and by[ix] and by[ix][i])) then
+						return "free"
+					end
+				end
 			end
 		end
 	end
-	if not known then return end
-	if free and B.sockets_full_sig then B.sockets_full_sig=nil end
+	if partial or not known then return "unknown" end
+	return "full"
+end
+
+function B.recheck_sockets(t,cur,slotted,counts,ids,hero,by)
+	local status=B.socket_capacity(hero,counts,ids,by)
+	local free=status=="free"
+	if status~="full" then B.sockets_full_sig=nil end
 	for id,since in pairs(B.perm_bad_affixes or {}) do
 		if not cur[id] or slotted[id] then
 			B.perm_bad_affixes[id],B.bad_affixes[id],B.bad_affix_fails[id]=nil,nil,nil
@@ -2980,6 +2997,11 @@ function B.recheck_sockets(t,cur,slotted,counts,ids,hero)
 			B.perm_bad_affixes[id],B.bad_affixes[id]=nil,nil
 			local key=B.retry_socket and B.retry_socket[id]
 			if key then B.bad_sock_slots[key],B.sock_slot_fails[key]=nil,nil end
+			if B.loose_queue and not (B.slotted_affixes and B.slotted_affixes[id]) then
+				local queued=false
+				for _,other in ipairs(B.loose_queue) do if other==id then queued=true;break end end
+				if not queued then B.loose_queue[#B.loose_queue+1]=id end
+			end
 			B.trace_socket("retry-verified",id,key)
 		end
 	end
@@ -3340,7 +3362,7 @@ function B.try_auto_socket_loose(sync_only)
 	B.socket_layout=layout
 	local me=Heroes.GetLocal()
 	if me and (B.sockets_full_sig or next(B.perm_bad_affixes or {})) then
-		B.recheck_sockets(t,cur,mgr_slotted,mgr_sock_counts,mgr_ids,me)
+		B.recheck_sockets(t,cur,mgr_slotted,mgr_sock_counts,mgr_ids,me,affix_by_item)
 	end
 	local kept={}
 	for _,idx in ipairs(B.loose_queue) do
@@ -3587,6 +3609,14 @@ function B.try_auto_socket_loose(sync_only)
 	if B.need_hud_loose_click and t>=(B.loose_open_next or 0) and request_loose_hud(t,cur_sig) then return end
 	if B.sockets_full_sig and B.sockets_full_sig == cur_sig then return end
 	if gview and not best_sock then
+		local status=B.socket_capacity(hero,mgr_sock_counts,mgr_ids,affix_by_item)
+		if status~="full" then
+			if #B.loose_queue>0 then
+				B.trace_socket(status=="unknown" and "incomplete-grid" or "waiting-for-compatible-slot",B.loose_queue[1],#gview.cells)
+				B.loose_next=t+0.75
+			end
+			return
+		end
 		if #B.loose_queue>0 then B.trace_socket("no-free-slot",B.loose_queue[1],#gview.cells) end
 		-- All sockets are currently full: remember queued augments in B.deferred_loose so we auto-socket them
 		-- immediately as soon as a new item with an empty socket enters the inventory!
@@ -3909,7 +3939,8 @@ function B.craft_receipt(ce,t,money)
 	return "retry"
 end
 
-local function send_purchase(pick, way, forced_part)
+local function send_purchase(pick, way, money, forced_part)
+	if not B.spend_allowed(shop.strategy,pick,money,forced_part and forced_part.price) then return false end
 	if not B.plan_allows(shop.strategy,pick) or covered(pick)
 		or B.sword_covered(forced_part and forced_part.item or pick.part_item,shop.counts) then return false end
 	if B.trident_part(shop.strategy,pick,shop.counts)~="finish" and B.route_skip(pick,pick.kind=="part" or (forced_part and pick.cost and shop.money and pick.cost>shop.money)) then return false end
@@ -4229,6 +4260,10 @@ local function log_shop_plan(money)
 	local ctx=shop.strategy
 	if ctx then
 		if ctx.six and ctx.six.flexible then
+			local r=ctx.six.finish
+			if r then
+				plan_msg=plan_msg..string.format(" | резерв %dg на %s, осталось %dg",r.amount,r.id,math.max(0,r.price-money))
+			end
 			local pins={}
 			for _,o in ipairs(shop.offers or {}) do
 				if B.keep_pin(o) then pins[#pins+1]=o.item:gsub("^item_","") end
@@ -4281,6 +4316,41 @@ local function log_shop_plan(money)
 	if sh_bp and sh_bp.think_log then sh_bp.think_log("BUILD", "plan:" .. ph, plan_msg, 2.0) end
 end
 
+-- Hearts have their own receipt. A change to gold alone can be caused by
+-- a reroll or a manual purchase. Never resubmit an ambiguous paid action.
+function B.settle_life(t,money,work)
+	local j=buyer.life_job
+	if not j and not (buyer.key=="life:0" and buyer.gold~=nil) then return false end
+	local confirmed
+	if j and j.visit==buyer.visit and buyer.key=="life:0" then
+		if money~=j.sample then j.sample,j.sample_t=money,t end
+		if money<j.before and t-j.sent>=0.65 and t-j.sample_t>=0.18 then
+			local check={}
+			B.read_lives(check,true)
+			local n=check.measured_hearts
+			if check.life_max_observed then n=math.min(4,j.filled+1) end
+			if n and n>j.filled then confirmed=n end
+		end
+		if not confirmed and t-j.sent<2.8 then buyer.next=t+0.25;return true end
+	end
+	if confirmed then
+		B._life_visit_floor=math.max(B._life_visit_floor or 0,confirmed)
+		Log.Write(string.format("[Build] Жизни подтверждены %d -> %d, цена %d, баланс %d -> %d",j.filled,confirmed,j.price,j.before,money))
+		buyer.misses=0
+	else
+		buyer.life_blocked=true
+		buyer.skip["life:0"]=true
+		Log.Write("[Build] Сердце не подтверждено, до следующего визита покупаю только предметы")
+	end
+	B._life_probe_gen=(B._life_probe_gen or 0)+1
+	B._life_probe_key,B._life_probe_val=nil,nil
+	buyer.life_job,buyer.gold,buyer.expect_cost,buyer.shop_sig=nil,nil,nil,nil
+	buyer.key,buyer.way,buyer.plan_logged=nil,1,false
+	if work then work.money,work.planned=money,false end
+	shop.batch,shop.next,buyer.next=nil,0,t+0.25
+	return true
+end
+
 local function auto_buy()
 	local t = os.clock()
 	local work=B.shop_heartbeat(t)
@@ -4311,6 +4381,7 @@ local function auto_buy()
 		return
 	end
 	buyer.missing_balance_since=nil
+	if B.settle_life(t,money,work) then return end
 
 	-- Evaluate pending shop reroll click
 	if buyer.reroll_wait then
@@ -4368,7 +4439,6 @@ local function auto_buy()
 		if receipt=="wait" then return end
 		if money < buyer.gold or receipt=="delivered" or receipt=="inventory" then
 			local spent = math.max(0, buyer.gold - money)
-			local bought_life = buyer.key == "life:0"
 			local ce = buyer.craft_expect
 			buyer.craft_expect = nil
 			if ce then
@@ -4408,10 +4478,7 @@ local function auto_buy()
 			end
 			if work then
 				work.money=money
-				if bought_life then
-					buyer.plan_logged=false
-					work.planned=false
-				else work.gear=true end
+				work.gear=true
 			end
 			if buyer.final and buyer.last_kind == "scroll" and not buyer.active and buyer.key then
 				buyer.skip[buyer.key] = true
@@ -4441,21 +4508,6 @@ local function auto_buy()
 				}
 				buyer.pending_tool, buyer.pending_tool_aff = nil, nil
 			end
-			if bought_life then
-				buyer.skip["life:0"] = nil
-				buyer.plan_logged = false
-				B._life_probe_gen = (B._life_probe_gen or 0) + 1
-				B._life_probe_key, B._life_probe_val = nil, nil
-				B._life_probe_ready_at = t + 0.65
-				if B._life_visit_id == (scope.dialog and scope.dialog.opened) then
-					B._life_visit_floor = math.max(B._life_visit_floor or 0, (buyer.last_life_filled or 0) + 1)
-				end
-				-- Wait for LifeItem to flip AtMaxLives / animate heart opacity BEFORE re-probing!
-				-- Calling force_read_shop() immediately here used to cache the stale pre-purchase heart count.
-				shop.next = t + 0.70
-				buyer.next = t + 0.75
-				return
-			end
 			if buyer.last_part_name == "item_aghanims_shard" then
 				B.shard_bought_at = t
 				if buyer.key then buyer.skip[buyer.key] = true end
@@ -4474,14 +4526,14 @@ local function auto_buy()
 			end
 			-- The next decision reads the settled inventory and offers. A
 			-- second simulation here would only see the purchase animation.
-			buyer.next = t + (receipt=="inventory" and 0.62 or (bought_life and 0.70 or 0.30))
+			buyer.next = t + (receipt=="inventory" and 0.62 or 0.30)
 			return
 		else
 			buyer.misses = buyer.misses + 1
 			buyer.way = buyer.way + 1
 			buyer.gold = nil
 			buyer.craft_expect = nil
-			local max_way = buyer.active and 4 or (buyer.last_kind == "craft" and 4 or (buyer.key == "life:0" and 3 or 2))
+			local max_way = buyer.active and 4 or (buyer.last_kind == "craft" and 4 or 2)
 			if buyer.way > max_way then
 				buyer.pending_tool,buyer.pending_tool_aff=nil,nil
 				local pinfo = buyer.last_part_name and string.format(" (id=%s, free=%d)", tostring(ITEM_IDS[buyer.last_part_name]), B.free_total_slots()) or ""
@@ -4491,8 +4543,6 @@ local function auto_buy()
 				else
 					buyer.skip[buyer.key or "?"] = true
 				end
-				-- Don't let an already-maxed life rejection burn the item retry budget
-				if buyer.key == "life:0" then buyer.misses = math.max(0, buyer.misses - 2) end
 				buyer.way = 1
 				buyer.active = nil
 			elseif buyer.active then
@@ -4547,7 +4597,8 @@ local function auto_buy()
 			end
 			act.last_part_idx = nil
 		end
-		if covered(offer) or not B.plan_allows(shop.strategy,offer) then
+		if covered(offer) or not B.plan_allows(shop.strategy,offer)
+			or (act.partial and not B.partial_useful(shop.strategy,offer,money,B.is_final_shop())) then
 			buyer.active,buyer.plan_logged,buyer.next=nil,false,t+0.12
 			return
 		end
@@ -4603,7 +4654,7 @@ local function auto_buy()
 		end
 		buyer.key = pick_key(offer)
 		buyer.last_part_name = next_part.item or ("part#" .. tostring(next_part.index))
-		local ok_s, sent, mode = send_purchase(offer, buyer.way, next_part)
+		local ok_s, sent, mode = send_purchase(offer, buyer.way, money, next_part)
 		if mode == "wait_lock" then return end
 		if ok_s and sent then
 			act.last_part_idx = type(sent) == "table" and sent.index or nil
@@ -4652,12 +4703,13 @@ local function auto_buy()
 	local life = shop.specials and shop.specials.life
 	local life_key = life and pick_key(life) or "life:0"
 	local want_life_prio, life_why = B.want_life_priority(life)
-	local want_max_life = want_life_prio and not buyer.skip[life_key]
+	local want_max_life = want_life_prio and not buyer.life_blocked and not buyer.skip[life_key]
+		and B.spend_allowed(shop.strategy,life,money,life and life.price)
 	local pick
-	-- Buy missing life immediately when affordable and policy wants it (slider target or pre-boss mode!)
+	-- The reserve may defer a spare life, never the first or a pre-boss life.
 	-- Only the current offer can authorize a life purchase, including retries.
 	-- The plan may predate a purchase, a teammate reward or a slider change.
-	if want_max_life and money>=life.price then
+	if want_life_prio and not buyer.life_blocked and not buyer.skip[life_key] and money>=life.price then
 		local check={}
 		B.read_lives(check,true)
 		local fresh=check.life
@@ -4666,6 +4718,7 @@ local function auto_buy()
 			life=fresh
 		end
 		want_max_life,life_why=B.want_life_priority(fresh)
+		if want_max_life then want_max_life=B.spend_allowed(shop.strategy,fresh,money,fresh.price) end
 	end
 	if want_max_life and money>=life.price then
 		pick = life
@@ -4698,7 +4751,8 @@ local function auto_buy()
 		for _, projected in ipairs(shop.picked or {}) do
 			local p=projected.live or projected
 			local k = pick_key(p)
-			if (not projected.live or (p.gain or 0)>0) and p.kind~="life" and (p.kind~="part" or B.can_reserve_part(p,shop.offers,final_s)) and not p.defer and not B.purchase_block(p.item) and not buyer.skip[k] and not (final_s and p.kind == "scroll") then
+			if (not projected.live or (p.gain or 0)>0) and p.kind~="life" and B.spend_allowed(shop.strategy,p,money)
+				and (p.kind~="part" or (B.partial_useful(shop.strategy,p,money,final_s) and B.can_reserve_part(p,shop.offers,final_s))) and not p.defer and not B.purchase_block(p.item) and not buyer.skip[k] and not (final_s and p.kind == "scroll") then
 				if p.kind == "craft" and (p.cost or 0) <= money then
 					if buyer.craft_disabled then
 						buyer.skip[k] = true
@@ -4777,7 +4831,7 @@ local function auto_buy()
 				if (o.pinned or started) and (not B.route_skip(o) or B.trident_part(shop.strategy,o,shop.counts)=="finish") and not curse_bad and ((o.mult or 0) >= ((final_s and started) and 0.60 or 0.80) or o.is_ach_relic or o.is_ach_relic_part) then
 					local need_gold = math.max(o.cost or 0, o.parts_sum or 0)
 					local has_pair = B.owned_pair_upgrade(o.item, shop.counts or {}, shop.view) ~= nil
-					if need_gold > 0 and money >= need_gold
+					if need_gold > 0 and money >= need_gold and B.spend_allowed(shop.strategy,o,money,need_gold)
 						and B.cap_allows(o.item, eff_owned, shop.state, o.is_core, o.cost, has_pair, o.pinned)
 						and B.all_parts_buyable(o) and B.slots_can_fit(o) then
 						local pm = B.meta_grade(shop.strategy,o)*5 + (started and 2.0 or 0) + (o.is_core and 1.0 or 0) + (o.mult or 0)
@@ -4842,7 +4896,7 @@ local function auto_buy()
 					(p_offer.item or "?"):gsub("^item_", ""),
 					(buyer.last_part_name):gsub("^item_", ""),
 					math.floor(p_part.price or 0), math.floor(money)))
-				local ok_s, sent, mode = send_purchase(p_offer, buyer.way, p_part)
+				local ok_s, sent, mode = send_purchase(p_offer, buyer.way, money, p_part)
 				if mode == "wait_lock" then buyer.active = nil; return end
 				if ok_s and sent then
 					if sh_act then sh_act.shop_active_at = t end
@@ -4931,7 +4985,7 @@ local function auto_buy()
 		}
 		local first_part = B.next_unowned_part(pick, nil, is_part_step and money or nil)
 		buyer.last_part_name = first_part and (first_part.item or ("part#" .. tostring(first_part.index))) or pick.item
-		local ok_s, sent, mode = send_purchase(pick, buyer.way, first_part)
+		local ok_s, sent, mode = send_purchase(pick, buyer.way, money, first_part)
 		if mode == "wait_lock" then buyer.active = nil; return end
 		if ok_s and sent then
 			if sh_act and sh_act.think_log then
@@ -4955,9 +5009,6 @@ local function auto_buy()
 	else
 		buyer.last_kind = pick.kind
 		buyer.last_part_name = (pick.kind == "life" and (pick.tag or "life")) or pick.item or (pick.aug and pick.aug.ability) or pick.kind
-		if pick.kind == "life" then
-			buyer.last_life_filled = pick.filled or 0
-		end
 		if pick.kind == "craft" then
 			buyer.craft_expect = {
 				key = key,
@@ -4971,9 +5022,12 @@ local function auto_buy()
 		else
 			buyer.craft_expect = nil
 		end
-		local ok_s, _, mode = send_purchase(pick, buyer.way)
+		local ok_s, _, mode = send_purchase(pick, buyer.way, money)
 		if mode == "wait_lock" then buyer.craft_expect=nil;return end
 		if ok_s then
+			if pick.kind=="life" then
+				buyer.life_job={sent=t,visit=buyer.visit,filled=pick.filled,before=money,price=pick.price}
+			end
 			buyer.gold = money
 			buyer.expect_cost = pick.cost or pick.price or 0
 			buyer.shop_sig = B.shop_signature()

@@ -41,7 +41,7 @@ local flex={
 	windrunner={"satanic","greater_crit","ultimate_scepter","hurricane_pike"},
 }
 B.hero_flex=flex
-local function parts(id,pool,seen,depth)
+local function parts(id,pool,seen,depth,missing)
 	if depth>8 or seen[id] then return 0 end
 	seen[id]=true
 	local cost=0
@@ -56,8 +56,11 @@ local function parts(id,pool,seen,depth)
 				pool[token]=pool[token]-1
 				cost=cost+(data.c or 0)
 			else
+				if missing then missing[#missing+1]=key end
 				cost=cost+parts(key,pool,seen,depth+1)
 			end
+		elseif missing and key:find("^item_recipe_") then
+			missing[#missing+1]=key
 		end
 	end
 	seen[id]=nil
@@ -105,7 +108,7 @@ function B.plan_six(c,st,options)
 	-- The HUD shows six projected slots. The shop can offer any item in
 	-- the selected path, including a seventh alternative and its recipe.
 	p.flexible=mode=="adaptive" or strict
-	p.meta,p.required,p.counts={},{},st.counts
+	p.meta,p.required,p.counts={},{},clone(st)
 	-- Index the whole route, but stop descending through an item already
 	-- held. Alternative rows share a budget; identical parts in one row
 	-- need distinct copies. An unfinished parent can require another copy
@@ -272,7 +275,8 @@ function B.plan_six(c,st,options)
 	for _,r in ipairs(p.slots) do
 		local id=r.id
 		local full=items[id].c
-		r.paid=r.done and full or parts(id,left,{},1)
+		r.missing={}
+		r.paid=r.done and full or parts(id,left,{},1,r.missing)
 		-- If two cards both quote a discount for the same part, restore
 		-- its price on the second card in the budget forecast only.
 		local nominal=prices[id]
@@ -345,6 +349,88 @@ function B.plan_covered(c,o,counts)
 		if num>0 and B.is_part_of(id,key) then return true end
 	end
 	return false
+end
+
+-- Protect only the copies that are still used by a live recipe. The
+-- loose-slot seller must apply this to every candidate before extraction.
+function B.plan_keep(c,id,counts,offers)
+	if B.wanted(id) then return true end
+	local p=c and c.six
+	if p and p.flexible then
+		local required=B.same_count(p.required,id)
+		if required>0 and B.same_count(counts or p.counts,id)<=required then return true end
+	end
+	for _,card in ipairs(offers or {}) do
+		if card.pinned and card.item and (B.same_item(id,card.item) or B.is_part_of(id,card.item)) then return true end
+	end
+	return false
+end
+
+-- Reserve for an actual craft or a started shop card. A hypothetical
+-- future offer or a component with no remaining visits cannot lock cash.
+function B.finish_reserve(c,options,money,final)
+	local p=c and c.six
+	if not p then return end
+	p.finish=nil
+	if not p.flexible or final or (p.visits or 0)<=0 then return end
+	local income=math.max(1,c.income or 1800)
+	local best
+	local buyer=scope.buyer
+	for _,o in ipairs(options) do
+		local id=o.item
+		local price=math.max(o.cost or 0,o.parts_sum or 0)
+		if id and (o.kind=="craft" or (not o.kind and o.parts)) and not o.defer
+			and price>0 and price<=money+income and (o.gain or 0)>0 and o.aug_fit~="curse"
+			and B.meta_grade(c,o)>0 and not B.plan_covered(c,o) and not B.purchase_block(id)
+			and not (buyer and buyer.skip and buyer.skip[id..":"..tostring(o.slot or o.index or 0)]) then
+			local _,held,_,missing=B.card_part_counts(o)
+			local craft=o.kind=="craft" and not o.unknown_craft and not (buyer and buyer.craft_disabled)
+			local started=not o.kind and held>0 and missing<=1 and (o.pinned or missing==0
+				or (buyer and buyer.crafted_items and buyer.crafted_items[id]))
+			if craft or started then
+				local rank=(price<=money and 8 or 0)+(craft and 4 or 0)+B.meta_grade(c,o)
+				if not best or rank>best.rank or (rank==best.rank and price<best.price) then
+					-- For next visit keep at least 85% of the quote or enough
+					-- to close the gap with one projected round of income.
+					local keep=price<=money and price or math.min(money,math.max(math.ceil(price*0.85),price-income))
+					best={id=id,price=price,amount=keep,rank=rank,craft=craft,offer=o}
+				end
+			end
+		end
+	end
+	p.finish=best
+	return best
+end
+
+function B.spend_allowed(c,o,money,cost,counts)
+	local p=c and c.six
+	local r=p and p.finish
+	if not r or B.same_count(counts,r.id)>B.same_count(p.counts,r.id) then return true end
+	local price=cost or o.cost or o.price or 0
+	if money-price>=r.amount then return true end
+	if o.kind=="life" then
+		return (o.filled or 0)<1 or B.is_pre_boss_shop() or B.is_final_shop()
+	end
+	local id=o.parent_item or o.item
+	-- A craft already has every ingredient. Only fund a different
+	-- card out of this reserve if it fills an actual missing row.
+	if id and not r.craft then
+		for _,part in ipairs(r.offer.parts or {}) do
+			if not part.owned and B.same_item(id,part.item) then return true end
+		end
+	end
+	return (id and (B.same_item(id,r.id) or B.wanted(id))) or
+		(o.manual_pin and ui.manual_pin:Get()) or false
+end
+
+function B.partial_useful(c,o,money,final)
+	local p=c and c.six
+	if not (p and p.flexible) or (o.manual_pin and ui.manual_pin:Get()) or B.wanted(o.item)
+		or o.is_ach_relic or o.is_ach_relic_part then return true end
+	local cost=math.max(o.parent_cost or o.cost or 0,o.parts_sum or 0)
+	if cost<=money then return true end
+	if final or cost>money+math.max(0,p.visits or 0)*(c.income or 1800) then return false end
+	return B.meta_grade(c,o)>0
 end
 
 -- Hold the attack component for a planned Trident. On a spell build

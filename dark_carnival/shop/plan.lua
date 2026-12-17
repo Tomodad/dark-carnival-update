@@ -464,7 +464,7 @@ local function life_option(life)
 	life.note = string.format(S.why_life, life.filled, life.total)
 	life.tag = string.format("life %d/%d", life.filled or 0, life.total or 0)
 	life.worth = function()
-		local want = B.want_life_priority(life)
+		local want = not scope.buyer.life_blocked and B.want_life_priority(life)
 		if want then
 			return math.max(50000, (life.price or 0) * 10)
 		end
@@ -622,7 +622,7 @@ function B.plan_shop(options, money, state, prof, job)
 	local allow_synth_parts = part_slots_free > 0 and ((not final_s) or active_slots_free > 0)
 	for _, o in ipairs(options) do
 		if allow_synth_parts and not o.defer and o.kind == nil and B.allow_partial_aura(o,money) and o.parts and o.slot ~= nil
-			and (o.cost or 0) > money and B.can_reserve_part(o,options,final_s) then
+			and (o.cost or 0) > money and B.partial_useful(ctx,o,money,final_s) and B.can_reserve_part(o,options,final_s) then
 			local _, owned_real_sy = B.card_part_counts(o)
 			-- At 6/6 items, NEVER start nibbling a brand-new unowned sibling item (e.g. 200g Fluffy Hat for 2200g Force Staff
 			-- when only 699g left) — reserve that gold for direct boot/item upgrades, Shard, and empty sockets!
@@ -716,6 +716,8 @@ function B.plan_shop(options, money, state, prof, job)
 			end
 		end
 	end
+	local reserve=B.finish_reserve(ctx,options,money,final_s)
+	if reserve and reserve.price>money then save_target=reserve.offer end
 	job.save_target = save_target
 
 	local picked = {}
@@ -775,7 +777,7 @@ function B.plan_shop(options, money, state, prof, job)
 					end
 				end
 				local space_for_part=o.kind~="part" or (state.free+state.bp_free>0 and (not final_s or state.free>0))
-				if space_for_part and not blocked_by_save and (not o.parts or o.kind~=nil or B.parts_fit(o,state)) then
+				if space_for_part and not blocked_by_save and B.spend_allowed(ctx,o,money,nil,state.counts) and (not o.parts or o.kind~=nil or B.parts_fit(o,state)) then
 					local gain,replaced
 					if #picked==0 and o.gain~=nil then
 						gain,replaced=o.gain,o.replaced
