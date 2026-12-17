@@ -63,6 +63,7 @@ function hb.reset()
 	hb.troll_hatchet_t = -99
 	hb.medic_windup_t = -99
 	hb.techies_tazer,hb.shell=nil,nil
+	hb.techies_flight,hb.techies_mad=nil,nil
 end
 
 function hb.valid_ab(ab)

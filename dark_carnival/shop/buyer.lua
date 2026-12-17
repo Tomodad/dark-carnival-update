@@ -1617,7 +1617,10 @@ function B.sync_pin(o,t,preview)
 			B.lock_pending[i]=nil
 		end
 	end
-	if preview then return end
+	if preview then
+		o.manual_pin=o.pinned and B.locked_slots[i]~=o.item
+		return
+	end
 	if not B.lock_pending[i] and o.item then remember_pin(i,o.pinned and o.item) end
 	if not o.pinned or B.locked_slots[i]~=o.item then B.locked_slots[i]=nil end
 	o.manual_pin=o.pinned and o.item~=nil and B.locked_slots[i]~=o.item
@@ -1667,7 +1670,7 @@ end
 -- a free slot after we have already paid. Manual pins always own their slots.
 local MAX_PINS=3
 function B.can_reserve_part(o,offers,final_s)
-	if not B.plan_allows(shop.strategy,o) or B.oracle_skip(o) or B.route_skip(o,true) then return false end
+	if B.sword_covered(o.item,shop.counts) or not B.plan_allows(shop.strategy,o) or B.oracle_skip(o) or B.route_skip(o,true) then return false end
 	if o.item=="item_dc_trident" and hero_key()=="oracle" and not B.keep_pin(o)
 		and not (B.wanted(o.item) or B.target_relic(o.item)) then return false end
 	if o.pinned or final_s or not ui.auto_pin:Get() then return true end
@@ -1764,7 +1767,7 @@ function B.manage_pins(money,reserve)
 		if o.item and o.slot ~= nil then
 			local owned_all, owned_real, missing_n = B.card_part_counts(o)
 			local eff_owned = math.max(owned_all, B.effective_owned_parts(o, counts))
-			local already_have = B.count_owned(o.item) > 0
+			local already_have = B.count_owned(o.item) > 0 or B.sword_covered(o.item,counts)
 			local is_banned = B.NEVER_BUY[o.item] == true or B.purchase_block(o.item)~=nil
 			local paid=buyer.crafted_items[o.item] and B.has_upgrade_part(o,counts)
 			local is_curse_noncore = (o.aug_fit == "curse") and not o.is_core and not paid
@@ -1797,7 +1800,12 @@ function B.manage_pins(money,reserve)
 			if B.keep_pin(o) then
 				want_map[o]=true
 				manual_slots=manual_slots+1
-			elseif not o.defer and not B.route_skip(o) and (not already_have) and (not is_banned) and (not is_curse_noncore) and (not final_unaffordable)
+			elseif not final_s and cap_ok and not is_banned and not already_have and o.aug_fit~="curse"
+				and (not o.defer or o.defer=="hero_route" or o.defer=="branch")
+				and B.trident_part(shop.strategy,o,counts) then
+				meta[o].why_pin="компонент Trident"
+				cands[#cands+1]={o=o,pri=2600}
+			elseif not o.defer and B.plan_allows(shop.strategy,o) and not B.route_skip(o) and (not already_have) and (not is_banned) and (not is_curse_noncore) and (not final_unaffordable)
 				and (started_craft or cap_ok or is_ach_relic or is_ach_part)
 				and ((o.cost or 0) > money or o.pinned or (reserve and started_craft)) then
 				local gain_ok = started_craft or (o.gain == nil) or (o.gain > 0)
@@ -1893,7 +1901,8 @@ function B.manage_pins(money,reserve)
 			local do_pin = want_pin and (not o.pinned) and #pinned_list < max_pins
 			local unpin_why = nil
 			if (not want_pin) and o.pinned then
-				if o.defer=="ally_aura" then unpin_why = "аура уже есть у союзника"
+				if o.defer=="sword_owned" then unpin_why="компонент уже собран"
+				elseif o.defer=="ally_aura" then unpin_why = "аура уже есть у союзника"
 				elseif o.defer=="relic_delay" then unpin_why = "сохраняем основную сборку"
 				elseif o.defer=="snap_mom" then unpin_why = "Slippers пока не подходят для сборки"
 				elseif o.defer=="veno_mom" then unpin_why = "Веномансеру нужна свобода применения способностей"
@@ -2455,7 +2464,8 @@ function B.can_reroll(money, life, want_max_life)
 	local counts = shop.counts or {}
 	-- NEVER reroll past an affordable, buyable pinned card (prevents rolling around the 6th pinned item!)
 	for _, o in ipairs(shop.offers or {}) do
-		if not o.defer and o.pinned and o.item and o.parts and o.slot ~= nil and not B.NEVER_BUY[o.item] then
+		if not o.defer and o.pinned and o.item and o.parts and o.slot ~= nil and not B.NEVER_BUY[o.item]
+			and B.plan_allows(shop.strategy,o) and not B.route_skip(o) then
 			local k = (o.item or "?") .. ":" .. tostring(o.slot or 0)
 			if not buyer.skip[k] and B.count_owned(o.item) == 0 then
 				local need_g = math.max(o.cost or 0, o.parts_sum or 0)
@@ -3890,8 +3900,9 @@ function B.craft_receipt(ce,t,money)
 end
 
 local function send_purchase(pick, way, forced_part)
-	if not B.plan_allows(shop.strategy,pick) then return false end
-	if B.route_skip(pick,pick.kind=="part" or (forced_part and pick.cost and shop.money and pick.cost>shop.money)) then return false end
+	if not B.plan_allows(shop.strategy,pick) or B.sword_covered(pick.item,shop.counts)
+		or B.sword_covered(forced_part and forced_part.item or pick.part_item,shop.counts) then return false end
+	if B.trident_part(shop.strategy,pick,shop.counts)~="finish" and B.route_skip(pick,pick.kind=="part" or (forced_part and pick.cost and shop.money and pick.cost>shop.money)) then return false end
 	-- A teammate may have completed the aura since the cards were scored.
 	local blocked=B.purchase_block(pick.item,true) or (forced_part and B.purchase_block(forced_part.item,true))
 	if not blocked and pick.kind=="part" and not B.allow_partial_aura(pick,shop.money) then return false end
@@ -4084,9 +4095,15 @@ end
 -- Respect the player's choice even when the ordinary build score is low.
 function B.manual_choice(money,final_s)
 	if not ui.manual_pin:Get() then return end
+	local c=shop.strategy
+	if c and c.six and c.six.flexible then
+		-- Manual pins remain protected by manage_pins. Leave purchases to
+		-- the scored plan and the pinned-card fallback after that plan.
+		return
+	end
 	local save
 	for _,o in ipairs(shop.offers or {}) do
-		if B.keep_pin(o) and not buyer.skip[pick_key(o)] and not B.NEVER_BUY[o.item]
+		if B.keep_pin(o) and not B.sword_covered(o.item,shop.counts) and not buyer.skip[pick_key(o)] and not B.NEVER_BUY[o.item]
 			and not B.purchase_block(o.item) and B.count_owned(o.item)==0
 			and B.all_parts_buyable(o) and B.slots_can_fit(o) then
 			local owned=math.max(B.card_part_counts(o),B.effective_owned_parts(o,shop.counts))
@@ -4201,10 +4218,20 @@ local function log_shop_plan(money)
 		#items > 0 and table.concat(items, " ") or (B.is_final_shop() and "проверить примочки" or "копить"), save_txt, craft_txt)
 	local ctx=shop.strategy
 	if ctx then
+		if ctx.six and ctx.six.flexible then
+			local pins={}
+			for _,o in ipairs(shop.offers or {}) do
+				if B.keep_pin(o) then pins[#pins+1]=o.item:gsub("^item_","") end
+			end
+			plan_msg=plan_msg.." | Battlepass "..tostring(ctx.six.route.skill)
+				..(#pins>0 and " | ручные закрепы "..table.concat(pins,", ") or "")
+		end
 		local skipped={}
 		for _,o in ipairs(shop.offers or {}) do
 			if o.defer then
-				local why=o.defer=="hero_route" and "не подходит герою и текущей сборке"
+				local why=o.defer=="sword_owned" and "компонент уже собран"
+					or o.defer=="strict" and "вне выбранной сборки Battlepass"
+					or o.defer=="hero_route" and "не подходит герою и текущей сборке"
 					or o.defer=="oracle_attack" and "Ораклу нужна магическая сборка"
 					or o.defer=="horizon" and "слишком долго копить"
 					or o.defer=="branch" and "не подходит ветка или бюджет"
@@ -4728,18 +4755,18 @@ local function auto_buy()
 		local best_pin, best_pm
 		for _, o in ipairs(shop.offers or {}) do
 			local k = pick_key(o)
-			if not o.defer and o.item and o.parts and o.slot ~= nil and not buyer.skip[k] and not B.purchase_block(o.item) and not B.NEVER_BUY[o.item] and B.count_owned(o.item) == 0 then
+			if not o.defer and o.item and o.parts and o.slot ~= nil and not buyer.skip[k] and B.plan_allows(shop.strategy,o) and not B.purchase_block(o.item) and not B.NEVER_BUY[o.item] and B.count_owned(o.item) == 0 then
 				local owned_all, owned_real = B.card_part_counts(o)
 				local eff_owned = math.max(owned_all, B.effective_owned_parts(o, shop.counts))
 				local started = owned_real > 0 or (buyer.crafted_items and buyer.crafted_items[o.item] == true)
 				local curse_bad = (o.aug_fit == "curse") and not o.is_core
-				if (o.pinned or started) and not curse_bad and ((o.mult or 0) >= ((final_s and started) and 0.60 or 0.80) or o.is_ach_relic or o.is_ach_relic_part) then
+				if (o.pinned or started) and (not B.route_skip(o) or B.trident_part(shop.strategy,o,shop.counts)=="finish") and not curse_bad and ((o.mult or 0) >= ((final_s and started) and 0.60 or 0.80) or o.is_ach_relic or o.is_ach_relic_part) then
 					local need_gold = math.max(o.cost or 0, o.parts_sum or 0)
 					local has_pair = B.owned_pair_upgrade(o.item, shop.counts or {}, shop.view) ~= nil
 					if need_gold > 0 and money >= need_gold
 						and B.cap_allows(o.item, eff_owned, shop.state, o.is_core, o.cost, has_pair, o.pinned)
 						and B.all_parts_buyable(o) and B.slots_can_fit(o) then
-						local pm = (started and 2.0 or 0) + (o.is_core and 1.0 or 0) + (o.mult or 0)
+						local pm = B.meta_grade(shop.strategy,o)*5 + (started and 2.0 or 0) + (o.is_core and 1.0 or 0) + (o.mult or 0)
 						if not best_pin or pm > best_pm then best_pin, best_pm = o, pm end
 					end
 				end

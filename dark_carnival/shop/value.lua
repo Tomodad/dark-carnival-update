@@ -238,6 +238,40 @@ function B.same_count(counts,name)
 	return math.max(0,counts[alias] or 0)
 end
 
+-- npc_items_custom defines four valid Trident recipes. Consume a pair
+-- as one inventory entry without creating virtual standalone swords.
+local trident_pairs={
+	{"item_kaya_and_sange","item_yasha","item_recipe_dc_trident"},
+	{"item_sange_and_yasha","item_kaya","item_recipe_dc_trident"},
+	{"item_yasha_and_kaya","item_sange","item_recipe_dc_trident"},
+}
+local swords={item_kaya=true,item_sange=true,item_yasha=true}
+function B.recipe_parts(id,counts)
+	if id=="item_dc_trident" then
+		for _,recipe in ipairs(trident_pairs) do
+			if B.same_count(counts,recipe[1])>0 then return recipe end
+		end
+	end
+	return ITEM_DATA[id] and ITEM_DATA[id].parts or {}
+end
+function B.sword_covered(id,counts)
+	if not id or not counts then return false end
+	local key=base_item(id)
+	if swords[key] then
+		return B.same_count(counts,key)>0 or B.has_finished_parent_of(key,counts)~=nil
+	end
+	for _,recipe in ipairs(trident_pairs) do
+		if recipe[1]==key then
+			if B.same_count(counts,"item_dc_trident")>0 then return true end
+			for _,pair in ipairs(trident_pairs) do
+				if B.same_count(counts,pair[1])>0 then return true end
+			end
+			break
+		end
+	end
+	return false
+end
+
 local parents_by_part={}
 do
 	local function index_parts(parent,id,depth)
@@ -362,6 +396,7 @@ local function caster_pair(name,counts)
 end
 
 function B.core_part_of(name, v, counts)
+	if swords[name] and B.has_finished_parent_of(name,counts) then return end
 	if caster_pair(name,counts) then return "item_kaya_and_sange",0.5,1,false end
 	local parents=name and parents_by_part[base_item(name)]
 	if not parents then return nil,0,99,false end
@@ -709,6 +744,7 @@ end
 -- Simulated purchases mutate counts in place. Reuse an answer only for the same
 -- snapshot, including removals and repeated components, during one planning pass.
 function B.pair_upgrade_info(name,counts,v)
+	if swords[name] and B.has_finished_parent_of(name,counts) then return nil,false,nil,0 end
 	if caster_pair(name,counts) then
 		local sibling=name=="item_sange" and "item_kaya" or "item_sange"
 		if B.same_count(counts,sibling)>0 then return "item_kaya_and_sange",true,sibling,0 end

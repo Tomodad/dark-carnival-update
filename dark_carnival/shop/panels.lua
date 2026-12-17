@@ -691,13 +691,13 @@ local function match_craftable_from_inv(price, counts, used_names)
 	if not (counts and price and price >= 0) then return nil, {} end
 	local best_name, best_parts, best_err = nil, nil, math.huge
 	for cname, d in pairs(ITEM_DATA) do
-		if d and d.parts and #d.parts >= 1 and not (used_names and used_names[cname])
+		if cname~="item_trident" and d and d.parts and #d.parts >= 1 and not (used_names and used_names[cname])
 			and B.same_count(counts, cname) == 0 then
 			local need = {}
 			local non_rec = 0
 			local parts_cost = 0
 			local has_recipe = false
-			for _, p in ipairs(d.parts) do
+			for _, p in ipairs(B.recipe_parts(cname,counts)) do
 				if p:find("^item_recipe_") then
 					has_recipe = true
 				else
@@ -954,8 +954,9 @@ local function read_craftable_specials(specials, counts)
 	local used_names = {}
 	for idx, cb in ipairs(cand_btns) do
 		local item_name, consumed = cb.hint_item, {}
+		if item_name=="item_trident" then item_name="item_dc_trident" end
 		if item_name and ITEM_DATA[item_name] and ITEM_DATA[item_name].parts then
-			for _, pp in ipairs(ITEM_DATA[item_name].parts) do
+			for _, pp in ipairs(B.recipe_parts(item_name,counts)) do
 				if not pp:find("^item_recipe_") and B.same_count(counts or {}, pp) > 0 then
 					consumed[#consumed + 1] = pp
 				end
@@ -982,6 +983,10 @@ local function read_craftable_specials(specials, counts)
 			rect = cb.rect,
 		}
 	end
+	B.inventory_crafts(specials,counts,inv_sig_cb)
+end
+
+function B.inventory_crafts(specials,counts,inv_sig_cb)
 	-- Synthesize net-only recipe crafts (cached per inventory signature instead of scanning 300 ITEM_DATA entries every second!)
 	if counts and next(counts) and type(ITEM_DATA) == "table" and type(ITEM_IDS) == "table" then
 		local have_craft = {}
@@ -992,7 +997,7 @@ local function read_craftable_specials(specials, counts)
 			local cached_sc = {}
 			local boot_br = B.owned_boot_branch and B.owned_boot_branch(counts) or nil
 			for cname, d in pairs(ITEM_DATA) do
-				if d and d.parts and #d.parts >= 2
+				if cname~="item_trident" and d and d.parts and #d.parts >= 2
 					and not (B.NEVER_BUY and B.NEVER_BUY[cname])
 					and not (B.EARLY_JUNK and B.EARLY_JUNK[cname])
 					and not (B.same_count and B.same_count(counts, cname) > 0)
@@ -1000,7 +1005,8 @@ local function read_craftable_specials(specials, counts)
 					local rec_p, need_ok, non_rec_n, parts_sum = nil, true, 0, 0
 					local rem = {}
 					for ok, oc in pairs(counts) do rem[ok] = oc end
-					for _, p in ipairs(d.parts) do
+					local recipe=B.recipe_parts(cname,counts)
+					for _, p in ipairs(recipe) do
 						if p:find("^item_recipe_") then
 							if rec_p then need_ok = false; break end
 							rec_p = p
@@ -1038,7 +1044,7 @@ local function read_craftable_specials(specials, counts)
 						end
 						if rid then
 							local cons = {}
-							for _, p in ipairs(d.parts) do
+							for _, p in ipairs(recipe) do
 								if not p:find("^item_recipe_") then cons[#cons + 1] = p end
 							end
 							cached_sc[#cached_sc + 1] = {

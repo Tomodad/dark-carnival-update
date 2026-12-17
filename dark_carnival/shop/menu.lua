@@ -221,8 +221,8 @@ do
 	ui.auto_pin:ToolTip(S.auto_pin_tip)
 	ui.manual_pin = ab_menu:Find("Build Manually Pinned Items") or ab_menu:Switch("Build Manually Pinned Items", true, "\u{f08d}")
 	ui.manual_pin:ForceLocalization(language_code=="ru" and "Собирать закреплённые вручную" or "Build manually pinned items")
-	ui.manual_pin:ToolTip(language_code=="ru" and "Сохраняет ваш закреп и копит на предмет до покупки. Снимите закреп, чтобы отменить. Настройки жизней и запреты покупок сохраняются."
-		or "Keep your pin and save for the item until bought. Unpin to cancel. Life priorities and purchase restrictions still apply.")
+	ui.manual_pin:ToolTip(language_code=="ru" and "Сохраняет закреп при обновлении лавки. В режимах меты другие предметы сборки можно купить раньше. В остальных режимах копит на закреп."
+		or "Keep your pin across rerolls. Meta modes can buy other build items first. Other modes save for the pinned item.")
 	ui.auto_reroll = ab_menu:Find("Auto-Reroll Shop") or ab_menu:Switch("Auto-Reroll Shop", true, "\u{f021}")
 	ui.auto_reroll:ForceLocalization(S.auto_reroll)
 	ui.auto_reroll:ToolTip(S.auto_reroll_tip..(ru and " Ограничение бесплатными заменами находится во вкладке «Абузы»." or " For free rolls only, see Tricks."))

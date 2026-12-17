@@ -3442,6 +3442,13 @@ local function shopChecks3898()
         assert(not B.can_reroll(100,nil,false),"adaptive target")
         shop.strategy=nil
         assert(B.can_reroll(100,nil,false),"pinned goal survives")
+        shop.strategy={six={flexible=true,meta={item_yasha=1,item_octarine_core=2},open={},by={},path={}}}
+        shop.offers={{item="item_yasha",pinned=true,manual_pin=true,cost=2340},
+            {item="item_harpoon",defer="strict"},{item="item_heart",defer="strict"}}
+        assert(B.can_reroll(100,nil,false),"pinned Yasha blocked both open slots")
+        shop.offers[3]={item="item_octarine_core",cost=4284}
+        assert(not B.can_reroll(100,nil,false),"rolled away fresh core")
+        shop.strategy=nil
         ui.free_search:Set(false)
         ui.kunkka_sabre:Set(false)
         B.release_shop()
@@ -3675,6 +3682,111 @@ local function shopChecks3898()
             end
         end
         assert(n==702)
+        do
+            setup("techies")
+            for mode=0,1 do
+                s.ui.build_mode:Set(mode)
+                local r=B.meta_routes.techies[1]
+                local c=context("techies",r,st)
+                assert(c.six.by.item_guardian_greaves and c.six.by.item_octarine_core and c.six.by.item_wind_waker)
+                for _,id in ipairs(r.items) do
+                    assert(B.meta_grade(c,{item=id})==2 and B.plan_allows(c,{item=id}),id)
+                end
+                for _,id in ipairs({"item_yasha","item_kaya","item_cyclone"}) do
+                    assert(B.meta_grade(c,{item=id})==1,id)
+                end
+                assert(not B.plan_allows(c,{item="item_dark_carnival_relic_curiosity"}))
+                assert(not B.plan_allows(c,{item="item_dc_boots_of_bearing"}))
+                assert(B.plan_allows(c,{item="item_dark_carnival_relic_bombastic_ordnance",souvenir_rank=1}))
+                local function offer(id,cost,gain,pin)
+                    return {item=id,cost=cost,gain=gain,pinned=pin,manual_pin=pin,mult=1,apply=function() end}
+                end
+                local y=offer("item_yasha",2340,8000,true)
+                assert(B.trident_part(c,y,{})=="hold")
+                assert(B.trident_part(c,y,{item_kaya_and_sange=1})=="finish")
+                assert(not B.trident_part(c,y,{item_dc_trident=1}))
+                if mode==1 then
+                    local sh,by=s.shop,s.buyer
+                    local pin={item="item_yasha",slot=1,cost=2340,mult=1,defer="hero_route",
+                        parts={{item="item_blade_of_alacrity",price=1000,index=0}}}
+                    local offers,counts,state,strategy=sh.offers,sh.counts,sh.state,sh.strategy
+                    local send,final,next_at,tries=B.send_lock_item,B.is_final_shop,by.pin_next,by.pin_tries
+                    local enabled=s.ui.auto_pin:Get()
+                    s.ui.auto_pin:Set(true)
+                    by.pin_next,by.pin_tries=0,{}
+                    sh.offers,sh.counts,sh.state,sh.strategy={pin},{},st,c
+                    B.is_final_shop=function() return false end
+                    B.send_lock_item=function(slot,id,want) return slot==1 and id==pin.item and want end
+                    assert(B.manage_pins(610) and pin.pinned,"missed Yasha pin for Trident")
+                    local dup={item="item_kaya",slot=3,cost=2080,pinned=true,is_core=true,mult=1,parts={}}
+                    sh.offers,sh.counts={dup},{item_sange=1,item_yasha_and_kaya=1}
+                    by.pin_next=0
+                    B.send_lock_item=function(slot,id,want) return slot==3 and id==dup.item and not want end
+                    assert(B.manage_pins(662) and not dup.pinned,"Kaya in Y&K kept an auto-pin")
+                    dup.pinned,dup.manual_pin,by.pin_next=true,true,0
+                    assert(not B.manage_pins(662) and dup.pinned,"manual Kaya pin lost")
+                    B.send_lock_item,B.is_final_shop,by.pin_next,by.pin_tries=send,final,next_at,tries
+                    sh.offers,sh.counts,sh.state,sh.strategy=offers,counts,state,strategy
+                    s.ui.auto_pin:Set(enabled)
+                end
+                local k=offer("item_kaya",2340,8100,true)
+                local oct=offer("item_octarine_core",4284,6100)
+                oct.kind="offer"
+                local wind=offer("item_wind_waker",3200,4500)
+                local function buy(cards,gold,want)
+                    local job={ctx=c,specials={scrolls={}}}
+                    local step=B.plan_shop(cards,gold,B.sim_state(st),c.prof,job)
+                    for i=1,12 do if step() then break end end
+                    assert(job.picked[1]==want and y.pinned and k.pinned,"pin preempted Battlepass")
+                end
+                buy({y,k,oct},4894,oct)
+                y.cost=6000
+                buy({y,wind},3800,wind)
+            end
+            local before=hero.items
+            local view={data={games=1136,build_path={}},path={},items={}}
+            for i,parts in ipairs({
+                {"item_yasha_and_kaya","item_sange"},
+                {"item_kaya_and_sange","item_yasha"},
+                {"item_sange_and_yasha","item_kaya"},
+                {"item_kaya","item_sange","item_yasha"}
+            }) do
+                hero.items={}
+                for j,id in ipairs(parts) do hero.items[j-1]=ability(id) end
+                local prof=s.hero_profile(view)
+                local bag=s.inventory_state(prof,view,false)
+                bag.money=662
+                local c=context("techies",B.meta_routes.techies[1],bag,11)
+                local target=c.six.by.item_dc_trident
+                assert(target and target.paid==6000 and target.cost==1000,"recipe forecast "..i)
+                for _,id in ipairs({"item_kaya","item_sange","item_yasha"}) do
+                    local dup={item=id,cost=2080,pinned=true}
+                    assert(B.shop_gain(dup,bag,c)<0 and dup.defer=="sword_owned","duplicate "..id)
+                end
+                local specials={crafts={},scrolls={}}
+                B.inventory_crafts(specials,bag.counts,"411-"..i)
+                local recipe
+                for _,cr in ipairs(specials.crafts) do
+                    if cr.item=="item_dc_trident" then assert(not recipe);recipe=cr end
+                end
+                assert(recipe and #recipe.consumed==#parts and recipe.price==1000,"missed Trident "..i)
+                B.craft_option(recipe,prof,view,bag)
+                recipe.gain,recipe.replaced=B.shop_gain(recipe,bag,c)
+                assert(recipe.gain>1000,"recipe deferred "..tostring(recipe.defer))
+                local job={ctx=c,specials=specials,view=view}
+                local step=B.plan_shop({recipe},662,B.sim_state(bag),prof,job)
+                assert(step() and job.save_target==recipe and #job.picked==0,"save only for recipe")
+                local sim=B.sim_state(bag)
+                step=B.plan_shop({recipe},1200,sim,prof,job)
+                assert(not step() and step() and job.picked[1]==recipe and sim.counts.item_dc_trident==1)
+                for _,part in ipairs(parts) do assert(B.same_count(sim.counts,part)==0,part) end
+            end
+            hero.items=before
+            B._synth_craft_sig,B._synth_craft_list=nil,nil
+            s.ui.build_mode:Set(5)
+            io.stdout:write("4.1.1: Trident inventory recipes, duplicate and budget checks OK\n")
+            io.stdout:write("4.1.1: Techies full path and independent shop cards OK\n")
+        end
         local a=setup("ursa")
         local r=B.meta_routes.ursa[1]
         local function choose(i,label)
@@ -14436,6 +14548,69 @@ local function regressions3861()
         relic(nil)
         assert(step({a,b,c})==sign and not step({a,b,c},{kiting=true}),"Channel while kiting")
         hb.reset()
+        local resist,bars,amp=NPC.GetMagicalArmorValue,NPC.GetBarriers,NPC.GetBaseSpellAmp
+        NPC.GetMagicalArmorValue=function() return 0.25 end
+        NPC.GetBaseSpellAmp=function() return 0 end
+        NPC.GetBarriers=function(u) return {magic={current=u.barrier or 0}} end
+        local low=unit("weak",265,100)
+        w.specials.damage=160
+        equip(w)
+        assert(step({low})==w and who==hero)
+        equip(stop)
+        low.npc.barrier=25
+        assert(not step({low}),"W ignored barrier")
+        low.npc.barrier=0
+        assert(step({low})==stop,"W missed single kill at full owner HP")
+        assert(not step({low}),"W double release")
+        hb.reset()
+        local pack={low,unit("b",275,105),unit("c",290,115)}
+        equip(e)
+        assert(not step(pack,{reserve_jump=true}) and step(pack)==e)
+        equip(q)
+        assert(not step(pack),"Q wasted on Blast Off kills")
+        hb.reset()
+        equip(e)
+        assert(step(pack)==e)
+        equip(q)
+        local tank=unit("fresh",890,1000)
+        assert(step({low,pack[2],pack[3],tank})==q and where.x>650,"Q failed to retarget")
+        tank.track={npc=tank.npc,hp_t=world.t+1.5,hp_seen=1000,hp_rate=900}
+        assert(not step({tank}),"Q spent on dying crowd")
+        hb.reset()
+        local mad=ability("techies_mutually_assured_destruction",{behavior=B_POINT,range=450,cast_point=1})
+        local det=ability("techies_focused_detonate",{cast_point=0,mana_cost=0})
+        equip(q,mad)
+        assert(step({a,b})==mad and hb.techies_mad and f.managed_spell(det.name))
+        equip(det)
+        assert(not step({unit("far",1250,3100)}),"MAD detonated on empty ground")
+        a.vx,b.vx=550,550
+        assert(not step({a,b}),"MAD missed delay")
+        a.vx,b.vx=0,0
+        hero.pos=Vector(1300,0,128)
+        assert(step({a,b},{kiting=true})==det and not hb.techies_mad,"MAD lost barrel on retreat")
+        assert(not step({a,b}),"double detonation")
+        hero.pos=Vector(0,0,128)
+        equip(e)
+        hb.reset()
+        local goal=Vector(1350,0,128)
+        local function jump() return play.techies_depart(hero,goal,world.t) end
+        run._is_techies=true
+        play.ui.fight:Set(true)
+        run.next_order=0
+        play.shared.dc_dodger_pending=true
+        assert(not jump(),"jump overrode dodge")
+        play.shared.dc_dodger_pending=nil
+        run.manual_until=world.t+1
+        assert(not jump(),"jump overrode manual control")
+        run.manual_until=nil
+        assert(not play.techies_depart(hero,goal,world.t,Vector(850,10,128)),"jump near Roshan")
+        assert(not play.techies_depart(hero,Vector(400,0,128),world.t),"slow jump")
+        assert(jump() and where.x>850 and where.x<1000 and f.techies_traveling(hero,world.t+0.5,"dc_selfplay"))
+        assert(not f.techies_traveling(hero,world.t+2.5,"dc_selfplay"))
+        NPC.GetMagicalArmorValue,NPC.GetBarriers,NPC.GetBaseSpellAmp=resist,bars,amp
+        io.stdout:write("4.1.1: Techies travel, landing, W and Shard OK\n")
+
+        hb.reset()
         f.heroes=old_heroes
         Ability.GetCurrentCharges,Ability.CastPosition,Ability.CastTarget,Ability.CastNoTarget=old_m,old_p,old_t,old_n
         hero.hp,hero.max_hp,hero.mana,hero.max_mana,hero.level,hero.mods=hp,max_hp,mana,cap,level,mods
@@ -17651,6 +17826,8 @@ local function regressions3845()
                 {item="item_recipe_mjollnir",recipe=true,index=2,price=572}}}
         s.ui.auto_pin:Set(true)
         s.ui.manual_pin:Set(true)
+        B.sync_pin(m,1,true)
+        assert(B.keep_pin(m),"manual pin missed in shop preview")
         B.sync_pin(m,1)
         local counts={item_maelstrom=1}
         s.shop.offers,s.shop.counts,s.shop.state={m,up},counts,{free=3,items={},counts=counts}
@@ -17669,6 +17846,12 @@ local function regressions3845()
         assert(B.has_upgrade_part(up,counts) and not B.has_upgrade_part(up,{}),"stale component state")
         assert(not B.has_upgrade_part({parts={{item="item_boots",owned=true},{recipe=true,owned=true}}},{}))
         assert(B.manual_choice(5512,false)==m,"manual save did not complete")
+        local previous=s.shop.strategy
+        s.shop.strategy={six={flexible=true}}
+        local direct,hold=B.manual_choice(1048,false)
+        assert(not direct and not hold and B.keep_pin(m),"pin blocked other slots")
+        assert(not B.manual_choice(5512,false),"pin bypassed the plan")
+        s.shop.strategy=previous
         s.ui.auto_pin:Set(false)
         assert(not B.manage_pins(1048,save) and sends==1,"pin switch ignored")
         B.is_final_shop,B.send_lock_item=final,send

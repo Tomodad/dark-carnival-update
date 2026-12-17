@@ -172,7 +172,7 @@ local managed = {
 	bex_eldritch_grasp=true, bex_cosmic_horrors=true, bex_tendril=true,
 	bex_shriek=true, bex_shriek_stop=true, bex_howling_mass=true, bex_engorge=true,
 	techies_land_mines=true, techies_sticky_bomb=true, techies_reactive_tazer=true,
-	techies_reactive_tazer_stop=true, techies_mutually_assured_destruction=true, techies_minefield_sign=true, techies_suicide_launch=true,
+	techies_reactive_tazer_stop=true, techies_focused_detonate=true, techies_mutually_assured_destruction=true, techies_minefield_sign=true, techies_suicide_launch=true,
 	dark_seer_wall_of_replica=true, snapfire_lil_shredder=true,
 	dark_seer_vacuum=true, dark_seer_ion_shell=true, dark_seer_surge=true,
 	sniper_shrapnel=true, sniper_headshot=true, sniper_assassinate=true, sniper_concussive_grenade=true,

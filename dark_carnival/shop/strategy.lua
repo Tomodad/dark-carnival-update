@@ -434,7 +434,7 @@ function B.strategy_gain(o,base,st,c)
 	local block=B.purchase_block(id)
 	if block then return -9999,block end
 	if B.oracle_skip(o) then return -9999,"oracle_attack" end
-	if B.route_skip(o,o.kind=="part") then return -9999,"hero_route" end
+	if B.route_skip(o,o.kind=="part") and B.trident_part(c,o,st.counts)~="finish" then return -9999,"hero_route" end
 	-- Never reserve an unfinished mask at the expense of an urgent purchase.
 	if id=="item_mask_of_madness" or id=="item_dc_mask_of_madness" then
 		local key=hero_key():gsub("_dc$","")
@@ -652,6 +652,9 @@ end
 
 function B.shop_gain(o,st,ctx,trial)
 	o.plan_reason=nil
+	if B.sword_covered(o.item,st.counts) or B.sword_covered(o.part_item,st.counts) then
+		o.defer="sword_owned";return -9999
+	end
 	if B.excluded(o.item) or B.excluded(o.part_item) then o.defer="user_ban";return -9999 end
 	local raw,rep=o.worth(st,trial and o or nil)
 	if not B.plan_allows(ctx,o) then o.defer="strict";return -9999 end

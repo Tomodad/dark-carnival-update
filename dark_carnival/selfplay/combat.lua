@@ -5519,6 +5519,30 @@ local function cm_exit_safe(hero,p,dest,delay)
 	return not (shared.dc_dodger_native_active and dd) or dd.cm_exit_path(hero,p,dest,delay)
 end
 
+function scope.techies_depart(hero,goal,t,roshan)
+	if not run._is_techies or not ui.fight:Get() or not goal or not Entity.IsAlive(hero)
+		or run.in_airlock or run.minigame or run.guard_zone or run.dialog or run.interaction or fight.brawl
+		or shared.dc_dodger_pending or shared.dc_spotlight_active or spot.active or t<(shared.dodge_until or 0)
+		or t<(run.manual_until or 0) or t<(run.hazard_hold or 0) or t<(run.next_order or 0)
+		or scope.hero_restricted(hero) or fight.spell_silenced(hero) or fight.busy(hero)
+		or NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_ROOTED)
+		or (Enum.ModifierState.MODIFIER_STATE_TETHERED and NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_TETHERED)) then return false end
+	local function safe(pos,dest,eta,prep)
+		if roshan and ((pos-roshan):Length2D()<950 or (dest-roshan):Length2D()<900
+			or ((pos+dest)*0.5-roshan):Length2D()<800) then return false end
+		if shared.danger_at and (shared.danger_at(pos.x,pos.y) or 0)>0.05 then return false end
+		return cm_exit_guard(hero,pos,prep) and cm_exit_safe(hero,pos,dest,eta)
+			and spot.landing_safe(hero,dest.x,dest.y,eta,false)
+	end
+	local eta,gain,cp=fight.techies_depart(hero,goal,t,TAG,combat_spell_enabled,safe)
+	if not eta then return false end
+	run.next_order,run.last_move,run.swing=t+0.12,nil,nil
+	run.walk_direct,run.walk_detour,run.path,run.nav_stick=nil,nil,nil,nil
+	scope.ext.pt_on_cast(hero,cp)
+	think_log("MOVE","techies_exit",string.format("Blast Off к выходу, полёт с подготовкой %.2f с, выигрыш %.2f с",eta,gain),0.2)
+	return true
+end
+
 function scope.cm_depart(hero,goal,t,distance,slack,rush,cross,roshan,units,wait_gate)
 	if not (run._is_cm and ui.fight:Get() and goal and Entity.IsAlive(hero)) or run.in_airlock
 		or run.minigame or run.guard_zone or run.dialog or run.interaction or fight.brawl
@@ -5685,6 +5709,10 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	ctx.snap_in_range,ctx.snap_shot,ctx.snap_volley=opts.snap_in_range,opts.snap_shot,opts.snap_volley
 	ctx.dodge_pending = shared.dc_dodger_pending and true or false
 	ctx.no_dash = opts.no_dash
+	if run._is_techies then
+		ctx.exit_rush=opts.exit_rush or run.task=="to_exit" or run.task=="backstage"
+		ctx.reserve_jump=wants("Survive") and (phase_left() or 90)<=7
+	end
 	if run._is_mirana then
 		local t=now()
 		ctx.mirana_threat=spot.cog_room() and use("assets.dc_hazard").finale_channel_unsafe(hero,t)

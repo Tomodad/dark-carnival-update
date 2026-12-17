@@ -735,13 +735,14 @@ function B.plan_shop(options, money, state, prof, job)
 		state.money = money
 		local lam = eff_lambda(money, state)
 		local best, best_net
-		local ordered,order_net
+		local ordered,order_net,ready,ready_net,recipe
 		local cards={}
 		for _, o in ipairs(options) do
 			if not o.order and not o.defer and o.cost and (o.cost > 0 or (o.kind == "craft" and o.cost == 0)) and o.cost <= money then
 				local blocked_by_save = false
 				local same_save_step = o.is_save_step and save_target and o.parent_item == save_target.item
-				if save_target and o.kind ~= "life" and o.kind ~= "craft" and not same_save_step then
+				if save_target and o.kind ~= "life" and o.kind ~= "craft" and not same_save_step
+					and (save_target.kind=="craft" or B.meta_grade(ctx,o)==0) then
 					if save_target.kind == "craft" then
 						-- Protect gold for pending inventory recipe combine (only allow cheap critical scrolls/shard if rich)
 						local keep_need = save_target.cost * 0.85
@@ -781,6 +782,9 @@ function B.plan_shop(options, money, state, prof, job)
 					local fv=check_scroll and B.finish_value(o,net,money,lam)
 					if fv and (not finish or fv>finish_value) then finish,finish_value=o,fv end
 					if net > 0 and (not best or net > best_net) then best, best_net = o, net end
+					if net>0 and o.kind=="craft" and B.meta_grade(ctx,o)==2 and (not recipe or net>recipe.net) then recipe=o end
+					if net>0 and B.meta_grade(ctx,o)==2 and o.aug_fit~="curse"
+						and (not ready or net>ready_net) then ready,ready_net=o,net end
 					if net>0 and ctx and ctx.six and ctx.six.mode=="custom" and not ctx.spike and not ctx.hurt and o.item then
 						local row=ctx.six.by[o.item] or ctx.six.path[o.item]
 						if row and row.reason=="priority" and not row.done and
@@ -800,11 +804,19 @@ function B.plan_shop(options, money, state, prof, job)
 		if ordered and best.kind~="life" and not best.is_ach_relic and best.tag~="ach_souvenir" and not best.manual_pin then
 			best,best_net=ordered.card,order_net
 		end
+		-- A finished item anywhere on the chosen route beats a side
+		-- purchase or unfinished card. Re-evaluate after every purchase.
+		if recipe then ready,ready_net=recipe,recipe.net end
+		if ready and best.kind~="life" and not best.is_ach_relic and not best.is_ach_relic_part
+			and best.tag~="ach_souvenir" and not B.wanted(best.item) then
+			best,best_net=ready,ready_net
+		end
 		local initial=best
 		best=B.compare_reward(best,best_net,finish,finish_value,money,lam,ctx)
 		best=B.compare_scroll(best,best_net,finish,finish_value,money,lam)
 		if not ordered and best.kind==nil and best==initial and not best.scroll_check and not best.is_ach_relic and not best.is_ach_relic_part then
-			best=B.best_pair(cards,best,money,state,ctx,eff_lambda)
+			local pair=B.best_pair(cards,best,money,state,ctx,eff_lambda)
+			if not ready or B.meta_grade(ctx,pair)==2 then best=pair end
 		end
 		best.order, best.replaced_then = #picked + 1, best.replaced_now
 		picked[#picked + 1] = best

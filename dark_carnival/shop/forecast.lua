@@ -36,8 +36,8 @@ ui.build_mode=group:Find("Purchase Mode") or group:Combo("Purchase Mode",P.is_ru
 	{"Строгая мета","Адаптивная мета","Выживаемость","Максимальный урон","Фарм достижений","Пользовательская"} or
 	{"Strict meta","Adaptive meta","Survival","Maximum damage","Achievements","Custom"},1)
 ui.build_mode:ForceLocalization(tr("Режим закупки","Purchase mode"))
-ui.build_mode:ToolTip(tr("Нужны адаптивная сборка и мета. Строгий режим ограничивает предметы планом. Для фарма включите покупки для достижений и сбор сувениров. В своём плане укажите до шести целей по порядку.",
-	"Requires adaptive builds and meta. Strict mode restricts equipment to the plan. Enable achievement purchases and souvenir collection for farming. Custom mode accepts six ordered goals."))
+ui.build_mode:ToolTip(tr("Нужны адаптивная сборка и мета. В обоих режимах меты закупка зависит от наличия и цены. Закреп сохраняет карточку. Строгий режим ограничивает предметы планом. Для фарма включите покупки для достижений и сбор сувениров. В своём плане укажите до шести целей по порядку.",
+	"Requires adaptive builds and meta. Both meta modes buy by availability and price. Pins preserve cards. Strict mode restricts equipment to the plan. Enable achievement purchases and souvenir collection for farming. Custom mode accepts six ordered goals."))
 function B.build_mode() return modes[ui.build_mode:Get()+1] or "adaptive" end
 -- Only show a report group when it contains at least one current row.
 local rows,last,owner={},{},{}
@@ -280,7 +280,7 @@ local reasons={
 	health={"защита","survival"},mana={"мана","mana"},cooldown={"перезарядка","cooldown"},packs={"группы","waves"},
 	priority={"ваш выбор","custom"},damage={"урон","damage"},spells={"способности","spells"},dodge={"уклонение","dodge"},
 	alternative={"вне плана","alternative"},reserve={"резерв","saving"},fallback={"запасная цель","fallback"},
-	strict={"вне строгого плана","outside plan"},protect={"сохранить основной предмет","keep core"},opening={"старт","opening"},
+	sword_owned={"уже собран","already built"},strict={"вне плана","outside plan"},protect={"сохранить основной предмет","keep core"},opening={"старт","opening"},
 	horizon={"не успеет собрать","too late"},hero_route={"не подходит герою","incompatible"},ally_aura={"аура союзника","ally aura"},
 	user_ban={"запрещено","excluded"},timing={"слишком рано","too early"},sustain={"рано для вампиризма","early sustain"},
 }

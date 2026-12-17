@@ -758,7 +758,7 @@ local function stage_step(hero)
 				run.walk_direct,run.walk_detour,run.exit_push,run.walk_osc=nil,nil,nil,nil
 				set_task("backstage")
 				shared.goal={x=bend.x,y=bend.y,until_t=t_now+0.6}
-				if not carrying_crystal(hero) and plates.grapple_exit(hero,pos,bend,t_now,roshan_pos) then return true end
+				if not carrying_crystal(hero) and (scope.techies_depart(hero,bend,t_now,roshan_pos) or plates.grapple_exit(hero,pos,bend,t_now,roshan_pos)) then return true end
 				if run._is_cm and not carrying_crystal(hero) then
 					local travel=math.max(dist_exit,remaining or 0)/math.max(200,NPC.GetMoveSpeed(hero))
 					local slack=(fleft and fleft>0 and fleft or 18)-travel
@@ -795,7 +795,7 @@ local function stage_step(hero)
 		local hp = hp_frac(hero)
 		local exit_wp = waypoint(pos, through_pt)
 		shared.goal = {x = exit_wp.x, y = exit_wp.y, until_t = t_now + 2.5}
-		if not carrying_crystal(hero) and plates.grapple_exit(hero,pos,exit_wp,t_now,roshan_pos) then
+		if not carrying_crystal(hero) and (scope.techies_depart(hero,exit_wp,t_now,roshan_pos) or plates.grapple_exit(hero,pos,exit_wp,t_now,roshan_pos)) then
 			set_task("backstage")
 			return true
 		end
@@ -1073,7 +1073,7 @@ local function stage_step(hero)
 			local flood = flood_raw or (run.exit_commit_until ~= nil)
 			if flood and not free_wave and run.gate_lane and run.gate_lane.t==t_fl and eff_d>400 then
 				local via=bend or waypoint(pos,hold) or hold
-				if plates.grapple_exit(hero,pos,via,t_fl,roshan_pos) then
+				if (scope.techies_depart(hero,via,t_fl,roshan_pos) or plates.grapple_exit(hero,pos,via,t_fl,roshan_pos)) then
 					shared.goal={x=via.x,y=via.y,until_t=t_fl+0.65}
 					set_task("to_exit")
 					return true
@@ -2595,6 +2595,7 @@ local function selfplay_on_update_body()
 		run._support_key=(support=="oracle" or support=="dazzle" or support=="keeper_of_the_light") and support or nil
 		run.support_next=nil
 		run._is_sb = hkl:gsub("_dc$","")=="spirit_breaker"
+		run._is_techies = support=="techies"
 		run._is_axe = hkl:gsub("_dc$","")=="axe"
 		run.axe_exit_until=nil
 		run._is_mirana = support=="mirana"
@@ -2791,6 +2792,8 @@ local function selfplay_on_update_body()
 				ext.resume_after_dodge(t)
 			end
 		end
+		if run._is_techies and run._ui_fight and not run.in_airlock and not run.minigame and not shared.dc_dodger_pending
+			and fight.techies_traveling(hero,t,TAG,scope.spell_user_enabled) then return end
 		if not defended and run._ui_fight and run._ui_items and scope.guard_step(hero,t) then return end
 		if fight.meteor_wait(hero,t) and not (run.in_airlock or run.minigame or backstage_open()) then return end
 		if run._is_sniper and fight.sniper_recheck(hero,t,TAG) then

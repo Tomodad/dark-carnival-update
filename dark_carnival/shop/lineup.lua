@@ -45,7 +45,7 @@ local function parts(id,pool,seen,depth)
 	if depth>4 or seen[id] then return 0 end
 	seen[id]=true
 	local cost=0
-	for _,key in ipairs(items[id].parts or {}) do
+	for _,key in ipairs(B.recipe_parts(id,pool)) do
 		local data=items[key]
 		if data and not key:find("^item_recipe_") then
 			local token=key
@@ -102,6 +102,20 @@ function B.plan_six(c,st,options)
 	local prices=available(options)
 	local p={mode=mode,hero=h,slots={},by={},path={},visits=visits,budget=cash+income*visits,prices=prices,
 		reserve=0,forecast=0,route=route,open={},alternatives={},strict=strict}
+	-- The HUD shows six projected slots. The shop can offer any item in
+	-- the selected path, including a seventh alternative and its recipe.
+	p.flexible=mode=="adaptive" or strict
+	p.meta={}
+	local function include(id,grade)
+		if not id or not items[id] or (p.meta[id] or 0)>=grade then return end
+		p.meta[id]=grade
+		if owned(st,id) then return end
+		for _,part in ipairs(B.recipe_parts(id,st.counts)) do
+			if not part:find("^item_recipe_") then include(part,1) end
+		end
+	end
+	for _,id in ipairs(route.items) do include(id,2) end
+	include(route.boot,2)
 	local pool,by={},{}
 	local boot_branch=B.owned_boot_branch(st.counts)
 	local function add(id,w,why)
@@ -115,6 +129,7 @@ function B.plan_six(c,st,options)
 		local done=owned(st,id)
 		if B.excluded(id) or B.route_reject(id,bias) or (not done and (B.conflicting_boot(id,st.counts) or B.is_banned_item(id,c.view))) then return end
 		if not done then
+			if mode=="adaptive" and h=="techies" and not p.meta[id] and why~="priority" then return end
 			for key,n in pairs(st.counts) do
 				if n>0 and key~=id and B.is_part_of(id,key) then return end
 			end
@@ -200,6 +215,9 @@ function B.plan_six(c,st,options)
 			end
 		end
 		r.weight=r.base+adjust
+		if mode=="adaptive" and p.meta[id]==2 and r.base<180 then
+			r.weight=r.weight+44
+		end
 	end
 	table.sort(pool,rank)
 	for _,r in ipairs(pool) do
@@ -230,7 +248,7 @@ function B.plan_six(c,st,options)
 		if not r.done then
 			local function index(key,depth)
 				if depth>4 then return end
-				for _,part in ipairs(items[key].parts or {}) do
+				for _,part in ipairs(B.recipe_parts(key,st.counts)) do
 					if items[part] and not part:find("^item_recipe_") and not p.path[part] then
 						p.path[part]=r
 						index(part,depth+1)
@@ -253,19 +271,44 @@ function B.plan_six(c,st,options)
 end
 -- The final guard is shared by the planner, partial purchases and the
 -- buyer's fallback paths. Dedicated lives, tools and scrolls keep their gates.
+function B.meta_grade(c,o)
+	local p=c and c.six
+	local id=o.parent_item or o.item
+	if not (p and p.flexible and id) then return 0 end
+	local grade=p.meta[id] or p.meta[id:gsub("^item_dc_","item_")] or p.meta[id:gsub("^item_","item_dc_")] or (p.open[id] and 1) or 0
+	return o.kind=="part" and math.min(grade,1) or grade
+end
 function B.plan_allows(c,o)
 	local p=c and c.six
-	if not p or not p.strict or not o.item or o.manual_pin or o.is_ach_relic or o.is_ach_relic_part then return true end
+	if not p or not p.flexible or not o.item or (o.manual_pin and ui.manual_pin:Get()) or o.is_ach_relic or o.is_ach_relic_part or o.tag=="ach_souvenir" then return true end
 	local id=o.parent_item or o.item
+	if B.meta_grade(c,o)>0 or B.wanted(id) then return true end
+	if id:find("^item_dark_carnival_relic_") then return o.souvenir_rank~=nil end
 	if not items[id] or id:find("^item_dark_carnival_") or scope.TOOL_GOLD[id] or id=="item_aghanims_shard" then return true end
-	return p.by[id]~=nil or p.path[id]~=nil or p.open[id]~=nil or B.wanted(id)
+	if p.strict then return p.by[id]~=nil or p.path[id]~=nil end
+	-- Adaptive routes can fill situational gaps. Techies has a complete
+	-- caster path (including escape and CDR) in all four variants.
+	return p.hero~="techies"
+end
+-- Hold the attack component for a planned Trident. On a spell build
+-- buying it before the other two pieces ties up gold and a main slot.
+function B.trident_part(c,o,counts)
+	local p=c and c.six
+	if not (o.item=="item_yasha" and p and p.flexible and p.hero=="techies"
+		and p.by.item_dc_trident and not p.by.item_dc_trident.done and counts)
+		or B.same_count(counts,o.item)>0 or B.has_finished_parent_of(o.item,counts)
+		or B.purchase_block("item_dc_trident") then return end
+	if B.same_count(counts,"item_kaya_and_sange")>0 or
+		(B.same_count(counts,"item_kaya")>0 and B.same_count(counts,"item_sange")>0) then return "finish" end
+	return "hold"
 end
 function B.plan_rank(c,o)
 	local p=c and c.six
 	if not p or not o.item or o.aug_fit=="curse" or o.defer then return 0 end
 	if not p.by[o.item] and B.is_raw_component(o.item) then return 0 end
 	local row=p.by[o.item] or p.path[o.item]
-	if not row or row.done then return 0 end
+	if not row then return B.meta_grade(c,o)*2 end
+	if row.done then return 0 end
 	return (row==p.next and 8 or 0)+7-row.index
 end
 
@@ -298,6 +341,7 @@ function B.plan_gain(o,value,rep,st,c)
 		if row.paid>0 and main then mult=mult+0.12 end
 		if c.spike and row.reason~="health" and row.reason~="dodge" then mult=1+(mult-1)*0.20 end
 		o.plan_reason=row.reason
+	elseif B.meta_grade(c,o)==2 then mult=1.48;o.plan_reason="meta"
 	elseif p.open[id] then mult=1.2;o.plan_reason="opening"
 	elseif not o.is_upgrade and not o.pinned and not o.signature_aug and not B.wanted(id) and not c.spike
 		and not c.hurt and o.strategy~="dodge" and not c.dry and p.visits>0 and B.is_cap_item(id) then
