@@ -2424,7 +2424,7 @@ function B.can_reroll(money, life, want_max_life)
 	local cap_n = B.owned_cap_count(st)
 	local phase = B.build_phase(st, shop.view)
 	local paid = buyer.rerolls or 0
-	local has_open_sockets = st and (st.empty_sockets or 0) > 0 and not (B.sockets_full_sig and B.sockets_full_sig == B.inv_signature())
+	local has_open_sockets = st and (st.empty_sockets or 0) > 0 and not (B.sockets_full_sig and B.sockets_full_sig == B.socket_signature())
 	-- Count pinned vs unpinned item offers and total gold still needed for pinned cards!
 	local pinned_offers, unpinned_offers, pinned_need = 0, 0, 0
 	local has_good_unpinned = false
@@ -2594,7 +2594,7 @@ end
 B.CLICK_SOCKET_JS = [[
 try {
   var p = $.GetContextPanel();
-  if (p && p.IsValid && p.IsValid() && p.visible !== false) {
+  if (p && p.IsValid && p.IsValid() && p.visible !== false && p.enabled !== false && p.BHasClass("EmptySocket")) {
     var target = p;
     var pt = p.paneltype || '';
     if (pt !== 'Button' && pt !== 'TextButton' && p.GetChildCount) {
@@ -2678,6 +2678,7 @@ try {
 -- 3) Open an unassigned/starting loose augment icon sitting directly to the RIGHT of the inventory bar
 -- (IMPORTANT: scan ALL of DotaHud, NOT CustomUIRoot — official Valve Dark Carnival HUD sits under HUDElements/DarkCarnivalGameHUD!)
 B.OPEN_LOOSE_AUG_JS = [[
+(function(){
 try {
   var hud = $.GetContextPanel();
   if (!hud || !hud.IsValid || !hud.IsValid()) return;
@@ -2748,9 +2749,6 @@ try {
         pri = 5;
       } else if (rightOfInv && hasAugWord && !bag && pw >= 26 && ph >= 26 && p.enabled !== false) {
         pri = isBtn || clickable !== p ? 4 : 3;
-      } else if (rightOfInv && !bag && pw >= 26 && pw <= 78 && ph >= 26 && ph <= 78 && Math.abs(pw - ph) <= 14 && isBtn && p.enabled !== false) {
-        // Standalone square/round icon button sitting strictly right of inventory_items (green gear widget!)
-        pri = 2;
       } else if (inBottomRight && hasAugWord && !bag && pw >= 28 && ph >= 28 && p.enabled !== false) {
         pri = 1;
       }
@@ -2769,6 +2767,7 @@ try {
     $.DispatchEvent('Activated', best, 'mouse');
   }
 } catch (e) {}
+})();
 ]]
 
 function B.schedule_close_grid(t, delay)
@@ -2909,6 +2908,7 @@ local function socket_step()
 			end
 			B.deferred_loose=B.deferred_loose or {}
 			B.deferred_loose[p.id]=true
+			B.need_hud_loose_click=true
 			B.trace_socket("shop-timeout",p.id,p.item..":"..p.socket)
 			Log.Write("[Build] Вставка #"..p.id.." не подтверждена, повторная проверка после лавки")
 		end
@@ -2997,23 +2997,80 @@ end
 -- Auto-socket loose augments obtained outside the shop:
 --   * starting augments from the Strange Exchange upgrade tree (starting_augment_1/2/3 -> goes into starting item_boots!)
 --   * augments dropped from NPC dialogs, chests, floor pickups
--- Closes InventoryAugmentGrid cleanly once applied or if nothing valid can be placed.
-function B.grid_affix_id(ability,cur,slotted)
-	if not ability or ability=="" then return end
-	local want=ability:lower():gsub("^item_dark_carnival_affix_",""):gsub("^dark_carnival_affix_","")
-	local stem=not ability:lower():find("dark_carnival_affix_",1,true) and not want:find("^item_")
-	want=want:gsub("_dc$","")
-	if want=="" then return end
+local function skill_key(name)
+	return (name or ""):lower():gsub("^item_dark_carnival_affix_",""):gsub("^dark_carnival_affix_",""):gsub("_dc$","")
+end
+
+local function matches_skill(ability,name)
+	local want,key=skill_key(ability),skill_key(name)
+	if want=="" then return false end
+	if key==want then return true end
+	return not ability:lower():find("dark_carnival_affix_",1,true) and not want:find("^item_")
+		and key:sub(1,#want+1)==want.."_"
+end
+
+function B.grid_affix_id(ability,cur,slotted,include_failed)
 	local id
 	for idx,name in pairs(cur) do
-		local key=name:gsub("^item_dark_carnival_affix_","")
-		if (key==want or (stem and key:sub(1,#want+1)==want.."_")) and not slotted[idx]
-			and not B.slotted_affixes[idx] and not B.bad_affixes[idx] then
-			if id then return end
+		if matches_skill(ability,name) and not slotted[idx] and not B.slotted_affixes[idx]
+			and (include_failed or not B.bad_affixes[idx]) then
+			if id then return nil,true end
 			id=idx
 		end
 	end
 	return id
+end
+
+-- Swapping two equipped items or changing the backpack creates no new sockets.
+function B.socket_signature()
+	local hero=Heroes.GetLocal()
+	if not hero then return "" end
+	local items={}
+	for slot=0,5 do
+		local item=NPC.GetItemByIndex(hero,slot)
+		if item then items[#items+1]=Entity.GetIndex(item)..":"..(Ability.GetName(item) or "") end
+	end
+	table.sort(items)
+	return table.concat(items,"|")
+end
+
+local function request_loose_hud(t,sig)
+	if B.hud_loose_sig~=sig then
+		B.hud_loose_sig,B.hud_loose_tries=sig,0
+	end
+	if (B.hud_loose_tries or 0)>=2 or t<(B.hud_loose_next or 0) or B.close_grid_plan then return false end
+	local hud=Panorama and Panorama.GetPanelByName and Panorama.GetPanelByName("DotaHud",false)
+	if not (hud and hud:IsValid()) then return false end
+	B.hud_loose_tries=B.hud_loose_tries+1
+	B.hud_loose_next=t+4
+	B.need_hud_loose_click=nil
+	local sent,result=pcall(Engine.RunScript,B.OPEN_LOOSE_AUG_JS,hud)
+	B.trace_socket("hud-open",nil,B.hud_loose_tries)
+	if not sent or result==false then return false end
+	if B._find_next then B._find_next.InventoryAugmentGrid=nil end
+	B.hud_request_until,B.loose_open_next,B.loose_next=t+3,t+1.5,t+0.20
+	return true
+end
+
+-- Panorama exposes the skill icon, which may represent several different
+-- affixes. A newly filled socket proves progress, not the identity of a copy.
+local function grid_progress(pm,cur,actual)
+	if not pm.empty or not pm.name or not pm.slot then return false end
+	if actual then return cur[actual] and matches_skill(pm.name,cur[actual]) end
+	local hero=Heroes.GetLocal()
+	local item=hero and NPC.GetItemByIndex(hero,pm.slot)
+	if not item or Entity.GetIndex(item)~=pm.item_idx then return false end
+	local grid=scope.read_grid(true)
+	for _,cell in ipairs(grid and grid.cells or {}) do
+		if cell.slot==pm.slot then
+			for _,sock in ipairs(cell.sockets) do
+				if sock.index==pm.sock_idx and sock.empty==false and sock.ability then
+					return matches_skill(sock.ability,pm.name)
+				end
+			end
+		end
+	end
+	return false
 end
 
 -- Grid clicks and direct moves share one outstanding request. A global
@@ -3023,24 +3080,47 @@ function B.check_loose_move(t,cur,slotted,ids)
 	if not pm then return false end
 	local id=pm.affix
 	local actual=ids[pm.item_idx] and ids[pm.item_idx][pm.sock_idx]
-	if actual==id or slotted[id] then
-		B.slotted_affixes[id]=true
-		B.trace_socket("confirmed",id,pm.item_idx..":"..pm.sock_idx)
+	local exact=id and (actual==id or slotted[id])
+	local elapsed=t-pm.sent_at
+	if not exact and elapsed<0.45 then return true end
+	local changed=not exact and (not id or not actual) and grid_progress(pm,cur,actual)
+	if exact or changed then
+		local confirmed=exact and id or actual
+		if confirmed then
+			B.slotted_affixes[confirmed]=true
+			if B.deferred_loose then B.deferred_loose[confirmed]=nil end
+			if B.bad_affix_fails then B.bad_affix_fails[confirmed]=nil end
+			if B.perm_bad_affixes then B.perm_bad_affixes[confirmed]=nil end
+			B.bad_affixes[confirmed]=nil
+		elseif id then
+			-- The target changed as expected, but that icon cannot prove an
+			-- entity ID. Suppress further blind sends for this inventory.
+			B.bad_affixes[id]=t
+		end
+		B.trace_socket(exact and "confirmed" or "grid-filled",confirmed,pm.item_idx..":"..pm.sock_idx)
 		B.pending_loose_move,B.no_grid_sock_try,B.need_hud_loose_click=nil,nil,nil
+		B.hud_loose_tries,B.hud_loose_next,B.hud_request_until=0,t+0.5,nil
 		B._emp_sock_sig,B._npc_board_c,B._run_vec_c=nil,nil,nil
 		B.socket_changed_at,B.sockets_full_sig=t,nil
-		if B.deferred_loose then B.deferred_loose[id]=nil end
-		if B.bad_affix_fails then B.bad_affix_fails[id]=nil end
-		Log.Write("[Build] "..(actual==id and "Подтверждена авто-вставка #" or "Уже в другом гнезде #")..id)
+		if confirmed then
+			Log.Write("[Build] "..(actual==confirmed and "Подтверждена авто-вставка #" or "Уже в другом гнезде #")..confirmed)
+		else
+			Log.Write("[Build] Гнездо заполнено через HUD, ожидаю ID для "..pm.name)
+		end
 		return true
 	end
-	if t-pm.sent_at<1.6 then return true end
+	if elapsed<1.6 then return true end
 	B.pending_loose_move=nil
+	B.need_hud_loose_click=true
+	if not id then
+		B.trace_socket("hud-no-receipt",nil,pm.name)
+		return true
+	end
 	if not cur[id] then return true end
 	B.bad_affix_fails=B.bad_affix_fails or {}
 	local fails=(B.bad_affix_fails[id] or 0)+1
 	B.bad_affix_fails[id]=fails
-	B.trace_socket("no-receipt",id,fails)
+	B.trace_socket("no-receipt",id,pm.item_idx..":"..pm.sock_idx.." observed="..tostring(actual).." tries="..fails)
 	if not pm.guessed_sock and not actual then
 		local key=pm.slot..":"..pm.sock_idx
 		B.retry_socket=B.retry_socket or {}
@@ -3096,7 +3176,7 @@ function B.try_auto_socket_loose(sync_only)
 			end
 		end
 		if not in_al then
-			local sig_now = B.inv_signature()
+			local sig_now = B.socket_signature()
 			if sig_now ~= "" and sig_now == B.last_inv_sig and not has_q then
 				if t<(B.loose_idle_scan or 0) then return end
 				B.loose_idle_scan=t+6
@@ -3149,7 +3229,7 @@ function B.try_auto_socket_loose(sync_only)
 			end
 		end
 	end
-	if sync_only then return end
+	if sync_only and not B.pending_loose_move then return end
 
 	-- Prune affixes that no longer exist
 	local aug_lib = B.AUG or use("assets.dc_augments")
@@ -3159,7 +3239,17 @@ function B.try_auto_socket_loose(sync_only)
 	B.bad_affixes=B.bad_affixes or {}
 	B.bad_sock_slots=B.bad_sock_slots or {}
 	B.sock_slot_fails=B.sock_slot_fails or {}
-	if B.check_loose_move(t,cur,mgr_slotted,mgr_ids) then return end
+	if B.check_loose_move(t,cur,mgr_slotted,mgr_ids) or sync_only then return end
+	if not gopen and t<(B.loose_open_next or 0) and B.hud_request_until then
+		B.loose_next=t+0.20
+		return
+	end
+	local layout=B.inv_signature(true)
+	if B.socket_layout and layout~=B.socket_layout then
+		-- Slot numbers are positional. Only the per-affix budget survives a reorder.
+		B.bad_sock_slots,B.sock_slot_fails,B.retry_socket={},{},{}
+	end
+	B.socket_layout=layout
 	local me=Heroes.GetLocal()
 	if me and (B.sockets_full_sig or next(B.perm_bad_affixes or {})) then
 		B.recheck_sockets(t,cur,mgr_slotted,mgr_sock_counts,mgr_ids,me)
@@ -3176,7 +3266,7 @@ function B.try_auto_socket_loose(sync_only)
 	if open then
 		if not view then return end
 		if view.placing then
-			view.advice = socket_advice(view, hero_profile(B.stats_view()))
+			view.advice = socket_advice(view, hero_profile(B.stats_view()),t<=(B.hud_request_until or -1))
 		end
 		B.loose_grid_since = B.loose_grid_since or t
 		local age = t - B.loose_grid_since
@@ -3219,12 +3309,16 @@ function B.try_auto_socket_loose(sync_only)
 		local sock = adv.target.sock
 		local dest=Entity.GetIndex(item)
 		local capacity=mgr_sock_counts[dest]
-		local id=B.grid_affix_id(view.placing.ability,cur,mgr_slotted)
+		local ability=view.placing.ability
+		local requested=t<=(B.hud_request_until or -1)
+		local id,ambiguous=B.grid_affix_id(ability,cur,mgr_slotted,requested)
+		-- The local prompt already owns its selected affix. With duplicate
+		-- skill icons only click its own socket button, never guess an ID.
+		local hk=hero_key():lower()
+		local own_duplicate=requested and ambiguous and hk~="" and skill_key(ability):sub(1,#hk+1)==hk.."_"
 		local occupied=not sock.empty or (capacity and sock.index>=capacity)
 			or (mgr_ids[dest] and mgr_ids[dest][sock.index])
-		if not id or occupied then
-			-- A stale card or duplicate name cannot identify a loose entity.
-			-- Let the closed-grid pass resolve each ID independently.
+		if not (id or own_duplicate) or occupied then
 			if age>=1.2 then
 				B.loose_grid_since=nil
 				B.schedule_close_grid(t,0.05)
@@ -3232,7 +3326,7 @@ function B.try_auto_socket_loose(sync_only)
 			return
 		end
 		local clicked=false
-		if sock.panel and not (B.bad_affix_fails and B.bad_affix_fails[id]) then
+		if sock.panel then
 			local ok,valid=pcall(sock.panel.IsValid,sock.panel)
 			if ok and valid then
 				local sent,result=pcall(Engine.RunScript,B.CLICK_SOCKET_JS,sock.panel)
@@ -3240,13 +3334,17 @@ function B.try_auto_socket_loose(sync_only)
 			end
 		end
 		if not clicked then
+			if not id or B.bad_affixes[id] then
+				B.schedule_close_grid(t,0.05)
+				return
+			end
 			net.send("dark_carnival_move_affix",{{"affix",id},{"dest_item",dest},{"dest_socket",sock.index},{"dest_slot",-1}})
 		end
 		B.trace_socket(clicked and "grid-click" or "grid-send",id,Ability.GetName(item)..":"..sock.index)
-		B.pending_loose_move={affix=id,item_idx=dest,slot=adv.target.cell.slot,sock_idx=sock.index,
-			queued=true,sent_at=t}
-		B.loose_grid_since,B.sockets_full_sig,B.loose_next=nil,nil,t+0.25
-		Log.Write(string.format("[Build] Вставка #%d -> %s (%d), жду подтверждения",id,Ability.GetName(item),sock.index))
+		B.pending_loose_move={affix=id,name=cur[id] or ability,empty=true,item_idx=dest,slot=adv.target.cell.slot,
+			sock_idx=sock.index,queued=true,sent_at=t}
+		B.loose_grid_since,B.sockets_full_sig,B.loose_next,B.hud_request_until=nil,nil,t+0.25,nil
+		Log.Write(string.format("[Build] Вставка %s -> %s (%d), жду подтверждения",id and "#"..id or ability,Ability.GetName(item),sock.index))
 		B.schedule_close_grid(t,0.45)
 		return
 	end
@@ -3361,7 +3459,7 @@ function B.try_auto_socket_loose(sync_only)
 	if gview then B.last_filled_total = filled_total end
 
 	if shop_open() or scope.dialog ~= nil then return end
-	local cur_sig = B.inv_signature()
+	local cur_sig = B.socket_signature()
 	if cur_sig == "" then return end
 	B.deferred_loose = B.deferred_loose or {}
 	for didx in pairs(B.deferred_loose) do
@@ -3394,6 +3492,8 @@ function B.try_auto_socket_loose(sync_only)
 	end
 	B.last_inv_sig = cur_sig
 	if best_sock then B.sockets_full_sig=nil end
+	-- Give the native local prompt a turn before another blind global ID.
+	if B.need_hud_loose_click and t>=(B.loose_open_next or 0) and request_loose_hud(t,cur_sig) then return end
 	if B.sockets_full_sig and B.sockets_full_sig == cur_sig then return end
 	if gview and not best_sock then
 		if #B.loose_queue>0 then B.trace_socket("no-free-slot",B.loose_queue[1],#gview.cells) end
@@ -3456,7 +3556,7 @@ function B.try_auto_socket_loose(sync_only)
 	end
 
 	-- Reuse already-scanned cur affix map (no second Abilities.GetAll()!)
-	local mgr_has_data = next(mgr_slotted) ~= nil
+	local mgr_has_data = next(mgr_slotted) ~= nil and next(mgr_sock_counts) ~= nil
 	local filled_generic = math.max(0, filled_total - filled_hero_total)
 	local recent_inv_chg = B.inv_sig_changed_at ~= nil and (t - B.inv_sig_changed_at) < 45.0
 	local has_deferred = next(B.deferred_loose or {}) ~= nil
@@ -3493,8 +3593,10 @@ function B.try_auto_socket_loose(sync_only)
 			end
 		end
 	end
+	local misses=B.bad_affix_fails or {}
 	if #generic_affs > 1 then
 		table.sort(generic_affs, function(a, b)
+			if (misses[a.idx] or 0)~=(misses[b.idx] or 0) then return (misses[a.idx] or 0)<(misses[b.idx] or 0) end
 			if a.queued ~= b.queued then return a.queued end
 			return a.idx < b.idx
 		end)
@@ -3538,6 +3640,7 @@ function B.try_auto_socket_loose(sync_only)
 			end
 		end
 		table.sort(unmatched, function(a, b)
+			if (misses[a.idx] or 0)~=(misses[b.idx] or 0) then return (misses[a.idx] or 0)<(misses[b.idx] or 0) end
 			if a.queued ~= b.queued then return a.queued end
 			return a.idx < b.idx
 		end)
@@ -3575,6 +3678,9 @@ function B.try_auto_socket_loose(sync_only)
 		if gview and not guessed_sock then
 			local v_s = B.stats_view()
 			local prof_s = hero_profile(v_s)
+			local avoid=B.retry_socket and B.retry_socket[target_aff.idx]
+			local skip=B.bad_sock_slots
+			if avoid then skip=setmetatable({[avoid]=true},{__index=skip}) end
 			local adv_l = aug_lib.best_socket(gview, nil, target_aff.name, hero, {
 				affix_by_item = affix_by_item,
 				sock_counts = mgr_sock_counts,
@@ -3584,7 +3690,7 @@ function B.try_auto_socket_loose(sync_only)
 				prof = prof_s,
 				v = v_s,
 				state = inventory_state(prof_s, v_s,false),
-				bad_slots = B.bad_sock_slots,
+				bad_slots = skip,
 			})
 			if adv_l and adv_l.kind == "place" and adv_l.target then
 				chosen = adv_l.target
@@ -3611,7 +3717,7 @@ function B.try_auto_socket_loose(sync_only)
 		local short_nm = target_aff.name:gsub("^item_dark_carnival_affix_", "")
 		B.trace_socket("send",target_aff.idx,short_nm.." "..Ability.GetName(chosen.item)..":"..sock_idx)
 		B.pending_loose_move = {
-			affix = target_aff.idx,
+			affix = target_aff.idx, name=target_aff.name, empty=not guessed_sock,
 			item_idx = Entity.GetIndex(chosen.item),
 			slot = chosen.slot,
 			sock_idx = sock_idx,
@@ -3644,33 +3750,10 @@ function B.try_auto_socket_loose(sync_only)
 		end
 		return
 	end
-	-- Panorama HUD fallback: cap to at most 2 clicks per (inv_sig + cur_count) so an empty socket on
-	-- an item with NO real loose augments waiting can NEVER spam "HUD-кнопку" every 8s for 30 minutes!
-	local hsig = cur_sig
-	if B.hud_loose_sig ~= hsig then
-		B.hud_loose_sig = hsig
-		B.hud_loose_tries = 0
-	end
-	local likely_loose = (B.hud_loose_tries or 0) < 2 and (
-		B.need_hud_loose_click
-		or (#(B.loose_queue or {}) > 0)
-		or has_deferred
-		or (mgr_has_data and (#hero_affs > 0 or #generic_affs > 0))
-	)
-	if likely_loose and best_sock and not guessed_sock and t >= (B.hud_loose_next or 0) then
-		local hud = Panorama and Panorama.GetPanelByName and Panorama.GetPanelByName("DotaHud", false) or nil
-		if hud and hud:IsValid() then
-			B.hud_loose_tries = (B.hud_loose_tries or 0) + 1
-			B.hud_loose_next = t + 8.0
-			B.need_hud_loose_click = nil
-			B.loose_open_next = t + 1.5
-			pcall(Engine.RunScript, B.OPEN_LOOSE_AUG_JS, hud)
-			Log.Write(string.format("[Build] Пробую открыть свободную примочку через HUD-кнопку (%d/2, пустой сокет в %s)",
-				B.hud_loose_tries, Ability.GetName(best_sock.item):gsub("^item_", "")))
-			return
-		end
-	end
-	B.loose_open_next = t + 1.5
+	local likely=B.need_hud_loose_click or #B.loose_queue>0 or has_deferred
+		or (mgr_has_data and (#hero_affs>0 or #generic_affs>0))
+	if likely and best_sock and not guessed_sock and request_loose_hud(t,cur_sig) then return end
+	B.loose_open_next=t+1.5
 end
 
 -- Panel gold and inventory are delivered on different frames. A direct
@@ -4438,7 +4521,7 @@ local function auto_buy()
 	if work then work.planned,work.money=true,money end
 	log_shop_plan(money)
 
-	local cur_sig = B.inv_signature()
+	local cur_sig = B.socket_signature()
 	local final_s = B.is_final_shop()
 	if B.reserve_paid_part(t,money,final_s) then return end
 	if final_s and buyer.final and (buyer.final.pending or buyer.final.bought) then

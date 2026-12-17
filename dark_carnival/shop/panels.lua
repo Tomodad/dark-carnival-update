@@ -341,7 +341,7 @@ local function read_augment(details)
 		end
 	end
 	if not aug.ability and aug.icon then
-		local stem = aug.icon:match("([^/\\]+)_png")
+		local stem = aug.icon:match("([^/\\]+)_png") or aug.icon:match("([^/\\]+)%.png")
 		-- Item Extra Charge and Item Active Ability share one texture.
 		-- Use the translated name to disambiguate their entity IDs.
 		if stem and stem:find("item_active_bonus",1,true) and augments.classify(aug)=="extra_charge" then

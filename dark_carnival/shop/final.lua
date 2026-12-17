@@ -31,7 +31,8 @@ function F.step(t, money, key)
 	local by_item,slotted,counts,ids=lib.read_affix_manager(B.game_mode())
 	-- Backpack purchases never create a new equipped socket. Keep the
 	-- failure budget across backpack changes and short shop reopens.
-	local sig = B.inv_signature(true)
+	if B.pending_loose_move then return wake(t) end
+	local sig = B.socket_signature()
 	if not retry or retry.hero~=hero or retry.sig~=sig or t<retry.last or t-retry.last>35 then
 		retry={hero=hero,sig=sig,failed={},misses={},slots={}}
 	end
@@ -67,6 +68,7 @@ function F.step(t, money, key)
 			f.misses[pending.id] = (f.misses[pending.id] or 0)+1
 			retry.stalls=(retry.stalls or 0)+1
 			retry.failed[pending.id]=pending.slot
+			B.need_hud_loose_click=true
 			B.trace_socket("final-timeout",pending.id,pending.slot)
 			if pending.paid then retry.unplaced=pending.id end
 			retry.slots[pending.slot]=(retry.slots[pending.slot] or 0)+1

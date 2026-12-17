@@ -926,7 +926,7 @@ function build.OnGameEnd()
 	if B.clear_panel_cache then B.clear_panel_cache() end
 	B.seen_affixes, B.loose_queue, B.loose_grid_since, B.loose_next = nil, nil, nil, 0
 	B.loose_open_tries, B.loose_open_next, B.close_grid_plan, B.match_seen_at = {}, 0, nil, nil
-	B.hud_loose_sig,B.hud_loose_tries=nil,0
+	B.hud_loose_sig,B.hud_loose_tries,B.hud_request_until,B.socket_layout=nil,0,nil,nil
 	B.slotted_affixes, B.bad_affixes, B.shop_new_affixes, B.pending_loose_move, B.last_filled_total, B.socket_changed_at, B.no_grid_sock_try = {}, {}, {}, nil, nil, nil, nil
 	B.locked_slots = {}
 	B.lock_pending = {}

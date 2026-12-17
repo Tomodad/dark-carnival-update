@@ -1748,7 +1748,7 @@ function read_grid(force)
 								end
 							elseif p:GetID() == "AugmentAbilityImage" and not sock.ability then
 								local src = image_src(p)
-								sock.ability = src and src:match("spellicons/([%w_]+)%.png")
+								sock.ability = src and (src:match("spellicons/([%w_]+)_png") or src:match("spellicons/([%w_]+)%.png"))
 							end
 						end)
 						entry.sockets[#entry.sockets + 1] = sock
@@ -1767,7 +1767,7 @@ end
 B.read_grid = read_grid
 
 -- Smart Augment Grid solver (understands +1 Charge, Active Bonus, Stat Bonus, Adjacent/Universal Amplifiers & Eldritch curses)
-function socket_advice(view, prof)
+function socket_advice(view, prof, retry_hud)
 	local hero = Heroes.GetLocal()
 	if not (hero and view and view.cells and view.placing) or B.block_auto_card(view.placing) then return nil end
 	local v = B.stats_view()
@@ -1784,7 +1784,7 @@ function socket_advice(view, prof)
 		prof = prof,
 		v = v,
 		state = state,
-		bad_slots = B.bad_sock_slots,
+		bad_slots = retry_hud and {} or B.bad_sock_slots,
 	})
 end
 

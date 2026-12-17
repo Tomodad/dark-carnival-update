@@ -4865,6 +4865,88 @@ local function shopChecks3897()
         assert(not s.buyer.socket and B.slotted_affixes[gem.idx] and moves==1 and scans==1,"shop: receipt missed or rescanned all abilities")
         B.AUG,s.net.send,Abilities.GetAll=old,send,all
     end
+    do -- Numeric handles and a broken middle row must not hide a later equipped item.
+        local old,lookup,contains=Entity.GetField,Entity.Get,Entities.Contains
+        local gm,mgr={},{}
+        Entities.Contains=function(v) return v==gm end
+        Entity.Get=function(i) if i==12 then return mgr end error("not replicated") end
+        local fields={m_vecItemState=3,["m_vecItemState.0000.m_hItem"]=25,
+            ["m_vecItemState.0000.m_vecSocketState"]=1,["m_vecItemState.0000.m_vecSocketState.0000.m_hAffix"]=1673,
+            ["m_vecItemState.0002.m_hItem"]=16384+id,["m_vecItemState.0002.m_vecSocketState"]=2,
+            ["m_vecItemState.0002.m_vecSocketState.0000.m_hAffix"]=16777215,
+            ["m_vecItemState.0002.m_vecSocketState.0001.m_hAffix"]=16384+1856}
+        Entity.GetField=function(v,key)
+            if v==gm and key=="m_hAffixManager" then return 16384+12 end
+            if key=="m_vecItemState.0001.m_hItem" then error("stale handle") end
+            if v==mgr then return fields[key] end
+        end
+        local by,slotted,counts,ids=lib.read_affix_manager(gm)
+        Entity.GetField,Entity.Get,Entities.Contains=old,lookup,contains
+        assert(slotted[1673] and slotted[1856] and counts[id]==2 and ids[id][1]==1856 and not ids[id][0] and by[id][1]=="")
+    end
+    do -- Two Fury Swipes variants share the same icon. Only the local button knows the selected copy.
+        local old,send,all,run,unit=B.AUG,s.net.send,Abilities.GetAll,Engine.RunScript,hero.name
+        local sh=s.use("assets.dc_shared")
+        local air=sh.in_airlock
+        sh.in_airlock,hero.name=true,"npc_dota_hero_ursa"
+        local a,b=ability(prefix.."ursa_fury_swipes_dc_max_swipe_stack"),ability(prefix.."ursa_fury_swipes_dc_bonus_reset_time")
+        local slots,slotted,by={},{},{}
+        local apiCalls,clicks,opened=0,0,0
+        local socket=panel("Gear",{"EmptySocket"})
+        local title=panel("TitleAugmentDetails",nil,{panel("AugmentDetailsSocket",nil,{panel("ursa_fury_swipes_dc")})})
+        local grid=panel("InventoryAugmentGrid",nil,{title,panel("InventoryGrid",nil,{
+            panel("Row",nil,{panel("Slot",nil,{panel("CellSockets",nil,{socket})})})})})
+        world.hud=panel("DotaHud",nil,{grid})
+        B.AUG=setmetatable({read_affix_manager=function() return {[id]=by},slotted,{[id]=1},{[id]=slots} end},{__index=lib})
+        Abilities.GetAll=function() return {a,b} end
+        s.net.send=function() apiCalls=apiCalls+1 end
+        Engine.RunScript=function(js,p)
+            if js==B.OPEN_LOOSE_AUG_JS and p==world.hud then
+                opened=opened+1
+                grid.classes.ShowGrid=true
+            elseif js==B.CLICK_SOCKET_JS and p==socket then clicks=clicks+1 end
+            return true
+        end
+        local function tick(dt,sync) world.clock=world.clock+dt;B.try_auto_socket_loose(sync) end
+        B.loose_next,B.loose_open_next,B.hud_loose_next=0,0,0
+        B.last_inv_sig,B.need_hud_loose_click,B.close_grid_plan=nil,nil,nil
+        tick(3,false)
+        assert(apiCalls==1 and B.pending_loose_move,"Ursa initial move")
+        tick(2,true)
+        assert(opened==0 and not B.pending_loose_move and B.need_hud_loose_click,"reopen lost the receipt")
+        local sig=B.socket_signature()
+        hero.items[6],hero.items[1],hero.items[0]=ability("item_belt_of_strength"),main,nil
+        assert(sig==B.socket_signature(),"backpack or reorder restarted attempts")
+        hero.items[0],hero.items[1],hero.items[6]=main,nil,nil
+        tick(2,false)
+        tick(0.35,false)
+        tick(0.65,false)
+        assert(opened==1 and clicks==1 and apiCalls==1 and B.pending_loose_move and not B.pending_loose_move.affix,"ambiguous HUD click")
+        B.socket_changed_at=world.clock
+        tick(0.5,false)
+        assert(B.pending_loose_move and clicks==1,"global event is not a receipt")
+        slots[0],slotted[b.idx],by[0]=b.idx,true,b.name
+        tick(0.5,false)
+        assert(not B.pending_loose_move and B.slotted_affixes[b.idx] and not B.slotted_affixes[a.idx],"wrong Fury Swipes copy")
+        local pending={affix=a.idx,name=a.name,slot=0,item_idx=id,sock_idx=0,empty=true,sent_at=1}
+        B.pending_loose_move=pending
+        local read=s.read_grid
+        local gear={index=0,empty=false,ability="ursa_overpower"}
+        s.read_grid=function() return {cells={{slot=0,sockets={gear}}}} end
+        B.check_loose_move(1.7,{[a.idx]=a.name},{},{})
+        assert(B.pending_loose_move==pending)
+        gear.ability="ursa_fury_swipes_dc"
+        B.check_loose_move(2,{[a.idx]=a.name},{},{})
+        assert(not B.pending_loose_move and not B.slotted_affixes[a.idx],"HUD icon invented an ID")
+        s.read_grid=read
+        kill(world.hud)
+        world.hud,sh.in_airlock=nil,air
+        B.AUG,s.net.send,Abilities.GetAll,Engine.RunScript,hero.name=old,send,all,run,unit
+        B.seen_affixes,B.last_inv_sig,B.close_grid_plan,B.socket_changed_at=nil,nil,nil,nil
+        B.deferred_loose,B.bad_affixes,B.bad_affix_fails,B.slotted_affixes,B.loose_queue={},{},{},{},{}
+        B.bad_sock_slots,B.sock_slot_fails,B.retry_socket,B.loose_next,B.loose_open_next={},{},{},0,0
+        io.stdout:write("4.0.14: Ursa HUD recovery, duplicate icons, stale row and reordered items OK\n")
+    end
     do -- Loose gem acquired in the shop, a slot frees without changing inventory.
         local old,send,all,open=B.AUG,s.net.send,Abilities.GetAll,io.open
         local gem=ability(prefix.."item_stat_bonus")

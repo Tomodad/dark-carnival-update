@@ -226,59 +226,67 @@ end
 -- Read exact slotted affix internal names & real server socket counts per item entity from `m_hAffixManager`.
 -- Returns: by_item[item_ent_idx][sock_idx] = affix_name, slotted_set[affix_ent_idx] = true, sock_counts[item_ent_idx] = n_sockets
 -- ids[item_ent_idx][sock_idx] is the actual affix entity even when its name is unavailable.
-function M.read_affix_manager(gm_ent)
-	local by_item, slotted, sock_counts, ids = {}, {}, {}, {}
-	if not (gm_ent and Entity and Entity.GetField and Entities and Entities.Contains and Entities.Contains(gm_ent)) then
-		return by_item, slotted, sock_counts, ids
+local function handle_index(h)
+	if type(h)=="userdata" then
+		local ok,id=pcall(Entity.GetIndex,h)
+		if ok and id and id>0 then return id end
+	elseif type(h)=="number" and h>0 and h~=16777215 and h~=4294967295 then
+		local id=h & 0x3fff
+		if id>0 then return id end
 	end
-	pcall(function()
-		local mgr = Entity.GetField(gm_ent, "m_hAffixManager")
-		if type(mgr) ~= "userdata" then return end
-		local n_it = tonumber(Entity.GetField(mgr, "m_vecItemState")) or 0
-		for ii = 0, math.min(n_it - 1, 64) do
-			local it_prefix = string.format("m_vecItemState.%04d", ii)
-			local ih = Entity.GetField(mgr, it_prefix .. ".m_hItem")
-			local it_idx = nil
-			if type(ih) == "userdata" then
-				it_idx = Entity.GetIndex(ih)
-			elseif type(ih) == "number" and ih > 0 and ih ~= 16777215 then
-				it_idx = ih & 0x3fff
-			end
-			local base = it_prefix .. ".m_vecSocketState"
-			local n_sk = tonumber(Entity.GetField(mgr, base)) or 0
-			for jj = 0, math.min(n_sk - 1, 6) do
-				local ah = Entity.GetField(mgr, string.format("%s.%04d.m_hAffix", base, jj))
-				local a_ent, ai = nil, nil
-				if type(ah) == "userdata" then
-					a_ent = ah
-					ai = Entity.GetIndex(ah)
-				elseif type(ah) == "number" and ah > 0 and ah ~= 16777215 then
-					ai = ah & 0x3fff
-					if Entity.Get then a_ent = Entity.Get(ai) end
-				end
-				if ai and ai > 0 then
-					slotted[ai] = true
-					if it_idx and it_idx>0 then
-						ids[it_idx]=ids[it_idx] or {}
-						ids[it_idx][jj]=ai
-						-- A handle without a resolved name still occupies a socket.
-						by_item[it_idx]=by_item[it_idx] or {}
-						by_item[it_idx][jj]=""
-					end
-					if it_idx and it_idx > 0 and a_ent and Entity.IsEntity(a_ent) then
-						local ok_n, anm = pcall(Ability.GetName, a_ent)
-						if ok_n and type(anm) == "string" and anm ~= "" then
-							by_item[it_idx] = by_item[it_idx] or {}
-							by_item[it_idx][jj] = anm
-						end
-					end
+end
+
+local function resolve_handle(h,id)
+	if type(h)=="userdata" then return h end
+	if id and Entity.Get then
+		local ok,ent=pcall(Entity.Get,id)
+		if ok and ent then return ent end
+	end
+end
+
+local function read_item(mgr,ii,by_item,slotted,counts,ids)
+	local key=string.format("m_vecItemState.%04d",ii)
+	local item=handle_index(Entity.GetField(mgr,key..".m_hItem"))
+	local base=key..".m_vecSocketState"
+	local n=tonumber(Entity.GetField(mgr,base))
+	if not n or n<0 or n>7 then return end
+	for j=0,n-1 do
+		local handle=Entity.GetField(mgr,string.format("%s.%04d.m_hAffix",base,j))
+		local id=handle_index(handle)
+		if id then
+			slotted[id]=true
+			if item then
+				ids[item]=ids[item] or {}
+				ids[item][j]=id
+				by_item[item]=by_item[item] or {}
+				by_item[item][j]=""
+				local ent=resolve_handle(handle,id)
+				if ent then
+					local ok,name=pcall(Ability.GetName,ent)
+					if ok and type(name)=="string" then by_item[item][j]=name end
 				end
 			end
-			-- A failed field read must not turn the unscanned tail into empty sockets.
-			if it_idx and it_idx > 0 then sock_counts[it_idx]=n_sk end
 		end
-	end)
-	return by_item, slotted, sock_counts, ids
+	end
+	-- Never expose the unread tail of a partially replicated row as free.
+	if item then counts[item]=n end
+end
+
+function M.read_affix_manager(gm_ent)
+	local by_item,slotted,counts,ids={},{},{},{}
+	if gm_ent and Entity and Entity.GetField and Entities and Entities.Contains and Entities.Contains(gm_ent) then
+		pcall(function()
+			local h=Entity.GetField(gm_ent,"m_hAffixManager")
+			local mgr=resolve_handle(h,handle_index(h))
+			if not mgr then return end
+			local n=tonumber(Entity.GetField(mgr,"m_vecItemState")) or 0
+			for i=0,math.min(n,256)-1 do
+				-- One stale item must not hide the rest of the party inventory.
+				pcall(read_item,mgr,i,by_item,slotted,counts,ids)
+			end
+		end)
+	end
+	return by_item,slotted,counts,ids
 end
 
 local function is_active_item(name, item_data)
