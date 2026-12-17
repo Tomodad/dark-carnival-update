@@ -1,5 +1,5 @@
 
-local DC_VERSION = "3.7"
+local DC_VERSION = "3.7.0"
 local DC_BUILD_ID = "36bf16d7d2785d696dc5fab0ead29620af8f8fa7396d76faf8bcc46471aacc3d"
 
 local __loaders, __loaded = {}, {}
