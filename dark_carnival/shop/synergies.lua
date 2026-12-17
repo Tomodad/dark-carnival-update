@@ -492,4 +492,63 @@ scope.B.meta_routes={
 		path("Powershot","windrunner_powershot",576,-9.1,"power_treads","greater_crit hydras_breath satanic","belt_of_strength gloves power_treads","behemoths_sinew scattering_prism bladed_fletchettes kazurai_katana"),
 	},
 }
+
+-- The network can supply rankings only. Skill names, ability prefixes, roles
+-- and all executable behavior remain in the installed version.
+local B=scope.B
+local embedded=B.meta_routes
+local function checksum(bytes)
+	local a,b=1,0
+	for i=1,#bytes do
+		a=(a+bytes:byte(i))%65521
+		b=(b+a)%65521
+	end
+	return b*65536+a
+end
+
+function B.decode_meta(body)
+	if type(body)~="string" or #body>48000 or body:sub(-1)~="\n" then return end
+	local stamp,hash,data=body:match("^DCMETA1|(%d+)|(%d+)\n(.+)$")
+	if not stamp or #stamp~=14 or stamp<"20261217000000" or checksum(data)~=tonumber(hash) then return end
+	local expect,out={},{}
+	for hero,rows in pairs(embedded) do
+		expect[hero]={}
+		out[hero]={}
+		for i,row in ipairs(rows) do expect[hero][i]=row end
+	end
+	local function valid(group,rel)
+		local seen={}
+		for _,key in ipairs(group) do
+			local item=rel and "item_dark_carnival_relic_"..key or key
+			local d=scope.ITEM_DATA[item]
+			if seen[key] or not scope.ITEM_IDS[item] then return false end
+			if rel then
+				if not B.relic_builds[key] then return false end
+			elseif not d or not d.c or d.c<=0 or key:find("^item_recipe_") or key:find("^item_dark_carnival_") then
+				return false
+			end
+			seen[key]=true
+		end
+		return true
+	end
+	for line in data:gmatch("([^\n]*)\n") do
+		local hero,index,prefix,n,delta,boot,core,open,relics=line:match(
+			"^([a-z0-9_]+)|(%d+)|([a-z0-9_]+)|(%d+)|([%d%._%-]+)|([a-z0-9_]+)|([a-z0-9_ ]+)|([a-z0-9_ ]+)|([a-z0-9_ ]+)$")
+		local row=expect[hero] and expect[hero][tonumber(index)]
+		local skill=row and row.prefix==prefix and row.skill
+		n=tonumber(n)
+		local diff=tonumber(delta)
+		if not skill or not n or n<1 or n>100000000 or (delta~="_" and (not diff or math.abs(diff)>100)) then return end
+		if boot=="_" then boot=nil end
+		local r=path(skill,prefix,n,diff,boot,core,open,relics)
+		local shoes=r.boot and scope.ITEM_DATA[r.boot]
+		if (boot and not (shoes and shoes.boots and scope.ITEM_IDS[r.boot]))
+			or #r.items~=3 or #r.opening~=3 or #r.relics<2 or #r.relics>4
+			or not valid(r.items) or not valid(r.opening) or not valid(r.relics,true) then return end
+		expect[hero][tonumber(index)]=nil
+		out[hero][#out[hero]+1]=r
+	end
+	for _,remaining in pairs(expect) do if next(remaining) then return end end
+	return out,stamp
+end
 end
