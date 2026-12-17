@@ -196,6 +196,18 @@ function B.purchase_block(name,refresh)
 	if type(name)~="string" then return end
 	if name:sub(1,12)=="item_recipe_" then name="item_"..name:sub(13) end
 	if B.excluded and B.excluded(name) then return "user_ban" end
+	if name=="item_cyclone" or name=="item_wind_waker" then
+		-- Combat uses these for self-dodge. Early purchases require a matching
+		-- build or a user preference. Never buy a second separate cyclone.
+		if B.count_owned("item_wind_waker")>0 then return "covered" end
+		local key=hero_key():gsub("_dc$","")
+		local bias=B.loadout(key)
+		if not B.wanted(name) and not (bias and bias.meta and
+			(bias.meta_index[name] or bias.meta_index.item_wind_waker or
+			(name=="item_cyclone" and (B.current_round()>=10 or (key=="ursa" and B.current_round()>=6))))) then
+			return "branch"
+		end
+	end
 	if B.kunkka_sabre() then
 		if name=="item_harpoon" or name=="item_dragon_lance" then return "keep_sabre" end
 		if name=="item_echo_sabre" and NPC.GetItem(Heroes.GetLocal(),"item_dragon_lance",true) then return "lance_owned" end

@@ -203,9 +203,9 @@ ui.history:SetCallback(function()
 end)
 ui.next_boss:SetCallback(function() if B.release_shop then B.release_shop() end end)
 
-local function list(a)
+local function list(a,limit)
 	local result={}
-	for i=1,math.min(3,#a) do result[i]=title(a[i]) end
+	for i=1,math.min(limit or 3,#a) do result[i]=title(a[i]) end
 	return table.concat(result," · ")
 end
 local function show_plan(job)
@@ -221,11 +221,11 @@ local function show_plan(job)
 	show(1,title(h).." · "..focus.." · "..(bias.live and "DC Brain "..(stats.games or 0) or tr("встроенный план","offline plan")))
 	local route=bias.meta
 	show(11,route and ("Battlepass · "..route.skill),route and (
-		B.meta_status().."\n"..list(route.items).."\n"..(route.boot and title(route.boot) or tr("Обувь по ситуации","Adaptive boots")).."\n"..list(route.relics).."\n"..
+		B.meta_status().."\n"..list(route.items,6).."\n"..(route.boot and title(route.boot) or tr("Обувь по ситуации","Adaptive boots")).."\n"..list(route.relics).."\n"..
 		tr("Забегов · ","Runs · ")..route.n..(route.delta and string.format(" · %+.1f pp",route.delta) or tr(" · мало данных"," · limited data"))))
 	show(2,(job.picked and job.picked[1] and tr("Купить · ","Buy · ") or tr("Копить · ","Save · "))..
 		(goal and title(goal) or p and title(p.kind or "offer") or tr("ждём выбор","waiting")))
-	local reasons={health="защита",mana="мана",mobility="мобильность",damage="урон",spells="заклинания",speed="скорость атак",upgrade="улучшение",finish="завершение сборки",priority="ваш выбор"}
+	local reasons={meta="мета",cooldown="перезарядка",affix="примочка",dodge="уклонение",health="защита",mana="мана",mobility="мобильность",damage="урон",spells="заклинания",speed="скорость атак",upgrade="улучшение",finish="завершение сборки",priority="ваш выбор"}
 	local why=p and (p.strategy or c.goal) or c.goal
 	show(3,p and string.format("%.0f / %.0f · %s",job.money,p.cost or 0,P.is_ru and reasons[why] or title(why or "core")))
 	local targets,seen={},{}
@@ -245,6 +245,9 @@ local function show_plan(job)
 		for _,text in ipairs(current.want:ListEnabled() or {}) do add(ids[text]) end
 	end
 	for _,o in ipairs(job.picked or {}) do add(o.item) end
+	if route then
+		for _,id in ipairs(route.items) do if c.targets[id] then add(id) end end
+	end
 	local ranked={}
 	for _,id in ipairs(bias.core) do ranked[#ranked+1]=id end
 	for id,w in pairs(c.edges) do if w>=0.15 then ranked[#ranked+1]=id end end
@@ -301,9 +304,9 @@ end)
 -- A download never mutates an in-progress shop plan. Cache the newest
 -- verified data in the other slot so a torn write leaves a usable version.
 local feed={next_check=0,stamp="",slot=0}
-local endpoint="https://raw.githubusercontent.com/int3re/dark-carnival-update/meta-data/routes.txt"
+local endpoint="https://raw.githubusercontent.com/int3re/dark-carnival-update/meta-data/routes-full.txt"
 local function cache_path(i)
-	return Engine.GetCheatDirectory():gsub("[\\/]$","").."\\assets\\data\\dc_meta_v1_"..i..".txt"
+	return Engine.GetCheatDirectory():gsub("[\\/]$","").."\\assets\\data\\dc_meta_v2_"..i..".txt"
 end
 local function read_cache(i)
 	local file=io.open(cache_path(i),"rb")
@@ -367,7 +370,7 @@ function B.poll_meta(now)
 		if feed.pending~=ticket then return end
 		feed.pending=nil
 		feed.reply=res and tonumber(res.code)==200 and type(res.response)=="string" and #res.response<=48000 and res.response or false
-	end,"dc_meta_v1")
+	end,"dc_meta_v2")
 	if not ok or sent==false then feed.pending=nil end
 end
 function B.preview_hero()
@@ -378,7 +381,7 @@ function B.preview_hero()
 		show(1,title(a.hero).." · "..tr("до лавки","preview"))
 		local bias=B.loadout(a.hero)
 		local meta=bias and bias.meta
-		show(4,list(meta and meta.items or B.offline_core[a.hero]))
+		show(4,list(meta and meta.items or B.offline_core[a.hero],6))
 		show(11,meta and ("Battlepass · "..meta.skill),meta and (B.meta_status().."\n"..list(meta.relics)))
 	end
 end

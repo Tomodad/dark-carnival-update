@@ -1381,39 +1381,64 @@ try {
 	end
 end
 
-function B.roll_price(labels)
-	local free,price,unknown=false,nil,false
+-- The shop hides RerollCostLabel and shows a localized FreeRerollLabel
+-- with the number of remaining uses in parentheses. Never treat it as gold.
+function B.roll_price(labels,free_label)
+	local free,price,left=false,nil,nil
 	for _,t in ipairs(labels) do
 		local txt=upper(t):match("^%s*(.-)%s*$")
-		if txt=="FREE" or txt=="БЕСПЛАТНО" or txt:match(":%s*FREE$") or txt:match(":%s*БЕСПЛАТНО$") then free=true end
-		if is_number(t) then
-			local n=number_of(t)
-			if price and price~=n then return nil end
-			price=n
-		elseif t:find("%d") then unknown=true end
+		local name,n=txt:match("^(.-)%s*%(%s*(%d+)%s*%)$")
+		local title=name or txt
+		local marked=free_label==t
+		if marked or title=="FREE" or title=="БЕСПЛАТНО" or title:match(":%s*FREE$") or title:match(":%s*БЕСПЛАТНО$") then
+			if n then
+				n=tonumber(n)
+				if n<=0 or (left and n~=left) or name:find("%d") then return nil end
+				left=n
+			elseif marked and txt~="FREE" and txt~="БЕСПЛАТНО" then
+				return nil
+			end
+			free=true
+		elseif is_number(t) then
+			local amount=number_of(t)
+			if price and price~=amount then return nil end
+			price=amount
+		elseif t:find("%d") then
+			return nil
+		end
 	end
-	if free and price and price>0 or unknown and (free or price==0) then return nil end
-	return price or (free and 0 or nil)
+	if free and price and price>0 then return nil end
+	return price or (free and 0 or nil),left
 end
-local function read_reroll(specials)
-	local reroll = find("RerollItem")
+
+function B.read_reroll(specials)
+	local reroll = find("RerollItem",true)
 	if reroll and reroll:IsVisible() then
 		local blocked = reroll:HasClass("Disabled") or reroll:HasClass("OutOfRerolls")
 			or reroll:HasClass("NoRerolls") or reroll:HasClass("MaxRerolls")
 			or reroll:HasClass("Locked") or reroll:HasClass("CannotAfford")
-			or reroll:HasClass("Purchased")
+			or reroll:HasClass("Purchased") or reroll:HasClass("CantAfford") or reroll:HasClass("Bought")
 		local ok_en, is_en = pcall(function() return optional.panelEnabled(reroll) end)
 		if ok_en and is_en == false then blocked = true end
-		specials.reroll = B.roll_price(visible_labels(reroll))
+		local labels,free_label={},nil
+		each_child(reroll,function(p)
+			if not p:IsVisible() then return false end
+			local txt=text_of(p)
+			if txt and txt~="" then
+				labels[#labels+1]=txt
+				if p:HasClass("FreeRerollLabel") then free_label=txt end
+			end
+		end)
+		specials.reroll,specials.free_left = B.roll_price(labels,free_label)
 		specials.reroll_panel = reroll
 		specials.reroll_ready = (not blocked) and (specials.reroll ~= nil)
 	end
 end
 
-function B.live_free_roll(panel)
+function B.live_free_roll(panel,expected)
 	local now={}
-	read_reroll(now)
-	return now.reroll_ready and now.reroll==0 and now.reroll_panel==panel
+	B.read_reroll(now)
+	return now.reroll_ready and now.reroll==0 and now.reroll_panel==panel and now.free_left==expected
 end
 
 -- Keep browsing light. Never touch the life counter or crafting UI without a buyer.
@@ -1432,7 +1457,7 @@ local function read_specials(job)
 	end
 	if job.section=="lives" then
 		B.read_lives(job.specials)
-		read_reroll(job.specials)
+		B.read_reroll(job.specials)
 		job.section="craft"
 		if os.clock()-start>=0.0015 then return false end
 	end

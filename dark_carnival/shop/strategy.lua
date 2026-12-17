@@ -576,6 +576,45 @@ end
 
 -- Keep offer metadata from speculative purchases out of pinning and
 -- the live buyer. A trial receives a shallow copy_shop_table and an isolated inventory.
+-- Only value bonuses on parts we would actually buy. A curse on another
+-- component still costs its full penalty, including the mana loss on Circlet.
+local function has_bonus(o,prefix)
+	for _,aug in ipairs(o.augments or {}) do
+		local key=(aug.ability or ""):lower():gsub("^item_dark_carnival_affix_","")
+		if (key==prefix or key:sub(1,#prefix+1)==prefix.."_") and (aug.worth or 0)>0 then return true end
+	end
+	return false
+end
+
+local function route_value(o,st,c,raw)
+	local b=c.prof and c.prof.bias
+	local id,price=o.item,o.cost or 0
+	if not (b and b.meta and id and o.parts and not o.kind and price>0 and price<=(st.money or 0))
+		or raw<=-5000 or (st.free or 0)<1 or B.same_count(st.counts,id)>0 or B.is_banned_item(id,c.view)
+		or B.has_finished_parent_of(id,st.counts) or (o.tag or ""):find("trap") then return end
+	local rank=b.meta_index[id]
+	if rank and c.targets and c.targets[id] and o.aug_fit~="curse" and (o.mult or 0)>=0.78 then
+		-- Use an actual shop price, never a nominal full price for a partial upgrade.
+		local fair=math.min(price,B.item_cost(id,price))
+		return fair*(rank<=3 and 1.28 or 1.05), "meta"
+	end
+	if id=="item_dc_quickening_charm" and (st.counts.item_pers or 0)>0 and price<=900
+		and o.aug_fit~="curse" and (b.meta_index.item_dc_spell_prism or
+			(b.hero=="ursa" and b.held.rampage_paws)) then
+		return price+700,"cooldown"
+	end
+	if id=="item_wraith_band" and b.hero=="ursa" and (st.free or 0)>=3 and c.round<=9
+		and price<=850 and (st.money or 0)-price>=1600 and has_bonus(o,"ursa_fury_swipes") then
+		local loss=0
+		for _,aug in ipairs(o.augments or {}) do loss=loss+math.max(0,-(aug.worth or 0)) end
+		if loss<=300 then return price+640-loss,"affix" end
+	end
+	if id=="item_cyclone" and price<=3000 and o.aug_fit~="curse"
+		and (c.round>=10 or (b.hero=="ursa" and has_bonus(o,"ursa_enrage") and st.money-price>=2000)) then
+		return price+550,"dodge"
+	end
+end
+
 function B.shop_gain(o,st,ctx,trial)
 	if B.excluded(o.item) or B.excluded(o.part_item) then return -9999 end
 	local raw,rep=o.worth(st,trial and o or nil)
@@ -585,7 +624,10 @@ function B.shop_gain(o,st,ctx,trial)
 		o.defer="relic_delay"
 		return -9999,rep
 	end
+	local floor,source
+	if not rep and not o.is_ach_relic and not o.is_ach_relic_part then floor,source=route_value(o,st,ctx,raw) end
 	local value,defer,why=B.strategy_gain(o,raw,st,ctx)
+	if floor and not defer and value<floor then value,why=floor,source end
 	o.defer,o.strategy=defer,why
 	if ctx.metrics then value=B.adaptive_gain(o,value,rep,st,ctx) end
 	if not defer and value>0 and not ctx.spike and (B.wanted(o.item) or B.wanted(o.parent_item)) then

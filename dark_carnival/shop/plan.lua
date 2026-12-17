@@ -177,6 +177,8 @@ local function card_option(offer, prof, v, init_state)
 	return offer
 end
 
+B.card_option=card_option
+
 function B.scroll_fits(entry,state)
 	if not entry.needs_active then return true end
 	return state and ((state.charge_sockets or 0)>0 or (entry.extra_charge and (state.sabre_socket or 0)>0))

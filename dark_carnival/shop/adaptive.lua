@@ -406,9 +406,17 @@ function B.adapt_route(c,st,boss)
 		end
 		if a.meta then
 			local strength=a.confidence*(c.spike and 0.42 or c.hurt and 0.7 or 1)
+			-- Late alternatives are useful when offered. They must not force a
+			-- wave-clear build against a lone boss or occupy two slots for one upgrade.
 			for i,id in ipairs(a.meta.items) do
-				prefer(id,(0.53-i*0.06)*strength)
+				if i>3 and id=="item_bfury" and not c.packs and (st.counts.item_pers or 0)==0 then
+					boost(id,0.10*strength)
+				else
+					prefer(id,(i<=3 and (0.79-i*0.07) or (0.53-i*0.045))*strength)
+				end
 			end
+			if a.meta_index.item_dc_spell_prism then prefer("item_dc_quickening_charm",0.30*strength) end
+			if c.round>=10 and (st.counts.item_wind_waker or 0)==0 then prefer("item_cyclone",0.28) end
 			prefer(a.meta.boot,0.30*strength)
 			if c.round<=3 then
 				for _,id in ipairs(a.meta.opening) do

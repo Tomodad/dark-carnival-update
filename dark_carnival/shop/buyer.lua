@@ -1209,6 +1209,9 @@ function B.shop_signature()
 		parts[#parts + 1] = "o:" .. tostring(e.item or "?") .. ":" .. tostring(e.price or 0)
 	end
 	parts[#parts + 1] = "r:" .. tostring(shop.specials and shop.specials.reroll or -1)
+	if shop.specials and shop.specials.free_left then
+		parts[#parts+1]="free:"..tostring(shop.specials.free_left)
+	end
 	return table.concat(parts, "|")
 end
 
@@ -2329,7 +2332,12 @@ function B.reroll_visit(round,hero,t)
 end
 
 -- Called only after buying and pin management. A locked card will survive a roll.
-local function free_search(sp,st,can_socket)
+local function underbuilt(money)
+	local st=shop.state
+	return money>=3500 and st and (st.free or 0)>=2 and B.owned_cap_count(st)<B.max_items_cap()
+end
+
+local function free_search(sp,st,can_socket,search_build)
 	local c=shop.strategy or {}
 	local open=false
 	for _,o in ipairs(shop.offers or {}) do
@@ -2337,10 +2345,14 @@ local function free_search(sp,st,can_socket)
 		if not id then return false end
 		if not o.pinned then
 			open=true
-			if not B.is_banned_item(id,shop.view) and B.count_owned(id)==0 then
+			if not B.excluded(id) and not B.is_banned_item(id,shop.view) and B.count_owned(id)==0 then
 				if B.wanted(id) or B.target_relic(id) or o.is_ach_relic or o.is_ach_relic_part then return false end
-				if not o.defer and o.aug_fit~="curse" and (o.is_core or o.is_upgrade
-					or id==c.finish or (c.targets and c.targets[id]) or (o.mult or 0)>=1) then return false end
+				-- At a large balance the planner already passed on generic cards.
+				-- Preserve specific build goals and unfinished upgrades, even if too expensive.
+				if not o.defer and o.aug_fit~="curse" and not B.route_skip(o,false)
+					and (o.is_core or o.is_upgrade or id==c.finish or (c.targets and c.targets[id])
+						or (buyer.crafted_items and buyer.crafted_items[id])
+						or (not search_build and (o.mult or 0)>=1)) then return false end
 			end
 		end
 	end
@@ -2351,6 +2363,29 @@ local function free_search(sp,st,can_socket)
 		end
 	end
 	return open
+end
+
+-- A discounted alternative should not consume the whole budget before we
+-- have looked for the active build. This path can only request a free roll.
+function B.search_before_purchase(p,money)
+	local c=shop.strategy
+	local a=c and c.prof and c.prof.bias
+	if not (a and a.meta and shop.specials and shop.specials.reroll_ready and shop.specials.reroll==0
+		and ui.auto_reroll:Get() and underbuilt(money)) or c.spike or c.round>=13 or buyer.reroll_blocked
+		or shop.save_target or (buyer.free_rerolls or 0)>=6 then return false end
+	if not p.item or (p.kind and p.kind~="offer") or (p.cost or 0)<money*0.60
+		or not B.is_cap_item(p.item) or p.pinned or p.is_upgrade or p.is_boots_upgrade or p.is_ach_relic
+		or p.is_ach_relic_part or p.is_good_souvenir or p.signature_aug or p.strategy=="dodge"
+		or p.item=="item_cyclone" or p.item=="item_wind_waker" or B.wanted(p.item)
+		or p.item==c.finish or (ITEM_DATA[p.item] or {}).boots then return false end
+	for _,id in ipairs(a.meta.items) do
+		if id==p.item or B.is_part_of(p.item,id) then return false end
+	end
+	for _,o in ipairs(shop.picked or {}) do
+		local item=(o.live or o).item
+		if item and a.meta_index[item] then return false end
+	end
+	return true
 end
 
 function B.can_reroll(money, life, want_max_life)
@@ -2409,8 +2444,9 @@ function B.can_reroll(money, life, want_max_life)
 	local aug_pinned = sp.aug_pinned == true
 	if cost == 0 then
 		if (buyer.free_rerolls or 0) >= 6 then return false, nil end
-		if ui.free_search:Get() then
-			if free_search(sp,st,has_open_sockets) then return true,0 end
+		local search_build=not final_s and underbuilt(money)
+		if ui.free_search:Get() or search_build then
+			if free_search(sp,st,has_open_sockets,search_build) then return true,0 end
 			return false,nil
 		end
 		-- Skip even a free reroll if literally every item slot AND augments are pinned (or no open sockets)
@@ -2542,7 +2578,7 @@ end
 function B.trigger_reroll(way,cost)
 	local panel = shop.specials and shop.specials.reroll_panel
 	if cost==0 or ui.free_search:Get() then
-		if way~=1 or cost~=0 or not panel or not panel:IsValid() or not B.live_free_roll(panel) then return false end
+		if way~=1 or cost~=0 or not panel or not panel:IsValid() or not B.live_free_roll(panel,shop.specials.free_left) then return false end
 		return click(B.REROLL_JS_1,panel)
 	end
 	if not (panel and panel:IsValid()) then
@@ -3922,13 +3958,21 @@ function B.shop_heartbeat(t)
 end
 
 function B.last_shop_check(t,money,final_s)
-	if not final_s or money<1500 or buyer.rechecked==buyer.visit then return false end
-	buyer.rechecked=buyer.visit
+	if money<1500 or not buyer.visit then return false end
+	if final_s then
+		if buyer.rechecked==buyer.visit then return false end
+		buyer.rechecked=buyer.visit
+	else
+		if not underbuilt(money) or shop.save_target or buyer.stock_check==buyer.visit then return false end
+		buyer.stock_check=buyer.visit
+	end
+	scope.cached.RerollItem=nil
+	if B._find_next then B._find_next.RerollItem=nil end
 	buyer.plan_logged,buyer.next,shop.next=false,t+0.38,0
 	shop.batch,shop.plan_tick,B._gold_panel=nil,nil,nil
 	scope.cached["Currency"],scope.cached["ShopFrame"],scope.cached["BasicItemsContainer"]=nil,nil,nil
-	Log.Write(string.format("[Build] Перед финалом ещё раз читаю лавку, золото %d, карточек %d, кадр %.0f мс, этап %s %.1f мс",
-		money,#(shop.offers or {}),(shop.frame_dt or 0)*1000,shop.peak_phase or "-",shop.peak_ms or 0))
+	Log.Write(string.format("[Build] %s ещё раз читаю лавку, золото %d, карточек %d, кадр %.0f мс, этап %s %.1f мс",
+		final_s and "Перед финалом" or "Есть свободные слоты,",money,#(shop.offers or {}),(shop.frame_dt or 0)*1000,shop.peak_phase or "-",shop.peak_ms or 0))
 	return true
 end
 
@@ -4023,14 +4067,18 @@ local function log_shop_plan(money)
 			ctx.income and string.format(" доход ~%.0f",ctx.income) or "",
 			#skipped>0 and (" | пропуск "..table.concat(skipped,", ")) or "")
 	end
-	if #items==0 and cap_n>=B.max_items_cap() then
+	if #items==0 and (cap_n>=B.max_items_cap() or money>=3500) then
 		local cards={}
 		for _,o in ipairs(shop.offers or {}) do
 			if o.item then
 				cards[#cards+1]=string.format("%s=%d (%s)",o.item:gsub("^item_",""),math.floor(o.cost or 0),o.defer or o.tag or "?")
 			end
 		end
-		plan_msg=plan_msg.." | витрина "..table.concat(cards,", ")
+		local sp=shop.specials or {}
+		plan_msg=plan_msg.." | витрина "..table.concat(cards,", ")..string.format(
+			" | замена=%s бесплатно=%s готова=%s авто=%s только0=%s блок=%s",
+			tostring(sp.reroll),tostring(sp.free_left),tostring(sp.reroll_ready),
+			tostring(ui.auto_reroll:Get()),tostring(ui.free_search:Get()),tostring(buyer.reroll_blocked==true))
 	end
 	Log.Write(plan_msg)
 	local sh_bp = use("assets.dc_shared")
@@ -4075,6 +4123,13 @@ local function auto_buy()
 		if not force_read_shop(t) then return end
 		local cur_sig_shop = B.shop_signature()
 		local sig_changed = cur_sig_shop ~= rw.sig
+		if rw.free_left then
+			-- Cards and the price label can update on different frames. Wait for
+			-- the counter before permitting another click, even for identical stock.
+			local sp=shop.specials or {}
+			sig_changed=(sp.free_left and sp.free_left<rw.free_left)
+				or (rw.free_left==1 and (sp.reroll or 0)>0)
+		end
 		local gold_dropped = money < rw.gold
 		local paid_synced = (rw.cost or 0) <= 0 or gold_dropped or t >= rw.until_t
 		if (sig_changed and paid_synced) or gold_dropped then
@@ -4266,7 +4321,7 @@ local function auto_buy()
 		-- Done if owned count of finished item increased
 		if B.count_owned(act.item) > act.before_count then
 			Log.Write("[Build] Собрано полностью: " .. tostring(act.item))
-			buyer.active = nil
+			buyer.active,buyer.plan_logged = nil,false
 			B.sockets_full_sig = nil
 			buyer.next = t + 0.35
 			return
@@ -4560,6 +4615,7 @@ local function auto_buy()
 	end
 
 	if not pick then
+		if not final_s and not saving_last_life and B.last_shop_check(t,money,false) then return end
 		-- Late-game 6/6 weak-slot swap (e.g. 27k gold stuck with orphaned raw components like Blade of Alacrity / Talisman of Evasion)
 		if not saving_last_life and B.try_swap_weak_slot and B.try_swap_weak_slot(money, final_s, t) then
 			if sh_act then sh_act.shop_active_at = t end
@@ -4610,7 +4666,7 @@ local function auto_buy()
 			if busy then return end
 		end
 	end
-	if not pick then
+	if not pick or B.search_before_purchase(pick,money) then
 		-- Manage Pin/Lock toggles BEFORE rerolling or exiting so partially crafted / save_target cards survive!
 		if B.manage_pins(money) then
 			if sh_act then sh_act.shop_active_at = t end
@@ -4619,9 +4675,10 @@ local function auto_buy()
 		end
 
 		local do_reroll, rcost = B.can_reroll(money, life, want_max_life)
-		if do_reroll then
+		if do_reroll and (not pick or rcost==0) then
 			local sig_before = B.shop_signature()
 			if B.trigger_reroll(1,rcost) then
+				if pick then Log.Write("[Build] Бесплатная замена перед покупкой альтернативы "..pick.item) end
 				if sh_act then
 					sh_act.shop_active_at = t
 					if sh_act.think_log then
@@ -4634,6 +4691,7 @@ local function auto_buy()
 					sig = sig_before,
 					gold = money,
 					cost = rcost,
+					free_left = shop.specials.free_left,
 					way = 1,
 					until_t = t + 1.15,
 				}
@@ -4641,9 +4699,12 @@ local function auto_buy()
 				return
 			else
 				buyer.reroll_blocked = true
+				Log.Write("[Build] Замена отменена при повторной проверке кнопки или отказе интерфейса")
 			end
 		end
-		if B.last_shop_check(t,money,final_s) then return end
+	end
+	if not pick then
+		if final_s and B.last_shop_check(t,money,true) then return end
 		local why = shop.save_target
 			and string.format("копим на %s (%d%s)", (shop.save_target.item or "?"):gsub("^item_", ""),
 				math.floor(shop.save_target.cost or 0), shop.save_target.pinned and ", закреплён" or "")

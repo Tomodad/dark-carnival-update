@@ -3448,16 +3448,77 @@ local function shopChecks3898()
         reset()
         io.stdout:write("4.0.10: Kunkka build, Doozy, charge reservation and free shop search OK\n")
     end
+    do -- Ursa, shop 5. Confirm each free roll via the shop, stop on a target or paid price.
+        local ui,shop,buyer=s.ui,s.shop,s.buyer
+        hero.name,hero.items="npc_dota_hero_ursa",{[0]=ability("item_power_treads"),[1]=ability("item_pers")}
+        assert(B.roll_price({"БЕСПЛАТНО (2)"})==0 and B.roll_price({"FREE (1)"})==0,"counted free rolls")
+        assert(not B.roll_price({"БЕСПЛАТНО (0)"}) and not B.roll_price({"FREE (2)","190"}))
+        assert(not B.roll_price({"FREE (1)","FREE (2)"}) and not B.roll_price({"FREE (??)"}))
+        local label=panel("Bonus",{"FreeRerollLabel"},nil,{kind="Label",text="БЕСПЛАТНО (2)"})
+        local price=panel("Cost",{"RerollCostLabel"},nil,{kind="Label",text="190",visible=false})
+        local button=panel("RerollItem",{"RerollButton"},{price,label})
+        local hud,run=world.hud,Engine.RunScript
+        world.hud=panel("DotaHud",{"HasFreeReroll"},{button})
+        B.clear_panel_cache()
+        local clicks=0
+        Engine.RunScript=function(js,p) assert(js==B.REROLL_JS_1 and p==button);clicks=clicks+1 end
+        local function read()
+            shop.specials={scrolls={}}
+            B.read_reroll(shop.specials)
+            return shop.specials
+        end
+        ui.auto_reroll:Set(true)
+        shop.state={counts={item_pers=1,item_power_treads=1},equipped={},free=4,cap_items=2,empty_sockets=0}
+        shop.counts=shop.state.counts
+        shop.offers={{item="item_pers",cost=700,mult=1.5,is_core=true},
+            {item="item_vladmir",defer="ally_aura",cost=2200,mult=1.3},
+            {item="item_dagon",mult=1.01,cost=3100},{item="item_heart",cost=5600,mult=0.6}}
+        buyer.visit=413
+        assert(B.last_shop_check(10,4754,false) and not B.last_shop_check(11,4754,false))
+        assert(read().free_left==2 and B.can_reroll(4754),"rejected cards blocked free search")
+        local sig=B.shop_signature()
+        ui.auto_reroll:Set(false)
+        assert(not B.can_reroll(4754))
+        ui.auto_reroll:Set(true)
+        assert(B.trigger_reroll(1,0))
+        label.text="FREE (1)"
+        assert(not B.trigger_reroll(1,0),"stale count")
+        assert(read().free_left==1 and B.shop_signature()~=sig,"same cards after confirmed free reroll")
+        shop.offers[3]={item="item_bfury",cost=3500,is_core=true}
+        assert(not B.can_reroll(4754),"rolled away Battle Fury")
+        shop.offers[3].pinned=true
+        assert(B.can_reroll(4754),"decision on second roll with protected pin")
+        assert(B.trigger_reroll(1,0),"click on second roll with protected pin")
+        price.visible=true
+        assert(not read().reroll_ready,"ambiguous free and paid")
+        label.visible=false
+        ui.free_search:Set(true)
+        assert(read().reroll==190 and not B.can_reroll(4754) and not B.trigger_reroll(1,0))
+        assert(clicks==2)
+        label.visible,price.visible,label.text=true,false,"GRATIS (2)"
+        assert(read().free_left==2,"localized FreeRerollLabel")
+        button.classes.CantAfford=true
+        assert(not read().reroll_ready and not B.trigger_reroll(1,0))
+        button.classes.CantAfford=nil
+        for _,o in ipairs(shop.offers) do o.pinned=true end
+        assert(read().reroll_ready and not B.can_reroll(4754),"all pinned")
+        world.hud,Engine.RunScript=hud,run
+        ui.free_search:Set(false)
+        B.clear_panel_cache()
+        B.release_shop()
+        reset()
+        io.stdout:write("4.0.13: Ursa, counted free rolls, live price, goal and lock protection OK\n")
+    end
     do -- Offline feed, corruption, stale response and late callback
         local get,open=HTTP.Request,io.open
         local calls,disk={},{}
         HTTP.Request=function(method,url,opts,reply)
-            assert(url=="https://raw.githubusercontent.com/int3re/dark-carnival-update/meta-data/routes.txt" and method=="GET")
+            assert(url=="https://raw.githubusercontent.com/int3re/dark-carnival-update/meta-data/routes-full.txt" and method=="GET")
             calls[#calls+1]=reply
             return true
         end
         io.open=function(p,mode)
-            assert(p:find("dc_meta_v1_",1,true))
+            assert(p:find("dc_meta_v2_",1,true))
             if mode=="rb" and disk[p]==nil then return end
             return {read=function() return disk[p] end,write=function(_,bytes) disk[p]=bytes;return true end,close=function() end}
         end
@@ -3476,7 +3537,7 @@ local function shopChecks3898()
             local data=table.concat(rows,"\n").."\n"
             local a,b=1,0
             for i=1,#data do a=(a+data:byte(i))%65521;b=(b+a)%65521 end
-            return "DCMETA1|"..stamp.."|"..(b*65536+a).."\n"..data
+            return "DCMETA2|"..stamp.."|"..(b*65536+a).."\n"..data
         end
         local valid=fixture("20261218040000")
         assert(not B.decode_meta(fixture("20261218040000","axe")))
@@ -3492,7 +3553,8 @@ local function shopChecks3898()
         assert(B.meta_routes==original)
         B.poll_meta(12)
         local loaded=B.meta_routes
-        assert(loaded~=original and loaded.axe[1].n==original.axe[1].n+10 and next(disk))
+        assert(loaded~=original,"full build feed was not loaded")
+        assert(loaded.axe[1].n==original.axe[1].n+10 and next(disk),"cache missing")
         B.poll_meta(3613)
         calls[2]({code=200,response=fixture("20261218020000")})
         B.poll_meta(3615)
@@ -3517,7 +3579,7 @@ local function shopChecks3898()
             assert(B.pick_meta(key,{})==routes[1],key.." default")
             for _,r in ipairs(routes) do
                 total=total+1
-                assert(r.n>0 and #r.items==3 and #r.relics>=2 and #r.opening==3,key)
+                assert(r.n>0 and #r.items>=4 and #r.items<=6 and #r.relics>=2 and #r.opening==3,key)
                 assert((not r.boot and r.skill=="Engorge") or (s.ITEM_DATA[r.boot].boots and s.ITEM_IDS[r.boot]),r.boot)
                 for _,group in ipairs({r.items,r.opening}) do
                     for _,id in ipairs(group) do assert(s.ITEM_DATA[id] and s.ITEM_IDS[id],id) end
@@ -3561,6 +3623,60 @@ local function shopChecks3898()
         assert(s.hero_profile(nil).bias.meta)
         reset()
         io.stdout:write("4.0.11: 31 heroes, 117 routes, shop upgrade budgets and toggle OK\n")
+    end
+    do -- Round 6, 7422 gold. Two recipes share exactly one owned Perseverance.
+        hero.name,hero.ranged="npc_dota_hero_ursa",false
+        hero.items={[0]=ability("item_power_treads"),[1]=ability("item_pers")}
+        local view={data={games=1136,build_path={}},path={},items={}}
+        local prof=s.hero_profile(view)
+        prof.bias=B.build_bias("ursa",{held={bear_scouts_sash=true,rampage_paws=true}})
+        B.sync_core(prof,view)
+        local st=s.inventory_state(prof,view,false)
+        st.money=7422
+        local c=B.shop_context(prof,view)
+        c.hurt=true
+        B.prepare_route(c,st)
+        assert(c.targets.item_bfury and c.targets.item_echo_sabre and c.targets.item_greater_crit)
+        assert(prof.bias.meta_index.item_watchers_gaze==6 and prof.bias.meta_index.item_ultimate_scepter==5)
+        local function card(slot,id,cost,prices,bonus,curse)
+            local o={item=id,price=cost,slot=slot,parts={},augments={}}
+            for i,part in ipairs(s.ITEM_DATA[id].parts) do
+                o.parts[i]={item=part,price=prices[i],owned=prices[i]==0,index=i-1,recipe=part:find("item_recipe_")==1}
+            end
+            if bonus then o.augments[1]={ability=prefix..bonus,rarity=1,lines={}} end
+            if curse then o.augments[2]={rarity=-1,lines={curse}} end
+            B.card_option(o,prof,view,st)
+            o.gain,o.replaced=B.shop_gain(o,st,c)
+            return o
+        end
+        local eul=card(0,"item_cyclone",2710,{1250,560,225,675},"ursa_enrage_duration")
+        local charm=card(1,"item_dc_quickening_charm",600,{0,600})
+        local mage=card(2,"item_mage_slayer",2200,{0,900,950,350},"ursa_fury_swipes_dc_max_swipe_stack","Strength: -3")
+        local band=card(3,"item_wraith_band",755,{155,390,210},"ursa_fury_swipes_dc_damage_per_stack","Mana: -30")
+        local job={view=view,ctx=c,specials={scrolls={}}}
+        local step=B.plan_shop({eul,charm,mage,band},7422,B.sim_state(st),prof,job)
+        for i=1,15 do if step() then break end end
+        local bought={}
+        for _,o in ipairs(job.picked) do bought[o.item]=true end
+        for _,o in ipairs({eul,charm,mage,band}) do
+            io.stdout:write("Ursa R6 "..o.item.." "..tostring(o.gain).." "..tostring(o.tag).." "..tostring(o.defer).." bought="..tostring(bought[o.item]).."\n")
+        end
+        assert(bought.item_dc_quickening_charm and not bought.item_mage_slayer,"one Perseverance")
+        assert(bought.item_wraith_band and bought.item_cyclone,"useful affixes")
+        assert(job.left==3357)
+        s.shop.strategy,s.shop.specials=c,{reroll_ready=true,reroll=0}
+        s.shop.state=st
+        local other={kind="offer",item="item_assault",cost=4100}
+        assert(B.search_before_purchase(other,4112))
+        assert(not B.search_before_purchase({item="item_greater_crit",cost=4050},4112))
+        c.spike=true
+        assert(not B.search_before_purchase(other,4112),"critical damage should not wait")
+        c.spike=false
+        s.shop.specials.reroll=190
+        assert(not B.search_before_purchase(other,4112))
+        B.release_shop()
+        assert(card(3,"item_wraith_band",755,{155,390,210}).gain<600,"plain band")
+        reset()
     end
     do -- Adaptive route contracts for the full roster
         local n,aff,rel,personal=0,0,0,0
@@ -3988,6 +4104,53 @@ local function shopChecks3898()
         assert(step(3) and moved==1,"shop: confirmed relic scroll ignored on final")
         B.AUG,s.affix_set,s.read_grid,s.net.send=old,read,grid,send
         reset()
+    end
+    do -- Auto-buy, including asynchronous shop refresh and no paid follow-up.
+        s.ui.auto_reroll:Set(true)
+        s.ui.free_search:Set(true)
+        hero.name,hero.items="npc_dota_hero_ursa",{[0]=ability("item_power_treads"),[1]=ability("item_bfury")}
+        local hud,run=world.hud,Engine.RunScript
+        local token=panel("Bonus",{"FreeRerollLabel"},nil,{kind="Label",text="БЕСПЛАТНО (2)"})
+        local price=panel("Price",{"RerollCostLabel"},nil,{kind="Label",text="190",visible=false})
+        local button=panel("RerollItem",{"RerollButton"},{price,token})
+        world.hud=panel("DotaHud",nil,{button})
+        B.clear_panel_cache()
+        local shop=s.shop
+        local clicks=0
+        s.gold=function() return 4517 end
+        s.read_shop=function()
+            shop.specials={scrolls={},offers={}}
+            B.read_reroll(shop.specials)
+            shop.money,shop.picked,shop.save_target=4517,{},nil
+            shop.offers={{item="item_dc_giants_ring",cost=6750,aug_fit="curse"},
+                {item="item_falcon_blade",cost=1125},{item="item_dragon_lance",cost=2050},
+                {item="item_moon_shard",cost=4500,mult=1.02}}
+            shop.state={counts={item_bfury=1,item_power_treads=1},equipped={},free=4,cap_items=2,empty_sockets=0}
+            return true
+        end
+        require("dark_carnival.shop.buyer")(s)
+        B.manage_pins,B.try_swap_weak_slot,B.pick_partial_craft=function() end,function() end,function() end
+        Engine.RunScript=function(js,p) assert(js==B.REROLL_JS_1 and p==button);clicks=clicks+1 end
+        local buyer=s.buyer
+        buyer.visit=901
+        local function tick() buyer.next=0;shop.plan_tick=nil;s.auto_buy() end
+        tick()
+        assert(not buyer.done and clicks==0,"must re-read once")
+        tick()
+        assert(buyer.reroll_wait and clicks==1)
+        tick()
+        assert(buyer.reroll_wait and clicks==1,"no duplicate click while waiting")
+        token.text="БЕСПЛАТНО (1)"
+        tick()
+        assert(buyer.free_rerolls==1 and not buyer.reroll_wait)
+        tick()
+        assert(clicks==2 and buyer.reroll_wait)
+        token.visible,price.visible=false,true
+        tick()
+        tick()
+        assert(buyer.done and clicks==2 and buyer.free_rerolls==2 and (buyer.reroll_spent or 0)==0)
+        Engine.RunScript,world.hud=run,hud
+        io.stdout:write("4.0.13: R7 auto-buy confirmed two free rerolls and stopped at 190 gold OK\n")
     end
     s.build.OnGameEnd()
     io.stdout:write("3.8.98: shop souvenir ownership, affix links, damage shares, budget, boot branches, upgrades and final sockets OK\n")
@@ -22977,7 +23140,7 @@ local function run_update(ru)
     assert(first > 5, "3.8: нет приказов в матче")
     assert(#requests > 0, "3.8: статистика не запрошена")
     for _, req in ipairs(requests) do
-        assert(req.method == "GET" and req.url:match("^https://") and (req.url:find("dc%-build%-brain") or req.url=="https://raw.githubusercontent.com/int3re/dark-carnival-update/meta-data/routes.txt"), req.url)
+        assert(req.method == "GET" and req.url:match("^https://") and (req.url:find("dc%-build%-brain") or req.url=="https://raw.githubusercontent.com/int3re/dark-carnival-update/meta-data/routes-full.txt"), req.url)
     end
     build_hud({"combat_survive_arena"}, {Survive=false, GetBackstage=false})
     frames(77)

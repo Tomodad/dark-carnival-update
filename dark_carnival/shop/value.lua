@@ -108,9 +108,6 @@ for key, value in pairs({
 		item_tpscroll = true, item_famango = true, item_great_famango = true,
 		item_greater_famango = true, item_bottle = true,
 		item_rapier = true, item_caster_rapier = true,
-		-- Eul's / Wind Waker are dodge-only items disabled in Self-Play/Combo
-		item_cyclone = true, item_wind_waker = true,
-		item_recipe_cyclone = true, item_recipe_wind_waker = true,
 		-- Blink Dagger + upgrades: face-blinking into crowds killed the hero (user report 2026-12-10);
 		-- blinking is ESCAPE-ONLY in combat below, and never bought in the build planner at all.
 		item_blink = true, item_arcane_blink = true, item_swift_blink = true, item_overwhelming_blink = true,
@@ -1218,9 +1215,9 @@ function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_co
 	local rank=bias and bias.meta_index and bias.meta_index[name]
 	if rank and not dup_fin and not raw_comp and mult>0 and not tag:find("trap")
 		and not tag:find("supp") and not tag:find("wrong_boot") and not B.route_reject(name,bias)
-		and (mult>=0.85 or tag=="offmeta_end" or tag=="offmeta" or tag=="neutral") then
-		mult=math.max(mult,1+(0.30-0.045*rank)*bias.confidence)
-		is_core=true
+		and (mult>=0.85 or tag=="offmeta_end" or tag=="offmeta" or tag=="neutral" or (rank<=3 and mult>=0.50)) then
+		mult=math.max(mult,1+(0.42-0.055*rank)*bias.confidence)
+		is_core=is_core or rank<=3 or (prof.targets and prof.targets[name]) or false
 		if tag=="offmeta" or tag=="offmeta_end" then tag="meta" end
 	end
 	if prof and prof.targets and prof.targets[name] and mult>=0.85 and not dup_fin

@@ -75,13 +75,16 @@ def icons(paths, kind):
         if not match:
             raise ValueError(f"unrecognized {kind} icon")
         key = match[1].replace("-", "_")
-        if kind == "items" and key in ("force_boots", "tranquil_boots", "boots_of_bearing", "trident"):
+        if kind == "items" and key in (
+            "force_boots", "tranquil_boots", "boots_of_bearing", "trident", "arcanists_armor",
+            "ballista", "quickening_charm", "spell_prism", "trickster_cloak", "vermillion_robe",
+        ):
             key = "dc_" + key
         result.append(key)
     return result
 
 
-def build(pages, stamp):
+def build(pages, stamp, *, legacy=False):
     import zlib
     source = (ROOT / "dark_carnival/modern/build_data.lua").read_text("utf8")
     titles = dict(re.findall(r'\["([^"]+)"\] = "item_(\w+)"', source))
@@ -111,6 +114,16 @@ def build(pages, stamp):
             boot = icons(row["gear"][:1], "items")[0]
             if hero == "bex" and skill == "Engorge" and boot == "octarine_core":
                 boot = "_"
+            # The summary names only three items. Keep their order, followed by
+            # every other end-of-run item, including situational relics.
+            gear = icons(row["gear"], "items")
+            if boot != "_":
+                gear = gear[1:]
+            if not (4 <= len(gear) <= 6 and len(set(gear)) == len(gear)
+                    and len(core) == len(set(core)) == 3 and set(core) <= set(gear)):
+                raise ValueError(f"{hero}/{skill}: incomplete end-of-run list {gear} vs {core}")
+            if not legacy:
+                core += [key for key in gear if key not in core]
             opening = icons(row["opening"], "items")
             relics = icons(row["souvenirs"], "souvenirs")
             lines.append("|".join((hero, str(list(skills).index(skill)+1), skills[skill], str(count), delta, boot,
@@ -118,13 +131,17 @@ def build(pages, stamp):
         if seen != skills.keys():
             raise ValueError(f"{hero}: missing builds {skills.keys()-seen}")
     payload = ("\n".join(lines)+"\n").encode("ascii")
-    return f"DCMETA1|{stamp}|{zlib.adler32(payload)}\n".encode() + payload
+    return f"DCMETA{1 if legacy else 2}|{stamp}|{zlib.adler32(payload)}\n".encode() + payload
 
 
 if __name__ == "__main__":
     from datetime import datetime, timezone
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
+    parser.add_argument("--legacy-output", type=Path)
     args = parser.parse_args()
     pages = collect(catalog())
-    args.output.write_bytes(build(pages, datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")))
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    args.output.write_bytes(build(pages, stamp))
+    if args.legacy_output:
+        args.legacy_output.write_bytes(build(pages, stamp, legacy=True))
