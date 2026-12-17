@@ -119,7 +119,7 @@ local function handle_dialog(hero)
 	-- No recognized title in Build Helper (e.g. localized RU augment_tuner card): do NOT stall 3s + walk away + revisit!
 	-- Build Helper scans every 0.25s, so by 1.10s take option 0 right away when a quest/revisit or tuner dialog is open.
 	local need_talk = wants("TalkToEventNPC") or wants("ClaimDoorPrize")
-	if not pick and not souvenir and not safe_only and (need_talk or is_tuner or d.visit > 1) and t - d.opened > 1.10 then
+	if not pick and not souvenir and not safe_only and not d.npc:find("splashy",1,true) and (need_talk or is_tuner or d.visit > 1) and t - d.opened > 1.10 then
 		pick = 0
 	end
 	-- Free-choice funhouse NPCs (Zappy/Tonko/Bashy/Splashy/Tubby/OgreMagi/Ditto/Doozy/ScrollDealer/Crumpy/
@@ -137,6 +137,7 @@ local function handle_dialog(hero)
 	end
 	if pick and pick >= 0 and t - d.opened > 0.45 then
 		log("pick", pick, d.npc)
+		if shared.before_reward then pcall(shared.before_reward,d.npc) end
 		net.pick_option(pick, d.entindex)
 		d.picked = t
 		run.talked[d.entindex] = ((safe_only or is_tuner) and pick == 0) and "dismiss" or true

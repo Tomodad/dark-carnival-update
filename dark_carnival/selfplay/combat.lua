@@ -1897,7 +1897,7 @@ function scope.recheck_escape(hero,pos,t)
 end
 
 function scope.combat_move_active(hero,last,dest,t)
-	if not (last and last.pos and last.attack==false and t<(last.until_t or 0)
+	if not (last and last.pos and last.attack==false and scope.same_walk(last) and t<(last.until_t or 0)
 		and (last.pos-dest):Length2D()<60) then return false end
 	return NPC.IsRunning(hero) or (last.sent_t and t>=last.sent_t and t-last.sent_t<0.24)
 end
@@ -4238,7 +4238,8 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		local last = run.last_move
 		if not scope.combat_move_active(hero,last,dest,t) then
 			local sent,actual,redirected = order(ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, dest)
-			run.last_move = sent and {pos = actual or dest, attack = false, approach=label=="approach" and not redirected, sent_t=t, until_t = t + 1, attack_target = focus and focus.npc} or nil
+			run.last_move = sent and {pos = actual or dest, attack = false, approach=label=="approach" and not redirected, stamped=true,task=run.task,stage=run.stage_start_at,
+				room=run.encounter,revive=run.revived,sent_t=t, until_t = t + 1, attack_target = focus and focus.npc} or nil
 			if redirected then run.spot,run.mv=nil,nil end
 		end
 		return true

@@ -1017,12 +1017,14 @@ function autoplay.OnFrame()
 				if t - post.end_seen_at >= delay and t >= (post.next_dc or 0) and post.tries < 3 then
 					post.next_dc = t + 3.0
 					post.tries = post.tries + 1
+					-- Continue may tear down HUD panels synchronously inside RunScript.
+					routines.leaving_at=os.clock()
 					-- Attempt 1: prefer pressing native Continue button so DotaDashboard opens DOTAPostGameDarkCarnival
 					-- (allowing exact official PostGame stats parsing); fallback to raw disconnect on attempt 2+ or if unavailable.
 					local clicked_continue = false
 					if post.tries == 1 and Panorama and Panorama.GetPanelByName and Engine and Engine.RunScript then
 						local hud = Panorama.GetPanelByName("DotaHud", false)
-						if hud then
+						if hud and hud:IsValid() and hud:IsVisible() then
 							local btn = hud:FindChildTraverse("DarkCarnivalContinueButton") or hud:FindChildTraverse("ContinueButton")
 							if btn and btn:IsValid() and btn:IsVisible() then
 								local ok_c, r_c = pcall(Engine.RunScript, "try { $.DispatchEvent('Activated', $.GetContextPanel(), 'mouse'); } catch (e) {}", btn)

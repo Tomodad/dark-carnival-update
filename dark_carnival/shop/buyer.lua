@@ -65,12 +65,67 @@ try {
 -- a bought scroll's augment is whichever index wasn't there before
 -- Stores lowercased affix name as value (truthy for all set checks) so callers don't re-scan Abilities.GetAll().
 local function affix_set()
-	local set = {}
-	for _, ab in ipairs(Abilities.GetAll()) do
-		local name = Ability.GetName(ab) or ""
-		if name:find("^item_dark_carnival_affix_") then set[Entity.GetIndex(ab)] = name:lower() end
+	local set,owners={},{}
+	local player=Players and Players.GetLocal and Players.GetLocal()
+	local me=player and Player and Player.GetPlayerID and Player.GetPlayerID(player)
+	for _,ab in ipairs(Abilities.GetAll()) do
+		local name=Ability.GetName(ab) or ""
+		if name:find("^item_dark_carnival_affix_") then
+			local id=Entity.GetIndex(ab)
+			if type(me)=="number" and me>=0 and me<64 and Item and Item.GetPlayerOwnerID then
+				local ok,pid=pcall(Item.GetPlayerOwnerID,ab)
+				if ok and type(pid)=="number" and pid>=0 and pid<64 then owners[id]=pid==me end
+			end
+			if owners[id]~=false then set[id]=name:lower() end
+		end
 	end
-	return set
+	return set,owners
+end
+
+local function reward_source(nm)
+	local key=nm:gsub("^item_dark_carnival_affix_","")
+	if key=="support_all" or key=="item_extra_charge" then return "doozy" end
+	if key=="event_npc_tiny_grow" then return "tubby" end
+	return key:match("^event_npc_(%a+)_")
+end
+
+-- Capture only at the local option click. A teammate opening a dialog is
+-- not evidence that the next globally spawned augment belongs to us.
+local reward_npcs={doozy=true,zappy=true,tubby=true,tonko=true,splashy=true,tiny=true}
+function B.begin_reward(npc)
+	local key=npc:match("event_npc_(%a+)$")
+	if not reward_npcs[key] then return end
+	if key=="tiny" then key="tubby" end
+	local t=os.clock()
+	B.reward_watch=B.reward_watch or {}
+	B.reward_watch[key]={before=affix_set(),at=t,seen={}}
+	B.loose_next,B.loose_idle_scan=t+0.12,0
+end
+use("assets.dc_shared").before_reward=B.begin_reward
+
+function B.track_rewards(cur,owners,t)
+	local own,uncertain={},{}
+	for key,r in pairs(B.reward_watch or {}) do
+		if t<r.at or t-r.at>90 then
+			B.reward_watch[key]=nil
+		elseif t-r.at<=6 then
+			for id,nm in pairs(cur) do
+				if r.before[id]~=nm and reward_source(nm)==key and r.seen[nm]~=false and r.seen[nm]~=id then
+					if r.seen[nm] then r.seen[nm]=false else r.seen[nm]=id end
+					B.trace_socket("reward-"..key,id,r.seen[nm] and "new" or "ambiguous")
+					B.hud_loose_sig,B.hud_loose_next,B.sockets_full_sig=nil,0,nil
+				end
+			end
+			B.loose_next=math.min(B.loose_next or t+0.3,t+0.3)
+		end
+	end
+	for id,nm in pairs(cur) do
+		local key=reward_source(nm)
+		local r=B.reward_watch and B.reward_watch[key]
+		if owners[id] or (r and r.seen[nm]==id) then own[id]=true
+		elseif key=="zappy" or (r and r.seen[nm]==false) then uncertain[id]=true end
+	end
+	return own,uncertain
 end
 
 function B.inv_signature(equipped_only)
@@ -2816,19 +2871,37 @@ end
 -- The global list can also gain an ally's augment on the same frame.
 -- Match the ability stem and reject ambiguous batches instead of taking
 -- the first entity in the hash iteration order.
+-- Keep exact entity names for purchases. Normalize only the icon/skill comparison.
+local icons={
+	largo_song_fight_song="largo_fight_song",largo_song_good_vibrations="largo_healing_song",
+	largo_song_double_time="largo_double_time",troll_warlord_whirling_axes_melee="troll_warlord_whirling_axes",
+	troll_warlord_whirling_axes_ranged="troll_warlord_whirling_axes",tiny_grow="event_npc_tiny_grow",
+	tubby_grow="event_npc_tiny_grow",zappy_spell_amp="event_npc_zappy_spell_amp",
+	doozy_item_extra_charge="item_extra_charge",doozy_universal_amplifier="support_all",
+}
+local function skill_key(name)
+	local key=(name or ""):lower():gsub("^item_dark_carnival_affix_",""):gsub("^dark_carnival_affix_","")
+		:gsub("^item_dark_carnival_relic_","relic_"):gsub("_dc$",""):gsub("_dc_","_")
+		:gsub("^hoodwink_bushwack%f[%A]","hoodwink_bushwhack")
+	return icons[key] or key
+end
+
+local function matches_skill(ability,name)
+	local want,key=skill_key(ability),skill_key(name)
+	if want=="" then return false end
+	if key==want then return true end
+	if want=="keeper_of_the_light_spirit_form" and key:find("^keeper_of_the_light_spirit_form_illuminate_") then return false end
+	return not ability:lower():find("dark_carnival_affix_",1,true) and not want:find("^item_")
+		and key:sub(1,#want+1)==want.."_"
+end
+
 function B.scroll_receipt(before,cur,aug)
 	local want=aug and aug.ability
-	if want then
-		want=want:lower():gsub("^item_dark_carnival_affix_",""):gsub("^dark_carnival_affix_",""):gsub("_dc$","")
-	end
 	local found
 	for idx,name in pairs(cur) do
-		if not before[idx] and not B.block_auto_affix(name) then
-			local key=name:gsub("^item_dark_carnival_affix_","")
-			if not want or want=="" or key==want or key:sub(1,#want+1)==want.."_" then
-				if found then return nil end
-				found=idx
-			end
+		if not before[idx] and not B.block_auto_affix(name) and (not want or want=="" or matches_skill(want,name)) then
+			if found then return nil end
+			found=idx
 		end
 	end
 	return found
@@ -2997,18 +3070,6 @@ end
 -- Auto-socket loose augments obtained outside the shop:
 --   * starting augments from the Strange Exchange upgrade tree (starting_augment_1/2/3 -> goes into starting item_boots!)
 --   * augments dropped from NPC dialogs, chests, floor pickups
-local function skill_key(name)
-	return (name or ""):lower():gsub("^item_dark_carnival_affix_",""):gsub("^dark_carnival_affix_",""):gsub("_dc$","")
-end
-
-local function matches_skill(ability,name)
-	local want,key=skill_key(ability),skill_key(name)
-	if want=="" then return false end
-	if key==want then return true end
-	return not ability:lower():find("dark_carnival_affix_",1,true) and not want:find("^item_")
-		and key:sub(1,#want+1)==want.."_"
-end
-
 function B.grid_affix_id(ability,cur,slotted,include_failed)
 	local id
 	for idx,name in pairs(cur) do
@@ -3178,12 +3239,13 @@ function B.try_auto_socket_loose(sync_only)
 		if not in_al then
 			local sig_now = B.socket_signature()
 			if sig_now ~= "" and sig_now == B.last_inv_sig and not has_q then
-				if t<(B.loose_idle_scan or 0) then return end
+				if t<(B.loose_idle_scan or 0) and not B.need_hud_loose_click then return end
 				B.loose_idle_scan=t+6
 			end
 		end
 	end
-	local cur = affix_set()
+	local cur,owners = affix_set()
+	local own,uncertain=B.track_rewards(cur,owners,t)
 	-- Filter before discovery, reconciliation and HUD fallback. Abilities.GetAll
 	-- can list a rejected card again after the grid closes or Lua reloads.
 	local blocked = false
@@ -3312,13 +3374,16 @@ function B.try_auto_socket_loose(sync_only)
 		local ability=view.placing.ability
 		local requested=t<=(B.hud_request_until or -1)
 		local id,ambiguous=B.grid_affix_id(ability,cur,mgr_slotted,requested)
+		local local_card=requested and (ambiguous or (id and uncertain[id]))
+			and (skill_key(ability):find("^event_npc_") or skill_key(ability)=="support_all" or skill_key(ability)=="item_extra_charge")
+		if local_card then id=nil end
 		-- The local prompt already owns its selected affix. With duplicate
 		-- skill icons only click its own socket button, never guess an ID.
 		local hk=hero_key():lower()
 		local own_duplicate=requested and ambiguous and hk~="" and skill_key(ability):sub(1,#hk+1)==hk.."_"
 		local occupied=not sock.empty or (capacity and sock.index>=capacity)
 			or (mgr_ids[dest] and mgr_ids[dest][sock.index])
-		if not (id or own_duplicate) or occupied then
+		if not (id or own_duplicate or local_card) or occupied then
 			if age>=1.2 then
 				B.loose_grid_since=nil
 				B.schedule_close_grid(t,0.05)
@@ -3334,7 +3399,7 @@ function B.try_auto_socket_loose(sync_only)
 			end
 		end
 		if not clicked then
-			if not id or B.bad_affixes[id] then
+			if not id or uncertain[id] or B.bad_affixes[id] then
 				B.schedule_close_grid(t,0.05)
 				return
 			end
@@ -3575,7 +3640,9 @@ function B.try_auto_socket_loose(sync_only)
 			if idx and not mgr_slotted[idx] and not (B.perm_bad_affixes and B.perm_bad_affixes[idx]) then
 				if is_my_hero_aff then
 					hero_affs[#hero_affs + 1] = {idx = idx, name = nm, queued = in_queue[idx] == true}
-				elseif (in_queue[idx] or (B.deferred_loose and B.deferred_loose[idx]) or allow_unqueued_gen)
+				elseif uncertain[idx] and not B.slotted_affixes[idx] then
+					has_deferred=true
+				elseif (own[idx] or in_queue[idx] or (B.deferred_loose and B.deferred_loose[idx]) or allow_unqueued_gen)
 					and (not B.slotted_affixes[idx]) and (not B.bad_affixes[idx]) then
 					local is_ally = false
 					for _, ap in ipairs(ally_prefs) do
@@ -3587,7 +3654,7 @@ function B.try_auto_socket_loose(sync_only)
 						end
 					end
 					if not is_ally then
-						generic_affs[#generic_affs + 1] = {idx = idx, name = nm, queued = in_queue[idx] == true or (B.deferred_loose and B.deferred_loose[idx] == true)}
+						generic_affs[#generic_affs + 1] = {idx = idx, name = nm, reward=own[idx], queued = in_queue[idx] == true or (B.deferred_loose and B.deferred_loose[idx] == true)}
 					end
 				end
 			end
@@ -3596,6 +3663,7 @@ function B.try_auto_socket_loose(sync_only)
 	local misses=B.bad_affix_fails or {}
 	if #generic_affs > 1 then
 		table.sort(generic_affs, function(a, b)
+			if a.reward~=b.reward then return a.reward==true end
 			if (misses[a.idx] or 0)~=(misses[b.idx] or 0) then return (misses[a.idx] or 0)<(misses[b.idx] or 0) end
 			if a.queued ~= b.queued then return a.queued end
 			return a.idx < b.idx

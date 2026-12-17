@@ -2109,6 +2109,29 @@ function D.yield_manual(hero,ctx,def)
 	return true
 end
 
+-- Near a recent stall, keep the heading blacklist. From farther away,
+-- break ties against a route which returns through the same bottleneck.
+function D.stall_lane(stalls,hx,hy,dx,dy,dist,t)
+	local dot,back=0,false
+	if dist<=20 then return dot,back end
+	for i=1,#stalls do
+		local s=stalls[i]
+		if t<s.until_t then
+			local ax,ay=s.x-hx,s.y-hy
+			if ax*ax+ay*ay<=115^2 then
+				dot=math.max(dot,(dx*s.ux+dy*s.uy)/dist)
+			else
+				local along=ax*dx+ay*dy
+				if along>0 then
+					local f=math.min(1,along/(dist*dist))
+					if (ax-f*dx)^2+(ay-f*dy)^2<=115^2 then back=true end
+				end
+			end
+		end
+	end
+	return dot,back
+end
+
 local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 	local hx, hy, hz_z = hpos.x, hpos.y, hpos.z or 0
 	local t = def.gt
@@ -2507,27 +2530,17 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 				end
 			end
 
-			-- Blacklist ALL recently stalled sectors (±55 deg, up to 4 directions) AND demote rank so a stalled
-			-- target NEVER gets re-selected over an open flank just because it had rank == 3!
-			if #stall_dirs > 0 and dist > 20 then
-				for si = 1, #stall_dirs do
-					local sd = stall_dirs[si]
-					if clock_now < sd.until_t and (hx-sd.x)^2+(hy-sd.y)^2<=115^2 then
-						local dot_s = (dx * sd.ux + dy * sd.uy) / dist
-						if dot_s > 0.55 then
-							sc = sc - 4200
-							-- A geometrically clear ray is not an escape if the hero
-								-- cannot walk it. Prefer any other safe ray after one
-								-- failure. Never demote an in-light route below an exit.
-								if dot_s>0.92 and not spot_sz and not q.outside_safe and not is_wheel then
-									local blocked=spray and (stall_streak.n>=2 or q.primary.ranged_shot)
-									local cap=blocked and 1.45 or 2.67
-									if rank>cap then rank=cap end
-									strictly_safe=false
-								elseif rank > 1.5 and not (urgent and rank>=2.8) then rank = 1.5 end
-							break
-						end
-					end
+			if #stall_dirs>0 and dist>20 then
+				local dot,back=D.stall_lane(stall_dirs,hx,hy,dx,dy,dist,clock_now)
+				if dot>0.55 then
+					sc=sc-4200
+					if dot>0.92 and not spot_sz and not q.outside_safe and not is_wheel then
+						local blocked=spray and (stall_streak.n>=2 or q.primary.ranged_shot)
+						rank=math.min(rank,blocked and 1.45 or 2.67)
+						strictly_safe=false
+					elseif rank>1.5 and not (urgent and rank>=2.8) then rank=1.5 end
+				elseif back and not urgent and not spot_sz and not q.outside_safe and not is_wheel then
+					sc=sc-650
 				end
 			end
 			-- Tethered without visible anchor entity (e.g. Slark/Puck leash or slow=100): penalize unreachable far points
@@ -2619,9 +2632,7 @@ local function find_best_escape(hero, hpos, def, q, filter_fn, ctx, spot_sz)
 		for i=1,RAY_N,2 do
 			local ax,ay = hx+RAY_COS[i]*96, hy+RAY_SIN[i]*96
 			local ok, clear = check_walkable(hx,hy,ax,ay,hz_z)
-			for _,sd in ipairs(stall_dirs) do
-				if clock_now < sd.until_t and (hx-sd.x)^2+(hy-sd.y)^2<=115^2 and RAY_COS[i]*sd.ux + RAY_SIN[i]*sd.uy > 0.55 then clear = false end
-			end
+			if #stall_dirs>0 and D.stall_lane(stall_dirs,hx,hy,ax-hx,ay-hy,96,clock_now)>0.55 then clear=false end
 			if ok and clear and not segment_bodyblocked(hx,hy,ax,ay,def.hull,blockers) then
 				local first = 96/ms + face_time(hero,ax,ay,hz_z)
 				for j=1,RAY_N,2 do

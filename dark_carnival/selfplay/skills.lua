@@ -196,6 +196,18 @@ local function next_skill(hero)
 	local h_lvl = NPC.GetCurrentLevel(hero)
 	local npc_name = NPC.GetUnitName(hero)
 	local hkey = hero_key(hero)
+	if (hkey=="marci" or hkey=="marci_dc") and h_lvl>=2 then
+		local jump
+		for i=0,5 do
+			local ab=NPC.GetAbilityByIndex(hero,i)
+			if ab and not Ability.IsHidden(ab) and Ability.CanBeUpgraded(ab) and t>=(run.train_blocked[Entity.GetIndex(ab)] or 0) then
+				local n=(Ability.GetName(ab) or ""):gsub("_dc$","")
+				if n=="marci_unleash" then return ab,"marci" end
+				if n=="marci_companion_run" and Ability.GetLevel(ab)==0 then jump=ab end
+			end
+		end
+		if jump then return jump,"marci" end
+	end
 	local skill,relic=souvenir_open(hero,hkey:gsub("_dc$",""),t)
 	if skill then return skill,"souvenir "..relic end
 	if hkey=="bex" or hkey=="bex_dc" then
@@ -308,6 +320,7 @@ local function next_skill(hero)
 	local function train_skipped(nm)
 		if not nm or nm == "" then return false end
 		local ln = nm:lower()
+		if ln:gsub("_dc$","")=="marci_companion_run" then return false end
 		if ln:find("largo", 1, true) and (ln:find("frogstomp", 1, true) or ln:find("croak", 1, true)
 			or ln:find("lick", 1, true) or ln:find("amphibian", 1, true) or ln:find("rhapsody", 1, true)) then
 			return false
@@ -494,7 +507,7 @@ local function level_up(hero)
 	if Log and Log.Write then
 		Log.Write(string.format("[SelfPlay] Прокачка: %s -> ур.%d (%s)",
 			tostring(name or "?"), math.floor((level or 0) + 1),
-			src_tag=="sb_open" and "Spirit Breaker" or src_tag=="gyro_open" and "Gyrocopter" or src_tag == "hw_relic" and "Hoodwink souvenir" or src_tag == "veno_open" and "Venomancer" or (src_tag and src_tag:find("^souvenir ")) and src_tag or (src_tag == "brain" and "dc-build-brain" or "HERO_PLAN")))
+			src_tag=="marci" and "Marci" or src_tag=="sb_open" and "Spirit Breaker" or src_tag=="gyro_open" and "Gyrocopter" or src_tag == "hw_relic" and "Hoodwink souvenir" or src_tag == "veno_open" and "Venomancer" or (src_tag and src_tag:find("^souvenir ")) and src_tag or (src_tag == "brain" and "dc-build-brain" or "HERO_PLAN")))
 	end
 	return true
 end

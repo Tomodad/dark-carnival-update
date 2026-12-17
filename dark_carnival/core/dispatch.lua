@@ -19,6 +19,36 @@ local function new_snapshot()
 	generation = generation + 1
 	tick.frame,tick.empty_slots,tick.side_check,tick.live_indices = generation,{},nil,{}
 end
+-- Do not dereference cached Panorama panels in the frame that tears down
+-- DotaHud. Keep lifecycle, orders, GC and reload callbacks available.
+local function dashboard_ready()
+	local p=Panorama.GetPanelByName("DotaDashboard",false)
+	return p and p:IsValid() and p:IsVisible()
+end
+function tick.wait_for_dashboard(t)
+	local start=tick.leaving_at
+	if not start then return false end
+	local age=t-start
+	if age>=0 and age<2.5 then
+		if age<0.35 or t<(tick.exit_poll_at or 0) then return true end
+		tick.exit_poll_at=t+0.12
+		local ok,playing=pcall(Engine.IsInGame)
+		if not ok then return true end
+		if playing then
+			local got,state=pcall(GameRules.GetGameState)
+			local gs=Enum.GameState
+			if not got or not (state==gs.DOTA_GAMERULES_STATE_HERO_SELECTION or state==gs.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS) then return true end
+		else
+			local read,ready=pcall(dashboard_ready)
+			if not read or not ready then tick.dash_since=nil;return true end
+			tick.dash_since=tick.dash_since or t
+			if t-tick.dash_since<0.25 then return true end
+		end
+	end
+	tick.leaving_at,tick.exit_poll_at,tick.dash_since=nil,nil,nil
+	return false
+end
+
 local __err_at = {}
 -- Time per handler: one call over 50 ms is written to the log (once in 5 s each), and so is a handler that
 -- took more than a tenth of the time over 5 s in all (many cheap calls). Which module slows the game had
@@ -32,7 +62,9 @@ for name in pairs(__names) do
 			handlers[count] = {m[1] .. "." .. name, m[2][name]}
 		end
 	end
+	local ui_tick=name=="OnUpdate" or name=="OnUpdateEx" or name=="OnFrame" or name=="OnDraw"
 	suite[name] = function(...)
+		if ui_tick and tick.leaving_at and tick.wait_for_dashboard(os.clock()) then return end
 		local result
 		local nested = name == "OnUpdate" and tick.frame ~= nil
 		if name == "OnUpdate" then
@@ -43,6 +75,7 @@ for name in pairs(__names) do
 			if tick.frame then new_snapshot() else tick.empty_slots,tick.side_check=nil,nil end
 		end
 		for i = 1, count do
+			if ui_tick and tick.leaving_at then break end
 			local pair = handlers[i]
 			local t0 = os.clock()
 			local ok, r = pcall(pair[2], ...)

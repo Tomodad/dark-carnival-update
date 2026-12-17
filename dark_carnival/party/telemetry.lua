@@ -945,13 +945,18 @@ end
 -- The result panel may already carry the right match id while its difficulty
 -- badge still shows the initial value 1. Keep the confirmed in-game level.
 function scope.report_difficulty(snap,pg)
-	local live=tonumber(snap.diff) or 0
-	if snap.diff_hud and live>=1 and live<=6 then return live end
-	local result=tonumber(pg.diff) or 0
+	local function level(value)
+		local n=tonumber(value)
+		if n and n>=1 and n<=6 and n%1==0 then return n end
+		return 0
+	end
+	local live=level(snap.diff)
+	if snap.diff_hud and live>0 then return live end
+	local result=level(pg.diff)
 	-- A real non-default lobby difficulty is also useful after reloading
 	-- backstage, when the live difficulty badge may no longer be present.
-	if result==1 and live>1 and live<=6 then return live end
-	if result>=1 and result<=6 then return result end
+	if result==1 and live>1 then return live end
+	if result>0 then return result end
 	return live
 end
 

@@ -781,6 +781,16 @@ function build.OnUpdate()
 	if hero then B.preview_hero() end
 	B.observe_combat(hero,t_upd)
 	B.observe_swap(hero,pve_shared.run_stage,GameRules.GetGameTime())
+	-- Defer only inventory work. Never starve dodge or combat processing
+	-- while the fighter is leaving a saw lane.
+	local wheel=pve_shared.socket_wheel_at
+	if wheel and not pve_shared.in_airlock then
+		local elapsed=GameRules.GetGameTime()-wheel
+		if elapsed>=0 and elapsed<1.25 then
+			sockets.view=nil
+			return
+		end
+	end
 	local active_b = scope.dialog ~= nil or buyer.socket ~= nil or buyer.tool_job ~= nil or B.close_grid_plan ~= nil
 	if shop.batch and t_upd-shop.batch.started>B.scan_ttl(shop.batch) then
 		shop.batch=nil
@@ -865,6 +875,8 @@ end
 
 function build.OnDraw()
 	if not ui.enable:Get() or not in_mode() then return end
+	local wheel=pve_shared.socket_wheel_at
+	if wheel and not pve_shared.in_airlock and math.abs(GameRules.GetGameTime()-wheel)<1.25 then return end
 	if not Heroes.GetLocal() then return end
 	local gs_prog = (Enum.GameState and Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS) or 5
 	if B._gs_val ~= nil and B._gs_val ~= gs_prog then return end
@@ -924,6 +936,7 @@ function build.OnGameEnd()
 	scope.npc_view = {at = 0, cards = {}}
 	sockets.view = nil
 	if B.clear_panel_cache then B.clear_panel_cache() end
+	B.reward_watch=nil
 	B.seen_affixes, B.loose_queue, B.loose_grid_since, B.loose_next = nil, nil, nil, 0
 	B.loose_open_tries, B.loose_open_next, B.close_grid_plan, B.match_seen_at = {}, 0, nil, nil
 	B.hud_loose_sig,B.hud_loose_tries,B.hud_request_until,B.socket_layout=nil,0,nil,nil

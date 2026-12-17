@@ -925,6 +925,7 @@ local function rebuild_dense(t)
 			active_list[n] = hz
 			if hz.morph_mark then hz.marker_seen=true end
 			if hz.wheel and hz.sh=="capsule" and hz.x then
+				shared.socket_wheel_at=t
 				if hz.layer=="lin" then wheel_shot=true elseif hz.layer=="pt" then wheel_fx=true end
 			end
 			if hz.bounce and hz.landing=="marker" and hz.eta then
@@ -4627,6 +4628,7 @@ end
 function H.safe_zones() return safe_zones end
 
 function H.reset()
+	shared.socket_wheel_at=nil
 	H.pending_light=nil
 	H.ice_index,H.ice_rows={},{}
 	H.leaps={}

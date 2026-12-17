@@ -36,7 +36,7 @@ function hb.reset()
 	hb.zones={}
 	hb.tide_hit,hb.tide_charged=nil,nil
 	hb.vac_x, hb.vac_y, hb.vac_t = nil, nil, -99
-	hb.hw = nil
+	hb.hw,hb.void_pull=nil,nil
 	hb.ward_x, hb.ward_y, hb.ward_t = nil, nil, -99
 	hb.shrap_x, hb.shrap_y, hb.shrap_t = nil, nil, -99
 	hb.sniper_aim,hb.sniper_retry=nil,nil

@@ -4865,6 +4865,68 @@ local function shopChecks3897()
         assert(not s.buyer.socket and B.slotted_affixes[gem.idx] and moves==1 and scans==1,"shop: receipt missed or rescanned all abilities")
         B.AUG,s.net.send,Abilities.GetAll=old,send,all
     end
+    do -- Same icon, different internal names. Never collapse actual entity IDs.
+        local icons={
+            hoodwink_bushwhack="hoodwink_bushwack_total_damage",largo_song_good_vibrations="largo_healing_song",
+            largo_song_fight_song="largo_fight_song",largo_song_double_time="largo_double_time",
+            troll_warlord_whirling_axes_melee="troll_warlord_whirling_axes_damage",
+            troll_warlord_whirling_axes_ranged="troll_warlord_whirling_axes_level",
+            tiny_grow="event_npc_tiny_grow",kunkka_ghostship_dc="kunkka_ghostship_dc_cannon_ball_damage_pct",
+        }
+        B.slotted_affixes,B.bad_affixes={},{}
+        for icon,name in pairs(icons) do
+            local cur={[100]=prefix..name}
+            assert(B.grid_affix_id(icon,cur,{})==100,icon)
+            assert(B.scroll_receipt({},cur,{ability=icon})==100,icon)
+        end
+        assert(not B.grid_affix_id("keeper_of_the_light_spirit_form",{[77]=prefix.."keeper_of_the_light_spirit_form_illuminate_heal"},{}))
+        local all=Abilities.GetAll
+        local z=prefix.."event_npc_zappy_spell_amp"
+        local old,first,second,other=ability(z),ability(z),ability(z),ability(z,{owner=2})
+        local list={old,other}
+        Abilities.GetAll=function() return list end
+        local sh=s.use("assets.dc_shared")
+        sh.before_reward("npc_dota_dark_carnival_funhouse_event_npc_zappy")
+        list={old,other,first}
+        local function reward()
+            local cur,owners=s.affix_set()
+            assert(not cur[other.idx])
+            return B.track_rewards(cur,owners,world.clock)
+        end
+        local own,wait=reward()
+        assert(own[first.idx] and wait[old.idx] and not own[old.idx])
+        list[4]=second
+        own,wait=reward()
+        assert(wait[first.idx] and wait[second.idx] and not next(own),"ambiguous reward got global ID")
+        first.owner=0
+        own,wait=reward()
+        assert(own[first.idx] and not own[second.idx])
+        sh.before_reward("npc_dota_dark_carnival_funhouse_event_npc_doozy")
+        local amp=ability(prefix.."support_all")
+        list[5]=amp
+        own,wait=reward()
+        assert(own[amp.idx] and own[first.idx])
+        B.reward_watch,B.loose_next,Abilities.GetAll=nil,0,all
+        local view={cells={{slot=0,sockets={{index=0,empty=true}}}}}
+        local prior=main.behavior
+        for _,flags in ipairs({B_PASSIVE,512,512+B_NO_TARGET}) do
+            main.behavior=flags
+            local choice=lib.best_socket(view,nil,prefix.."item_extra_charge",hero,{})
+            assert(choice.kind~="place","toggle or passive took a charge")
+        end
+        main.behavior=prior
+        local live,state=world.in_game,world.state
+        api.leaving_at=world.clock
+        assert(api.wait_for_dashboard(world.clock+0.15))
+        world.in_game=false
+        assert(api.wait_for_dashboard(world.clock+0.5))
+        assert(not api.wait_for_dashboard(world.clock+2.6))
+        world.in_game,world.state=true,Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
+        api.leaving_at=world.clock
+        assert(not api.wait_for_dashboard(world.clock+0.45),"transition blocked new game")
+        world.in_game,world.state=live,state
+        io.stdout:write("4.0.15: affix icons, NPC receipts, charge hosts and exit checks OK\n")
+    end
     do -- Numeric handles and a broken middle row must not hide a later equipped item.
         local old,lookup,contains=Entity.GetField,Entity.Get,Entities.Contains
         local gm,mgr={},{}
@@ -6275,6 +6337,29 @@ local function hero_regressions3895()
         assert(hb.troll_warlord(hero,ctx) and calls==2 and hb.stance_t==world.t)
         assert(not hb.troll_warlord(hero,ctx) and calls==2)
         Ability.Toggle=toggle
+    end
+    do
+        local rem=ability("void_spirit_aether_remnant_dc",{behavior=B_POINT,range=850})
+        local portal=ability("void_spirit_dissimilate_dc",{behavior=B_NO_TARGET,specials={phase_duration=1.1,damage_radius=275}})
+        local step=ability("void_spirit_astral_step_dc",{behavior=B_POINT,range=800})
+        equip("void_spirit",rem,portal)
+        local target=unit(360,3400)
+        assert(hb.void_spirit(hero,context(target)) and hb.void_pull and math.abs(hb.void_pull.x-96)<2)
+        world.t=world.t+0.32
+        assert(hb.void_spirit(hero,context(target)) and used==portal,"missed recent Remnant")
+        equip("void_spirit",step,portal)
+        hero.hp=math.floor(hero.max_hp*0.3)
+        local ctx=context(unit(100,3000))
+        ctx.landing_safe=function(_,x) return x< -300 end
+        assert(hb.void_spirit(hero,ctx) and used==step and where.x< -300,"unsafe escape")
+        equip("void_spirit",step,portal)
+        hero.hp=math.floor(hero.max_hp*0.3)
+        ctx=context(unit(100,3000))
+        ctx.landing_safe=function() return false end
+        assert(hb.void_spirit(hero,ctx) and used==portal,"no safe exit, phase instead")
+        local danger=function(x,y) return math.abs(y)<45 and x<480 and 1 or 0 end
+        local pt=hb.aw_rejoin_point(860,0,0,0,128,danger)
+        assert(pt and math.abs(pt.y)>45 and not hb.aw_rejoin_point(860,0,0,0,128,function() return 1 end))
     end
     do
         local dis=ability("void_spirit_dissimilate",{specials={phase_duration=1.1,damage_radius=275}})
@@ -10272,7 +10357,12 @@ local function regressions3878()
         assert(not B.block_auto_card({title="PLUNGE",lines={"+30 Intelligence","-20 Agility"}}))
         local function choice(i,text) return panel("EventOption"..i,{}, {panel("Label",{},{},{kind="Label",text=text})}) end
         local danger=choice(0,"Погружение <b>+30</b> к интеллекту <b>–20</b> силы")
-        local good=choice(1,"Погружение +30 к интеллекту −20 ловкости")
+        local plunge=choice(2,"Погружение +30 к интеллекту −20 ловкости")
+        local good=choice(1,"Всплеск +10 к интеллекту −5 ловкости")
+        assert(not B.pick_splashy_card(panel("dlg",{},{plunge}),hero))
+        local en=choice(3,"Splash Intelligence: +10 Agility: -5")
+        assert(B.pick_splashy_card(panel("dlg",{},{en}),hero)==en)
+        assert(not B.pick_splashy_card(panel("dlg",{},{choice(4,"Splash +10 Intelligence -5 Strength")}),hero))
         assert(B.pick_splashy_card(panel("dlg",{},{danger,good}),hero)==good,"Splashy card must preserve STR")
         assert(not B.pick_splashy_card(panel("dlg",{},{danger}),hero))
         local all=Abilities.GetAll
@@ -15366,6 +15456,9 @@ local function regressions3855()
         run.last_move={approach=true,sent_t=world.t,pos=goal}
         assert(play.approaching(hero,goal,world.t+0.16),"Spirit Breaker repeats approach order")
         assert(not play.approaching(hero,goal,world.t+0.32))
+        run.last_move.stamped,run.last_move.room=true,"old_room"
+        assert(not play.approaching(hero,goal,world.t+0.16),"previous room blocked a new move")
+        run.last_move.stamped=nil
         assert(not play.approaching(hero,Vector(600,200,128),world.t+0.03))
         play.shared.dc_dodger_pending={free_window=0}
         assert(not play.approaching(hero,goal,world.t+0.16),"must yield to real danger")
@@ -15642,6 +15735,17 @@ local function regressions3854()
             run.encounter,run.objectives=old,{Survive=false}
         end
         prize()
+        do
+            hero.name,hero.level,hero.mods="npc_dota_hero_marci_dc",2,{}
+            local w=ability("marci_companion_run_dc",{level=0})
+            local r=ability("marci_unleash_dc",{level=0,locked=true,ult=true})
+            local q=ability("marci_grapple",{level=0})
+            hero.abilities={[0]=q,[1]=w,[5]=r,[q.name]=q,[w.name]=w,[r.name]=r}
+            run.last_train,run.train_blocked=nil,{}
+            next_train(w)
+            w.level,r.locked,hero.level=0,false,6
+            next_train(r)
+        end
         for i,plan in ipairs(example) do
             hero.name="npc_dota_hero_"..plan[1]..(i%2==0 and "_dc" or "")
             hero.level,hero.mods,hero.abilities=1,{["modifier_item_dark_carnival_relic_"..plan[2]]=true},{}
@@ -17132,6 +17236,8 @@ local function regressions3847()
         Player.PrepareUnitOrders=old_prepare
         D.filter_order=real_filter
         local diff=api.party.report_difficulty
+        assert(diff({diff=7,diff_hud=true},{diff=3.5})==0)
+        assert(diff({diff=-2},{diff="6"})==6)
         assert(diff({diff=5,diff_hud=true},{diff=1,has_dc_pg=true})==5,"postgame default replaced live difficulty")
         assert(diff({diff=1},{diff=5})==5 and diff({diff="3"},{})==3,"fallback difficulty")
     end
@@ -21844,6 +21950,14 @@ local function regressions3810()
     play.shared.boss_active_name="npc_dota_morphling_automaton"
     H.tick(hero)
     local D=play.use("assets.dc_dodger")
+    do
+        local stalls={{x=300,y=0,ux=1,uy=0,until_t=10}}
+        local function lane(x,dx,t) return D.stall_lane(stalls,x,0,dx,0,math.abs(dx),t or 9) end
+        local dot,back=lane(0,600)
+        assert(dot==0 and back and lane(300,600)==1)
+        assert(not select(2,lane(0,160)) and not select(2,lane(0,-600)))
+        assert(not select(2,lane(0,600,10)) and lane(300,-600)==0)
+    end
     local budget,safe=Humanizer.OrdersCanBeCastedThisTick,Humanizer.IsSafeToCastOrder
     Humanizer.OrdersCanBeCastedThisTick=function() return 1 end
     Humanizer.IsSafeToCastOrder=function() return true end

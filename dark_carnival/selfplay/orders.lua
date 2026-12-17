@@ -234,10 +234,19 @@ end
 
 -- only resent when the goal changes or the hero stopped, or it stutters
 -- IsRunning может оставаться false до подтверждения первого приказа.
+local approach_tasks={approach=true,hunt=true,pull=true,optional=true}
+function scope.same_walk(last)
+	local same_task=last.task==run.task or (approach_tasks[last.task] and approach_tasks[run.task])
+	return not last.stamped or (same_task and last.stage==run.stage_start_at
+		and last.room==run.encounter and last.revive==run.revived
+		and last.sent_t>=(run.manual_until or -1) and last.sent_t>=(run.hazard_hold or -1)
+		and last.sent_t>=(shared.dodge_until or -1))
+end
 function scope.approaching(hero, pos, t)
 	local last = run.last_move
 	return last and last.approach and last.pos and last.sent_t and t >= last.sent_t and t-last.sent_t < 0.24
 		and not shared.dc_dodger_pending and not shared.dc_spotlight_active
+		and scope.same_walk(last)
 		and last.sent_t >= (shared.dodge_until or 0)
 		and (last.pos-pos):Length2D() < (run.snap_physical and 90 or 64)
 end
@@ -251,13 +260,14 @@ local function move_to(pos, attack_move, skip_clip)
 	local last = run.last_move
 	local t = now()
 	attack_move = attack_move == true
-	local approach = (run.task=="approach" or run.task=="hunt" or run.task=="pull" or run.task=="optional")
+	local approach = approach_tasks[run.task]
 		and not attack_move and not skip_clip
 	if approach and scope.approaching(hero, pos, t) then return end
 	if run.backstage_since and run.task=="backstage" and not attack_move and last and last.pos
 		and last.attack==false and last.sent_t and t>=last.sent_t and t-last.sent_t<0.30
 		and (last.pos-pos):Length2D()<65 then return end
-	if last and last.pos and last.attack == attack_move and (last.pos - pos):Length2D() < 60 and t < last.until_t then
+	if last and last.pos and last.attack == attack_move and (last.pos - pos):Length2D() < 60 and t < last.until_t
+		and scope.same_walk(last) and not skip_clip then
 		if NPC.IsRunning(hero) then return end
 		if run.task=="to_exit" and last.sent_t and t>=last.sent_t and t-last.sent_t<0.16 then return end
 		if run.task=="pickup" and last.sent_t and t>=last.sent_t and t-last.sent_t<0.32 then return end
@@ -268,7 +278,8 @@ local function move_to(pos, attack_move, skip_clip)
 	local sent, actual, redirected, reason = order(attack_move and ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE or ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, pos, nil, skip_clip)
 	if sent == false or reason=="kept" then return end
 	pos = actual or pos
-	run.last_move = {pos = pos, attack = attack_move, approach = approach and not redirected, sent_t = t, until_t = t + 1.5}
+	run.last_move = {pos = pos, attack = attack_move, approach = approach and not redirected, sent_t = t, until_t = t + 1.5,
+		stamped=true,task=run.task,stage=run.stage_start_at,room=run.encounter,revive=run.revived}
 	shared.goal = {x = pos.x, y = pos.y, until_t = t + 2}
 end
 

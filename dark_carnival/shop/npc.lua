@@ -66,19 +66,25 @@ function B.find_item_option_card(panel, want_item)
 	return found
 end
 
--- Check Splashy's Plunge/Splash cards for a beneficial +PrimaryAttr / -DumpAttr offer (e.g. +30 STR / -20 INT on Axe).
--- Splashy uses the same translated title for six different stat exchanges.
--- A title lookup alone maps every Plunge to str_agi. Require the actual loss.
+-- Splashy uses the same translated title for six different exchanges.
 function B.splashy_trade(blob)
-	local s = upper(tostring(blob or ""):gsub("<[^>]+>", " "):gsub("–", "-"):gsub("−", "-"):gsub("—", "-"))
-	if not (s:find("PLUNGE",1,true) or s:find("SPLASH",1,true) or s:find("ПОГРУЖ",1,true) or s:find("ВСПЛЕСК",1,true)) then return end
-	local function stat(part)
-		if not part then return end
-		if part:find("STRENGTH",1,true) or part:find("СИЛ",1,true) then return "str" end
-		if part:find("AGILITY",1,true) or part:find("ЛОВК",1,true) then return "agi" end
-		if part:find("INTELL",1,true) or part:find("ИНТЕЛ",1,true) then return "int" end
+	local s=upper(tostring(blob or ""):gsub("<[^>]+>"," "):gsub("–","-"):gsub("−","-"):gsub("—","-"):gsub(" "," "):gsub(" "," "))
+	local plunge=s:find("PLUNGE",1,true) or s:find("ПОГРУЖ",1,true)
+	if not (plunge or s:find("%f[%a]SPLASH%f[%A]") or s:find("ВСПЛЕСК",1,true)) then return end
+	s=s:gsub("ПОТЕРЯТЬ%s+","-"):gsub("LOSE%s+","-"):gsub("GAIN%s+","+")
+		:gsub("([^%s:]+)%s*:%s*([%+%-]%s*%d+)","%2 %1"):gsub("(%d)%s+К%s+","%1 ")
+	local gain,loss,plus,minus
+	for sign,num,word in s:gmatch("([%+%-])%s*(%d+)%s*([^%s,%.;:]+)") do
+		local key
+		if word=="STR" or word=="STRENGTH" or word:find("^СИЛ") then key="str"
+		elseif word=="AGI" or word=="AGILITY" or word:find("^ЛОВКОСТ") then key="agi"
+		elseif word=="INT" or word:find("^INTELL") or word:find("^ИНТЕЛЛЕКТ") then key="int" end
+		if not key then return true end
+		if sign=="+" and not gain then gain,plus=key,tonumber(num)
+		elseif sign=="-" and not loss then loss,minus=key,tonumber(num)
+		else return true end
 	end
-	return true,stat(s:match("%+%s*%d+([^+%-]+)")),stat(s:match("%-%s*%d+([^+%-]+)"))
+	return true,gain,loss,not plunge and plus==10 and minus==5
 end
 
 function B.block_auto_affix(name,host)
@@ -117,8 +123,8 @@ function B.pick_splashy_card(panel, hero)
 			local t = text_of(c)
 			if t and t ~= "" then blob = blob .. " " .. t end
 		end)
-		local swap,gain,loss = B.splashy_trade(blob)
-		if swap and gain == want and loss and loss ~= "str" and loss ~= gain then best = p end
+		local swap,gain,loss,small = B.splashy_trade(blob)
+		if swap and small and gain == want and loss and loss ~= "str" and loss ~= gain then best = p end
 		return false
 	end)
 	return best
@@ -417,10 +423,10 @@ local function npc_target(panel)
 		local item_card = B.find_item_option_card(panel, want_item)
 		if item_card then return item_card, hint, false end
 	end
-	-- Splashy: prefer a beneficial +PrimaryAttr / -DumpAttr Plunge/Splash offer before falling back to gold!
+	-- Take only a confirmed +10 primary / -5 secondary trade. Never default to the first card.
 	if dnpc:find("splashy", 1, true) then
 		local sp_card = B.pick_splashy_card(panel, Heroes.GetLocal())
-		if sp_card then return sp_card, hint, false end
+		return sp_card or option_panel(panel,"splashy_gold"), sp_card and text_of(sp_card) or hint, false
 	end
 	if dnpc:find("egg_keeper", 1, true) or dnpc:find("egg", 1, true) then
 		local egg_opt = option_panel(panel, "egg_keeper_turn_in_egg") or option_panel(panel, "egg_keeper_take_egg")

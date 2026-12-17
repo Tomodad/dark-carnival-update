@@ -298,6 +298,21 @@ local function is_active_item(name, item_data)
 	return d ~= nil and d.act == true
 end
 
+-- Reject toggle-only and passive equipment even if the static catalogue
+-- lists the base item as active. Missing runtime flags retain its static fit.
+local function active_host(name,item,data)
+	if not is_active_item(name,data) then return false end
+	if item and Ability.IsPassive then
+		local ok,passive=pcall(Ability.IsPassive,item)
+		if ok and passive then return false end
+	end
+	if item and Ability.GetBehavior then
+		local ok,flags=pcall(Ability.GetBehavior,item,true)
+		if ok and type(flags)=="number" and flags>0 and ((flags & 512)~=0 or ((flags & 2)~=0 and (flags & 28)==0)) then return false end
+	end
+	return true
+end
+
 -- The value of an extra use is different from the item's resale value.
 -- A cheap, repeatable sprint has priority over a second Static Charge.
 -- The custom charge scroll can target Echo Sabre in the optional Kunkka build.
@@ -373,7 +388,7 @@ function M.free_sockets(hero,view,counts,by_item,ids,item_data)
         local slot=cell.slot
         local it=slot and slot>=0 and slot<=5 and NPC.GetItemByIndex(hero,slot)
         if it and Ability.GetName(it)~="item_moon_shard" then
-            local valid=is_active_item(Ability.GetName(it),item_data)
+            local valid=active_host(Ability.GetName(it),it,item_data)
             if sabre_space(Ability.GetName(it),cell,by_item and by_item[Entity.GetIndex(it)])>0 then sabre=1 end
             for _,sock in ipairs(cell.sockets or {}) do
                 if sock.empty then
@@ -564,7 +579,7 @@ function M.best_socket(view, aug, raw_name, hero, ctx)
 		local reserve=sabre_space(iname,cell,cell_affs)
 		local compatible=iname and iname~="item_moon_shard"
 			and (reserve~=1 or aug_kind=="extra_charge")
-			and (not needs_active or is_active_item(iname,ctx.item_data) or (aug_kind=="extra_charge" and reserve>0))
+			and (not needs_active or active_host(iname,item,ctx.item_data) or (aug_kind=="extra_charge" and reserve>0))
 			and (not amplifier or (real_n_sk or #cell.sockets)>1)
 		local keep = (compatible and keep_fn) and keep_fn(iname, prof, v, aug) or 0
 		local equipped = (cell.slot or 9) <= 5
@@ -728,7 +743,7 @@ function M.board_summary(hero, view, ctx)
 					end
 				end
 				-- Best active item for Doozy +1 Item Charge
-				if emp > 0 and (is_active_item(iname, ctx.item_data) or sabre_space(iname,cell,cell_affs)>0) then
+				if emp > 0 and (active_host(iname,item,ctx.item_data) or sabre_space(iname,cell,cell_affs)>0) then
 					local acs = charge_priority(iname,charged)
 					if acs > out.best_active_score then
 						out.best_active_score = acs

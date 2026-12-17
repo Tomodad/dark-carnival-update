@@ -660,6 +660,31 @@ function hb.aw_clone_mark_cast(cid, ab, t)
 end
 
 -- Full Turbo Tempest Double parallel controller (runs at ~16Hz via fight.micro_summons_tick & fight.micro_summons)
+local flux_mods={"modifier_arc_warden_flux_dc","modifier_arc_warden_flux"}
+local function needs_flux(unit,t)
+	return hb.aw_debuff_rem(unit,flux_mods,t)<=0.6
+end
+
+-- Don't park the double on its owner or send it through a dangerous lane.
+function hb.aw_rejoin_point(cx,cy,hx,hy,z,danger)
+	local span=dist(cx,cy,hx,hy)
+	if span<=200 then return end
+	local dx,dy=(cx-hx)/span,(cy-hy)/span
+	for _,side in ipairs({0,185,-185}) do
+		local x,y=hx+dx*145-dy*side,hy+dy*145+dx*side
+		if hb.aw_safe_pt(x,y,z,danger) then
+			local clear=true
+			if danger then
+				local n=math.min(24,math.ceil(dist(cx,cy,x,y)/100))
+				for i=1,n-1 do
+					if (danger(cx+(x-cx)*i/n,cy+(y-cy)*i/n) or 0)>0.25 then clear=false;break end
+				end
+			end
+			if clear then return Vector(x,y,z) end
+		end
+	end
+end
+
 function hb.arc_warden_micro_clone(hero, ctx)
 	local t = GameRules.GetGameTime()
 	if t < hb.clone_micro_t then hb.clone_micro_t, hb.clone_atk_t, hb.clone_busy_until = -99, -99, {} end
@@ -697,9 +722,26 @@ function hb.arc_warden_micro_clone(hero, ctx)
 			local c_focus = hb.pick_summon_focus(cx, cy, targets, ctx.focus)
 			local active_f = hb.aw_active_field(cx, cy, t)
 			local cast_acted = false
+			local threatened=hero_alive and (ctx.kiting or ctx.trapped or ctx.exit_rush or ctx.breakout
+				or Entity.GetHealth(hero)<0.30*Entity.GetMaxHealth(hero))
+			local cover=threatened and hb.find_ab(clone,{"arc_warden_flux_dc","arc_warden_flux"})
+			if cover and not NPC.HasState(clone,SILENCED) and ready(clone,cover) and Ability.IsCastable(cover,cmana)
+				and Ability.GetTargetTeam and has(Ability.GetTargetTeam(cover) or 0,TEAM_FRIENDLY_BIT)
+				and dist(cx,cy,hx,hy)<=hb.ab_range(clone,cover,700) and needs_flux(hero,t) then
+				cast_acted=hb.aw_clone_order(player,clone,Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET,hero,nil,cover,ctx)
+				if cast_acted then hb.aw_clone_mark_cast(cid,cover,t) end
+			end
+			if not cast_acted and threatened and remote and (ctx.exit_rush or ctx.breakout or dist(cx,cy,hx,hy)>950)
+				and not ctx.spotlight and not ctx.boss_fight and (not ctx.danger_fn or (ctx.danger_fn(cx,cy) or 0)<=0.25) then
+				local dest=hb.aw_rejoin_point(cx,cy,hx,hy,hz,ctx.danger_fn)
+				if dest and hb.aw_clone_order(player,clone,Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,dest,nil,ctx) then
+					cast_acted=true
+					hb.clone_busy_until[cid],hb.clone_target[cid]=t+0.22,nil
+				end
+			end
 
 			-- 0) If clone is right next to a rune that main hero isn't grabbing, pick it up!
-			local near_rune = hb.aw_clone_nearby_rune(clone, hero, hero_alive, ctx.danger_fn)
+			local near_rune = not threatened and hb.aw_clone_nearby_rune(clone, hero, hero_alive, ctx.danger_fn)
 			if near_rune and Enum.UnitOrder and Enum.UnitOrder.DOTA_UNIT_ORDER_PICKUP_RUNE then
 				cast_acted = hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_PICKUP_RUNE, near_rune, nil, nil, ctx)
 			end
@@ -793,11 +835,11 @@ function hb.arc_warden_micro_clone(hero, ctx)
 					local can_ally = has(tteam, TEAM_FRIENDLY_BIT)
 					local main_hp = hero_alive and (Entity.GetHealth(hero) / math.max(1, Entity.GetMaxHealth(hero))) or 1
 					local heal_tgt = nil
-					if can_ally and hero_alive and main_hp < 0.30 and dist(cx, cy, hx, hy) <= rng then
+					if can_ally and hero_alive and main_hp < 0.30 and needs_flux(hero,t) and dist(cx, cy, hx, hy) <= rng then
 						heal_tgt = hero
 					elseif can_ally then
 						local ally = hb.best_ally(clone, rng, "hurt", c_units)
-						if ally and (Entity.GetHealth(ally) / math.max(1, Entity.GetMaxHealth(ally))) < 0.28 then
+						if ally and needs_flux(ally,t) and (Entity.GetHealth(ally) / math.max(1, Entity.GetMaxHealth(ally))) < 0.28 then
 							heal_tgt = ally
 						end
 					end
@@ -880,7 +922,8 @@ function hb.arc_warden_micro_clone(hero, ctx)
 						end
 					elseif not stepped_in and hero_alive and dist(cx, cy, hx, hy) > 520 then
 						-- No enemies near clone yet: follow main hero into the next pack!
-						hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, Vector(hx, hy, hz), nil, ctx)
+						local dest=hb.aw_rejoin_point(cx,cy,hx,hy,hz,ctx.danger_fn)
+						if dest then hb.aw_clone_order(player,clone,Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,dest,nil,ctx) end
 					end
 				end
 			end

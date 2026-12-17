@@ -107,17 +107,19 @@ function F.step(t, money, key)
 		end
 	end
 	local hk = scope.hero_key():lower()
-	local cur = (not stalled or f.bought) and scope.affix_set() or {}
+	local cur,owners={},{}
+	if not stalled or f.bought then cur,owners=scope.affix_set() end
+	local own,uncertain=B.track_rewards(cur,owners or {},t)
 	local candidates = {}
 	local managed = next(slotted) ~= nil and next(counts) ~= nil
 	local queued = {}
 	for _, id in ipairs(B.loose_queue or {}) do queued[id]=true end
 	for id,name in pairs(cur) do
-		local known = queued[id] or (B.deferred_loose and B.deferred_loose[id]) or id==f.bought
+		local known = own[id] or queued[id] or (B.deferred_loose and B.deferred_loose[id]) or id==f.bought
 		-- The global ability list and shop_new_affixes include allies.
 		-- A generic affix seen there alone is not a placement candidate.
 		local own_skill=hk~="" and name:find("affix_"..hk.."_",1,true)
-		if (not stalled or id==f.bought) and (known or own_skill) and allowed(name,hk,known)
+		if (not uncertain[id] or id==f.bought) and (not stalled or id==f.bought) and (known or own_skill) and allowed(name,hk,known)
 			and not (B.perm_bad_affixes and B.perm_bad_affixes[id]) and not slotted[id] and not f.placed[id] and (f.misses[id] or 0)<2
 			and (managed or (known and not (B.slotted_affixes and B.slotted_affixes[id]))) then
 			local rank = id==f.bought and 4 or (own_skill and 3 or 2)
