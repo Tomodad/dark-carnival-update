@@ -246,13 +246,54 @@ local trident_pairs={
 	{"item_yasha_and_kaya","item_sange","item_recipe_dc_trident"},
 }
 local swords={item_kaya=true,item_sange=true,item_yasha=true}
-function B.recipe_parts(id,counts)
-	if id=="item_dc_trident" then
-		for _,recipe in ipairs(trident_pairs) do
-			if B.same_count(counts,recipe[1])>0 then return recipe end
+-- Each row is an entire recipe. Mixing the branches (e.g. a Bracer
+-- and a Null Talisman) cannot complete a Vambrace.
+local variants={
+	item_dc_trident={ITEM_DATA.item_dc_trident.parts,table.unpack(trident_pairs)},
+	item_power_treads={ITEM_DATA.item_power_treads.parts,
+		{"item_boots","item_gloves","item_robe"},
+		{"item_boots","item_gloves","item_boots_of_elves"}},
+	item_dc_vambrace={ITEM_DATA.item_dc_vambrace.parts,
+		{"item_null_talisman","item_null_talisman","item_recipe_dc_vambrace"},
+		{"item_wraith_band","item_wraith_band","item_recipe_dc_vambrace"}},
+	item_dc_apex={ITEM_DATA.item_dc_apex.parts,
+		{"item_dc_vambrace","item_mystic_staff","item_recipe_dc_apex"},
+		{"item_dc_vambrace","item_eagle","item_recipe_dc_apex"}},
+}
+-- Only these assembled intermediates can be required twice in one row.
+B.repeat_craft={}
+for _,row in ipairs(variants.item_dc_vambrace) do B.repeat_craft[row[1]]=true end
+function B.recipe_variants(id)
+	return variants[id] or variants[aliases[id]]
+end
+function B.recipe_parts(id,counts,candidate)
+	local choices=B.recipe_variants(id)
+	if not choices then return ITEM_DATA[id] and ITEM_DATA[id].parts or {} end
+	local best,score,complete=choices[1],-1,false
+	for _,row in ipairs(choices) do
+		local used,paid,remaining,match={},0,0,false
+		for _,part in ipairs(row) do
+			if not part:find("^item_recipe_") then
+				used[part]=(used[part] or 0)+1
+				if B.same_count(counts,part)>=used[part] then paid=paid+B.item_cost(part)
+				else
+					remaining=remaining+1
+					if B.same_item(part,candidate) then match=true end
+				end
+			end
+		end
+		local ready=remaining==0
+		local value=paid*4+(match and 1 or 0)
+		if (ready and not complete) or (ready==complete and value>score) then
+			best,score,complete=row,value,ready
 		end
 	end
-	return ITEM_DATA[id] and ITEM_DATA[id].parts or {}
+	return best
+end
+function B.recipe_token(id)
+	for _,part in ipairs((ITEM_DATA[id] or {}).parts or {}) do
+		if part:find("^item_recipe_") then return part end
+	end
 end
 function B.sword_covered(id,counts)
 	if not id or not counts then return false end
@@ -276,14 +317,19 @@ local parents_by_part={}
 do
 	local function index_parts(parent,id,depth)
 		local d=ITEM_DATA[id]
-		if not (d and d.parts) or depth>4 then return end
-		for _,p in ipairs(d.parts) do
-			local key=base_item(p)
-			local parents=parents_by_part[key] or {}
-			parents_by_part[key]=parents
-			parents[parent]=math.min(parents[parent] or 5,depth)
-			if not p:find("^item_recipe_") then index_parts(parent,p,depth+1) end
+		if not (d and d.parts) or depth>8 then return end
+		local function index_row(row)
+			for _,p in ipairs(row) do
+				local key=base_item(p)
+				local parents=parents_by_part[key] or {}
+				parents_by_part[key]=parents
+				parents[parent]=math.min(parents[parent] or 9,depth)
+				if not p:find("^item_recipe_") then index_parts(parent,p,depth+1) end
+			end
 		end
+		if variants[id] then
+			for _,row in ipairs(variants[id]) do index_row(row) end
+		else index_row(d.parts) end
 	end
 	for parent in pairs(ITEM_DATA) do index_parts(parent,parent,1) end
 end
@@ -293,7 +339,7 @@ function B.is_part_of(part,parent,depth)
 	local distance=parents and parents[parent]
 	if distance then
 		local at=distance+(depth or 1)-1
-		if at<=4 then return true,at end
+		if at<=8 then return true,at end
 	end
 	return false,nil
 end
@@ -420,6 +466,7 @@ function B.core_part_of(name, v, counts)
 		if depth and B.route_skip({item=cname,part_item=name},true) then return end
 		if not depth or B.same_count(counts,cname)>0 then return end
 		local cd = ITEM_DATA[cname]
+		if cd and cd.offer_only then return end
 		local is_boot = cd and cd.boots == true or false
 		-- If we already own T2/T3 boots (>= 900g, e.g. Arcane Boots), ONLY treat a boot parent as a core upgrade
 		-- if it actually upgrades OUR current boots (e.g. Arcane Boots -> Guardian Greaves), NOT Tranquils -> Bearing!
@@ -622,7 +669,7 @@ local function pair_info(name, counts, v)
 		if cname == "item_trident" and ITEM_DATA.item_dc_trident then return false end
 		if B.same_count(counts, cname) > 0 then return false end
 		local d = ITEM_DATA[cname]
-		if not (d and d.parts and #d.parts >= 2) then return false end
+		if not (d and d.parts and #d.parts >= 2) or d.offer_only then return false end
 		if d.boots and owned_boot_c >= 900 and owned_boot and not B.is_part_of(owned_boot, cname, 1) then
 			return false
 		end
@@ -637,7 +684,7 @@ local function pair_info(name, counts, v)
 		local matched_self = false
 		local has_real_sib, best_sib, best_sib_c = false, nil, 0
 		local missing_other, has_recipe = 0, false
-		for _, p in ipairs(d.parts) do
+		for _, p in ipairs(B.recipe_parts(cname,counts,name)) do
 			if p:find("^item_recipe_") then
 				has_recipe = true
 			elseif not matched_self and B.same_item(p, name) then
@@ -1829,14 +1876,19 @@ local function get_relic_part_map()
 		local rd = ITEM_DATA[relic]
 		if rd and type(rd.parts) == "table" then
 			local seen_p = {}
-			for _, p in ipairs(rd.parts) do
-				if not p:find("^item_recipe_") and not seen_p[p] then
-					seen_p[p] = true
-					local lst = map[p]
-					if not lst then lst = {}; map[p] = lst end
-					lst[#lst + 1] = relic
+			local function record(row)
+				for _, p in ipairs(row) do
+					if not p:find("^item_recipe_") and not seen_p[p] then
+						seen_p[p] = true
+						local lst = map[p]
+						if not lst then lst = {}; map[p] = lst end
+						lst[#lst + 1] = relic
+					end
 				end
 			end
+			if variants[relic] then
+				for _,row in ipairs(variants[relic]) do record(row) end
+			else record(rd.parts) end
 		end
 	end
 	B._relic_part_map = map
@@ -1861,7 +1913,7 @@ function B.target_relic_part(item, counts)
 			local rd = ITEM_DATA[relic]
 			if rd and type(rd.parts) == "table" then
 				local need_this, sib_owned, non_rec = 0, 0, 0
-				for _, p in ipairs(rd.parts) do
+				for _, p in ipairs(B.recipe_parts(relic,counts,item)) do
 					if not p:find("^item_recipe_") then
 						non_rec = non_rec + 1
 						if B.same_item(p, item) then
@@ -1876,7 +1928,8 @@ function B.target_relic_part(item, counts)
 					if have_this < need_this then
 						local ic = B.item_cost(item, 0)
 						if ic >= 600 or item:find("^item_dc_") or sib_owned > 0 then
-							if sib_owned > best_sib or (sib_owned == best_sib and non_rec < best_tot) then
+							if sib_owned > best_sib or (sib_owned == best_sib and (non_rec < best_tot
+								or (non_rec==best_tot and B.item_cost(relic)<B.item_cost(best_relic)))) then
 								best_relic, best_sib, best_tot = relic, sib_owned, non_rec
 							end
 						end

@@ -691,7 +691,7 @@ local function match_craftable_from_inv(price, counts, used_names)
 	if not (counts and price and price >= 0) then return nil, {} end
 	local best_name, best_parts, best_err = nil, nil, math.huge
 	for cname, d in pairs(ITEM_DATA) do
-		if cname~="item_trident" and d and d.parts and #d.parts >= 1 and not (used_names and used_names[cname])
+		if cname~="item_trident" and d and not d.offer_only and d.parts and #d.parts >= 1 and not (used_names and used_names[cname])
 			and B.same_count(counts, cname) == 0 then
 			local need = {}
 			local non_rec = 0
@@ -956,8 +956,10 @@ local function read_craftable_specials(specials, counts)
 		local item_name, consumed = cb.hint_item, {}
 		if item_name=="item_trident" then item_name="item_dc_trident" end
 		if item_name and ITEM_DATA[item_name] and ITEM_DATA[item_name].parts then
+			local used={}
 			for _, pp in ipairs(B.recipe_parts(item_name,counts)) do
-				if not pp:find("^item_recipe_") and B.same_count(counts or {}, pp) > 0 then
+				if not pp:find("^item_recipe_") and B.same_count(counts,pp)>(used[pp] or 0) then
+					used[pp]=(used[pp] or 0)+1
 					consumed[#consumed + 1] = pp
 				end
 			end
@@ -997,10 +999,10 @@ function B.inventory_crafts(specials,counts,inv_sig_cb)
 			local cached_sc = {}
 			local boot_br = B.owned_boot_branch and B.owned_boot_branch(counts) or nil
 			for cname, d in pairs(ITEM_DATA) do
-				if cname~="item_trident" and d and d.parts and #d.parts >= 2
+				if cname~="item_trident" and d and not d.offer_only and d.parts and #d.parts >= 2
 					and not (B.NEVER_BUY and B.NEVER_BUY[cname])
-					and not (B.EARLY_JUNK and B.EARLY_JUNK[cname])
-					and not (B.same_count and B.same_count(counts, cname) > 0)
+					and (B.repeat_craft[cname] and B.same_count(counts,cname)<2
+						or (not B.EARLY_JUNK[cname] and B.same_count(counts,cname)==0))
 					and not (boot_br and B.is_wrong_boot_sibling and B.is_wrong_boot_sibling(cname, boot_br)) then
 					local rec_p, need_ok, non_rec_n, parts_sum = nil, true, 0, 0
 					local rem = {}
@@ -1026,7 +1028,7 @@ function B.inventory_crafts(specials,counts,inv_sig_cb)
 							end
 						end
 					end
-					if need_ok and non_rec_n >= 2 then
+					if need_ok and (non_rec_n >= 2 or (rec_p and non_rec_n==1)) then
 						local rid, rprice, no_rec = nil, nil, false
 						if rec_p then
 							rid = ITEM_IDS[rec_p]
@@ -1036,7 +1038,7 @@ function B.inventory_crafts(specials,counts,inv_sig_cb)
 									or (sh:find("^dc_") and ITEM_IDS["item_recipe_" .. sh:gsub("^dc_", "")])
 									or ITEM_IDS["item_recipe_dc_" .. sh]
 							end
-							rprice = math.max(50, (d.c or 0) - parts_sum)
+							rprice = B.item_cost(rec_p,math.max(50, (d.c or 0) - parts_sum))
 						else
 							rid = ITEM_IDS[cname]
 							rprice = 0

@@ -42,7 +42,7 @@ local flex={
 }
 B.hero_flex=flex
 local function parts(id,pool,seen,depth)
-	if depth>4 or seen[id] then return 0 end
+	if depth>8 or seen[id] then return 0 end
 	seen[id]=true
 	local cost=0
 	for _,key in ipairs(B.recipe_parts(id,pool)) do
@@ -105,17 +105,49 @@ function B.plan_six(c,st,options)
 	-- The HUD shows six projected slots. The shop can offer any item in
 	-- the selected path, including a seventh alternative and its recipe.
 	p.flexible=mode=="adaptive" or strict
-	p.meta={}
-	local function include(id,grade)
-		if not id or not items[id] or (p.meta[id] or 0)>=grade then return end
-		p.meta[id]=grade
-		if owned(st,id) then return end
-		for _,part in ipairs(B.recipe_parts(id,st.counts)) do
-			if not part:find("^item_recipe_") then include(part,1) end
+	p.meta,p.required,p.counts={},{},st.counts
+	-- Index the whole route, but stop descending through an item already
+	-- held. Alternative rows share a budget; identical parts in one row
+	-- need distinct copies. An unfinished parent can require another copy
+	-- even when an unrelated finished parent already contains this part.
+	local function include(id,grade,need,depth)
+		if not id or not items[id] or depth>8 or id:find("^item_recipe_") then return end
+		p.meta[id]=math.max(grade,p.meta[id] or 0)
+		need[id]=(need[id] or 0)+1
+		if B.same_count(st.counts,id)>=need[id] then return end
+		local choices=B.recipe_variants(id)
+		local selected=B.recipe_parts(id,st.counts)
+		local function descend(row,out)
+			for _,key in ipairs(row) do include(key,1,out,depth+1) end
+		end
+		if not choices then descend(selected,need);return end
+		local seen={}
+		for _,row in ipairs(choices) do
+			local candidate
+			for _,key in ipairs(row) do
+				if not key:find("^item_recipe_") and not owned(st,key) then candidate=key end
+			end
+			local active=B.recipe_parts(id,st.counts,candidate)
+			if not seen[active] then
+				seen[active]=true
+				local tmp={}
+				descend(active,tmp)
+				for key,n in pairs(tmp) do need[key]=math.max(n,need[key] or 0) end
+			end
 		end
 	end
-	for _,id in ipairs(route.items) do include(id,2) end
-	include(route.boot,2)
+	local function target(id)
+		if not id or not items[id] or B.excluded(id) or B.is_banned_item(id,c.view)
+			or (not owned(st,id) and B.conflicting_boot(id,st.counts)) then return end
+		for key,n in pairs(st.counts) do
+			if n>0 and key~=id and B.is_part_of(id,key) then return end
+		end
+		local need={}
+		include(id,2,need,1)
+		for key,n in pairs(need) do p.required[key]=math.max(n,p.required[key] or 0) end
+	end
+	for _,id in ipairs(route.items) do target(id) end
+	target(route.boot)
 	local pool,by={},{}
 	local boot_branch=B.owned_boot_branch(st.counts)
 	local function add(id,w,why)
@@ -129,7 +161,7 @@ function B.plan_six(c,st,options)
 		local done=owned(st,id)
 		if B.excluded(id) or B.route_reject(id,bias) or (not done and (B.conflicting_boot(id,st.counts) or B.is_banned_item(id,c.view))) then return end
 		if not done then
-			if mode=="adaptive" and h=="techies" and not p.meta[id] and why~="priority" then return end
+			if p.flexible and not p.meta[id] and why~="priority" and why~="fallback" then return end
 			for key,n in pairs(st.counts) do
 				if n>0 and key~=id and B.is_part_of(id,key) then return end
 			end
@@ -181,12 +213,13 @@ function B.plan_six(c,st,options)
 		if bias.held.flak_bombs and c.packs or bias.held.moonstrider_saddle then add("item_mjollnir",124,"affix") end
 		if h=="ursa" and c.packs and not c.boss then add("item_bfury",111,"packs") end
 	end
-	if strict then
+	if p.flexible then
 		-- Some routes list both a final item and its component. Fill a gap
 		-- only with equipment observed on this hero in the same data feed.
 		for i,other in ipairs(B.meta_routes[h]) do
 			if other~=route then
-				for j,id in ipairs(other.items) do add(id,60-i*2-j,"fallback") end
+				for j,id in ipairs(other.items) do add(id,40-i*2-j,"fallback") end
+				if not route.boot then add(other.boot,42-i,"fallback") end
 			end
 		end
 	else
@@ -215,6 +248,7 @@ function B.plan_six(c,st,options)
 			end
 		end
 		r.weight=r.base+adjust
+		if p.flexible and r.reason=="fallback" then r.weight=r.base-100 end
 		if mode=="adaptive" and p.meta[id]==2 and r.base<180 then
 			r.weight=r.weight+44
 		end
@@ -229,6 +263,7 @@ function B.plan_six(c,st,options)
 			p.slots[#p.slots+1]=r
 			r.index=#p.slots
 			p.by[r.id]=r
+			if p.flexible and r.reason=="fallback" then target(r.id) end
 		elseif not same and r.base>=70 then p.alternatives[r.id]=true end
 	end
 	local left=clone(st)
@@ -247,7 +282,7 @@ function B.plan_six(c,st,options)
 		r.visits=math.ceil(math.max(0,p.forecast-cash)/income)
 		if not r.done then
 			local function index(key,depth)
-				if depth>4 then return end
+				if depth>8 then return end
 				for _,part in ipairs(B.recipe_parts(key,st.counts)) do
 					if items[part] and not part:find("^item_recipe_") and not p.path[part] then
 						p.path[part]=r
@@ -280,16 +315,38 @@ function B.meta_grade(c,o)
 end
 function B.plan_allows(c,o)
 	local p=c and c.six
+	if o.recipe_only and not (p and p.flexible and B.same_count(p.required,o.item)>0) then return false end
 	if not p or not p.flexible or not o.item or (o.manual_pin and ui.manual_pin:Get()) or o.is_ach_relic or o.is_ach_relic_part or o.tag=="ach_souvenir" then return true end
 	local id=o.parent_item or o.item
 	if B.meta_grade(c,o)>0 or B.wanted(id) then return true end
 	if id:find("^item_dark_carnival_relic_") then return o.souvenir_rank~=nil end
-	if not items[id] or id:find("^item_dark_carnival_") or scope.TOOL_GOLD[id] or id=="item_aghanims_shard" then return true end
-	if p.strict then return p.by[id]~=nil or p.path[id]~=nil end
-	-- Adaptive routes can fill situational gaps. Techies has a complete
-	-- caster path (including escape and CDR) in all four variants.
-	return p.hero~="techies"
+	if o.kind=="life" or o.kind=="scroll" or scope.TOOL_GOLD[id] or id=="item_aghanims_shard" then return true end
+	local row=p.by[id] or p.path[id]
+	return row~=nil and row.reason=="priority" and not row.done
 end
+
+function B.needs_copy(c,id,counts)
+	local p=c and c.six
+	if not (p and p.flexible and p.required and id) then return false end
+	local n=B.same_count(counts or p.counts,id)
+	return n>0 and n<B.same_count(p.required,id)
+end
+
+function B.plan_covered(c,o,counts)
+	local p=c and c.six
+	local id=o.item
+	if not (p and p.flexible and p.required and id and items[id]) or o.kind=="scroll"
+		or o.kind=="life" or scope.TOOL_GOLD[id] or id=="item_aghanims_shard" then return false end
+	counts=counts or p.counts
+	local n=B.same_count(counts,id)
+	if n>0 then return not B.needs_copy(c,id,counts) end
+	if B.same_count(p.required,id)>0 then return false end
+	for key,num in pairs(counts) do
+		if num>0 and B.is_part_of(id,key) then return true end
+	end
+	return false
+end
+
 -- Hold the attack component for a planned Trident. On a spell build
 -- buying it before the other two pieces ties up gold and a main slot.
 function B.trident_part(c,o,counts)

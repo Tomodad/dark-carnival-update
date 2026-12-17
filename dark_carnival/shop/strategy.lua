@@ -324,7 +324,13 @@ function B.prepare_route(c,st,options)
 		B.adapt_route(c,st,B.boss_hint(c))
 		c.six=B.plan_six(c,st,options)
 		if c.six then
-			if c.six.strict then c.targets={} end
+			if c.six.flexible then
+				c.targets,c.preferred={},{}
+				for id,grade in pairs(c.six.meta) do
+					if grade==2 then c.targets[id]=true end
+					c.preferred[id]=true
+				end
+			end
 			for _,r in ipairs(c.six.slots) do
 				c.targets[r.id],c.preferred[r.id]=true,true
 			end
@@ -655,9 +661,10 @@ function B.shop_gain(o,st,ctx,trial)
 	if B.sword_covered(o.item,st.counts) or B.sword_covered(o.part_item,st.counts) then
 		o.defer="sword_owned";return -9999
 	end
+	if B.plan_covered(ctx,o,st.counts) then o.defer="covered_part";return -9999 end
 	if B.excluded(o.item) or B.excluded(o.part_item) then o.defer="user_ban";return -9999 end
 	local raw,rep=o.worth(st,trial and o or nil)
-	if not B.plan_allows(ctx,o) then o.defer="strict";return -9999 end
+	if not B.plan_allows(ctx,o) then o.defer=B.purchase_block(o.item) or "strict";return -9999 end
 	if not raw then return -9999,rep end
 	-- The achievement bonus must never pay for displacing a finished core.
 	if (o.is_ach_relic or o.is_ach_relic_part) and type(rep)=="table" and not rep.raw and (rep.cost or 0)>=1500 then
@@ -665,7 +672,12 @@ function B.shop_gain(o,st,ctx,trial)
 		return -9999,rep
 	end
 	local floor,source
-	if not rep and not o.is_ach_relic and not o.is_ach_relic_part then floor,source=route_value(o,st,ctx,raw) end
+	if not rep and not o.is_ach_relic and not o.is_ach_relic_part then
+		floor,source=route_value(o,st,ctx,raw)
+		if B.needs_copy(ctx,o.item,st.counts) and raw>=0 and o.aug_fit~="curse" and (st.free or 0)>0 then
+			floor,source=math.max(floor or 0,math.min(B.item_cost(o.item),o.cost or 0)*1.15),"upgrade"
+		end
+	end
 	local value,defer,why=B.strategy_gain(o,raw,st,ctx)
 	if floor and not defer and value<floor then value,why=floor,source end
 	o.defer,o.strategy=defer,why

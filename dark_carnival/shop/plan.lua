@@ -21,15 +21,18 @@ local function card_option(offer, prof, v, init_state)
 	if init_state and init_state.counts then
 		for k, cnt in pairs(init_state.counts) do if cnt > 0 then rem_inv[k] = cnt end end
 	end
-	for _, part in ipairs(offer.parts) do
-		if part.owned then
-			if part.item then
-				consumed[#consumed + 1] = part.item
-				for ok, ocnt in pairs(rem_inv) do
-					if ocnt > 0 and B.same_item(ok, part.item) then rem_inv[ok] = ocnt - 1; break end
-				end
+	-- Reserve explicitly owned rows first. With two Hyperstones a later
+	-- owned row must not donate the same inventory item to the first row.
+	for _,part in ipairs(offer.parts) do
+		if part.owned and part.item then
+			consumed[#consumed+1]=part.item
+			for key,n in pairs(rem_inv) do
+				if n>0 and B.same_item(key,part.item) then rem_inv[key]=n-1;break end
 			end
-		else
+		end
+	end
+	for _, part in ipairs(offer.parts) do
+		if not part.owned then
 			-- Also detect owned components in backpack or with socketed affixes even if Panorama omitted OwnedItem class
 			local inv_match = nil
 			if part.item and not part.recipe then
@@ -505,7 +508,10 @@ function B.craft_option(entry, prof, v, init_state)
 		end
 		return entry
 	end
-	local is_banned = B.NEVER_BUY[item] == true or B.EARLY_JUNK[item] == true
+	-- A second Band, Bracer or Null can finish Vambrace. Validate against
+	-- the selected route once prepare_route has populated the plan.
+	entry.recipe_only=B.repeat_craft[item]
+	local is_banned = B.NEVER_BUY[item] == true or (B.EARLY_JUNK[item] and not entry.recipe_only)
 	entry.worth = function(state,trial)
 		local entry=trial or entry
 		if is_banned then return -9999 end

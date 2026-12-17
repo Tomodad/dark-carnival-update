@@ -3675,6 +3675,35 @@ local function shopChecks3898()
                         end
                     end
                     assert(boots<=1 and hits>=2,why.." meta "..hits)
+                    assert(p.flexible==(index<=2),why)
+                    if p.flexible then
+                        local hero_items,branch={},{}
+                        for _,path in ipairs(paths) do
+                            if path.boot then hero_items[path.boot]=true end
+                            for _,id in ipairs(path.items) do hero_items[id]=true end
+                        end
+                        if r.boot then branch[r.boot]=true end
+                        for _,id in ipairs(r.items) do branch[id]=true end
+                        for id,grade in pairs(p.meta) do
+                            if grade==2 then
+                                assert(hero_items[id] and (branch[id] or (p.by[id] and p.by[id].reason=="fallback")),why.." stray target "..id)
+                            else
+                                local found=false
+                                for parent,g in pairs(p.meta) do
+                                    if g==2 and B.is_part_of(id,parent) then found=true;break end
+                                end
+                                assert(found,why.." stray part "..id)
+                            end
+                            assert(B.plan_allows(c,{item=id}),why.." denied "..id)
+                        end
+                        for id,row in pairs(s.ITEM_DATA) do
+                            if row.parts and not p.open[id] and not s.TOOL_GOLD[id] and B.meta_grade(c,{item=id})==0
+                                and not B.wanted(id) and id~="item_aghanims_shard" then
+                                assert(not B.plan_allows(c,{item=id,kind="craft",is_core=true,is_upgrade=true}),why.." off-plan "..id)
+                                assert(not B.plan_allows(c,{item=row.parts[1],parent_item=id,kind="part"}),why.." partial "..id)
+                            end
+                        end
+                    end
                     local chosen={item=p.next.id,cost=2000}
                     assert(B.plan_rank(c,chosen)>0 and B.plan_gain(chosen,2200,nil,st,c)>2200,why)
                     n=n+1
@@ -3682,6 +3711,84 @@ local function shopChecks3898()
             end
         end
         assert(n==702)
+        do
+            setup("ursa")
+            s.ui.build_mode:Set(1)
+            local path=B.meta_routes.ursa[1]
+            local band={item="item_wraith_band"}
+            for k=0,2 do
+                local bag={counts={item_wraith_band=k},equipped={},money=3800,free=6-k,backpack={}}
+                local c=context("ursa",path,bag)
+                assert(c.six.required.item_wraith_band==2 and B.plan_allows(c,band),"Treads via Vambrace")
+                assert(B.needs_copy(c,band.item)==(k==1) and B.plan_covered(c,band)==(k==2),"band #"..k)
+                if k>0 then assert(not B.plan_allows(c,{item="item_bracer"}),"mixed Vambrace") end
+            end
+            local bag={counts={item_treads_of_ermacor=1},equipped={},money=3800,free=5,backpack={}}
+            local c=context("ursa",path,bag)
+            assert(B.plan_covered(c,band) and B.plan_covered(c,{item="item_dc_vambrace"}),"finished Treads")
+            local seq=0
+            local function craft(id,counts)
+                local spec={crafts={}}
+                seq=seq+1
+                B.inventory_crafts(spec,counts,"recipes412_"..seq)
+                for _,cr in ipairs(spec.crafts) do if cr.item==id then return cr end end
+            end
+            local bag2={counts={item_wraith_band=1,item_circlet=1,item_slippers=1},equipped={},money=3800,free=3,backpack={}}
+            local c2=context("ursa",path,bag2)
+            local second=assert(craft("item_wraith_band",bag2.counts),"recipe for second Wraith Band")
+            B.craft_option(second,s.hero_profile(),B.stats_view(),bag2)
+            assert(B.plan_allows(c2,second) and not B.plan_allows(c,second) and not B.plan_allows(nil,second))
+            assert(B.shop_gain(second,bag2,c2)>second.cost,"second Band must be worth crafting")
+            local recipes,dupes=0,0
+            for id,data in pairs(s.ITEM_DATA) do
+                if data.parts then
+                    recipes=recipes+1
+                    local counts={}
+                    for _,key in ipairs(data.parts) do
+                        if not key:find("^item_recipe_") then
+                            counts[key]=(counts[key] or 0)+1
+                            if counts[key]==2 then
+                                dupes=dupes+1
+                                local cc={six={flexible=true,required={[key]=2},counts={[key]=1}}}
+                                assert(B.needs_copy(cc,key) and not B.plan_covered(cc,{item=key}),id)
+                                assert(B.plan_covered(cc,{item=key},{[key]=2}),id)
+                            end
+                        end
+                    end
+                    assert(#B.recipe_parts(id,counts)==#data.parts,id)
+                end
+            end
+            assert(recipes==175 and dupes==9,recipes.."/"..dupes)
+            for _,id in ipairs({"item_power_treads","item_dc_apex","item_dc_vambrace"}) do
+                local variants=B.recipe_variants(id)
+                assert(#variants==3)
+                for _,row in ipairs(variants) do
+                    local counts={}
+                    for _,key in ipairs(row) do
+                        if not key:find("^item_recipe_") then
+                            counts[key]=(counts[key] or 0)+1
+                            assert(B.is_part_of(key,id),id..key)
+                        end
+                    end
+                    assert(B.recipe_parts(id,counts)==row,id)
+                    assert(craft(id,counts),"missing craft "..id)
+                end
+            end
+            assert(not craft("item_dc_vambrace",{item_wraith_band=1,item_null_talisman=1}))
+            assert(not craft("item_moon_shard",{item_hyperstone=1}))
+            assert(craft("item_moon_shard",{item_hyperstone=2}))
+            assert(B.recipe_token("item_travel_boots_2")=="item_recipe_travel_boots")
+            assert(B.recipe_token("item_necronomicon_3")=="item_recipe_necronomicon")
+            for level=2,5 do assert(B.recipe_token("item_dagon_"..level)=="item_recipe_dagon") end
+            assert(B.is_part_of("item_point_booster","item_dagon_5"))
+            local card={item="item_moon_shard",slot=2,price=2000,parts={
+                {index=0,item="item_hyperstone",price=2000},{index=1,item="item_hyperstone",owned=true,price=0}},augments={}}
+            B.card_option(card,c.prof,{}, {counts={item_hyperstone=1}})
+            assert(not card.parts[1].owned and card.parts[2].owned and card.parts_sum==2000,"one Hyperstone counted twice")
+            B._synth_craft_sig,B._synth_craft_list=nil,nil
+            s.ui.build_mode:Set(5)
+            io.stdout:write("4.1.2: 175 recipes, 9 repeated parts, 234 Battlepass plans, alternative recipes OK\n")
+        end
         do
             setup("techies")
             for mode=0,1 do
@@ -3885,21 +3992,37 @@ local function shopChecks3898()
             o.gain,o.replaced=B.shop_gain(o,st,c)
             return o
         end
-        local eul=card(0,"item_cyclone",2710,{1250,560,225,675},"ursa_enrage_duration")
-        local charm=card(1,"item_dc_quickening_charm",600,{0,600})
-        local mage=card(2,"item_mage_slayer",2200,{0,900,950,350},"ursa_fury_swipes_dc_max_swipe_stack","Strength: -3")
-        local band=card(3,"item_wraith_band",755,{155,390,210},"ursa_fury_swipes_dc_damage_per_stack","Mana: -30")
-        local job={view=view,ctx=c,specials={scrolls={}}}
-        local step=B.plan_shop({eul,charm,mage,band},7422,B.sim_state(st),prof,job)
-        for i=1,15 do if step() then break end end
-        local bought={}
-        for _,o in ipairs(job.picked) do bought[o.item]=true end
-        for _,o in ipairs({eul,charm,mage,band}) do
-            io.stdout:write("Ursa R6 "..o.item.." "..tostring(o.gain).." "..tostring(o.tag).." "..tostring(o.defer).." bought="..tostring(bought[o.item]).."\n")
+        local function compare_cards()
+            local eul=card(0,"item_cyclone",2710,{1250,560,225,675},"ursa_enrage_duration")
+            local charm=card(1,"item_dc_quickening_charm",600,{0,600})
+            local mage=card(2,"item_mage_slayer",2200,{0,900,950,350},"ursa_fury_swipes_dc_max_swipe_stack","Strength: -3")
+            local band=card(3,"item_wraith_band",755,{155,390,210},"ursa_fury_swipes_dc_damage_per_stack","Mana: -30")
+            local job={view=view,ctx=c,specials={scrolls={}}}
+            local step=B.plan_shop({eul,charm,mage,band},7422,B.sim_state(st),prof,job)
+            for i=1,15 do if step() then break end end
+            local bought={}
+            for _,o in ipairs(job.picked) do bought[o.item]=true end
+            for _,o in ipairs({eul,charm,mage,band}) do
+                io.stdout:write("Ursa R6 "..o.item.." "..tostring(o.gain).." "..tostring(o.tag).." "..tostring(o.defer).." bought="..tostring(bought[o.item]).."\n")
+            end
+            return job,bought,eul,charm,mage
         end
+        local job,bought,eul,charm,mage=compare_cards()
+        -- Fury Swipes builds Treads of Ermacor via Vambrace. A bonus
+        -- on an unrelated Eul, Charm or Mage Slayer cannot change that.
+        assert(bought.item_wraith_band and job.left==6667,"only a meta component")
+        assert(eul.defer=="strict" and charm.defer=="strict" and mage.defer=="strict")
+        local mode=s.ui.build_mode:Get()
+        s.ui.build_mode:Set(2)
+        c=B.shop_context(prof,view)
+        c.hurt=true
+        B.prepare_route(c,st)
+        job,bought=compare_cards()
         assert(bought.item_dc_quickening_charm and not bought.item_mage_slayer,"one Perseverance")
         assert(bought.item_wraith_band and bought.item_cyclone,"useful affixes")
         assert(job.left==3357)
+        s.ui.build_mode:Set(mode)
+        B.prepare_route(c,st)
         s.shop.strategy,s.shop.specials=c,{reroll_ready=true,reroll=0}
         s.shop.state=st
         local other={kind="offer",item="item_assault",cost=4100}
@@ -3934,6 +4057,18 @@ local function shopChecks3898()
             local c=B.shop_context(prof)
             c.hurt=true
             B.prepare_route(c,st)
+            -- Survival retains the broader defensive policy. In meta modes
+            -- even heavy incoming damage cannot inject unrelated equipment.
+            assert(c.six.flexible and B.build_mode()=="adaptive")
+            if B.meta_grade(c,{item=policy.defense})==0 then
+                assert(not B.plan_allows(c,{item=policy.defense}),key.." unplanned defense")
+            end
+            local prior_mode=s.ui.build_mode:Get()
+            s.ui.build_mode:Set(2)
+            c=B.shop_context(prof)
+            c.hurt=true
+            B.prepare_route(c,st)
+            s.ui.build_mode:Set(prior_mode)
             assert(c.targets[policy.defense],key.." protection "..policy.defense)
             for _,items in ipairs({policy.core,policy.attack,policy.spell}) do
                 for _,id in ipairs(items) do assert(s.ITEM_DATA[id],key.." "..id) end
@@ -4017,7 +4152,11 @@ local function shopChecks3898()
         assert(v.held.frogling_flippers and not v.held.tailwind)
         local c=B.shop_context(s.hero_profile())
         B.prepare_route(c,{counts={},equipped={},money=5520,free=6})
+        assert(c.edges.item_heart>0.2 and not B.plan_allows(c,{item="item_heart"}))
+        s.ui.build_mode:Set(2)
+        B.prepare_route(c,{counts={},equipped={},money=5520,free=6})
         assert(c.targets.item_heart and c.edges.item_heart>0.2)
+        s.ui.build_mode:Set(1)
         reset()
         io.stdout:write("4.0.9: 31 shop profiles, 125 hero souvenirs, 557 hero affixes, 238 souvenir affixes, role switches and overrides OK\n")
     end
@@ -4307,7 +4446,7 @@ local function shopChecks3898()
         assert(need("sniper",true).item_skadi and not need("sniper",false).item_skadi)
         assert(need("muerta",true,0.2).item_dc_paladin_sword and not need("muerta",true,0.8).item_dc_paladin_sword)
         assert(need("mars",false).item_sange_and_yasha)
-        assert(need("ursa",true,nil,true).item_bfury and not need("ursa",true,nil,false).item_bfury)
+        assert(need("ursa",true,nil,true).item_bfury and need("ursa",true,nil,false).item_bfury,"Ursa: Battle Fury remains in the selected Battlepass path")
         sh.round_num=12
         local c=B.shop_context({hero="ursa",attacker=true,ranged=false})
         B.prepare_route(c,state)
