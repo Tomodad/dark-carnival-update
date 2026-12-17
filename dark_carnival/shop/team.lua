@@ -196,6 +196,10 @@ function B.purchase_block(name,refresh)
 	if type(name)~="string" then return end
 	if name:sub(1,12)=="item_recipe_" then name="item_"..name:sub(13) end
 	if B.excluded and B.excluded(name) then return "user_ban" end
+	if B.kunkka_sabre() then
+		if name=="item_harpoon" or name=="item_dragon_lance" then return "keep_sabre" end
+		if name=="item_echo_sabre" and NPC.GetItem(Heroes.GetLocal(),"item_dragon_lance",true) then return "lance_owned" end
+	end
 	if B.skip_souvenir(name) then return "skip_souvenir" end
 	if name=="item_mask_of_madness" or name=="item_dc_mask_of_madness"
 		or name=="item_slippers_of_the_abyss" or name=="item_dc_slippers_of_the_abyss" then
@@ -341,6 +345,7 @@ function B.souvenir_fit(key,prof)
 	if B.skip_souvenir(key) then return 0 end
 	local hero=Heroes.GetLocal()
 	if hero and use("assets.dc_fight").has_relic(hero,key) then return 0 end
+	if key=="kraken_shell" and B.kunkka_sabre() then return 1.45 end
 	if not prof then return 1 end
 	local role=(B.pve_profiles[prof.hero or hero_key()] or {})[1]
 	if key=="berserkers_blood" then

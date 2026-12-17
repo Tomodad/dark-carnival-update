@@ -1266,6 +1266,7 @@ function B.keep_score(name, prof, v, aug)
 	local c = B.item_cost(name, 1500)
 	local bw, st, ef = item_worth(name, prof, 0, c)
 	local score = bw or c
+	if name=="item_echo_sabre" and B.kunkka_sabre() and not aug then return math.max(score,6500) end
 	-- Consumable Moon Shard should never outrank permanent equipped items for augment socketing
 	if name == "item_moon_shard" then
 		return score * 0.22
@@ -1298,7 +1299,8 @@ function B.keep_score(name, prof, v, aug)
 			score = score + (st or 0) * 0.8
 		elseif id:find("active_bonus", 1, true) or id:find("extra_charge", 1, true) then
 			local d = ITEM_DATA[name]
-			if d and d.act and not B.TOGGLE_ONLY_ACT[name] then score = score + (ef or 0) * 0.7 + 1200 else score = score * 0.25 end
+			if name=="item_echo_sabre" and id:find("extra_charge",1,true) and B.kunkka_sabre() then score=score+7500
+			elseif d and d.act and not B.TOGGLE_ONLY_ACT[name] then score = score + (ef or 0) * 0.7 + 1200 else score = score * 0.25 end
 		elseif v and v.augments then
 			local matched = STATS.match_augment(v, aug.ability, aug.lines or {})
 			local arow = matched and v.augments[matched]
@@ -1443,6 +1445,11 @@ local function augment_worth(aug, host, prof, v, state)
 		aug.fit = (pct >= 20 and best_st >= 1800) and "great" or (w >= 260 and "good" or "weak")
 		return w, false, top_scroll and best_st >= 2400
 	elseif id:find("active_bonus", 1, true) or id:find("extra_charge", 1, true) then
+		if id:find("extra_charge",1,true) and B.kunkka_sabre() and not B.excluded("item_echo_sabre")
+			and (host=="item_echo_sabre" or (not host and state and (state.sabre_socket or 0)>0)) then
+			aug.fit="great"
+			return 3200,false,true
+		end
 		local host_data = host and ITEM_DATA[host]
 		local best_ef, has_act = 0, false
 		if host then
@@ -1908,18 +1915,19 @@ local function inventory_state(prof, v, need_sockets)
 		local gm=B.game_mode()
 		local esig = (B.inv_signature and B.inv_signature() or "") .. "@" .. tostring(B.socket_changed_at or 0)
 		if B._emp_sock_sig == esig and B._emp_sock_val ~= nil and B._emp_charge~=nil and os.clock()<(B._emp_until or 0) then
-			state.empty_sockets,state.charge_sockets=B._emp_sock_val,B._emp_charge
+			state.empty_sockets,state.charge_sockets,state.sabre_socket=B._emp_sock_val,B._emp_charge,B._emp_sabre
 			state.sockets_known,state.amplifier_sockets=B._emp_known,B._emp_amplifier
 		else
 			local gview=B.read_grid(true)
 			local aug=B.AUG or use("assets.dc_augments")
 			local by,_,counts,ids=aug.read_affix_manager(gm)
-			local emp,charge,known,amplifier=aug.free_sockets(hero,gview,counts,by,ids,ITEM_DATA)
+			local emp,charge,known,amplifier,sabre=aug.free_sockets(hero,gview,counts,by,ids,ITEM_DATA)
 			B.run_vector(by)
 			-- Never memoize a missing panel while Panorama is still opening.
 			B._emp_sock_sig=known and esig or nil
 			B._emp_until,B._emp_known=os.clock()+1.5,known
 			B._emp_sock_val,B._emp_charge=emp,charge
+			B._emp_sabre,state.sabre_socket=sabre,sabre
 			B._emp_amplifier,state.amplifier_sockets=amplifier,amplifier
 			state.empty_sockets,state.charge_sockets,state.sockets_known=emp,charge,known
 		end

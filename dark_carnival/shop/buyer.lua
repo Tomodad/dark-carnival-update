@@ -1906,7 +1906,7 @@ function B.manage_pins(money,reserve)
 		local want_aug_pin, all_weak_or_curse = false, true
 		if not final_s then
 			for _, sc in ipairs(sp.scrolls or {}) do
-				if not sc.is_curse and sc.price and sc.price > 0 and not (sc.needs_active and (not st or (st.charge_sockets or 0)<1))
+				if not sc.is_curse and sc.price and sc.price > 0 and B.scroll_fits(sc,st)
 					and not (sc.needs_neighbors and (not st or (st.amplifier_sockets or 0)<1)) then
 					local strong = sc.top_scroll or (sc.aug and (sc.aug.worth or 0) >= sc.price * 1.05)
 					if strong and emp > 0 and sc.price > money then
@@ -2328,6 +2328,31 @@ function B.reroll_visit(round,hero,t)
 	B.shop_rerolls_done=buyer.rerolls or 0
 end
 
+-- Called only after buying and pin management. A locked card will survive a roll.
+local function free_search(sp,st,can_socket)
+	local c=shop.strategy or {}
+	local open=false
+	for _,o in ipairs(shop.offers or {}) do
+		local id=o.item
+		if not id then return false end
+		if not o.pinned then
+			open=true
+			if not B.is_banned_item(id,shop.view) and B.count_owned(id)==0 then
+				if B.wanted(id) or B.target_relic(id) or o.is_ach_relic or o.is_ach_relic_part then return false end
+				if not o.defer and o.aug_fit~="curse" and (o.is_core or o.is_upgrade
+					or id==c.finish or (c.targets and c.targets[id]) or (o.mult or 0)>=1) then return false end
+			end
+		end
+	end
+	if not sp.aug_pinned and can_socket then
+		for _,sc in ipairs(sp.scrolls or {}) do
+			if not sc.is_curse and B.scroll_fits(sc,st) and (sc.top_scroll
+				or (sc.extra_charge and (st.sabre_socket or 0)>0)) then return false end
+		end
+	end
+	return open
+end
+
 function B.can_reroll(money, life, want_max_life)
 	if not (ui.auto_reroll and ui.auto_reroll:Get()) then return false, nil end
 	if buyer.reroll_blocked then return false, nil end
@@ -2358,6 +2383,7 @@ function B.can_reroll(money, life, want_max_life)
 		return false, nil
 	end
 	local cost = sp.reroll
+	if ui.free_search:Get() and (cost~=0 or (shop.save_target and not shop.save_target.pinned)) then return false,nil end
 	if cost < 0 or cost > money then return false, nil end
 	local st = shop.state
 	local cap_n = B.owned_cap_count(st)
@@ -2383,6 +2409,10 @@ function B.can_reroll(money, life, want_max_life)
 	local aug_pinned = sp.aug_pinned == true
 	if cost == 0 then
 		if (buyer.free_rerolls or 0) >= 6 then return false, nil end
+		if ui.free_search:Get() then
+			if free_search(sp,st,has_open_sockets) then return true,0 end
+			return false,nil
+		end
 		-- Skip even a free reroll if literally every item slot AND augments are pinned (or no open sockets)
 		if unpinned_offers == 0 and (aug_pinned or not has_open_sockets) then return false, nil end
 		local any_buyable_now = false
@@ -2509,8 +2539,12 @@ function B.can_reroll(money, life, want_max_life)
 	return false, nil
 end
 
-function B.trigger_reroll(way)
+function B.trigger_reroll(way,cost)
 	local panel = shop.specials and shop.specials.reroll_panel
+	if cost==0 or ui.free_search:Get() then
+		if way~=1 or cost~=0 or not panel or not panel:IsValid() or not B.live_free_roll(panel) then return false end
+		return click(B.REROLL_JS_1,panel)
+	end
 	if not (panel and panel:IsValid()) then
 		panel = Panorama.GetPanelByName("DotaHud", false)
 	end
@@ -3398,6 +3432,11 @@ function B.try_auto_socket_loose(sync_only)
 			target_aff = fallback[1]
 		end
 	end
+	if B.kunkka_sabre() then
+		for _,af in ipairs(generic_affs) do
+			if aug_lib.classify(nil,af.name)=="extra_charge" then target_aff=af;break end
+		end
+	end
 	if not target_aff and #generic_affs > 0 then
 		target_aff = generic_affs[1]
 	end
@@ -3408,6 +3447,8 @@ function B.try_auto_socket_loose(sync_only)
 		local chosen = best_sock
 		local chosen_kind = aug_lib.classify(nil, target_aff.name)
 		local restricted=chosen_kind=="extra_charge" or chosen_kind=="active_bonus" or chosen_kind=="support_all" or chosen_kind=="support_adjacent"
+		-- Never fall back to an arbitrary affix on the reserved Sabre socket.
+		if B.kunkka_sabre() and Ability.GetName(chosen.item)=="item_echo_sabre" then restricted=true end
 		if guessed_sock and restricted then
 			gview=aug_lib.charge_grid(hero,mgr_sock_counts,affix_by_item,mgr_ids)
 			if #gview.cells==0 then
@@ -3701,8 +3742,8 @@ local function send_purchase(pick, way, forced_part)
             -- A craft, swap or manual socket change can invalidate the plan.
             local aug=B.AUG or use("assets.dc_augments")
             local by,_,counts,ids=aug.read_affix_manager(B.game_mode())
-            local _,free,_,multi=aug.free_sockets(Heroes.GetLocal(),B.read_grid(true),counts,by,ids,ITEM_DATA)
-            if pick.needs_active and free==0 then return false,"нет свободного гнезда в активном предмете" end
+            local _,free,_,multi,sabre=aug.free_sockets(Heroes.GetLocal(),B.read_grid(true),counts,by,ids,ITEM_DATA)
+            if not B.scroll_fits(pick,{charge_sockets=free,sabre_socket=sabre}) then return false,"нет свободного гнезда в активном предмете" end
             if pick.needs_neighbors and (multi or 0)==0 then return false,"нет соседнего гнезда для усилителя" end
         end
 		-- the scroll lands as a loose augment; socket_step puts it in the best long-term item
@@ -3977,10 +4018,10 @@ local function auto_buy()
 		elseif t < rw.until_t then
 			buyer.next = t + 0.30
 			return
-		elseif rw.way == 1 then
+		elseif rw.way == 1 and (rw.cost or 0)>0 and not ui.free_search:Get() then
 			rw.way = 2
 			rw.until_t = t + 1.15
-			B.trigger_reroll(2)
+			B.trigger_reroll(2,rw.cost)
 			buyer.next = t + 0.65
 			return
 		else
@@ -4499,7 +4540,7 @@ local function auto_buy()
 		local do_reroll, rcost = B.can_reroll(money, life, want_max_life)
 		if do_reroll then
 			local sig_before = B.shop_signature()
-			if B.trigger_reroll(1) then
+			if B.trigger_reroll(1,rcost) then
 				if sh_act then
 					sh_act.shop_active_at = t
 					if sh_act.think_log then

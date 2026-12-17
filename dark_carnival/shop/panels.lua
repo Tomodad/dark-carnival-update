@@ -1381,6 +1381,20 @@ try {
 	end
 end
 
+function B.roll_price(labels)
+	local free,price,unknown=false,nil,false
+	for _,t in ipairs(labels) do
+		local txt=upper(t):match("^%s*(.-)%s*$")
+		if txt=="FREE" or txt=="БЕСПЛАТНО" or txt:match(":%s*FREE$") or txt:match(":%s*БЕСПЛАТНО$") then free=true end
+		if is_number(t) then
+			local n=number_of(t)
+			if price and price~=n then return nil end
+			price=n
+		elseif t:find("%d") then unknown=true end
+	end
+	if free and price and price>0 or unknown and (free or price==0) then return nil end
+	return price or (free and 0 or nil)
+end
 local function read_reroll(specials)
 	local reroll = find("RerollItem")
 	if reroll and reroll:IsVisible() then
@@ -1390,24 +1404,16 @@ local function read_reroll(specials)
 			or reroll:HasClass("Purchased")
 		local ok_en, is_en = pcall(function() return optional.panelEnabled(reroll) end)
 		if ok_en and is_en == false then blocked = true end
-		local is_free, cost_num = false, nil
-		for _, t in ipairs(visible_labels(reroll)) do
-			local up_t = upper(t)
-			if up_t:find("FREE", 1, true) or up_t:find("БЕСПЛАТ", 1, true) then
-				is_free = true
-			elseif is_number(t) then
-				local n = number_of(t)
-				if n and n >= 0 then cost_num = n end
-			end
-		end
-		if is_free then
-			specials.reroll = 0
-		elseif cost_num ~= nil then
-			specials.reroll = cost_num
-		end
+		specials.reroll = B.roll_price(visible_labels(reroll))
 		specials.reroll_panel = reroll
 		specials.reroll_ready = (not blocked) and (specials.reroll ~= nil)
 	end
+end
+
+function B.live_free_roll(panel)
+	local now={}
+	read_reroll(now)
+	return now.reroll_ready and now.reroll==0 and now.reroll_panel==panel
 end
 
 -- Keep browsing light. Never touch the life counter or crafting UI without a buyer.

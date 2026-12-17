@@ -3377,6 +3377,77 @@ local function shopChecks3898()
         B.room,B.route,B._run_vec_c=nil,nil,nil
     end
     reset()
+    do -- Opt-in shop rules. Test both switches without changing the saved build.
+        local ui,shop,aug=s.ui,s.shop,s.use("assets.dc_augments")
+        assert(not ui.kunkka_sabre:Get() and not ui.free_search:Get())
+        local sabre,boots=ability("item_echo_sabre"),ability("item_slippers_of_the_abyss")
+        local id,b=Entity.GetIndex(sabre),Entity.GetIndex(boots)
+        local charge=prefix.."item_extra_charge"
+        hero.name,hero.ranged,hero.items="npc_dota_hero_kunkka_dc",false,{[0]=sabre,[1]=boots}
+        local ctx={item_data=s.ITEM_DATA}
+        local view=aug.charge_grid(hero,{[id]=1,[b]=1},{},{})
+        assert(aug.best_socket(view,nil,charge,hero,ctx).target.iname==boots.name)
+        ui.kunkka_sabre:Set(true)
+        assert(B.wanted(sabre.name) and not B.wanted("item_dc_penta_edged_sword"))
+        hero.mods.modifier_item_dark_carnival_relic_kraken_shell=true
+        assert(B.wanted("item_dc_penta_edged_sword"))
+        assert(B.purchase_block("item_recipe_harpoon")=="keep_sabre" and B.purchase_block("item_harpoon")=="keep_sabre")
+        assert(B.purchase_block("item_dragon_lance")=="keep_sabre")
+        hero.items.item_dragon_lance=ability("item_dragon_lance")
+        assert(B.purchase_block(sabre.name,true)=="lance_owned")
+        hero.items.item_dragon_lance=nil
+        local board=aug.board_summary(hero,view,ctx)
+        assert(board.best_active_item==sabre.name)
+        board.best_amp_item_sockets,board.best_amp_item_worth=3,3500
+        assert(aug.npc_decision("doozy",hero,"kunkka",5,false,board,{})=="doozy_item_extra_charge")
+        assert(aug.best_socket(view,nil,charge,hero,ctx).target.iname==sabre.name)
+        assert(aug.best_socket(view,nil,prefix.."item_active_bonus",hero,ctx).target.iname==boots.name)
+        local filled=aug.charge_grid(hero,{[id]=2,[b]=1},{[id]={[0]=charge}},{})
+        assert(aug.best_socket(filled,nil,charge,hero,ctx).target.iname==boots.name)
+        local pending=aug.charge_grid(hero,{[id]=2,[b]=1},{},{[id]={[1]=777}})
+        assert(aug.best_socket(pending,nil,charge,hero,ctx).target.iname==boots.name)
+        local _,active,_,_,ready=aug.free_sockets(hero,nil,{[id]=1,[b]=0},{},{},s.ITEM_DATA)
+        assert(active==0 and ready==1)
+        local st={counts={},equipped={{name=sabre.name,cost=2700}},empty_sockets=1,sabre_socket=ready,money=2500}
+        local sc=B.scroll_option({kind="scroll",price=2000,aug={rarity=5,ability="item_extra_charge",lines={}}},s.hero_profile({}),{},st)
+        assert(sc.worth(st)>2000 and not B.scroll_fits({needs_active=true},st))
+        local generic=B.scroll_option({kind="scroll",price=500,aug={rarity=3,ability="item_stat_bonus",lines={}}},s.hero_profile({}),{},st)
+        assert(generic.worth(st)<0,"reserve last socket for Sabre")
+        sc.apply(st,{})
+        assert(not B.scroll_fits(sc,st))
+        hero.name="npc_dota_hero_axe"
+        assert(not B.kunkka_sabre() and not B.purchase_block("item_harpoon"))
+        assert(aug.best_socket(view,nil,charge,hero,ctx).target.iname==boots.name)
+        hero.name="npc_dota_hero_kunkka"
+        hero.items={}
+        ui.free_search:Set(true)
+        assert(B.roll_price({"FREE"})==0 and B.roll_price({"БЕСПЛАТНО"})==0 and B.roll_price({"0"})==0)
+        assert(not B.roll_price({"Free","190"}) and not B.roll_price({"190","Free"}) and not B.roll_price({"0","190"}))
+        assert(not B.roll_price({}) and B.roll_price({"190"})==190)
+        local panel={IsValid=function() return true end}
+        shop.state={counts={},equipped={},empty_sockets=0}
+        shop.specials={reroll_ready=true,reroll_panel=panel,reroll=0,scrolls={}}
+        shop.offers={{item="item_harpoon",cost=4700}}
+        assert(B.can_reroll(100,nil,false),"free roll past off-build")
+        shop.specials.reroll=190
+        assert(not B.can_reroll(9000,nil,false) and not B.trigger_reroll(1,190))
+        shop.specials.reroll=0
+        assert(not B.trigger_reroll(1,0) and not B.trigger_reroll(2,0),"no live panel or blind retry")
+        shop.offers[1].item=sabre.name
+        assert(not B.can_reroll(100,nil,false),"unaffordable target")
+        shop.offers[1].pinned=true
+        assert(not B.can_reroll(100,nil,false),"all pinned")
+        shop.offers[2]={item="item_heart",cost=5000}
+        shop.strategy={targets={item_heart=true}}
+        assert(not B.can_reroll(100,nil,false),"adaptive target")
+        shop.strategy=nil
+        assert(B.can_reroll(100,nil,false),"pinned goal survives")
+        ui.free_search:Set(false)
+        ui.kunkka_sabre:Set(false)
+        B.release_shop()
+        reset()
+        io.stdout:write("4.0.10: Kunkka build, Doozy, charge reservation and free shop search OK\n")
+    end
     do -- Adaptive route contracts for the full roster
         local n,aff,rel,personal=0,0,0,0
         local skills=hero.abilities

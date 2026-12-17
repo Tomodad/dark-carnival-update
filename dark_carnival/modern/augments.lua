@@ -292,7 +292,25 @@ end
 
 -- The value of an extra use is different from the item's resale value.
 -- A cheap, repeatable sprint has priority over a second Static Charge.
+-- The custom charge scroll can target Echo Sabre in the optional Kunkka build.
+-- Keep it passive for active-effect scrolls. Never infer a spare charge from an unresolved affix.
+local function sabre_space(name,cell,affs)
+	if name~="item_echo_sabre" or not M.sabre_enabled or not M.sabre_enabled()
+		or (cell.slot or 9)>5 then return 0 end
+	local free=0
+	for _,s in ipairs(cell.sockets or {}) do
+		local raw=affs and affs[s.index]
+		if s.empty and not raw and not s.affix then
+			free=free+1
+		else
+			local id=raw or s.ability
+			if not id or id=="" or M.classify({ability=id,rarity=s.rarity or 1},id)=="extra_charge" then return 0 end
+		end
+	end
+	return free
+end
 local function charge_priority(name,charged)
+    if name=="item_echo_sabre" then return 180 end
     local rating=ACTIVE_CHARGE_SCORE[name] or 55
     return charged and rating-64 or rating
 end
@@ -337,7 +355,7 @@ end
 function M.free_sockets(hero,view,counts,by_item,ids,item_data)
     if not hero then return 0,0,false,0 end
     view=M.charge_grid(hero,counts,by_item,ids,view)
-    local empty,active,known,amplifier=0,0,true,0
+    local empty,active,known,amplifier,sabre=0,0,true,0,0
     -- Zero sockets and a missing snapshot have different meanings.
     for slot=0,5 do
         local it=NPC.GetItemByIndex(hero,slot)
@@ -348,6 +366,7 @@ function M.free_sockets(hero,view,counts,by_item,ids,item_data)
         local it=slot and slot>=0 and slot<=5 and NPC.GetItemByIndex(hero,slot)
         if it and Ability.GetName(it)~="item_moon_shard" then
             local valid=is_active_item(Ability.GetName(it),item_data)
+            if sabre_space(Ability.GetName(it),cell,by_item and by_item[Entity.GetIndex(it)])>0 then sabre=1 end
             for _,sock in ipairs(cell.sockets or {}) do
                 if sock.empty then
                     empty=empty+1
@@ -357,7 +376,7 @@ function M.free_sockets(hero,view,counts,by_item,ids,item_data)
             end
         end
     end
-    return empty,active,known,amplifier
+    return empty,active,known,amplifier,sabre
 end
 
 local function socket_kind(sock, raw_aff)
@@ -432,7 +451,7 @@ function M.score_socket(cell, sock, item_name, aug, aug_kind, cell_affixes, keep
 
 	-- 2) +1 Item Charge: MUST go on a high-impact ACTIVE item!
 	if aug_kind == "extra_charge" then
-		if is_active_item(item_name, item_data) then
+		if is_active_item(item_name, item_data) or sabre_space(item_name,cell,cell_affixes)>0 then
 			local act_s = charge_priority(item_name,has_extra_charge)
 			sc = math.min(500,math.max(0,keep)*0.06) + act_s * 100
 		else
@@ -534,8 +553,10 @@ function M.best_socket(view, aug, raw_name, hero, ctx)
 		local iidx = item and Entity.GetIndex(item) or nil
 		local cell_affs = iidx and by_item[iidx] or nil
 		local real_n_sk = iidx and sock_counts[iidx] or nil
+		local reserve=sabre_space(iname,cell,cell_affs)
 		local compatible=iname and iname~="item_moon_shard"
-			and (not needs_active or is_active_item(iname,ctx.item_data))
+			and (reserve~=1 or aug_kind=="extra_charge")
+			and (not needs_active or is_active_item(iname,ctx.item_data) or (aug_kind=="extra_charge" and reserve>0))
 			and (not amplifier or (real_n_sk or #cell.sockets)>1)
 		local keep = (compatible and keep_fn) and keep_fn(iname, prof, v, aug) or 0
 		local equipped = (cell.slot or 9) <= 5
@@ -699,7 +720,7 @@ function M.board_summary(hero, view, ctx)
 					end
 				end
 				-- Best active item for Doozy +1 Item Charge
-				if emp > 0 and is_active_item(iname, ctx.item_data) then
+				if emp > 0 and (is_active_item(iname, ctx.item_data) or sabre_space(iname,cell,cell_affs)>0) then
 					local acs = charge_priority(iname,charged)
 					if acs > out.best_active_score then
 						out.best_active_score = acs
@@ -745,7 +766,7 @@ function M.npc_decision(short_npc, hero, hkey, diff, is_caster, board, v)
 		-- +1 Item Charge is S+++ when we own a top active item (BKB/Satanic/Refresher/Dagon/Bloodthorn/Shiva/Pipe/Crimson)
 		-- and don't already have a heavily-loaded 3-socket augment stack waiting for Universal Amplifier.
 		local loaded_stack = board and board.best_amp_item_sockets >= 3 and board.best_amp_item_worth >= 2200
-		if board and board.best_active_score >= 82 and not loaded_stack then
+		if board and board.best_active_score >= 82 and (not loaded_stack or board.best_active_item=="item_echo_sabre") then
 			return "doozy_item_extra_charge", nil, false
 		end
 		local stat_k = best_dialog_stat(v, "Doozy", {"item_extra_charge", "universal_amplifier"})

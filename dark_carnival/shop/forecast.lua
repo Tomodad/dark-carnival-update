@@ -81,7 +81,39 @@ local function checked(id,field)
 	return cache[key]
 end
 function B.excluded(id) return checked(id,"ban") end
-function B.wanted(id) return checked(id,"want") and not B.excluded(id) end
+local tricks=P.group(P.shop,"Shop tricks")
+tricks:ForceLocalization(tr("Абузы","Shop tricks"))
+local function option(id,ru,tip,en)
+	local a=tricks:Find(id) or tricks:Switch(id,false)
+	a:ForceLocalization(tr(ru,id))
+	a:ToolTip(tr(tip,en))
+	a:SetCallback(function()
+		B._emp_sock_sig,B._npc_board_c=nil,nil
+		if B.release_shop then B.release_shop() end
+	end)
+	return a
+end
+ui.kunkka_sabre=option("Kunkka Echo Sabre","Кунка · Сабля с зарядом",
+	"Сохраняет Echo Sabre под +1 заряд. Блокирует Гарпун и Dragon Lance. С Fishing Pole ищет Penta-Edged Sword.",
+	"Keep Echo Sabre for +1 charge. Skip Harpoon and Dragon Lance. Seek Penta-Edged Sword with Fishing Pole.")
+ui.free_search=option("Free rolls only","Искать только за 0 золота",
+	"При включённом обновлении ассортимента ищет цели сборки. Останавливается на платной кнопке. До 6 бесплатных обновлений за раунд.",
+	"With Auto-Reroll enabled, search for build targets. Stop at any paid roll. Up to 6 free rolls per round.")
+function B.kunkka_sabre()
+	return ui.kunkka_sabre:Get() and scope.hero_key():gsub("_dc$","")=="kunkka"
+end
+local sword="item_dc_penta_edged_sword"
+function B.wanted(id)
+	if not id or B.excluded(id) then return false end
+	if checked(id,"want") then return true end
+	if (id=="item_echo_sabre" or id==sword) and B.kunkka_sabre() then
+		return id=="item_echo_sabre" or scope.use("assets.dc_fight").has_relic(Heroes.GetLocal(),"kraken_shell")
+	end
+	return false
+end
+scope.use("assets.dc_augments").sabre_enabled=function()
+	return B.kunkka_sabre() and not B.excluded("item_echo_sabre")
+end
 B.build_rules=refresh
 
 local lookup={"life_stealer","tidehunter","pugna","sven","morphling","lich","cogliacci","aghanim"}
@@ -198,6 +230,10 @@ local function show_plan(job)
 	end
 	add(p and p.parent_item)
 	add(c.finish)
+	if B.kunkka_sabre() then
+		add("item_echo_sabre")
+		if B.wanted(sword) then add(sword) end
+	end
 	if current and current.hero==h then
 		for _,text in ipairs(current.want:ListEnabled() or {}) do add(ids[text]) end
 	end

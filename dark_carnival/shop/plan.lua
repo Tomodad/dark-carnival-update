@@ -177,6 +177,11 @@ local function card_option(offer, prof, v, init_state)
 	return offer
 end
 
+function B.scroll_fits(entry,state)
+	if not entry.needs_active then return true end
+	return state and ((state.charge_sockets or 0)>0 or (entry.extra_charge and (state.sabre_socket or 0)>0))
+end
+
 function B.scroll_option(entry, prof, v, init_state)
 	entry.cost = entry.price
 	local kind=(B.AUG or use("assets.dc_augments")).classify(entry.aug)
@@ -189,14 +194,19 @@ function B.scroll_option(entry, prof, v, init_state)
 	entry.aug.worth = w
 	entry.top_scroll = top_scroll
 	entry.needs_active=active
+	entry.extra_charge=kind=="extra_charge"
 	entry.needs_neighbors=amplifier
 	entry.is_curse = is_curse
 	entry.tag = inactive and "inactive" or (is_curse and "curse_scroll" or (top_scroll and "top_scroll" or "scroll"))
 	entry.worth = function(state)
-		if inactive or is_curse or (active and (not state or (state.charge_sockets or 0)<1)) then return -9999 end
+		if inactive or is_curse or not B.scroll_fits(entry,state) then return -9999 end
 		if amplifier and (not state or (state.amplifier_sockets or 0)<1) then return -9999 end
 		if state and state.sockets_known and (state.empty_sockets or 0)==0 then return 0 end
 		if state and #state.equipped == 0 then return 0 end
+		if state and (state.sabre_socket or 0)>0 then
+			if entry.extra_charge then return w end
+			if (state.empty_sockets or 0)<=1 then return -9999 end
+		end
 		local emp = state and (state.empty_sockets or 0) or 0
 		local phase = B.build_phase(state, v)
 		local rem_gold = (state and state.money) or 0
@@ -250,7 +260,8 @@ function B.scroll_option(entry, prof, v, init_state)
 	end
 	-- augments only work in equipped items; pick the highest keep-score item
 	entry.apply = function(state,trial)
-		if active and state then state.charge_sockets=math.max(0,(state.charge_sockets or 0)-1) end
+		if entry.extra_charge and state and (state.sabre_socket or 0)>0 then state.sabre_socket=0
+		elseif active and state then state.charge_sockets=math.max(0,(state.charge_sockets or 0)-1) end
 		if amplifier and state then state.amplifier_sockets=math.max(0,(state.amplifier_sockets or 0)-1) end
 		if state and (state.empty_sockets or 0) > 0 then
 			state.empty_sockets = state.empty_sockets - 1
@@ -781,6 +792,7 @@ function B.plan_shop(options, money, state, prof, job)
 			-- rerolls available, hold back dumping gold on weak non-upgrade scrolls/parts so rerolls hunt item finishes first!
 			local phase_fin = B.build_phase(state, view)
 			local rr_avail = job.specials and job.specials.reroll_ready and (job.specials.reroll or 99999) <= money
+				and (not scope.ui.free_search:Get() or job.specials.reroll==0)
 			local hunt_upgrades_first = (phase_fin == "upgrade") and rr_avail and (B.shop_rerolls_done or 0) < 6 and money >= 2400
 			local free_tot_fin = B.free_total_slots and B.free_total_slots() or 0
 			local best_left, best_gain, finish, finish_value
