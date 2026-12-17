@@ -12971,7 +12971,25 @@ local function regressions3862()
             D.tick(hero,hand)
             assert(not D.issued_step or (D.last_preview and D.last_preview.gx>=0),"pie sent player into grab")
             hazards[#hazards]=nil
+            local prior=hazards[1]
+            hazards[1]={sh="circle",label="pie_catapult_arced",x=85,y=0,r=230,t=3,cc=true,
+                t_hit=world.t+0.38,t_exp=world.t+0.60,exact_tti=true,dmax=1500}
+            D.reset()
+            assert(not D.manual_roshan(hand,0,0,world.t),"test still has Roshan")
+            hand.input_at,hand.input_move,hand.input_hero=world.t,true,hero
+            D.commit={x=-100,y=0}
+            hero.move_to=goal
+            local taken=D.tick(hero,hand)
+            assert(not taken and not D.commit and D.last_reason=="manual_input" and not D.issued_step and hero.move_to==goal,
+                string.format("non-Roshan dodge overrode move taken=%s commit=%s reason=%s issued=%s moved=%s",tostring(taken),tostring(D.commit),tostring(D.last_reason),tostring(D.issued_step),tostring(hero.move_to~=goal)))
+            hand.input_at=world.t-1
+            assert(not D.tick(hero,hand) and hero.move_to==goal,"non-Roshan dodge stole running route")
+            hero.move_to=nil
+            hand.input_at=world.t-3
+            assert(D.tick(hero,hand),"dodger did not resume after manual movement")
+            hazards[1]=prior
             hero.move_to=old
+            io.stdout:write("4.0.7: standalone dodge yields outside Roshan range and resumes OK\n")
             io.stdout:write("4.0.6: manual movement, stop, stale commit and Roshan path OK\n")
         end
         D.reset()
@@ -20314,6 +20332,36 @@ local function regressions3815()
         click.order=Enum.UnitOrder.DOTA_UNIT_ORDER_STOP
         play.selfplay.OnPrepareUnitOrders(click)
         assert(run._manual_dctx.input_hero==hero and not run._manual_dctx.input_move,"manual stop while autoplay off")
+        local prior,keys,move,setting=world.t,Input.IsKeyDown,hero.move_to,play.ui.yield_manual:Get()
+        Input.IsKeyDown=function() return false end
+        play.ui.yield_manual:Set(false)
+        assert(play.shared.player_driving(hero,world.t+0.8),"stop released too soon")
+        run.on,run.hand,run.manual_until=true,nil,nil
+        click.order=Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION
+        click.queue=true
+        play.selfplay.OnPrepareUnitOrders(click)
+        assert(not run.hand and not run.manual_until,"queued order preempted the player")
+        click.queue=false
+        play.selfplay.OnPrepareUnitOrders(click)
+        local first=run.manual_until
+        assert(first and first>world.t,"missing short click with override off")
+        world.t=world.t+0.3
+        run.last_move,run.swing,run.breakout={},{},{}
+        play.selfplay.OnPrepareUnitOrders(click)
+        assert(run.manual_until>first and not run.last_move and not run.swing and not run.breakout,"second click ignored")
+        hero.move_to=click.position
+        assert(not play.order(click.order,nil,Vector(-500,0,0)) and hero.move_to==click.position,"bot reissued stale order")
+        assert(not play.order_interact(creep),"interaction stole movement")
+        assert(play.shared.player_driving(hero,world.t+1.5))
+        hero.move_to=nil
+        assert(not play.shared.player_driving(hero,world.t+1.6),"stale movement lock")
+        Input.IsKeyDown=function(k) return k==Enum.ButtonCode.KEY_MOUSE2 end
+        play.selfplay.OnUnitOrderAdded(click)
+        assert(run.hand and play.shared.player_driving(hero,world.t+4),"held RMB lost priority")
+        Input.IsKeyDown=keys
+        run.hand,run.on,run.manual_until,hero.move_to,world.t=nil,false,nil,move,prior
+        play.ui.yield_manual:Set(setting)
+        io.stdout:write("4.0.7: repeated movement, stop, queue, delayed click, interaction and RMB OK\n")
     end
     hud.classes.Airlock=true
     run._manual_dctx.poll=0

@@ -49,6 +49,7 @@ function sniper.OnUpdate()
     local name=NPC.GetUnitName(hero)
     if name~="npc_dota_hero_sniper" and name~="npc_dota_hero_sniper_dc" then return end
     local now=GameRules.GetGameTime()
+    if shared.player_driving and shared.player_driving(hero,now) then return end
     if shared.dodging() or shared.dc_spotlight_active then
         fight.sniper_evade(hero,now,TAG)
         return

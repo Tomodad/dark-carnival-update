@@ -182,7 +182,7 @@ function combo.OnUpdate()
 		state.next_list = now + 1
 		refresh_abilities(hero)
 	end
-	if not ui.key:IsDown() then
+	if not ui.key:IsDown() or (shared.player_driving and shared.player_driving(hero)) then
 		state.attack_target = nil
 		return
 	end

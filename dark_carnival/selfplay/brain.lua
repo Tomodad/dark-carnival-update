@@ -2532,7 +2532,12 @@ local function selfplay_on_update_body()
 	if not hero then return end
 	local t = now()
 	if fight.meteor_watch then fight.observe_meteor(hero,t,think_log) end
-	if run.manual_until and t < run.manual_until then scope.interact.cancel(); set_task("dodge_manual"); return end
+	if (run.manual_until and t<run.manual_until) or shared.player_driving(hero,t) then
+		if run._dodger and run._dodger.running then run._dodger.reset();run._was_dc_dodge=false end
+		scope.interact.cancel()
+		set_task("dodge_manual")
+		return
+	end
 	-- Skip ALL heavy 30-60Hz combat/scanning during mode loading, hero pick, strategy, or victory/post-game screen!
 	local rt_gs = os.clock()
 	if rt_gs >= (run._gs_next or 0) then
@@ -3028,20 +3033,50 @@ function ext.external_order(data)
 	shared.dodge_until = math.max(shared.dodge_until or 0, run.external_until)
 end
 
--- The standalone dodger also runs with run.on=false. Observe only the
--- local player's untagged navigation commands, never our own dodge orders.
-function ext.manual_navigation(data)
-	if not data or not data.order or (data.identifier or "")~="" or data.queue==true then return end
+-- An untagged navigation order from the local hero takes precedence
+-- even when the mouse was released before the order callback.
+function ext.manual_navigation(data,added)
+	if not data or not data.order or data.queue==true then return end
 	local kind=data.order
 	local move=kind==ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION or kind==ORDER.DOTA_UNIT_ORDER_MOVE_TO_TARGET
 		or kind==ORDER.DOTA_UNIT_ORDER_ATTACK_MOVE
-	if not move and kind~=ORDER.DOTA_UNIT_ORDER_STOP and kind~=ORDER.DOTA_UNIT_ORDER_HOLD_POSITION then return end
-	if ui.enable:Get() or not ui.native_dodge:Get() or not ui.manual_dodge:Get() or not in_mode() then return end
+	local attack=kind==ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET
+	if not move and not attack and kind~=ORDER.DOTA_UNIT_ORDER_STOP and kind~=ORDER.DOTA_UNIT_ORDER_HOLD_POSITION then return end
+	if not in_mode() then return end
 	local hero=Heroes.GetLocal()
 	if not hero or (data.npc and data.npc~=hero) or (data.player and data.player~=Players.GetLocal()) then return end
-	local ctx=run._manual_dctx or {}
-	run._manual_dctx=ctx
-	ctx.input_at,ctx.input_move,ctx.input_hero=now(),move,hero
+	local id=data.identifier or ""
+	local t=now()
+	if added and ui.debug:Get() then
+		local last=run.control_trace
+		if not last or t<last.t or t-last.t>=0.65 or (last.id~=id and t-last.t>=0.08) then
+			run.control_trace={t=t,id=id}
+			local pos=data.position
+			local dest=move and pos and pos.x and pos.y and string.format(" dest=(%.0f,%.0f)",pos.x,pos.y) or ""
+			Log.Write(string.format("[DC-Control] t=%.2f source=%s order=%s auto=%s dodge=%s%s",t,
+				id=="" and "untagged" or tostring(id):sub(1,48):gsub("[^%w_.-]","_"),tostring(kind),
+				tostring(ui.enable:Get() and run.on),tostring(ui.native_dodge:Get() and ui.manual_dodge:Get()),dest))
+		end
+	end
+	if id~="" or (added and not Input.IsKeyDown(Enum.ButtonCode.KEY_MOUSE2)) then return end
+	if attack and not ui.yield_manual:Get() then return end
+	local extended=ui.yield_manual:Get()
+	local duration=attack and 0.55 or (move and 0.55 or 1.0)
+	local backstage=run.in_airlock or (run.dialog and run.dialog.npc==SHOPKEEPER)
+		or run.task=="plate_go" or run.task=="plate"
+	if backstage and extended then duration=2.6 end
+	local hand={hero=hero,at=t,move=move,until_t=t+duration}
+	run.hand=hand
+	if not ui.enable:Get() and ui.native_dodge:Get() and ui.manual_dodge:Get() then
+		local ctx=run._manual_dctx or {}
+		run._manual_dctx=ctx
+		ctx.input_at,ctx.input_move,ctx.input_hero=t,move,hero
+	end
+	if run.on then
+		run.manual_until=hand.until_t
+		run.path,run.last_move,run.walk_direct,run.plate_arrive=nil,nil,nil,nil
+		run.recent_dispatch,run.swing,run.mv,run.spot,run.breakout=nil,nil,nil,nil,nil
+	end
 end
 
 function selfplay.OnPrepareUnitOrders(data)
@@ -3068,7 +3103,7 @@ function selfplay.OnPrepareUnitOrders(data)
 			shared.ext_toggle_at = shared.ext_toggle_at or {}
 			shared.ext_toggle_at[name], shared.ext_armlet_t = now(), now()
 		end
-	elseif id == "" and ui.yield_manual:Get() and data.order and data.order~=ORDER.DOTA_UNIT_ORDER_TRAIN_ABILITY
+	elseif id == "" and ui.yield_manual:Get() and not data.queue and data.order and data.order~=ORDER.DOTA_UNIT_ORDER_TRAIN_ABILITY
         and data.order~=ORDER.DOTA_UNIT_ORDER_MOVE_ITEM and data.order~=ORDER.DOTA_UNIT_ORDER_PURCHASE_ITEM
         and data.order~=ORDER.DOTA_UNIT_ORDER_SELL_ITEM and (Input.IsKeyDown(Enum.ButtonCode.KEY_MOUSE1)
 		or Input.IsKeyDown(Enum.ButtonCode.KEY_MOUSE2)) then
@@ -3078,12 +3113,13 @@ function selfplay.OnPrepareUnitOrders(data)
 			-- A second manual move renews control, even inside the first grace period.
 			run.manual_until=t+2.6
 			run.path,run.last_move,run.walk_direct,run.plate_arrive=nil,nil,nil,nil
-		elseif not run.manual_until or t>=run.manual_until then run.manual_until=t+0.55 end
+		else run.manual_until=math.max(run.manual_until or 0,t+0.55) end
 	end
 	return true
 end
 
 function selfplay.OnUnitOrderAdded(data)
+	ext.manual_navigation(data,true)
 	ext.external_order(data)
 	if data and data.identifier == "dark_carnival_unicycle" and run.on and run._ui_en
 		and data.order == ORDER.DOTA_UNIT_ORDER_MOVE_TO_POSITION and ui.sideshows:Get()
@@ -3180,6 +3216,7 @@ function selfplay.OnDraw()
 end
 
 function selfplay.OnGameEnd()
+	run.hand,run.control_trace,run.manual_until=nil,nil,nil
 	shared.cyclone_until,shared.ally_cyclone_until=nil,nil
 	release_manual()
 	fight.kunkka_results(true)

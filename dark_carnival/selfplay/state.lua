@@ -153,6 +153,24 @@ local function set_task(task, detail)
 	shared.cur_objectives = run.objectives
 end
 
+-- Shared by the bot, manual combo, Sniper helper and backup box opener.
+-- Never send a compensating STOP: it would cancel the player's new order.
+function shared.player_driving(hero,t)
+	if not hero then return false end
+	if Input.IsKeyDown(Enum.ButtonCode.KEY_MOUSE2) then return true end
+	local hand=run.hand
+	if not hand then return false end
+	t=t or now()
+	if hand.hero~=hero or t<hand.at or t-hand.at>2.6 then
+		run.hand=nil
+		return false
+	end
+	if t<hand.until_t then return true end
+	if hand.move and t-hand.at<2.5 and NPC.IsRunning(hero) then return true end
+	run.hand=nil
+	return false
+end
+
 function shared.box_orders_allowed()
 	return not ui.enable:Get() or (run.on and ui.sideshows:Get())
 end

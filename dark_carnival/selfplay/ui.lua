@@ -43,7 +43,7 @@ local TEXT = {
 		items = "Combat items", items_tip = "Activates offensive, heal, and 60 Hz reactive save items (BKB, Manta, Satanic, Ghost, Force Boots, Shukuchi).",
 		status = "Match panel", status_tip = "Shows current bot action at the top of the screen.",
 		yield_manual = "Manual Override",
-		yield_manual_tip = "Briefly pauses bot movement when you right-click.",
+		yield_manual_tip = "Move, stop and held right-click always take priority. Also pause on attacks and casts and extend the backstage pause.",
 		safe_leave = "Auto Safe Leave",
 		safe_leave_tip = "Leaves cleanly when the match becomes safe to leave.\nNever clicks Abandon; reconnects automatically if the button doesn't show.",
 		auto_reconnect = "Auto Reconnect",
@@ -94,7 +94,7 @@ local TEXT = {
 		items = "Боевые предметы", items_tip = "Использует предметы для атаки, лечения и защиты (BKB, Manta, Satanic, Ghost, Force Boots, Shukuchi).",
 		status = "Панель в матче", status_tip = "Действие бота вверху экрана. Номер этапа и таймер можно убрать в настройках панели.",
 		yield_manual = "Ручной перехват",
-		yield_manual_tip = "Короткая пауза бота при ваших кликах мышью.",
+		yield_manual_tip = "Движение, остановка и удержание ПКМ всегда в приоритете. Включите для паузы при атаках и заклинаниях и более долгого перехвата за кулисами.",
 		safe_leave = "Безопасный выход",
 		safe_leave_tip = "Сам выходит, когда игру можно покинуть без штрафа.\nНикогда не жмёт Abandon — если кнопки нет, вернётся в матч.",
 		auto_reconnect = "Авто-реконнект",
@@ -285,7 +285,7 @@ do
     end
 	ui.manual_dodge=switch(compat_g, "Dodge Without Autoplay", false, "\u{f3ed}",
 		ru and "Уклонение при ручной игре" or "Dodge without autoplay",
-		ru and "Рядом с Рошаном ваши команды движения и остановки имеют приоритет. На время работы отключает встроенные доджеры Umbrella." or "Your move and stop orders take priority near Roshan. Temporarily disables Umbrella’s built-in dodgers.")
+		ru and "Ваши команды движения и остановки имеют приоритет на всех этапах. На время работы отключает встроенные доджеры Umbrella." or "Your move and stop orders take priority in all rooms. Temporarily disables Umbrella’s built-in dodgers.")
 	ui.manual_saves=switch(compat_g, "Manual Dodge Items", false, "\u{f132}",
 		ru and "Защитные предметы при ручной игре" or "Defensive items in manual play",
 		ru and "Разрешить доджеру использовать защитные предметы при ручной игре." or "Allow the manual dodger to use defensive items.")

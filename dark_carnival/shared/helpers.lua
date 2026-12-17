@@ -493,6 +493,7 @@ local function auto_open(now, target)
 	if not hero or not Entity.IsAlive(hero) then return end
 	if NPC.IsChannellingAbility(hero) then return end
 	local sh = use("assets.dc_shared")
+	if sh and sh.player_driving and sh.player_driving(hero) then return end
 	local pick_phase = sh and sh.mbox_pick_phase ~= nil
 	-- Check for dedicated Mystery Box open ability first (any visible activated open ability)
 	local ability = use("assets.dc_shared").hero_spell(hero, open_ability, true)

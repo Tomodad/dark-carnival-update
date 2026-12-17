@@ -2085,26 +2085,27 @@ function D.roshan_path(def,hx,hy,x,y)
 	return true,math.min(350,gain)*2
 end
 
-function D.yield_roshan(hero,ctx,def)
-	if not def.manual_roshan then return false end
+function D.yield_manual(hero,ctx,def)
+	if not (ctx and ctx.manual_play) then return false end
 	local held=Input and Input.IsKeyDown and Enum.ButtonCode and Enum.ButtonCode.KEY_MOUSE2
 		and Input.IsKeyDown(Enum.ButtonCode.KEY_MOUSE2)
-	if not held then
+	if not held and not (shared.player_driving and shared.player_driving(hero,def.gt)) then
 		if ctx.input_hero~=hero or not ctx.input_at then return false end
 		local age=def.gt-ctx.input_at
 		if age<0 or age>2.5 then ctx.input_at,ctx.input_hero=nil,nil;return false end
 		if age>0.55 and not (ctx.input_move and NPC.IsRunning(hero)) then return false end
 	end
+	local reason=def.manual_roshan and "manual_roshan" or "manual_input"
 	if Log and Log.Write and (not ctx.last_yield or def.gt-ctx.last_yield>=1 or def.gt<ctx.last_yield) then
 		ctx.last_yield=def.gt
-		Log.Write(string.format("[DC-Dodger] manual_roshan t=%.2f control=%s",def.gt,
+		Log.Write(string.format("[DC-Dodger] %s t=%.2f control=%s",reason,def.gt,
 			held and "held" or ctx.input_move and "move" or "stop"))
 	end
 	D.commit,D.volley_path,D.last_escape_step,D.last_preview=nil,nil,nil,nil
 	last_move_x,last_move_y,last_move_defer_t=nil,nil,0
 	stall_streak.n,stall_streak.yield_until,stall_streak.yield_hazard=0,0,nil
 	stall_dirs,detour_side,detour_until={},0,0
-	D.state,D.last_reason="idle","manual_roshan"
+	D.state,D.last_reason="idle",reason
 	return true
 end
 
@@ -3839,7 +3840,7 @@ function D.tick(hero, ctx)
 	local hx, hy, hz_z = hpos.x, hpos.y, hpos.z or 0
 	local def = hero_defenses(hero)
 	def.manual_roshan=D.manual_roshan(ctx,hx,hy,def.gt)
-	if D.yield_roshan(hero,ctx,def) then return false end
+	if D.yield_manual(hero,ctx,def) then return false end
 	if def.manual_roshan and D.commit and not D.roshan_path(def,hx,hy,D.commit.x,D.commit.y) then
 		D.commit,last_move_x,last_move_y=nil,nil,nil
 	end

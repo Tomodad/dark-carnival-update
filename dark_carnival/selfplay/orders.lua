@@ -14,7 +14,7 @@ end
 -- Returns true when the order was issued; callers fall back to ATTACK_TARGET on failure.
 local function order_interact(target)
 	local hero, player = hero_and_player()
-	if not hero or not player or not target then return false end
+	if not hero or not player or not target or shared.player_driving(hero) then return false end
 	local t = now()
 	local cb = false
 	run.last_move, run.recent_dispatch = nil, nil
@@ -76,7 +76,7 @@ end
 
 local function order(kind, target, pos, ability, skip_clip)
 	local hero, player = hero_and_player()
-	if not hero or not player then return false end
+	if not hero or not player or shared.player_driving(hero) then return false end
 	if kind==ORDER.DOTA_UNIT_ORDER_ATTACK_TARGET and not skip_clip and not attackable(target) then
 		run.recent_dispatch=nil
 		if run.swing and run.swing.target==target then run.swing=nil end
