@@ -27,8 +27,8 @@ local function toggle(id,label,value)
 end
 ui.adaptive=toggle("Adaptive Build",tr("Адаптивная сборка","Adaptive build"),true)
 ui.meta=toggle("Battlepass hero builds",tr("Мета Battlepass.ru","Battlepass.ru builds"),true)
-ui.meta:ToolTip(tr("Сборки «Безумия» от 17.12.2026. Смена плана по сувенирам и примочкам. Помятыш может предложить улучшение. Нужна адаптивная сборка.",
-	"Insanity builds from 17 Dec 2026. Adapts to souvenirs and augments, including Crumpy's upgrades. Requires Adaptive build."))
+ui.meta:ToolTip(tr("Автообновление сборок «Безумия» с GitHub. Смена плана по сувенирам и примочкам. Помятыш может предложить улучшение. Нужна адаптивная сборка.",
+	"Insanity builds, updated from GitHub. Adapts to souvenirs and augments, including Crumpy's upgrades. Requires Adaptive build."))
 ui.history=toggle("Local build history",tr("Личная статистика на ПК","Local build history"),true)
 ui.history:ToolTip(tr("Учитываются только ваши завершённые матчи с подтверждённым результатом. Отключение останавливает запись и использование истории.","Only confirmed outcomes count. Disable to stop saving and using local history."))
 local rows,last={},{}
@@ -221,7 +221,7 @@ local function show_plan(job)
 	show(1,title(h).." · "..focus.." · "..(bias.live and "DC Brain "..(stats.games or 0) or tr("встроенный план","offline plan")))
 	local route=bias.meta
 	show(11,route and ("Battlepass · "..route.skill),route and (
-		list(route.items).."\n"..(route.boot and title(route.boot) or tr("Обувь по ситуации","Adaptive boots")).."\n"..list(route.relics).."\n"..
+		B.meta_status().."\n"..list(route.items).."\n"..(route.boot and title(route.boot) or tr("Обувь по ситуации","Adaptive boots")).."\n"..list(route.relics).."\n"..
 		tr("Забегов · ","Runs · ")..route.n..(route.delta and string.format(" · %+.1f pp",route.delta) or tr(" · мало данных"," · limited data"))))
 	show(2,(job.picked and job.picked[1] and tr("Купить · ","Buy · ") or tr("Копить · ","Save · "))..
 		(goal and title(goal) or p and title(p.kind or "offer") or tr("ждём выбор","waiting")))
@@ -298,6 +298,78 @@ ui.adaptive:SetCallback(function()
 	if B.release_shop then B.release_shop() end
 	B.reset_forecast()
 end)
+-- A download never mutates an in-progress shop plan. Cache the newest
+-- verified data in the other slot so a torn write leaves a usable version.
+local feed={next_check=0,stamp="",slot=0}
+local endpoint="https://raw.githubusercontent.com/int3re/dark-carnival-update/meta-data/routes.txt"
+local function cache_path(i)
+	return Engine.GetCheatDirectory():gsub("[\\/]$","").."\\assets\\data\\dc_meta_v1_"..i..".txt"
+end
+local function read_cache(i)
+	local file=io.open(cache_path(i),"rb")
+	if not file then return end
+	local data=file:read(48001)
+	file:close()
+	return data
+end
+local function save_cache(i,data)
+	local file=io.open(cache_path(i),"wb")
+	if not file then return false end
+	local ok=file:write(data)
+	file:close()
+	return ok and read_cache(i)==data
+end
+local function accept(data,slot)
+	local routes,stamp=B.decode_meta(data)
+	if not routes then return false end
+	if stamp<=feed.stamp then return true end
+	if not slot then
+		local i=3-feed.slot
+		if i==3 then i=1 end
+		local ok,saved=pcall(save_cache,i,data)
+		if ok and saved then slot=i else Log.Write("[Build] Meta cache unavailable") end
+	end
+	feed.slot,feed.stamp=slot or feed.slot,stamp
+	B.meta_routes,B.loadout_cache,B._npc_board_c,B._emp_sock_sig=routes,nil,nil,nil
+	B.reset_forecast()
+	Log.Write("[Build] Battlepass.ru "..stamp.." UTC")
+	return true
+end
+function B.meta_status()
+	local s=feed.stamp
+	if s=="" then return tr("встроенная 17.12.2026","bundled 17 Dec 2026") end
+	return s:sub(7,8).."."..s:sub(5,6).."."..s:sub(1,4).." "..s:sub(9,10)..":"..s:sub(11,12).." UTC"
+end
+function B.poll_meta(now)
+	if not ui.meta:Get() or not ui.adaptive:Get() then return end
+	if not feed.loaded then
+		feed.loaded=true
+		for i=1,2 do
+			local ok,data=pcall(read_cache,i)
+			if ok and data then accept(data,i) end
+		end
+	end
+	if feed.pending then
+		if now<feed.deadline then return end
+		feed.pending=nil
+	end
+	if feed.reply~=nil then
+		local data=feed.reply
+		feed.reply=nil
+		if accept(data) then feed.next_check=now+3600
+		else Log.Write("[Build] Battlepass.ru unavailable or invalid, keeping "..B.meta_status()) end
+	end
+	if now<feed.next_check then return end
+	feed.next_check=now+600
+	local ticket={}
+	feed.pending,feed.deadline=ticket,now+20
+	local ok,sent=pcall(HTTP.Request,"GET",endpoint,{timeout=12},function(res)
+		if feed.pending~=ticket then return end
+		feed.pending=nil
+		feed.reply=res and tonumber(res.code)==200 and type(res.response)=="string" and #res.response<=48000 and res.response or false
+	end,"dc_meta_v1")
+	if not ok or sent==false then feed.pending=nil end
+end
 function B.preview_hero()
 	local prior=current
 	local a=refresh()
@@ -307,7 +379,7 @@ function B.preview_hero()
 		local bias=B.loadout(a.hero)
 		local meta=bias and bias.meta
 		show(4,list(meta and meta.items or B.offline_core[a.hero]))
-		show(11,meta and ("Battlepass · "..meta.skill),meta and list(meta.relics))
+		show(11,meta and ("Battlepass · "..meta.skill),meta and (B.meta_status().."\n"..list(meta.relics)))
 	end
 end
 end

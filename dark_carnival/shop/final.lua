@@ -52,6 +52,7 @@ function F.step(t, money, key)
 			B.slotted_affixes = B.slotted_affixes or {}
 			B.slotted_affixes[pending.id] = true
 			f.placed[pending.id] = true
+			B.trace_socket("final-confirm",pending.id,pending.slot)
 			retry.stalls=0
 			retry.failed[pending.id]=nil
 			retry.slots[pending.slot]=nil
@@ -66,6 +67,7 @@ function F.step(t, money, key)
 			f.misses[pending.id] = (f.misses[pending.id] or 0)+1
 			retry.stalls=(retry.stalls or 0)+1
 			retry.failed[pending.id]=pending.slot
+			B.trace_socket("final-timeout",pending.id,pending.slot)
 			if pending.paid then retry.unplaced=pending.id end
 			retry.slots[pending.slot]=(retry.slots[pending.slot] or 0)+1
 			f.pending = nil

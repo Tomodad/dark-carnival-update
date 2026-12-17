@@ -3448,6 +3448,67 @@ local function shopChecks3898()
         reset()
         io.stdout:write("4.0.10: Kunkka build, Doozy, charge reservation and free shop search OK\n")
     end
+    do -- Offline feed, corruption, stale response and late callback
+        local get,open=HTTP.Request,io.open
+        local calls,disk={},{}
+        HTTP.Request=function(method,url,opts,reply)
+            assert(url=="https://raw.githubusercontent.com/int3re/dark-carnival-update/meta-data/routes.txt" and method=="GET")
+            calls[#calls+1]=reply
+            return true
+        end
+        io.open=function(p,mode)
+            assert(p:find("dc_meta_v1_",1,true))
+            if mode=="rb" and disk[p]==nil then return end
+            return {read=function() return disk[p] end,write=function(_,bytes) disk[p]=bytes;return true end,close=function() end}
+        end
+        local original=B.meta_routes
+        local function fixture(stamp,omit)
+            local rows={}
+            local function names(group) return (table.concat(group," "):gsub("item_","")) end
+            for hero,routes in pairs(original) do
+                for index,r in ipairs(routes) do
+                    if hero~=omit then
+                        rows[#rows+1]=table.concat({hero,index,r.prefix,r.n+10,r.delta or "_",r.boot and r.boot:sub(6) or "_",
+                            names(r.items),names(r.opening),table.concat(r.relics," ")},"|")
+                    end
+                end
+            end
+            local data=table.concat(rows,"\n").."\n"
+            local a,b=1,0
+            for i=1,#data do a=(a+data:byte(i))%65521;b=(b+a)%65521 end
+            return "DCMETA1|"..stamp.."|"..(b*65536+a).."\n"..data
+        end
+        local valid=fixture("20261218040000")
+        assert(not B.decode_meta(fixture("20261218040000","axe")))
+        assert(not B.decode_meta(valid:sub(1,-8)))
+        s.ui.meta:Set(false)
+        B.poll_meta(9)
+        assert(#calls==0)
+        s.ui.meta:Set(true)
+        B.poll_meta(10)
+        B.poll_meta(11)
+        assert(#calls==1)
+        calls[1]({code=200,response=valid})
+        assert(B.meta_routes==original)
+        B.poll_meta(12)
+        local loaded=B.meta_routes
+        assert(loaded~=original and loaded.axe[1].n==original.axe[1].n+10 and next(disk))
+        B.poll_meta(3613)
+        calls[2]({code=200,response=fixture("20261218020000")})
+        B.poll_meta(3615)
+        assert(B.meta_routes==loaded)
+        B.poll_meta(7300)
+        calls[3]({code=200,response="<html>unavailable</html>"})
+        B.poll_meta(7310)
+        B.poll_meta(8000)
+        B.poll_meta(8030)
+        calls[4]({code=200,response=fixture("20261218100000")})
+        B.poll_meta(8040)
+        assert(B.meta_routes==loaded and #calls==4)
+        HTTP.Request,io.open=get,open
+        B.meta_routes,B.loadout_cache=original,nil
+        io.stdout:write("4.0.12: versioned build feed, cache, late request, invalid and stale ranking OK\n")
+    end
     do -- Battlepass snapshot and Crumpy rewards
         local n,total=0,0
         for key in pairs(B.hero_routes) do
@@ -4549,6 +4610,19 @@ local function shopChecks3897()
                     assert(B.check_loose_move(5*i+2,cur,{},{}))
                     assert((B.bad_affixes[1603]~=nil)==(i==2) and not B.pending_loose_move)
                 end
+                local counts={[id]=1}
+                B.sockets_full_sig="cached"
+                B.recheck_sockets(19,cur,{},counts,{[id]={[0]=999}},hero)
+                assert(B.bad_affixes[1603] and B.sockets_full_sig)
+                B.recheck_sockets(19,cur,{},counts,{},hero)
+                assert(not B.bad_affixes[1603] and not B.sockets_full_sig)
+                B.pending_loose_move=job
+                job.sent_at=20
+                B.check_loose_move(23,cur,{}, {})
+                B.recheck_sockets(50,cur,{},counts,{},hero)
+                assert(B.bad_affixes[1603] and B.bad_affix_fails[1603]==3,"unbounded socket retry")
+                assert(B.grid_affix_id("mirana_leap_dc",{[77]=prefix.."mirana_leap_level"},{})==77)
+                assert(not B.grid_affix_id("mirana_leap",{[77]=prefix.."mirana_leap_level",[78]=prefix.."mirana_leap_damage"},{}))
                 for _,k in ipairs(keys) do B[k]=saved[k] end
                 io.stdout:write("4.0.5: affix ID, delayed receipt, duplicate and retry limit OK\n")
             end
@@ -4627,6 +4701,46 @@ local function shopChecks3897()
         s.socket_step()
         assert(not s.buyer.socket and B.slotted_affixes[gem.idx] and moves==1 and scans==1,"shop: receipt missed or rescanned all abilities")
         B.AUG,s.net.send,Abilities.GetAll=old,send,all
+    end
+    do -- Loose gem acquired in the shop, a slot frees without changing inventory.
+        local old,send,all,open=B.AUG,s.net.send,Abilities.GetAll,io.open
+        local gem=ability(prefix.."item_stat_bonus")
+        local slots,slotted,by={[0]=712},{[712]=true},{[0]="item_stat_bonus"}
+        local moves,trace=0,""
+        io.open=function(path,mode)
+            assert(path:find("dc_sockets.log",1,true))
+            return {read=function() return trace end,write=function(_,...) trace=table.concat({...}) end,close=function() end}
+        end
+        B.AUG=setmetatable({read_affix_manager=function() return {[id]=by},slotted,{[id]=1},{[id]=slots} end},{__index=lib})
+        Abilities.GetAll=function() return {gem} end
+        s.net.send=function(name,args)
+            assert(name=="dark_carnival_move_affix" and args[1][2]==gem.idx and args[2][2]==id)
+            moves=moves+1
+        end
+        B.seen_affixes,B.loose_queue,B.shop_new_affixes,B.bad_affixes,B.slotted_affixes={},{},{},{},{}
+        B.loose_next,B.loose_open_next,B.loose_idle_scan=0,0,0
+        local sh=s.use("assets.dc_shared")
+        local air=sh.in_airlock
+        sh.in_airlock=true
+        B.try_auto_socket_loose(true)
+        assert(moves==0 and B.shop_new_affixes[1]==gem.idx)
+        world.clock=world.clock+3
+        B.try_auto_socket_loose(false)
+        assert(moves==0 and B.sockets_full_sig and B.loose_queue[1]==gem.idx)
+        by[0],slots[0],slotted[712]=nil,nil,nil
+        world.clock=world.clock+3
+        B.try_auto_socket_loose(false)
+        assert(moves==1 and B.pending_loose_move and not B.slotted_affixes[gem.idx])
+        by[0],slots[0],slotted[gem.idx]="item_stat_bonus",gem.idx,true
+        world.clock=world.clock+0.5
+        B.try_auto_socket_loose(false)
+        assert(moves==1 and not B.pending_loose_move and B.slotted_affixes[gem.idx])
+        assert(trace:find("no-free-slot",1,true) and trace:find("confirmed",1,true))
+        sh.in_airlock=air
+        B.AUG,s.net.send,Abilities.GetAll,io.open=old,send,all,open
+        B.sockets_full_sig,B.last_inv_sig,B.seen_affixes,B.loose_next=nil,nil,nil,0
+        B.slotted_affixes,B.bad_affixes,B.shop_new_affixes,B.loose_queue={},{},{},{}
+        io.stdout:write("4.0.12: freed slot, queued loose affix, local receipt and trace OK\n")
     end
     do -- occupied_return
         local panel0,engine,radius=Panorama.GetPanelByName,Engine.RunScript,NPCs.InRadius
@@ -22863,7 +22977,7 @@ local function run_update(ru)
     assert(first > 5, "3.8: нет приказов в матче")
     assert(#requests > 0, "3.8: статистика не запрошена")
     for _, req in ipairs(requests) do
-        assert(req.method == "GET" and req.url:match("^https://") and req.url:find("dc%-build%-brain"), req.url)
+        assert(req.method == "GET" and req.url:match("^https://") and (req.url:find("dc%-build%-brain") or req.url=="https://raw.githubusercontent.com/int3re/dark-carnival-update/meta-data/routes.txt"), req.url)
     end
     build_hud({"combat_survive_arena"}, {Survive=false, GetBackstage=false})
     frames(77)

@@ -1,6 +1,6 @@
 # Dark Carnival
 
-**Актуальная версия — [4.0.11](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v4.0.11)** · [Версия автообновления](latest.txt)
+**Актуальная версия — [4.0.12](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v4.0.12)** · [Версия автообновления](latest.txt)
 
 [![Проверка сборки](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml) [![Проверка оригинала](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml)
 
@@ -28,7 +28,7 @@ scripts/
     └── … остальные папки из архива
 ```
 
-**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 4.0.11 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
+**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 4.0.12 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
 
 <details>
 <summary>Переход со старых версий 3.7.0 и 3.7.1</summary>
@@ -79,6 +79,13 @@ scripts/
 В **Лавка → Автозакупка → Покупки для достижений** можно включить приоритет недостающих реликвий. По умолчанию он выключен. Предметы, которые полезны для обычной сборки, по-прежнему доступны. После получения реликвии приоритет снимается, в том числе пока прогресс ждёт подтверждения после босса.
 
 На Snapfire и Venomancer лавка рассматривает маску для Slippers, когда уже есть Phase Boots, два основных предмета стоимостью от 1500 каждый и нет Armlet. Для самой маски нужны свободное место и достаточно золота. Если в предыдущем бою герой погибал или часто оставался с малым запасом здоровья, покупка маски откладывается. Ветка Phase Boots с Armlet ведёт к Berserker’s Sabatons.
+
+## Что изменилось в 4.0.12
+
+- [GitHub Actions](https://github.com/int3re/dark-carnival-update/actions/workflows/battlepass.yml) проверяет сборки на Battlepass.ru каждые шесть часов. Обновления выходят в отдельной [ветке данных](https://github.com/int3re/dark-carnival-update/tree/meta-data). Перезапуск Lua для смены меты не нужен.
+- При включённых настройках **Лавка → План сборки → Адаптивная сборка** и **Мета Battlepass.ru** скрипт проверяет базу с GitHub в матче и затем раз в час. В подсказке строки Battlepass видна дата базы. Если сервер недоступен, сохраняется последняя проверенная база или встроенный план.
+- Исправлена очередь примочек после лавки. Бот повторно проверяет освободившиеся гнёзда и ограничивает повторные попытки, если игра не подтвердила вставку.
+- Для разбора пропусков добавлен короткий локальный журнал `assets\data\dc_sockets.log` в каталоге Umbrella. Он не отправляется на сервер.
 
 ## Что изменилось в 4.0.11
 

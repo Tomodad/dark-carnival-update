@@ -731,6 +731,11 @@ function build.OnUpdate()
 	-- more work only when there is time, preserving small slices at normal FPS.
 	shop.frame_dt=(delta>0 and delta<=3.0) and delta or 0
 	local hero=Heroes.GetLocal()
+	if not scope.dialog and not shop.batch and not buyer.active and not buyer.socket and not buyer.tool_job
+		and not B.pending_loose_move and t_upd>=(B.meta_poll_at or 0) then
+		B.meta_poll_at=t_upd+2
+		B.poll_meta(os.time())
+	end
 	if hero then B.preview_hero() end
 	B.observe_combat(hero,t_upd)
 	B.observe_swap(hero,pve_shared.run_stage,GameRules.GetGameTime())
@@ -862,6 +867,7 @@ function build.OnGameEnd()
 	B.box_tracks,B.box_layout,B.box_until,B.box_recovery=nil,nil,nil,nil
 	B._hp_affixes,B.swap_observation,B.swap_report=nil,nil,nil
 	B.sockets_full_sig,B._swap_skip_sig=nil,nil
+	B.retry_socket,B.loose_idle_scan=nil,nil
 	B.deferred_loose, B.last_inv_sig, B.inv_sig_changed_at = {}, nil, nil
 	B.bad_affix_fails, B.perm_bad_affixes, B.need_hud_loose_click, B.hud_loose_next = {}, {}, nil, 0
 	B.bad_sock_slots, B.sock_slot_fails = {}, {}
