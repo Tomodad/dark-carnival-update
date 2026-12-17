@@ -28,23 +28,30 @@ def collect(heroes):
     result = {}
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
-        page = browser.new_page(locale="ru-RU")
+        context = browser.new_context(locale="ru-RU")
+        # No textures, video or web fonts are required to read the cards.
+        context.route("**/*", lambda route: route.abort() if route.request.resource_type
+                      in {"image", "media", "font"} else route.continue_())
         for hero in heroes:
             slug = SLUGS.get(hero, hero.replace("_", "-"))
             for attempt in range(3):
+                page = context.new_page()
                 try:
-                    page.goto(BASE + slug, wait_until="domcontentloaded", timeout=35000)
+                    page.goto(BASE + slug, wait_until="commit", timeout=22000)
                     panels = page.locator("article.panel:has(.p-head)")
-                    panels.first.wait_for(state="attached", timeout=15000)
+                    panels.nth(len(heroes[hero])-1).wait_for(state="attached", timeout=22000)
                     if page.url.rstrip("/") != BASE + slug:
                         raise ValueError(f"{hero}: unexpected redirect")
                     result[hero] = panels.evaluate_all(CARDS)
                     print(hero, len(result[hero]), flush=True)
                     break
-                except Exception:
+                except Exception as exc:
+                    print(hero, attempt+1, str(exc).splitlines()[0], flush=True)
                     if attempt == 2:
                         raise
                     time.sleep(3 * (attempt + 1))
+                finally:
+                    page.close()
             time.sleep(1)
         browser.close()
     return result
