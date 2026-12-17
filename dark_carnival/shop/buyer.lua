@@ -1609,6 +1609,9 @@ end
 -- a free slot after we have already paid. Manual pins always own their slots.
 local MAX_PINS=3
 function B.can_reserve_part(o,offers,final_s)
+	if B.oracle_skip(o) then return false end
+	if o.item=="item_dc_trident" and hero_key()=="oracle" and not B.keep_pin(o)
+		and not (B.wanted(o.item) or B.target_relic(o.item)) then return false end
 	if o.pinned or final_s or not ui.auto_pin:Get() then return true end
 	local n=0
 	for _,card in ipairs(offers or shop.offers or {}) do
@@ -2086,11 +2089,21 @@ end
 -- Late-game 6/6 weak-slot swap: when sitting on large excess gold (e.g. 6.5k-27k+) with no direct upgrade available,
 -- safely replace 1 dead orphaned raw component (e.g. Blade of Alacrity / Talisman of Evasion) or wrong-boot-branch
 -- item (e.g. Drums alongside Arcane Boots) ONLY when a strong finished T3/T4 card (>= 3800g) is affordable right now.
+local function oracle_replaceable(name,slot,cost,filled,card,offers)
+	if slot>=6 or filled~=0 or cost>2100 or B.wanted(name) or B.target_relic(name)
+		or B.oracle_core[name] or B.is_part_of(name,card.item,1) then return false end
+	for _,o in ipairs(offers or {}) do
+		if o.pinned and (o.item==name or B.is_part_of(name,o.item,1)) then return false end
+	end
+	return name=="item_yasha" or B.EARLY_JUNK[name] or (B.is_raw_component(name) and cost<=1600)
+end
+
 function B.try_swap_weak_slot(money, final_s, t)
 	if not ui.sell_weak:Get() then return false end
 	if buyer.tool_job or buyer.socket then return false end
 	local relic_mode_on = ACH and ACH.relic_mode and ACH.relic_mode()
-	local min_gold = relic_mode_on and 2400 or (final_s and 4000 or 6500)
+	local oracle=hero_key()=="oracle" and B.is_late_shop() and not final_s and not relic_mode_on
+	local min_gold = relic_mode_on and 2400 or (final_s and 4000 or (oracle and 3800 or 6500))
 	if (money or 0) < min_gold then return false end
 	local max_swaps = final_s and 3 or 2
 	if (buyer.swaps or 0) >= max_swaps or t < (buyer.next_swap_t or 0) then return false end
@@ -2124,7 +2137,10 @@ function B.try_swap_weak_slot(money, final_s, t)
 			local full_c = B.item_cost(o.item, need_g)
 			local mult = o.mult or 0
 			local curse_bad = (o.aug_fit == "curse") and not o.is_core
-			local qual_ok = is_ach_r or (full_c >= 3800 and mult >= (final_s and 0.95 or 1.05) and money >= (final_s and 4000 or 6500))
+			local oracle_upgrade=oracle and B.oracle_core[o.item] and mult>=1.05 and o.aug_fit~="curse"
+				and not B.purchase_block(o.item) and not B.excluded(o.item) and (shop.state.free or 0)==0
+			local qual_ok = is_ach_r or (full_c >= 3800 and mult >= (final_s and 0.95 or 1.05)
+				and (money >= (final_s and 4000 or 6500) or oracle_upgrade))
 			if (not is_dup_boot) and (not curse_bad) and qual_ok and need_g > 0 and money >= need_g and B.all_parts_buyable(o) then
 				local _, _, _, non_rec_miss = B.card_part_counts(o)
 				local req_slots = math.max(1, non_rec_miss or 1)
@@ -2141,6 +2157,12 @@ function B.try_swap_weak_slot(money, final_s, t)
 	local first=B.next_unowned_part(best_card)
 	if not first or B.purchase_block(best_card.item,true) or B.purchase_block(first.item,true) then return false end
 	local new_c = B.item_cost(best_card.item, best_card.cost or 0)
+	local oracle_swap=oracle and B.oracle_core[best_card.item] and best_card.aug_fit~="curse"
+	if oracle_swap then
+		for _,part in ipairs(best_card.parts) do
+			if not part.owned and (not part.item or B.purchase_block(part.item,true)) then return false end
+		end
+	end
 	local swapping_for_relic = B.target_relic(best_card.item)
 
 	-- 2) Count filled sockets & max augment rarity per slot (never throw away heavily-socketed core items;
@@ -2207,7 +2229,11 @@ function B.try_swap_weak_slot(money, final_s, t)
 					local is_raw = B.is_raw_component(nm)
 					local is_junk = B.EARLY_JUNK[nm] == true
 					local pri = nil
-					if (wrong_boot or dup_base) and (new_c >= 3800 or swapping_for_relic) then
+					if oracle_swap then
+						if oracle_replaceable(nm,slot,oc,filled,best_card,shop.offers) and new_c>=oc+1800 then
+							pri=4800-oc
+						end
+					elseif (wrong_boot or dup_base) and (new_c >= 3800 or swapping_for_relic) then
 						pri = 5000 - filled * 800 - oc
 					elseif (is_raw or is_junk) and oc <= 1500 and filled == 0 then
 						pri = 4200 - oc
@@ -2287,6 +2313,16 @@ function B.try_swap_weak_slot(money, final_s, t)
 		return true
 	end
 	return false
+end
+
+-- Closing the window and returning to the same shop does not refill its budget.
+function B.reroll_visit(round,hero,t)
+	local prev=buyer.reroll_round
+	if not prev or prev.hero~=hero or round<=0 or prev.round~=round or t<prev.t then
+		buyer.rerolls,buyer.free_rerolls,buyer.reroll_spent,buyer.visit_money=0,0,0,nil
+	end
+	buyer.reroll_round={round=round,hero=hero,t=t}
+	B.shop_rerolls_done=buyer.rerolls or 0
 end
 
 function B.can_reroll(money, life, want_max_life)
@@ -3840,7 +3876,8 @@ local function log_shop_plan(money)
 		local skipped={}
 		for _,o in ipairs(shop.offers or {}) do
 			if o.defer then
-				local why=o.defer=="horizon" and "слишком долго копить"
+				local why=o.defer=="oracle_attack" and "Ораклу нужна магическая сборка"
+					or o.defer=="horizon" and "слишком долго копить"
 					or o.defer=="branch" and "не подходит ветка или бюджет"
 					or o.defer=="covered" and "уже есть вампиризм"
 					or o.defer=="skip_souvenir" and "несовместимый сувенир"
@@ -3858,6 +3895,15 @@ local function log_shop_plan(money)
 			ctx.share and string.format(" атаки %.0f%%",ctx.share*100) or "",
 			ctx.income and string.format(" доход ~%.0f",ctx.income) or "",
 			#skipped>0 and (" | пропуск "..table.concat(skipped,", ")) or "")
+	end
+	if #items==0 and cap_n>=B.max_items_cap() then
+		local cards={}
+		for _,o in ipairs(shop.offers or {}) do
+			if o.item then
+				cards[#cards+1]=string.format("%s=%d (%s)",o.item:gsub("^item_",""),math.floor(o.cost or 0),o.defer or o.tag or "?")
+			end
+		end
+		plan_msg=plan_msg.." | витрина "..table.concat(cards,", ")
 	end
 	Log.Write(plan_msg)
 	local sh_bp = use("assets.dc_shared")

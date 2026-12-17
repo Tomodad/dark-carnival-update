@@ -42,7 +42,7 @@ local profiles = {
 	dawnbreaker = {"cleave", "phase_boots", "echo_sabre", "armlet"},
 	ursa = {"duelist", "phase_boots", "bfury", "basher"},
 	spirit_breaker = {"cleave", "phase_boots", "sange", "yasha"},
-	oracle = {"support", "arcane_boots", "aether_lens", "mekansm", "kaya"},
+	oracle = {"support", "arcane_boots", "aether_lens", "mekansm", "kaya", "kaya_and_sange", "ultimate_scepter", "octarine_core"},
 }
 B.pve_profiles = profiles
 
@@ -323,6 +323,11 @@ function B.prepare_route(c,st)
 		if prof.hero=="sniper" and (c.hurt or c.dry) then need.item_skadi=true end
 		if prof.hero=="muerta" and c.hurt and (c.share or 1)<0.50 then need.item_dc_paladin_sword=true end
 	end
+	if prof.hero=="oracle" then
+		need.item_ultimate_scepter,need.item_kaya_and_sange=true,true
+		if c.dry or (st.counts.item_tiara_of_selemene or 0)>0 then need.item_octarine_core=true end
+		if c.hurt then need.item_bloodstone,need.item_shivas_guard=true,true end
+	end
 	if c.spike then c.goal="health";if c.attack then need.item_sange=true end
 	elseif c.dry and not c.attack then c.goal="mana"
 	elseif not boots and (cores>0 or (c.uptime or 1)<0.20) then c.goal="mobility"
@@ -370,10 +375,19 @@ end
 
 -- Decisions are shared by card, reserve, pin, partial craft and fallback.
 -- A recipe with all parts, an achievement and the last shop are special.
+-- Buying the standalone Yasha can immediately consume Sange. A complete
+-- Trident card is a separate purchase and is evaluated on its own merits.
+local oracle_attack=item_set("yasha sange_and_yasha yasha_and_kaya maelstrom mjollnir lesser_crit greater_crit desolator monkey_king_bar butterfly echo_sabre harpoon")
+function B.oracle_skip(o)
+	return oracle_attack[o.item] and hero_key()=="oracle" and not o.is_ach_relic and not o.is_ach_relic_part
+		and not B.keep_pin(o) and not B.wanted(o.item) and not B.target_relic(o.item)
+end
+
 function B.strategy_gain(o,base,st,c)
 	local id=o.item
 	local block=B.purchase_block(id)
 	if block then return -9999,block end
+	if B.oracle_skip(o) then return -9999,"oracle_attack" end
 	-- Never reserve an unfinished mask at the expense of an urgent purchase.
 	if id=="item_mask_of_madness" or id=="item_dc_mask_of_madness" then
 		local key=hero_key():gsub("_dc$","")
@@ -490,6 +504,10 @@ function B.strategy_gain(o,base,st,c)
 		+0.10*synergy+0.10*confidence+0.05*economy
 	local bonus=(utility-0.42)*2350
 	if c.finish==id and o.is_upgrade then bonus=bonus+450 end
+	if c.prof and c.prof.hero=="oracle" and B.oracle_core[id] then
+		bonus=bonus+(o.is_upgrade and 850 or 350)
+		if id=="item_octarine_core" and c.dry or id=="item_bloodstone" and c.hurt then bonus=bonus+450 end
+	end
 	if c.spike then bonus=bonus+fraction(hp/500)*950
 	elseif not c.attack and c.hurt and not spell_drain and (s.spell_lifesteal or 0)>0 then bonus=bonus+550
 	elseif c.attack and not drain and (s.lifesteal or 0)>0 and can_drain(c) then bonus=bonus+(c.hurt and 850 or 450) end
@@ -751,9 +769,8 @@ function build.OnUpdate()
 			buyer.pending_tool,buyer.pending_tool_aff,buyer.last_kind,buyer.expect_cost,buyer.shop_sig=nil,nil,nil,nil,nil
 			buyer.missing_balance_since=nil
 			buyer.swaps, buyer.next_swap_t = 0, 0
-			buyer.rerolls, buyer.free_rerolls, buyer.reroll_wait, buyer.reroll_blocked = 0, 0, nil, false
-			buyer.reroll_spent, buyer.visit_money, buyer.rechecked = 0, nil, nil
-			B.shop_rerolls_done = 0
+			B.reroll_visit(B.current_round(),Heroes.GetLocal(),GameRules.GetGameTime())
+			buyer.reroll_wait,buyer.reroll_blocked,buyer.rechecked=nil,false,nil
 			buyer.pin_tries, buyer.pin_next, buyer.last_mode, buyer.part_pin = {}, 0, nil, nil
 			buyer.last_life_filled = 0
 			B._life_visit_id, B._life_visit_floor = scope.dialog.opened, 0
@@ -797,6 +814,7 @@ function build.OnDraw()
 end
 
 function build.OnGameEnd()
+	buyer.reroll_round=nil
 	B.reset_forecast()
 	B.clear_box_eul()
 	B.release_shop()

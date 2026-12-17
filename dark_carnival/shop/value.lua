@@ -352,7 +352,20 @@ local function recipe_cache(counts,v)
 	return row
 end
 
+B.oracle_core={item_kaya_and_sange=true,item_ultimate_scepter=true,item_octarine_core=true,
+	item_bloodstone=true,item_shivas_guard=true,item_dc_spell_prism=true,item_dc_timeless_relic=true}
+local function oracle_pair(name,counts)
+	if (name~="item_sange" and name~="item_kaya") or hero_key()~="oracle"
+		or B.wanted("item_dc_trident") or B.wanted("item_sange_and_yasha") or B.wanted("item_yasha_and_kaya")
+		or B.purchase_block("item_kaya_and_sange") then return false end
+	for _,id in ipairs({"item_sange_and_yasha","item_yasha_and_kaya","item_kaya_and_sange","item_dc_trident"}) do
+		if B.same_count(counts,id)>0 then return false end
+	end
+	return true
+end
+
 function B.core_part_of(name, v, counts)
+	if oracle_pair(name,counts) then return "item_kaya_and_sange",0.5,1,false end
 	local parents=name and parents_by_part[base_item(name)]
 	if not parents then return nil,0,99,false end
 	local row=recipe_cache(counts,v)
@@ -698,6 +711,11 @@ end
 -- Simulated purchases mutate counts in place. Reuse an answer only for the same
 -- snapshot, including removals and repeated components, during one planning pass.
 function B.pair_upgrade_info(name,counts,v)
+	if oracle_pair(name,counts) then
+		local sibling=name=="item_sange" and "item_kaya" or "item_sange"
+		if B.same_count(counts,sibling)>0 then return "item_kaya_and_sange",true,sibling,0 end
+		return nil,false,nil,0
+	end
 	local row=name and recipe_cache(counts,v)
 	if not row then return pair_info(name,counts,v) end
 	local hit=row.items[name]
@@ -1192,6 +1210,10 @@ function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_co
 		elseif (surv_owned or 0) == 1 then
 			mult = mult * 1.04
 		end
+	end
+	if B.oracle_core[name] and prof and prof.hero=="oracle" and mult>=0.75
+		and not dup_fin and not tag:find("^trap") then
+		mult=math.max(mult,1.10)
 	end
 	return B.hw_mult(name,mult), tag, is_core
 end

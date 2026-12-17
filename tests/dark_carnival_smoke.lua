@@ -12866,6 +12866,171 @@ local function regressions3862()
         return {npc=e,name=name,x=x,y=0,z=128,vx=0,vy=0,hp=hp,hull=24,visible=true,weight=1,reach=150}
     end
     do
+        local old,items,round,hand=hero.name,hero.items,play.shared.round_num,play.ui.key.pressed
+        hero.name="npc_dota_hero_oracle_dc"
+        play.shared.round_num=11
+        local st={counts={item_sange=1},free=0,bp_free=3,cap_items=6,real_items=3,equipped={},money=12258}
+        local prof={hero="oracle",attacker=false}
+        local ctx=B.shop_context(prof,nil,nil,st.money)
+        local y={item="item_yasha",cost=2000,mult=0.86,tag="late_part->dc_trident"}
+        local score,reason=B.strategy_gain(y,1252,st,ctx)
+        assert(score<0 and reason=="oracle_attack" and not B.can_reserve_part(y,{},false),"Oracle bought Yasha for speculative Trident")
+        assert(B.oracle_skip({item="item_sange_and_yasha"}) and not B.oracle_skip({item="item_dc_trident"}))
+        assert(not B.oracle_skip({item="item_yasha",manual_pin=true,pinned=true}),"manual pin lost")
+        assert(not B.oracle_skip({item="item_yasha",is_ach_relic_part=true}))
+        assert(B.core_part_of("item_sange",nil,st.counts)=="item_kaya_and_sange")
+        local parent,auto=B.pair_upgrade_info("item_kaya",st.counts)
+        assert(parent=="item_kaya_and_sange" and auto,"Sange needs Kaya")
+        assert(not B.pair_upgrade_info("item_sange",{item_yasha=1}))
+        hero.name="npc_dota_hero_gyrocopter"
+        assert(not B.oracle_skip(y),"Oracle route leaked")
+        hero.name="npc_dota_hero_oracle"
+        local shop=s.shop
+        local previous={shop.state,shop.counts,shop.offers,shop.specials}
+        local sell,pin=s.ui.sell_weak:Get(),s.ui.auto_pin:Get()
+        s.ui.auto_pin:Set(false)
+        s.ui.sell_weak:Set(true)
+        local grid,order=B.read_grid,Player.PrepareUnitOrders
+        local blocked=false
+        B.read_grid=function() return {cells={{slot=3,sockets={{empty=not blocked,rarity=4}}}}} end
+        local stock={"item_dc_force_boots","item_dc_spell_prism","item_sange_and_yasha","item_ogre_axe","item_tiara_of_selemene","item_veil_of_discord"}
+        hero.items,st.counts={},{}
+        for i,k in ipairs(stock) do hero.items[i-1]=ability(k);st.counts[k]=1 end
+        local o={item="item_octarine_core",slot=1,mult=1.2,cost=5100,parts_sum=5100,
+            parts={{item="item_soul_booster",index=0,price=3000},{item="item_tiara_of_selemene",index=1,price=1700},
+                {item="item_recipe_octarine_core",index=2,recipe=true,price=400}}}
+        hero.items[4]=ability("item_dc_timeless_relic")
+        st.counts.item_tiara_of_selemene=nil
+        st.counts.item_dc_timeless_relic=1
+        shop.state,shop.counts,shop.offers,shop.specials=st,st.counts,{o},{}
+        local sold
+        Player.PrepareUnitOrders=function(_,kind,_,_,it)
+            assert(kind==(Enum.UnitOrder.DOTA_UNIT_ORDER_SELL_ITEM or 17))
+            sold=it
+        end
+        assert(not B.try_swap_weak_slot(4900,false,world.t),"sold before enough gold")
+        blocked=true
+        assert(not B.try_swap_weak_slot(5941,false,world.t),"sold occupied socket")
+        blocked=false
+        shop.offers[2]={item="item_ultimate_scepter",slot=2,pinned=true}
+        assert(not B.try_swap_weak_slot(5941,false,world.t),"sold a pinned component")
+        shop.offers[2]=nil
+        assert(B.try_swap_weak_slot(5941,false,world.t) and sold==hero.items[3],"Oracle could not replace cheap gear at 5941")
+        B.read_grid,Player.PrepareUnitOrders=grid,order
+        s.ui.sell_weak:Set(sell)
+        s.ui.auto_pin:Set(pin)
+        shop.state,shop.counts,shop.offers,shop.specials=table.unpack(previous,1,4)
+        local buyer=s.buyer
+        B.reroll_visit(11,hero,1915)
+        buyer.rerolls,buyer.reroll_spent,buyer.visit_money=2,826,7289
+        B.reroll_visit(11,hero,1922)
+        assert(buyer.rerolls==2 and buyer.reroll_spent==826 and buyer.visit_money==7289)
+        B.reroll_visit(12,hero,2070)
+        assert(buyer.rerolls==0 and buyer.reroll_spent==0 and not buyer.visit_money)
+        buyer.reroll_round,buyer.swaps,buyer.next_swap_t=nil,nil,nil
+        hero.name,hero.items,play.shared.round_num=old,items,round
+        play.ui.key.pressed=true
+        play.selfplay.OnFrame()
+        assert(run.pause_pressed and play.ext.pause_toggle(10),"missed frame-only pause")
+        play.ui.key.pressed=true
+        assert(not play.ext.pause_toggle(10.03) and not run.pause_pressed,"double pause")
+        play.ui.key.pressed,run.pause_at=hand,nil
+        io.stdout:write("4.0.8: Oracle caster branch, slots, locks, reroll budget and short pause OK\n")
+    end
+    do
+        H.reset()
+        local D=play.use("assets.dc_dodger")
+        local G=play.use("assets.dc_grapple")
+        local oldTrees,oldTree,prepare,mask,cast=Trees,Tree,Player.PrepareUnitOrders,Ability.GetTargetType,Ability.CastTarget
+        local oldName,oldItems,oldSkills=hero.name,hero.items,hero.abilities
+        local allow,items,combat=play.spell_user_enabled,play.ui.items:Get(),play.ui.fight:Get()
+        local clock=world.t
+        local tree=npc("oak",3,660,0)
+        local wrong=npc("oak",3,-600,0)
+        local cut=npc("oak",3,670,0,{cut=true})
+        local group={wrong,tree,cut}
+        Tree={IsActive=function(a) return not a.cut end}
+        Trees={InRadius=function(pos,range,active) assert(active);return group end}
+        local harp=ability("item_harpoon",{cast_point=0,range=700,behavior=B_UNIT})
+        local claw=ability("kez_grappling_claw",{cast_point=0,range=950,behavior=B_UNIT})
+        hero.name="npc_dota_hero_kez"
+        hero.items,hero.abilities={[harp.name]=harp},{[claw.name]=claw}
+        local sent,refuse={},false
+        play.ui.items:Set(true)
+        play.ui.fight:Set(true)
+        play.spell_user_enabled=function(a) return true end
+        local goal=Vector(1600,0,128)
+        local function depart(rosh)
+            run.grapple_next=nil
+            return play.plates.grapple_exit(hero,hero.pos,goal,world.t,rosh)
+        end
+        Ability.GetTargetType=function(a) return 67 end
+        Player.PrepareUnitOrders=function(pl,k,target,pos,a,issuer,unit,queue,_,_,_,tag)
+            assert(k==(Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET_TREE or 7) and unit==hero and not queue)
+            assert(target==tree and pos==tree.pos and pl==Players.GetLocal() and tag)
+            sent[#sent+1]=a
+            return not refuse
+        end
+        claw.hidden=true
+        assert(not depart(Vector(640,0,128)) and #sent==0,"tree inside grab")
+        assert(depart() and sent[1]==harp,"Harpoon failed with hidden katana skill")
+        assert(G.busy(hero,world.t+0.07) and not G.busy(hero,world.t+0.45),"missing server confirmation froze route")
+        refuse=true
+        assert(not depart() and #sent==2 and not G.busy(hero,world.t),"rejected tree order claimed movement")
+        refuse=false
+        play.ui.items:Set(false)
+        assert(not depart(),"hidden stance cast")
+        claw.hidden=false
+        play.spell_user_enabled=function() return false end
+        assert(not depart(),"disabled claw cast")
+        play.spell_user_enabled=function() return true end
+        tree.pos=Vector(900,0,128)
+        assert(depart() and sent[3]==claw,"wrong tree ability")
+        claw.cd=world.t+7
+        assert(G.busy(hero,world.t+0.43) and not G.busy(hero,world.t+1.6),"claw confirmation")
+        claw.cd=0
+        claw.specials.grapple_speed=180
+        assert(not depart(),"claw slower than running")
+        claw.specials.grapple_speed=nil
+        tree.pos=Vector(660,0,128)
+        group={wrong,cut}
+        assert(not depart(),"cut or rear tree")
+        group={tree}
+        local hazards=H.active_list()
+        hazards[1]={sh="zone",label="test_fire",x=320,y=0,r=130,t=3,t_hit=world.t,t_exp=world.t+3,dmax=1500}
+        assert(not depart(),"grapple crossed fire")
+        hazards[1]=nil
+        local q={primary={sh="circle",t=3,cc=true},min_tti=0.25}
+        local def={gt=world.t,ms=390,hull=24}
+        assert(not D.harpoon_escape(hero,hero.pos,def,q,0.05,nil,1.5),"projectile arrives too late")
+        def.gt=world.t+0.2
+        q.min_tti=0.98
+        assert(not D.harpoon_escape(hero,hero.pos,def,q,0.05,{safe=true},0.45),"walk was safe")
+        assert(D.harpoon_escape(hero,hero.pos,def,q,0.05,nil,1.5) and sent[4]==harp and D.issued_step,"no tree dodge")
+        G.cancel()
+        group={}
+        local creep=npc("npc_dota_dark_carnival_clown_melee",3,600,0)
+        local target
+        Ability.CastTarget=function(a,u,_,_,_,tag) assert(a==harp and tag=="dc_dodger");target=u end
+        local opt={driver=D,ms=390,hull=24,lat=0.03,face=function() return 0 end,harpoon=harp,impact=1,
+            enemies={{npc=creep,x=600,y=0}},tag="dc_dodger"}
+        creep.move_to=goal
+        assert(not G.try(hero,hero.pos,world.t,opt),"moving creep")
+        creep.move_to=nil
+        local b=G.try(hero,hero.pos,world.t,opt)
+        assert(b and target==creep and b.x==210,"expected partial ranged pull")
+        G.cancel()
+        Trees,Tree,Player.PrepareUnitOrders,Ability.GetTargetType,Ability.CastTarget=oldTrees,oldTree,prepare,mask,cast
+        hero.name,hero.items,hero.abilities=oldName,oldItems,oldSkills
+        play.spell_user_enabled=allow
+        play.ui.items:Set(items)
+        play.ui.fight:Set(combat)
+        run.grapple_next=nil
+        world.t=clock
+        D.reset();H.reset()
+        io.stdout:write("4.0.8: tree exit, stance, deadline, Roshan, fire, walk, refusal and enemy dodge OK\n")
+    end
+    do
         H.reset()
         local D=play.use("assets.dc_dodger")
         local boss=npc("npc_dota_creature_primal_beast",3,-505,0)

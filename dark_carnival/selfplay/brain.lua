@@ -758,6 +758,7 @@ local function stage_step(hero)
 				run.walk_direct,run.walk_detour,run.exit_push,run.walk_osc=nil,nil,nil,nil
 				set_task("backstage")
 				shared.goal={x=bend.x,y=bend.y,until_t=t_now+0.6}
+				if not carrying_crystal(hero) and plates.grapple_exit(hero,pos,bend,t_now,roshan_pos) then return true end
 				if run._is_cm and not carrying_crystal(hero) then
 					local travel=math.max(dist_exit,remaining or 0)/math.max(200,NPC.GetMoveSpeed(hero))
 					local slack=(fleft and fleft>0 and fleft or 18)-travel
@@ -794,6 +795,10 @@ local function stage_step(hero)
 		local hp = hp_frac(hero)
 		local exit_wp = waypoint(pos, through_pt)
 		shared.goal = {x = exit_wp.x, y = exit_wp.y, until_t = t_now + 2.5}
+		if not carrying_crystal(hero) and plates.grapple_exit(hero,pos,exit_wp,t_now,roshan_pos) then
+			set_task("backstage")
+			return true
+		end
 		-- Use Blink / Phase Boots / Bearings / Drums / Force Boots / Shukuchi / instant speed buffs to storm the open door!
 		if run._is_cm and not carrying_crystal(hero) then
 			local slack=(fleft and fleft>0 and fleft or 18)-math.max(dist_exit,eff_exit)/math.max(200,NPC.GetMoveSpeed(hero))
@@ -1066,6 +1071,14 @@ local function stage_step(hero)
 				run.exit_commit_until = nil
 			end
 			local flood = flood_raw or (run.exit_commit_until ~= nil)
+			if flood and not free_wave and run.gate_lane and run.gate_lane.t==t_fl and eff_d>400 then
+				local via=bend or waypoint(pos,hold) or hold
+				if plates.grapple_exit(hero,pos,via,t_fl,roshan_pos) then
+					shared.goal={x=via.x,y=via.y,until_t=t_fl+0.65}
+					set_task("to_exit")
+					return true
+				end
+			end
 			if run._is_cm and not free_wave and eff_d>460 and not run.survive_boss and not carrying_crystal(hero)
 				and (flood or left<=travel+buf+1) and not run.swing then
 				local via=bend or waypoint(pos,hold) or hold
@@ -2490,6 +2503,21 @@ function spot.publish_boss(t)
 	shared.boss_active_name=nil
 end
 
+-- Capture short presses even on frames without a bot update.
+function selfplay.OnFrame()
+	if ui.enable:Get() and in_mode() and ui.key:IsPressed() then run.pause_pressed=true end
+end
+
+function ext.pause_toggle(t)
+	local pressed=ui.key:IsPressed() or run.pause_pressed
+	run.pause_pressed=nil
+	if not pressed or (run.pause_at and t>=run.pause_at and t-run.pause_at<0.18) then return false end
+	run.pause_at=t
+	run.path,run.last_move,run.swing,run.breakout,run.walk_direct,run.recent_dispatch=nil,nil,nil,nil,nil,nil
+	use("assets.dc_grapple").cancel()
+	return true
+end
+
 local function selfplay_on_update_body()
 	fight.kunkka_results(false)
 	fight.largo_results(false)
@@ -2504,6 +2532,7 @@ local function selfplay_on_update_body()
 		scope.interact.cancel()
 		run._ui_en = false
 		run.on, run.armed = false, false
+		run.pause_pressed,run.pause_at=nil,nil
 		if ext.sess_safe or ext.sess_want_leave or ext.leave_countdown_at then ext.cancel_leave() end
 		if HOPE.alone_since or ext.hopeless_at then hope_clear() end
 		set_task("off","menu")
@@ -2513,7 +2542,7 @@ local function selfplay_on_update_body()
 	run._ui_en = true
 	-- switching it on starts it; the key pauses and resumes
 	if not run.armed then run.on, run.armed = true, true end
-	if ui.key:IsPressed() then
+	if ext.pause_toggle(os.clock()) then
 		run.on = not run.on
 		if not run.on and (ext.leave_countdown_at or ext.sess_safe or HOPE.alone_since or ext.sess_want_leave) then
 			ext.cancel_leave()
@@ -2535,9 +2564,11 @@ local function selfplay_on_update_body()
 	if (run.manual_until and t<run.manual_until) or shared.player_driving(hero,t) then
 		if run._dodger and run._dodger.running then run._dodger.reset();run._was_dc_dodge=false end
 		scope.interact.cancel()
+		use("assets.dc_grapple").cancel()
 		set_task("dodge_manual")
 		return
 	end
+	if use("assets.dc_grapple").busy(hero,t) then return end
 	-- Skip ALL heavy 30-60Hz combat/scanning during mode loading, hero pick, strategy, or victory/post-game screen!
 	local rt_gs = os.clock()
 	if rt_gs >= (run._gs_next or 0) then
@@ -3216,6 +3247,8 @@ function selfplay.OnDraw()
 end
 
 function selfplay.OnGameEnd()
+	use("assets.dc_grapple").cancel()
+	run.grapple_next,run.pause_pressed,run.pause_at=nil,nil,nil
 	run.hand,run.control_trace,run.manual_until=nil,nil,nil
 	shared.cyclone_until,shared.ally_cyclone_until=nil,nil
 	release_manual()

@@ -762,7 +762,7 @@ local function collect_enemies(hero, hpos, want_anchor, gt, reuse)
 				end
 				n = n + 1
 				out[n] = {
-					x = p.x, y = p.y, px = pred_x, py = pred_y, vx = vx, vy = vy,
+					npc = e, x = p.x, y = p.y, px = pred_x, py = pred_y, vx = vx, vy = vy,
 					r = hu, ranged = is_r, reach = reach, is_anchor = is_anchor,
 					heavy = is_heavy, channeling = is_ch, enraged = is_enr, ls_rage=ls_rage,
 					fx = efx, fy = efy, ready_cone_r = ready_cone_r,
@@ -2795,6 +2795,49 @@ end
 -- Force Staff pushes along the CURRENT facing direction. A MOVE used to
 -- turn first can instead steer an Arctic Coat field. Only spend a charge
 -- if the whole projected push clears the threat and ends on safe ground.
+function D.grapple_exit(hero,pos,goal,t,rosh,harpoon,claw,tag)
+	local ms=math.max(1,NPC.GetMoveSpeed(hero))
+	local distance=(goal-pos):Length2D()
+	if distance<300 or ms<100 then return false end
+	local enemies=collect_enemies(hero,pos,false,t,true)
+	return use("assets.dc_grapple").try(hero,pos,t,{
+		driver=D,tag=tag,ms=ms,hull=NPC.GetHullRadius(hero) or 24,lat=auto_latency(),face=face_time,
+		goal=goal,distance=distance,harpoon=harpoon,claw=claw,enemies=enemies,
+		rosh=D.manual_roshan({manual_play=true},pos.x,pos.y,t) or (rosh and {x=rosh.x,y=rosh.y,r=540})
+	})
+end
+
+function D.harpoon_escape(hero,pos,def,q,lat,walk,walk_time)
+	local h=q.primary
+	if not h or q.precaution_only or h.sh=="tracking" or h.self_host or h.infest or h.break_tether
+		or q.tracking_soon or def.tethered or (h.t<TIER_HEAVY and not h.cc)
+		or NPC.IsChannellingAbility(hero) then return false end
+	local t,clock=def.gt,os.clock()
+	if (D.harp_at and t>=D.harp_at and t-D.harp_at<0.12) or (last_escape_t>0 and clock-last_escape_t<0.20) then return false end
+	local ab=NPC.GetItem(hero,"item_harpoon",false)
+	if not ab or not can_cast_ab(ab,NPC.GetMana(hero),clock) then return false end
+	local eta=q.min_tti or 0
+	if h.landing and h.eta and q.count==1 then eta=math.max(eta,h.eta-t) end
+	local field=h.sh=="zone" or h.trample or h.burn or h.flame or h.acid
+	if not field and (eta<lat+0.12 or eta>1.8) then return false end
+	local stuck=stall_streak.n>0 and clock-stall_streak.last_t<0.45
+	if not stuck and walk and walk.safe and (walk_time or 99)+lat+0.08<=(eta>0 and eta or 0.62) then return false end
+	D.harp_at=t
+	local enemies=collect_enemies(hero,pos,false,t,true)
+	local b=use("assets.dc_grapple").try(hero,pos,t,{
+		driver=D,tag=DODGER_TAG,ms=def.ms,hull=def.hull,lat=lat,face=face_time,
+		harpoon=ab,impact=eta>0 and eta or nil,enemies=enemies,
+		rosh=def.manual_roshan or D.manual_roshan({manual_play=true},pos.x,pos.y,t)
+	})
+	if not b then return false end
+	mark_sent(ab,clock)
+	D.commit,D.pending,D.active,D.issued_step,D.state=nil,nil,true,true,"escape"
+	D.last_reason="harpoon"
+	D.last_preview={hx=pos.x,hy=pos.y,hz=pos.z,gx=b.x,gy=b.y,gz=pos.z,tag=D.last_reason,col=COL_ESC,t=clock}
+	last_move_x,last_move_y=nil,nil
+	return true
+end
+
 function D.force_escape(hero,pos,def,q,lat,walk,walk_time,field)
 	local h=q.primary
 	if not h or h.sh=="tracking" or h.self_host or h.infest or def.tethered
@@ -3840,7 +3883,11 @@ function D.tick(hero, ctx)
 	local hx, hy, hz_z = hpos.x, hpos.y, hpos.z or 0
 	local def = hero_defenses(hero)
 	def.manual_roshan=D.manual_roshan(ctx,hx,hy,def.gt)
-	if D.yield_manual(hero,ctx,def) then return false end
+	if D.yield_manual(hero,ctx,def) then use("assets.dc_grapple").cancel();return false end
+	if use("assets.dc_grapple").busy(hero,def.gt) then
+		D.active,D.state=true,"escape"
+		return true
+	end
 	if def.manual_roshan and D.commit and not D.roshan_path(def,hx,hy,D.commit.x,D.commit.y) then
 		D.commit,last_move_x,last_move_y=nil,nil,nil
 	end
@@ -4461,6 +4508,8 @@ function D.tick(hero, ctx)
 		if not walk_only and cm and cm_evade(hero,hpos,def,q,ctx,live_lat,walk,t_reach) then return true end
 		if not walk_only and items_allowed and can_walk and not rush_door and ctx_reason=="ok"
 			and D.force_escape(hero,hpos,def,q,live_lat,walk,t_reach,mobile_field) then return true end
+		if not walk_only and items_allowed and can_walk and not rush_door and ctx_reason=="ok"
+			and D.harpoon_escape(hero,hpos,def,q,live_lat,walk,t_reach) then return true end
 		if not walk_only and items_allowed and D.wheel_lift(hero,hpos,def,q,walk) then return true end
 		if mobile_field and steering and should_break_channel(q,def) and (blocked or not walk or not walk.safe)
 			and D.end_field(hero,ctx,q) then return true end
@@ -4620,6 +4669,7 @@ function D.draw_preview()
 end
 
 function D.reset()
+	D.harp_at=nil
 	D.mirana_stopped,D.last_mirana=nil,nil
 	D.cyclone_attempted=nil
 	if shared.cyclone_until==D.cyclone_until then shared.cyclone_until=nil end

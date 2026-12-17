@@ -15,6 +15,7 @@ return {
 		["assets.dc_infest"] = "fight/infest",
 		["assets.dc_escape"] = "fight/escape",
 		["assets.dc_hazard"] = "fight/hazards",
+		["assets.dc_grapple"] = "fight/grapple",
 		["assets.dc_dodger"] = "fight/dodger",
 		["assets.dc_fight"] = "fight",
 	},

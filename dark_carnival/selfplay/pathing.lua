@@ -1593,6 +1593,28 @@ function scope.spot.landing_safe(hero,x,y,eta,escape,blink)
 	return safe(x,y,eta) and safe(x,y,eta+math.max(0.10,eta*0.4))
 end
 
+function plates.grapple_exit(hero,pos,goal,t,rosh)
+	if not goal or run.in_airlock or run.minigame or run.dialog or run.interaction or scope.spot.active
+		or shared.dc_dodger_pending or shared.dc_spotlight_active or t<(shared.dodge_until or 0)
+		or t<(run.hazard_hold or 0) or (run.grapple_next and t<run.grapple_next and t>run.grapple_next-1.6)
+		or (goal-pos):Length2D()<300 or hero_restricted(hero) then return false end
+	local harp=ui.items:Get() and NPC.GetItem(hero,"item_harpoon",false)
+	local claw
+	if ui.fight:Get() and (NPC.GetUnitName(hero) or ""):find("hero_kez",1,true) then
+		claw=NPC.GetAbility(hero,"kez_grappling_claw") or NPC.GetAbility(hero,"kez_grappling_claw_dc")
+		if claw and not scope.spell_user_enabled(claw) then claw=nil end
+	end
+	if not (harp or claw) then return false end
+	run.grapple_next=t+0.23
+	local b=use("assets.dc_dodger").grapple_exit(hero,pos,goal,t,rosh,harp,claw,TAG)
+	if not b then return false end
+	run.grapple_next=t+math.max(1.05,b.eta+0.32)
+	run.path,run.nav_stick,run.last_move,run.walk_direct,run.exit_push=nil,nil,nil,nil,nil
+	run.next_order=t
+	think_log("MOVE","grapple_exit",string.format("%s к дереву, выигрыш %.2f с",Ability.GetName(b.ab),b.gain),0.4)
+	return true
+end
+
 function plates.use_door_mobility(hero, pos, through_pt, dist_exit, is_stalled)
 	if not (hero and Entity.IsAlive(hero) and not NPC.IsStunned(hero)) or shared.dc_dodger_pending
 		or shared.dc_spotlight_active or now()<(shared.dodge_until or 0) then return false end
