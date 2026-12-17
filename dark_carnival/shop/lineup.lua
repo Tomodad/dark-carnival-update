@@ -1,0 +1,334 @@
+return function(scope)
+local B,ui,items=scope.B,scope.ui,scope.ITEM_DATA
+local clamp=B.clamp
+local function owned(st,id)
+	return B.same_count(st.counts,id)>0
+end
+-- Per-hero fallback for the flexible slot. Keep it independent of the
+-- replay sample and preserve the selected Battlepass path as the main plan.
+-- Columns: emergency, attack pressure, cast pressure, late escape.
+local flex={
+	arc_warden={"hurricane_pike","mjollnir","octarine_core","hurricane_pike"},
+	axe={"heart","assault","octarine_core","wind_waker"},
+	bex={"shivas_guard","ristuls_devotion","dc_spell_prism","wind_waker"},
+	crystal_maiden={"black_king_bar","ultimate_scepter","dc_spell_prism","force_staff"},
+	dark_seer={"shivas_guard","assault","octarine_core","wind_waker"},
+	dawnbreaker={"satanic","echo_sabre","ultimate_scepter","black_king_bar"},
+	dazzle={"guardian_greaves","ultimate_scepter","octarine_core","wind_waker"},
+	gyrocopter={"satanic","greater_crit","ultimate_scepter","hurricane_pike"},
+	hoodwink={"hurricane_pike","mjollnir","ultimate_scepter","hurricane_pike"},
+	invoker={"shivas_guard","bloodthorn","octarine_core","wind_waker"},
+	keeper_of_the_light={"guardian_greaves","ultimate_scepter","dc_spell_prism","wind_waker"},
+	kez={"satanic","greater_crit","ultimate_scepter","black_king_bar"},
+	kunkka={"heart","echo_sabre","octarine_core","wind_waker"},
+	largo={"guardian_greaves","ristuls_devotion","ultimate_scepter","wind_waker"},
+	legion_commander={"satanic","assault","ultimate_scepter","black_king_bar"},
+	lina={"satanic","greater_crit","ultimate_scepter","hurricane_pike"},
+	marci={"satanic","greater_crit","ultimate_scepter","black_king_bar"},
+	mars={"shivas_guard","assault","ultimate_scepter","wind_waker"},
+	mirana={"hurricane_pike","mjollnir","ultimate_scepter","hurricane_pike"},
+	muerta={"hurricane_pike","greater_crit","ultimate_scepter","hurricane_pike"},
+	oracle={"shivas_guard","ultimate_scepter","octarine_core","wind_waker"},
+	shredder={"bloodstone","shivas_guard","octarine_core","wind_waker"},
+	snapfire={"satanic","greater_crit","ultimate_scepter","hurricane_pike"},
+	sniper={"satanic","greater_crit","mjollnir","hurricane_pike"},
+	spirit_breaker={"shivas_guard","assault","octarine_core","wind_waker"},
+	techies={"black_king_bar","ultimate_scepter","octarine_core","wind_waker"},
+	troll_warlord={"satanic","greater_crit","ultimate_scepter","black_king_bar"},
+	ursa={"black_king_bar","greater_crit","ultimate_scepter","cyclone"},
+	venomancer={"guardian_greaves","ristuls_devotion","octarine_core","wind_waker"},
+	void_spirit={"shivas_guard","greater_crit","octarine_core","wind_waker"},
+	windrunner={"satanic","greater_crit","ultimate_scepter","hurricane_pike"},
+}
+B.hero_flex=flex
+local function parts(id,pool,seen,depth)
+	if depth>4 or seen[id] then return 0 end
+	seen[id]=true
+	local cost=0
+	for _,key in ipairs(items[id].parts or {}) do
+		local data=items[key]
+		if data and not key:find("^item_recipe_") then
+			local token=key
+			if (pool[key] or 0)==0 and B.same_count(pool,key)>0 then
+				for alias,n in pairs(pool) do if n>0 and B.same_item(key,alias) then token=alias;break end end
+			end
+			if (pool[token] or 0)>0 then
+				pool[token]=pool[token]-1
+				cost=cost+(data.c or 0)
+			else
+				cost=cost+parts(key,pool,seen,depth+1)
+			end
+		end
+	end
+	seen[id]=nil
+	return math.min(cost,items[id].c or cost)
+end
+local function clone(st)
+	local t={}
+	for k,v in pairs(st.counts) do t[k]=v end
+	return t
+end
+local function available(offers)
+	local prices={}
+	for _,o in ipairs(offers or {}) do
+		if o.item and o.cost and o.cost>0 and o.aug_fit~="curse" and (not o.kind or o.kind=="offer" or o.kind=="craft") then
+			prices[o.item]=math.min(prices[o.item] or math.huge,o.cost)
+		end
+	end
+	return prices
+end
+local function rank(a,b)
+	if a.weight==b.weight then return a.id<b.id end
+	return a.weight>b.weight
+end
+local function conflict(a,b)
+	return B.same_item(a,b) or (items[a].boots and items[b].boots) or B.is_part_of(a,b) or B.is_part_of(b,a)
+end
+
+-- A slot is a final target. Its intermediate items are valid purchases but
+-- never take another slot. A shared component can fund only one target.
+function B.plan_six(c,st,options)
+	local bias=c.prof.bias
+	local route=bias and bias.meta
+	local h=bias and bias.hero
+	local cfg=flex[h]
+	if not route or not cfg or not ui.meta:Get() or not ui.adaptive:Get() then return end
+	local mode=B.build_mode()
+	local custom=B.custom_order(h)
+	local strict=mode=="strict"
+	local cash=st.money or 0
+	local visits=math.max(0,13-(c.round or 0))
+	local income=math.max(1,c.income or 1800)
+	local prices=available(options)
+	local p={mode=mode,hero=h,slots={},by={},path={},visits=visits,budget=cash+income*visits,prices=prices,
+		reserve=0,forecast=0,route=route,open={},alternatives={},strict=strict}
+	local pool,by={},{}
+	local boot_branch=B.owned_boot_branch(st.counts)
+	local function add(id,w,why)
+		local d=items[id]
+		if not d or not d.c or d.c<=0 or id:find("^item_recipe_") then return end
+		local old=by[id]
+		if old then
+			if old.base<w then old.base,old.reason=w,why end
+			return
+		end
+		local done=owned(st,id)
+		if B.excluded(id) or B.route_reject(id,bias) or (not done and (B.conflicting_boot(id,st.counts) or B.is_banned_item(id,c.view))) then return end
+		if not done then
+			for key,n in pairs(st.counts) do
+				if n>0 and key~=id and B.is_part_of(id,key) then return end
+			end
+		end
+		local row={id=id,base=w,reason=why,done=done}
+		pool[#pool+1]=row
+		by[id]=row
+	end
+	local rule=B.hero_routes[h]
+	for i,id in ipairs(route.items) do
+		local w=135-9*i
+		if i>3 and id=="item_bfury" and not c.packs and not owned(st,"item_pers") and not strict then w=w-28 end
+		add(id,w,"meta")
+	end
+	if route.boot then add(route.boot,146,"boots") end
+	for i,id in ipairs(route.opening) do if c.round<=3 then p.open[id]=i end end
+	for _,e in ipairs(st.equipped or {}) do
+		local d=items[e.name]
+		if d and d.boots then
+			if boot_branch=="t3_done" then add(e.name,155,"owned")
+			else add(e.name,42,"owned") end
+		elseif not strict and d and (d.c or 0)>=3000 and not B.is_raw_component(e.name) then
+			add(e.name,85,"owned")
+		end
+	end
+	for _,id in ipairs({"item_treads_of_ermacor","item_berserkers_sabatons","item_guardian_greaves","item_dc_boots_of_bearing"}) do
+		if not by[route.boot] and boot_branch then add(id,130,"boots") end
+	end
+	for i,id in ipairs(custom) do add(id,mode=="custom" and (300-i*16) or (180-i),"priority") end
+	if B.kunkka_sabre() then
+		add("item_echo_sabre",205,"priority")
+		if B.wanted("item_dc_penta_edged_sword") then add("item_dc_penta_edged_sword",195,"priority") end
+	end
+	if not strict then
+		local danger=c.hurt or c.spike or mode=="survival"
+		if danger then
+			add("item_"..cfg[1],c.spike and 195 or 132,"health")
+			add(rule.defense,mode=="survival" and 124 or 87,"health")
+		end
+		if c.round>=10 or c.boss or mode=="survival" then
+			add("item_"..cfg[4],(c.round>=12 or mode=="survival") and 121 or 101,"dodge")
+		end
+		local output="item_"..cfg[c.focus=="attack" and 2 or 3]
+		add(output,mode=="damage" and 143 or 89,c.focus=="attack" and "damage" or "spells")
+		if c.dry and c.focus~="attack" then add("item_octarine_core",119,"mana") end
+		if bias.held.raging_rotor then add("item_octarine_core",124,"cooldown") end
+		if bias.held.frosty_locket then add("item_dc_spell_prism",126,"cooldown") end
+		if bias.conifer then add("item_treads_of_ermacor",152,"boots") end
+		if bias.held.flak_bombs and c.packs or bias.held.moonstrider_saddle then add("item_mjollnir",124,"affix") end
+		if h=="ursa" and c.packs and not c.boss then add("item_bfury",111,"packs") end
+	end
+	if strict then
+		-- Some routes list both a final item and its component. Fill a gap
+		-- only with equipment observed on this hero in the same data feed.
+		for i,other in ipairs(B.meta_routes[h]) do
+			if other~=route then
+				for j,id in ipairs(other.items) do add(id,60-i*2-j,"fallback") end
+			end
+		end
+	else
+		for i,id in ipairs(rule.core) do add(id,51-i,"fallback") end
+		for i,id in ipairs(rule[c.focus] or {}) do add(id,48-i,"fallback") end
+		for i,id in ipairs(bias.core or {}) do add(id,42-i,"fallback") end
+		add(rule.defense,37,"fallback")
+		for _,id in ipairs({"item_ultimate_scepter","item_heart","item_black_king_bar","item_shivas_guard","item_assault","item_force_staff"}) do
+			add(id,25,"fallback")
+		end
+	end
+	for _,r in ipairs(pool) do
+		local id=r.id
+		local full=items[id].c
+		local paid=r.done and full or (next(st.counts) and parts(id,clone(st),{},1) or 0)
+		r.possible=paid
+		local cost=prices[id] or full-paid
+		local adjust=0
+		if not strict and r.base<180 then
+			adjust=math.min(19,(c.edges[id] or 0)*20)+math.min(21,paid/math.max(1,full)*24)
+			if not r.done and cost>p.budget then adjust=adjust-32 end
+			if mode=="damage" and c.baseline and c.metrics then
+				local target=c.packs and not c.boss and c.metrics.group or "boss"
+				local gain=B.estimate(c,id)[target]-c.baseline[target]
+				adjust=adjust+clamp(gain/math.max(50,c.baseline[target])*36,0,24)
+			end
+		end
+		r.weight=r.base+adjust
+	end
+	table.sort(pool,rank)
+	for _,r in ipairs(pool) do
+		local same=false
+		for _,s in ipairs(p.slots) do
+			if conflict(s.id,r.id) then same=true;break end
+		end
+		if not same and #p.slots<6 then
+			p.slots[#p.slots+1]=r
+			r.index=#p.slots
+			p.by[r.id]=r
+		elseif not same and r.base>=70 then p.alternatives[r.id]=true end
+	end
+	local left=clone(st)
+	local early=c.round<=3
+	local top=-math.huge
+	for _,r in ipairs(p.slots) do
+		local id=r.id
+		local full=items[id].c
+		r.paid=r.done and full or parts(id,left,{},1)
+		-- If two cards both quote a discount for the same part, restore
+		-- its price on the second card in the budget forecast only.
+		local nominal=prices[id]
+		if nominal and not r.done then nominal=nominal+math.max(0,r.possible-r.paid) end
+		r.cost=r.done and 0 or nominal or math.max(0,full-r.paid)
+		p.forecast=p.forecast+r.cost
+		r.visits=math.ceil(math.max(0,p.forecast-cash)/income)
+		if not r.done then
+			local function index(key,depth)
+				if depth>4 then return end
+				for _,part in ipairs(items[key].parts or {}) do
+					if items[part] and not part:find("^item_recipe_") and not p.path[part] then
+						p.path[part]=r
+						index(part,depth+1)
+					end
+				end
+			end
+			index(id,1)
+			local score=r.weight+(r.paid>0 and 24 or 0)+(prices[id] and 10 or 0)
+			if items[id].boots and boot_branch and not early then score=score-36 end
+			if r.cost>p.budget then score=score-120 end
+			if mode=="custom" and r.reason=="priority" then score=400-r.index end
+			if score>top then top,p.next=score,r end
+		end
+	end
+	local target=p.next
+	if target and visits>0 and not c.spike and not c.hurt and target.cost<=p.budget then
+		p.reserve=clamp(target.cost-income,0,cash)
+	end
+	return p
+end
+-- The final guard is shared by the planner, partial purchases and the
+-- buyer's fallback paths. Dedicated lives, tools and scrolls keep their gates.
+function B.plan_allows(c,o)
+	local p=c and c.six
+	if not p or not p.strict or not o.item or o.manual_pin or o.is_ach_relic or o.is_ach_relic_part then return true end
+	local id=o.parent_item or o.item
+	if not items[id] or id:find("^item_dark_carnival_") or scope.TOOL_GOLD[id] or id=="item_aghanims_shard" then return true end
+	return p.by[id]~=nil or p.path[id]~=nil or p.open[id]~=nil or B.wanted(id)
+end
+function B.plan_rank(c,o)
+	local p=c and c.six
+	if not p or not o.item or o.aug_fit=="curse" or o.defer then return 0 end
+	if not p.by[o.item] and B.is_raw_component(o.item) then return 0 end
+	local row=p.by[o.item] or p.path[o.item]
+	if not row or row.done then return 0 end
+	return (row==p.next and 8 or 0)+7-row.index
+end
+
+function B.plan_gain(o,value,rep,st,c)
+	local p=c.six
+	if not p or value<=0 or not o.item then return value end
+	if not B.plan_allows(c,o) then o.defer="strict";return -9999 end
+	if o.is_ach_relic or o.is_ach_relic_part or o.tag=="ach_souvenir" then
+		return p.mode=="collection" and value*1.35 or value
+	end
+	local id=o.parent_item or o.item
+	if not items[id] or id:find("^item_dark_carnival_") or scope.TOOL_GOLD[id] or id=="item_aghanims_shard" then return value end
+	local row=p.by[id] or p.path[id]
+	if p.mode=="custom" and p.next and p.next.reason=="priority" and p.next~=row
+		and not c.spike and not c.hurt and not o.pinned and not o.is_upgrade and not o.is_boots_upgrade
+		and not owned(st,p.next.id) and not p.prices[p.next.id] and p.visits>0 and p.next.cost<=p.budget
+		and (st.money or 0)-(o.cost or 0)<p.reserve then
+		o.plan_reason="reserve"
+		return value*0.25
+	end
+	if type(rep)=="table" and rep.name and p.by[rep.name] and not row and not c.spike and not B.wanted(id) then
+		o.defer="protect";return -9999
+	end
+	if o.aug_fit=="curse" then return value end
+	local mult=1
+	if row and not row.done then
+		local main=p.by[id] and o.kind~="part"
+		mult=1+(main and 0.63 or 0.34)*(1-0.07*row.index)
+		if row==p.next then mult=mult+(p.mode=="custom" and 0.75 or 0.28) end
+		if row.paid>0 and main then mult=mult+0.12 end
+		if c.spike and row.reason~="health" and row.reason~="dodge" then mult=1+(mult-1)*0.20 end
+		o.plan_reason=row.reason
+	elseif p.open[id] then mult=1.2;o.plan_reason="opening"
+	elseif not o.is_upgrade and not o.pinned and not o.signature_aug and not B.wanted(id) and not c.spike
+		and not c.hurt and o.strategy~="dodge" and not c.dry and p.visits>0 and B.is_cap_item(id) then
+		mult=p.alternatives[id] and 0.91 or 0.72
+		if p.reserve>0 and (st.money or 0)-(o.cost or 0)<p.reserve and p.next and
+			not owned(st,p.next.id) and (o.cost or 0)>math.max(900,(st.money or 0)*0.35) then
+			mult=mult*0.52
+			o.plan_reason="reserve"
+		else o.plan_reason="alternative" end
+	end
+	local after,base=o.projection,c.baseline
+	if after and base then
+		local group=c.packs and not c.boss and c.metrics.group or "boss"
+		if p.mode=="damage" then
+			mult=mult+clamp((after[group]-base[group])/math.max(50,base[group]),-0.12,0.44)
+		elseif p.mode=="survival" then
+			mult=mult+clamp((after.ehp-base.ehp)/math.max(500,base.ehp)+(after.heal-base.heal)/300,-0.12,0.45)
+		end
+	end
+	return value*mult
+end
+
+-- Publish only complete shop scans. Don't commit a tentative choice from
+-- a projected inventory, aborted scan, or another match.
+function B.commit_branch(c)
+	local p=c and c.six
+	if not p then B.branch=nil;return end
+	local invested=0
+	for _,r in ipairs(p.slots) do
+		if c.prof.bias.meta_index[r.id] then invested=invested+r.paid end
+	end
+	B.branch={hero=Heroes.GetLocal(),route=p.route,round=c.round,invested=invested}
+end
+end

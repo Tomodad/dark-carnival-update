@@ -88,7 +88,7 @@ end
 local function matches(id,prefix)
 	return id==prefix or id:sub(1,#prefix+1)==prefix.."_"
 end
-function B.pick_meta(hero,vector)
+function B.pick_meta(hero,vector,previous)
 	local routes=B.meta_routes[hero]
 	if not routes or not scope.ui.meta:Get() or not scope.ui.adaptive:Get() then return end
 	local best,score
@@ -107,6 +107,10 @@ function B.pick_meta(hero,vector)
 			if matches(ab.name,r.prefix) then votes=votes+math.min(ab.level or 0,4)*0.07 end
 		end
 		local value=prior+votes+math.min(aff,4)*1.12
+		if previous and previous.route==r and previous.invested>0 then
+			-- A weak new signal should not strand a partly completed build.
+			value=value+math.min(1.05,previous.invested/5000)
+		end
 		if not score or value>score then score,best=value,r end
 	end
 	return best
@@ -119,9 +123,9 @@ function B.meta_rank(prof,key)
 	end
 end
 
-function B.build_bias(hero,vector)
+function B.build_bias(hero,vector,previous)
 	local out={weights={},linked={},effects={},ties={},sources={},hero=hero,held=vector.held or {},affixes=vector.affixes or {}}
-	out.meta=B.pick_meta(hero,vector)
+	out.meta=B.pick_meta(hero,vector,previous)
 	if out.meta then
 		out.meta_index={}
 		for i,id in ipairs(out.meta.items) do out.meta_index[id]=i end
@@ -205,7 +209,9 @@ function B.loadout(hero)
 	local vec=B.run_vector()
 	local cache=B.loadout_cache
 	if not cache or cache.vec~=vec or cache.bias.hero~=hero then
-		cache={vec=vec,bias=B.build_bias(hero,vec)}
+		local previous=B.branch
+		if previous and (previous.hero~=Heroes.GetLocal() or B.current_round()<previous.round) then previous=nil end
+		cache={vec=vec,bias=B.build_bias(hero,vec,previous)}
 		B.loadout_cache=cache
 	end
 	return cache.bias
@@ -291,6 +297,37 @@ end
 
 -- Keep damage types and observation time separate. A room with no
 -- recorded hits is unknown, not proof the player's spells deal no damage.
+local function special(ab,key)
+	if not Ability.GetLevelSpecialValueFor then return 0 end
+	local ok,n=pcall(Ability.GetLevelSpecialValueFor,ab,key,math.max(0,(Ability.GetLevel(ab) or 1)-1))
+	return ok and tonumber(n) or 0
+end
+local function spell_model(h,c)
+	local route=c.prof.bias.meta
+	if not route or not Ability.GetCooldownLength then return end
+	local model={spells={}}
+	for i=0,11 do
+		local ab=NPC.GetAbilityByIndex(h,i)
+		if ab and (Ability.GetLevel(ab) or 0)>0 and not Ability.IsHidden(ab) then
+			local name=(Ability.GetName(ab) or ""):gsub("_dc$","")
+			local cd=Ability.GetCooldownLength(ab) or 0
+			if cd>=0.5 and cd<=300 and (not Ability.IsPassive or not Ability.IsPassive(ab)) then
+				local row={name=name,cd=cd}
+				if name=="ursa_enrage" then row.duration=special(ab,"duration")
+				elseif name=="oracle_purifying_flames" then
+					row.heal=special(ab,"total_heal_tooltip")
+					if row.heal<=0 then row.heal=special(ab,"heal_per_second")*special(ab,"duration") end
+				elseif name=="hoodwink_acorn_shot" then
+					row.bounces=clamp(special(ab,"bounce_count"),0,12)
+					row.scale=clamp(special(ab,"acorn_shot_damage_pct")/100,0,2)
+				end
+				model.spells[name]=row
+				if name==route.prefix then model.main=name end
+			end
+		end
+	end
+	return model
+end
 local function metrics(h,c)
 	local r=B.room
 	if r and r.hero~=h then r=nil end
@@ -300,7 +337,7 @@ local function metrics(h,c)
 	if resist>1 then resist=resist/100 end
 	local seconds=math.max(1,r and r.seconds or 0)
 	local pack=r and (r.foes or 0)/math.max(1,r.n) or 0
-	return {group=pack>=15 and "wave20" or pack>=8 and "wave10" or "wave5",hp=hp,armor=armor,resist=clamp(resist,-0.5,0.9),atk=c.dmg or 0,aps=c.aps or 0,
+	return {kit=spell_model(h,c),reach=r and r.reach,samples=r and r.n or 0,group=pack>=15 and "wave20" or pack>=8 and "wave10" or "wave5",hp=hp,armor=armor,resist=clamp(resist,-0.5,0.9),atk=c.dmg or 0,aps=c.aps or 0,
 		magic=(r and r.cast_dmg or 0)/seconds,incoming=(r and r.incoming or 0)/seconds,
 		regen=NPC.GetHealthRegen and NPC.GetHealthRegen(h) or 0,cycle=r and r.mana_cycle or 0,
 		mana=NPC.GetMaxMana(h) or 0}
@@ -310,14 +347,34 @@ local function stats(id)
 	return items[id] and items[id].s or {}
 end
 local function mitigation(a) return 1-0.06*a/(1+0.06*abs(a)) end
-local function output(m,c,s,proc)
+-- Fallback expected hit multipliers for unseen cards. Use the actual
+-- specials for equipped crits. Two different crits never multiply together.
+local crits={item_greater_crit=1.375,item_lesser_crit=1.18}
+local function output(m,c,s,proc,crit)
 	local agi=(s.agi or 0)+(s.all or 0)
 	local str=(s.str or 0)+(s.all or 0)
 	local main=c.prof.primary
 	local damage=m.atk+(s.damage or 0)+(main and ((s[main] or 0)+(s.all or 0)) or (str+agi+(s.int or 0)+(s.all or 0))*0.45)
 	local aps=math.max(0,m.aps+((s.attack_speed or 0)+agi)/170)
-	local phys=damage*aps
-	local spell=m.magic*(1+(s.spell_amp or 0)/100)/(1-math.min(0.55,(s.cdr or 0)/100))
+	local casts=1/(1-clamp((s.cdr or 0)/100,-0.55,0.55))
+	local phys=damage*aps*crit
+	local spell=m.magic*(1+(s.spell_amp or 0)/100)*casts
+	local seconds=0
+	if m.reach and m.samples>=8 and s.attack_range then
+		local bins=math.floor(s.attack_range/10)
+		for bin,n in pairs(m.reach) do
+			if bin>0 and bin<=bins then seconds=seconds+n
+			elseif bin<=0 and bin>bins then seconds=seconds-n end
+		end
+		seconds=seconds*10/m.samples
+	end
+	local kit=m.kit and m.kit.spells
+	local main=kit and kit[m.kit.main]
+	local enrage=kit and kit.ursa_enrage
+	local heal_spell=kit and kit.oracle_purifying_flames
+	local nut=kit and kit.hoodwink_acorn_shot
+	local shock=kit and kit.ursa_earthshock
+	local acorn=nut and nut.scale>0 and (damage*nut.scale*crit+proc)*(1+(c.packs and nut.bounces or 0)) or nil
 	local a=m.armor+(s.armor or 0)+agi/6
 	local hp=math.max(1,m.hp+str*22+(s.hp or 0))
 	local mix=c.spells and 0.7 or 0.35
@@ -332,6 +389,11 @@ local function output(m,c,s,proc)
 		return phys+spell+proc*aps*math.min(8,n)
 	end
 	return {phys=phys,spell=spell,ehp=ehp,heal=heal,ttd=ttd,boss=target(1),
+		reach_seconds=seconds,skill=main and main.name,casts=main and 60*casts/main.cd,
+		enrage=enrage and enrage.duration>0 and math.min(60,60*casts*enrage.duration/enrage.cd) or nil,
+		shock=shock and 60*casts/shock.cd,
+		healing=heal_spell and heal_spell.heal>0 and heal_spell.heal*60*casts/heal_spell.cd or nil,
+		acorn=acorn,
 		wave5=target(5),wave10=target(10),wave20=target(20),
 		mana=m.mana+(s.mana or 0)+12*((s.int or 0)+(s.all or 0))-m.cycle}
 end
@@ -345,11 +407,17 @@ function B.estimate(c,id,removed)
 	local delta={}
 	for k,v in pairs(stats(id)) do delta[k]=v end
 	local chain=(c.metrics.chain or 0)+proc(id)
+	local crit=crits[id] or 1
+	local lost={}
 	for _,old in ipairs(removed or {}) do
 		for k,v in pairs(stats(old)) do delta[k]=(delta[k] or 0)-v end
 		chain=chain-proc(old)
+		lost[old]=true
 	end
-	return output(c.metrics,c,delta,math.max(0,chain))
+	for key,k in pairs(c.metrics.crits or {}) do
+		if not lost[key] then crit=math.max(crit,k) end
+	end
+	return output(c.metrics,c,delta,math.max(0,chain),crit)
 end
 
 local bosses={
@@ -377,6 +445,15 @@ function B.adapt_route(c,st,boss)
 	if not h or not c.prof.bias then return end
 	local a=c.prof.bias
 	c.metrics=metrics(h,c)
+	c.metrics.crits={}
+	for slot=0,5 do
+		local it=NPC.GetItemByIndex(h,slot)
+		local id=it and Ability.GetName(it)
+		if crits[id] then
+			local chance,scale=special(it,"crit_chance"),special(it,"crit_multiplier")
+			c.metrics.crits[id]=chance>0 and scale>=100 and 1+chance/100*(scale/100-1) or crits[id]
+		end
+	end
 	for _,e in ipairs(st.equipped or {}) do
 		c.metrics.chain=math.max(c.metrics.chain or 0,proc(e.name))
 	end
@@ -489,6 +566,11 @@ function B.adaptive_gain(o,value,rep,st,c)
 	local ehp=(after.ehp-before.ehp)/math.max(500,before.ehp)
 	local bonus=clamp(dps*0.17+ehp*(c.hurt and 0.33 or 0.14)+(after.heal-before.heal)/900,-0.09,0.14)
 	if c.dry and after.mana>before.mana then bonus=bonus+0.04 end
+	bonus=bonus+clamp((after.reach_seconds or 0)*0.024,-0.09,0.12)
+	if after.enrage then bonus=bonus+clamp((after.enrage-before.enrage)/40,-0.08,0.10) end
+	if after.shock then bonus=bonus+clamp((after.shock-before.shock)*0.025,-0.06,0.08) end
+	if after.healing then bonus=bonus+clamp((after.healing-before.healing)/math.max(100,before.healing)*0.35,-0.09,0.12) end
+	if after.acorn then bonus=bonus+clamp((after.acorn-before.acorn)/math.max(50,before.acorn)*0.25,-0.09,0.12) end
 	local edge=c.edges[id] or 0
 	if c.targets and not c.targets[id] and not o.is_upgrade and not o.pinned and not B.wanted(id)
 		and (c.focus=="spell" and attack_only[id] or c.focus=="attack" and spells_only[id]) then
@@ -501,7 +583,7 @@ function B.adaptive_gain(o,value,rep,st,c)
 	end
 	if c.hurt and ehp<=0 then edge=edge*0.55 end
 
-	if not o.order and not o.projection then
+	if not o.order then
 		o.projection=after
 		o.per1000=(after[group]-before[group])*1000/math.max(1,o.cost or 0)
 	end

@@ -628,7 +628,7 @@ function B.plan_shop(options, money, state, prof, job)
 				or (final_s and money >= (o.cost or 0) * 0.50)
 				or (o.is_upgrade and money >= (o.cost or 0) * 0.65)
 			local want = cap_part_ok and (
-				o.pinned or o.is_core or o.is_ach_relic or o.is_ach_relic_part
+				o.pinned or o.is_core or B.plan_rank(ctx,o)>0 or o.is_ach_relic or o.is_ach_relic_part
 				or (o.is_upgrade and (o.mult or 0) >= (final_s and 0.60 or 0.85))
 				or (final_s and owned_real_sy > 0 and (o.mult or 0) >= 0.60)
 				or (o.mult or 0) >= 0.90
@@ -698,13 +698,13 @@ function B.plan_shop(options, money, state, prof, job)
 		local cap_sv = B.max_items_cap()
 		for _, o in ipairs(options) do
 			local ach_r_sv = B.target_relic(o.item) and o.aug_fit ~= "curse" and B.count_owned(o.item) == 0
-			local high_prio = o.is_core or (o.is_upgrade and (o.mult or 0) >= 0.95) or ((o.mult or 0) >= 1.15 and o.parts) or ach_r_sv
+			local high_prio = B.plan_rank(ctx,o)>0 or o.is_core or (o.is_upgrade and (o.mult or 0) >= 0.95) or ((o.mult or 0) >= 1.15 and o.parts) or ach_r_sv
 			local allowed_sv = ((cur_cap_sv < cap_sv) or o.is_upgrade or (not B.is_cap_item(o.item))) or ach_r_sv
 			if not o.defer and allowed_sv and high_prio and o.kind ~= "craft" and o.item and o.cost and o.cost > money and o.gain and o.gain > lambda * o.cost and o.aug_fit ~= "curse" then
 				local min_frac = o.parts and 0.30 or 0.58
 				local delay=B.saving_value(o,ctx,money)
 				if delay and (money >= o.cost * min_frac or (o.cost - money) <= 2000 or o.pinned) then
-					local sn = (o.gain - lambda * o.cost) + (o.pinned and 300 or 0) + (o.is_core and 430 or 0) + (o.is_upgrade and 350 or 0) - delay
+					local sn = (o.gain - lambda * o.cost) + B.plan_rank(ctx,o)*110 + (o.pinned and 300 or 0) + (o.is_core and 430 or 0) + (o.is_upgrade and 350 or 0) - delay
 					if not save_target or sn > save_net then save_target, save_net = o, sn end
 				end
 			end
@@ -735,6 +735,7 @@ function B.plan_shop(options, money, state, prof, job)
 		state.money = money
 		local lam = eff_lambda(money, state)
 		local best, best_net
+		local ordered,order_net
 		local cards={}
 		for _, o in ipairs(options) do
 			if not o.order and not o.defer and o.cost and (o.cost > 0 or (o.kind == "craft" and o.cost == 0)) and o.cost <= money then
@@ -780,6 +781,13 @@ function B.plan_shop(options, money, state, prof, job)
 					local fv=check_scroll and B.finish_value(o,net,money,lam)
 					if fv and (not finish or fv>finish_value) then finish,finish_value=o,fv end
 					if net > 0 and (not best or net > best_net) then best, best_net = o, net end
+					if net>0 and ctx and ctx.six and ctx.six.mode=="custom" and not ctx.spike and not ctx.hurt and o.item then
+						local row=ctx.six.by[o.item] or ctx.six.path[o.item]
+						if row and row.reason=="priority" and not row.done and
+							(not ordered or row.index<ordered.index or (row.index==ordered.index and net>order_net)) then
+							ordered,order_net={index=row.index,card=o},net
+						end
+					end
 					o.net, o.replaced_now = net, replaced
 					if net>0 and not replaced and o.kind==nil and o.parts and not o.is_ach_relic
 						and not o.is_ach_relic_part and not o.pair_target then
@@ -789,10 +797,13 @@ function B.plan_shop(options, money, state, prof, job)
 			end
 		end
 		if not best then return false end
+		if ordered and best.kind~="life" and not best.is_ach_relic and best.tag~="ach_souvenir" and not best.manual_pin then
+			best,best_net=ordered.card,order_net
+		end
 		local initial=best
 		best=B.compare_reward(best,best_net,finish,finish_value,money,lam,ctx)
 		best=B.compare_scroll(best,best_net,finish,finish_value,money,lam)
-		if best.kind==nil and best==initial and not best.scroll_check and not best.is_ach_relic and not best.is_ach_relic_part then
+		if not ordered and best.kind==nil and best==initial and not best.scroll_check and not best.is_ach_relic and not best.is_ach_relic_part then
 			best=B.best_pair(cards,best,money,state,ctx,eff_lambda)
 		end
 		best.order, best.replaced_then = #picked + 1, best.replaced_now
@@ -946,7 +957,7 @@ local function prepare_shop(job)
 	job.sim=B.sim_state(state)
 	job.sim.money=job.money
 	job.options,job.offers,job.ctx=options,offers,B.shop_context(prof,v,options,job.money)
-	B.prepare_route(job.ctx,job.sim)
+	B.prepare_route(job.ctx,job.sim,options)
 	job.phase,job.cursor="score",1
 end
 
@@ -976,6 +987,7 @@ local function publish_shop(job)
 	if job.plan then
 		shop.money,shop.strategy,shop.save_target=job.money,job.ctx,job.save_target
 		B.route=job.ctx.route
+		B.commit_branch(job.ctx)
 		if job.ctx.sampled then B.income,B.departure=job.ctx.income,nil end
 		shop.picked,shop.left,shop.lambda=job.picked,job.left,job.lambda
 		B.show_plan(job)

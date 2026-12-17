@@ -225,7 +225,8 @@ do
 		or "Keep your pin and save for the item until bought. Unpin to cancel. Life priorities and purchase restrictions still apply.")
 	ui.auto_reroll = ab_menu:Find("Auto-Reroll Shop") or ab_menu:Switch("Auto-Reroll Shop", true, "\u{f021}")
 	ui.auto_reroll:ForceLocalization(S.auto_reroll)
-	ui.auto_reroll:ToolTip(S.auto_reroll_tip)
+	ui.auto_reroll:ToolTip(S.auto_reroll_tip..(ru and " Ограничение бесплатными заменами находится во вкладке «Абузы»." or " For free rolls only, see Tricks."))
+	PAGES.link(ab_menu,"Go to free rolls","\u{f0d0}",ru and "Абузы · бесплатные замены" or "Tricks · free rolls",PAGES.group(PAGES.tricks,"Shop tricks"))
 	ui.ach_buy = ab_menu:Find("Achievement Purchases") or ab_menu:Switch("Achievement Purchases", false, "\u{f091}")
 	ui.ach_buy:ForceLocalization(language_code == "ru" and "Покупки для достижений" or "Achievement purchases")
 	ui.ach_buy:ToolTip(language_code == "ru" and "Приоритет только для недостающих реликвий. На Snapfire и Venomancer для MoM нужны Phase Boots и два основных предмета без Armlet. Для платных сувениров также включите «Собирать сувениры». Если выключено, лавка выбирает вещи по сборке. Прогресс достижений сохраняется."

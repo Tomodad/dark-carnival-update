@@ -31,26 +31,88 @@ ui.meta:ToolTip(tr("Автообновление сборок «Безумия»
 	"Insanity builds, updated from GitHub. Adapts to souvenirs and augments, including Crumpy's upgrades. Requires Adaptive build."))
 ui.history=toggle("Local build history",tr("Личная статистика на ПК","Local build history"),true)
 ui.history:ToolTip(tr("Учитываются только ваши завершённые матчи с подтверждённым результатом. Отключение останавливает запись и использование истории.","Only confirmed outcomes count. Disable to stop saving and using local history."))
-local rows,last={},{}
-for i=1,11 do
-	local id="Build row "..i
-	rows[i]=group:Find(id) or group:Label(id)
-	rows[i]:Visible(false)
+local modes={"strict","adaptive","survival","damage","collection","custom"}
+ui.build_mode=group:Find("Purchase Mode") or group:Combo("Purchase Mode",P.is_ru and
+	{"Строгая мета","Адаптивная мета","Выживаемость","Максимальный урон","Фарм достижений","Пользовательская"} or
+	{"Strict meta","Adaptive meta","Survival","Maximum damage","Achievements","Custom"},1)
+ui.build_mode:ForceLocalization(tr("Режим закупки","Purchase mode"))
+ui.build_mode:ToolTip(tr("Нужны адаптивная сборка и мета. Строгий режим ограничивает предметы планом. Для фарма включите покупки для достижений и сбор сувениров. В своём плане укажите до шести целей по порядку.",
+	"Requires adaptive builds and meta. Strict mode restricts equipment to the plan. Enable achievement purchases and souvenir collection for farming. Custom mode accepts six ordered goals."))
+function B.build_mode() return modes[ui.build_mode:Get()+1] or "adaptive" end
+-- Only show a report group when it contains at least one current row.
+local rows,last,owner={},{},{}
+local function report(key,label,indices)
+	local pane=P.group(P.shop,key)
+	pane:ForceLocalization(label)
+	pane:Visible(false)
+	local state={pane=pane,count=0}
+	for _,i in ipairs(indices) do
+		local id="Build row "..i
+		owner[i]=state
+		rows[i]=pane:Find(id) or pane:Label(id)
+		rows[i]:Visible(false)
+		local old=group:Find(id)
+		if old then old:Visible(false) end
+	end
 end
+report("Plan targets",tr("Цели сборки","Build targets"),{1,11,6,12,13,14,15,16,17,18})
+report("Shop decisions",tr("Решения в лавке","Shop decisions"),{2,3,4,5,19,20,21,22})
+report("Build details",tr("Расчёты и статистика","Estimates and results"),{7,8,9,10})
 local function show(i,s,hint)
 	s=s or nil
-	if s==last[i] and not hint then return end
+	if s==last[i] and (not s or (hint or s)==last[-i]) then return end
+	if (not last[i])~=(not s) then
+		local state=owner[i]
+		state.count=state.count+(s and 1 or -1)
+		if state.count==0 or (s and state.count==1) then state.pane:Visible(state.count>0) end
+	end
+	last[-i]=hint or s
 	last[i]=s
 	rows[i]:Visible(s~=nil)
 	if s then rows[i]:ForceLocalization(s);rows[i]:ToolTip(hint or s) end
 end
 local rules={}
 local current
+local function hide(a)
+	if a then
+		a.want:Visible(false);a.ban:Visible(false)
+		for _,w in ipairs(a.order or {}) do w:Visible(false) end
+	end
+end
+local function customize(a)
+	local enabled=B.build_mode()=="custom" and ui.meta:Get() and ui.adaptive:Get()
+	if enabled and not a.order then
+		local values={tr("Авто","Auto")}
+		for _,choice in ipairs(choices) do values[#values+1]=choice[1] end
+		a.order={}
+		for i=1,6 do
+			local key="Build order "..a.hero.." "..i
+			local w=group:Find(key) or group:Combo(key,values,0)
+			w:ForceLocalization(tr("Цель ","Goal ")..i.." · "..title(a.hero))
+			w:SetCallback(function() if B.release_shop then B.release_shop() end end)
+			a.order[i]=w
+		end
+	end
+	for _,w in ipairs(a.order or {}) do w:Visible(enabled) end
+end
+function B.custom_order(h)
+	local result,seen={},{}
+	local function add(id)
+		if id and not seen[id] and not B.excluded(id) then result[#result+1]=id;seen[id]=true end
+	end
+	if current and current.hero==h then
+		if B.build_mode()=="custom" then
+			for _,w in ipairs(current.order or {}) do add(keys[w:Get()]) end
+		end
+		for _,text in ipairs(current.want:ListEnabled() or {}) do add(ids[text]) end
+	end
+	return result
+end
 local function refresh()
 	local h=scope.hero_key()
 	if not B.offline_core[h] then h=h:gsub("_dc$","") end
 	if current and current.hero==h then return current end
-	if current then current.want:Visible(false);current.ban:Visible(false) end
+	hide(current)
 	current=nil
 	if not B.offline_core[h] then
 		if last[1] then for i=1,#rows do show(i,nil) end end
@@ -68,6 +130,7 @@ local function refresh()
 		rules[h]={hero=h,cache={},want=selector("Build targets","Обязательные","Required"),ban=selector("Build exclusions","Не покупать","Never buy")}
 	end
 	current=rules[h]
+	customize(current)
 	current.want:Visible(true);current.ban:Visible(true)
 	return current
 end
@@ -84,24 +147,26 @@ local function checked(id,field)
 	return cache[key]
 end
 function B.excluded(id) return checked(id,"ban") end
-local tricks=P.group(P.shop,"Shop tricks")
-tricks:ForceLocalization(tr("Абузы","Shop tricks"))
-local function option(id,ru,tip,en)
-	local a=tricks:Find(id) or tricks:Switch(id,false)
-	a:ForceLocalization(tr(ru,id))
-	a:ToolTip(tr(tip,en))
-	a:SetCallback(function()
-		B._emp_sock_sig,B._npc_board_c,B.loadout_cache=nil,nil,nil
+local legacy=P.group(P.shop,"Shop tricks")
+legacy:Visible(false)
+local search=P.group(P.tricks,"Shop tricks")
+search:ForceLocalization(tr("Поиск в лавке","Shop search"))
+local function option(to,id,ru,tip,en)
+	local a=P.moved_switch(legacy,to,id,false,"\u{f0d0}",function()
+		B._emp_sock_sig,B._npc_board_c,B.loadout_cache,B.branch=nil,nil,nil,nil
 		if B.release_shop then B.release_shop() end
 	end)
+	a:ForceLocalization(tr(ru,id))
+	a:ToolTip(tr(tip,en))
 	return a
 end
-ui.kunkka_sabre=option("Kunkka Echo Sabre","Кунка · Сабля с зарядом",
+ui.kunkka_sabre=option(P.group(P.tricks,"Item tricks"),"Kunkka Echo Sabre","Кунка · Сабля с зарядом",
 	"Сохраняет Echo Sabre под +1 заряд. Блокирует Гарпун и Dragon Lance. С Fishing Pole ищет Penta-Edged Sword.",
 	"Keep Echo Sabre for +1 charge. Skip Harpoon and Dragon Lance. Seek Penta-Edged Sword with Fishing Pole.")
-ui.free_search=option("Free rolls only","Искать только за 0 золота",
+ui.free_search=option(search,"Free rolls only","Искать только за 0 золота",
 	"При включённом обновлении ассортимента ищет цели сборки. Останавливается на платной кнопке. До 6 бесплатных обновлений за раунд.",
 	"With Auto-Reroll enabled, search for build targets. Stop at any paid roll. Up to 6 free rolls per round.")
+P.link(search,"Go to rerolls","\u{f021}",tr("Настроить обновление товаров","Configure auto-reroll"),P.group(P.shop,"Auto-Buy"))
 function B.kunkka_sabre()
 	return ui.kunkka_sabre:Get() and scope.hero_key():gsub("_dc$","")=="kunkka"
 end
@@ -208,9 +273,78 @@ local function list(a,limit)
 	for i=1,math.min(limit or 3,#a) do result[i]=title(a[i]) end
 	return table.concat(result," · ")
 end
+local reasons={
+	survival={"защита","survival"},branch={"другая ветка","other path"},covered={"уже есть","covered"},
+	clear={"зачистка","wave clear"},upgrade={"улучшение","upgrade"},mobility={"мобильность","mobility"},
+	meta={"мета","meta"},boots={"обувь","boots"},owned={"уже есть","equipped"},affix={"примочка","augment"},
+	health={"защита","survival"},mana={"мана","mana"},cooldown={"перезарядка","cooldown"},packs={"группы","waves"},
+	priority={"ваш выбор","custom"},damage={"урон","damage"},spells={"способности","spells"},dodge={"уклонение","dodge"},
+	alternative={"вне плана","alternative"},reserve={"резерв","saving"},fallback={"запасная цель","fallback"},
+	strict={"вне строгого плана","outside plan"},protect={"сохранить основной предмет","keep core"},opening={"старт","opening"},
+	horizon={"не успеет собрать","too late"},hero_route={"не подходит герою","incompatible"},ally_aura={"аура союзника","ally aura"},
+	user_ban={"запрещено","excluded"},timing={"слишком рано","too early"},sustain={"рано для вампиризма","early sustain"},
+}
+local function reason(code)
+	local pair=reasons[code]
+	return pair and tr(pair[1],pair[2]) or code or ""
+end
+local function details(job)
+	local six=job.ctx.six
+	local orders={}
+	for _,o in ipairs(job.picked or {}) do orders[o.parent_item or o.item or false]=o end
+	for i=1,6 do
+		local s=six and six.slots[i]
+		local label,tip
+		if s then
+			local state=s.done and tr("готово","done") or s.paid>0 and ("~"..math.min(99,math.floor(100*s.paid/items[s.id].c)).."%") or reason(s.reason)
+			label=i..". "..title(s.id).." · "..state
+			tip=reason(s.reason)..string.format(tr(" · осталось ~%.0f золота"," · ~%.0f gold left"),s.cost)
+			if not s.done then tip=tip..string.format(tr("\nПо порядку плана ~%d раунд. Осталось %d","\nIn plan order ~%d rounds. Remaining %d"),s.visits,six.visits) end
+		end
+		show(i+11,label,tip)
+	end
+	show(18,six and string.format(tr("Резерв ~%.0f · бюджет ~%.0f","Reserve ~%.0f · budget ~%.0f"),six.reserve,six.budget),
+		six and ((six.next and title(six.next.id) or "—")..string.format(tr("\nПлан ~%.0f · замен бесплатно %d","\nPlan ~%.0f · free rolls %d"),six.forecast,job.specials and job.specials.free_left or 0)))
+	for i=1,4 do
+		local o=six and job.offers and job.offers[i]
+		local label,tip
+		if o and o.item then
+			local buy=orders[o.item]
+			local action=buy and (buy.kind=="part" and tr("часть","part") or tr("купить","buy"))
+				or o.pinned and tr("закреплено","pinned") or o==job.save_target and tr("копить","save") or tr("пропуск","skip")
+			local score=(o.gain or 0)-(job.lambda or 1)*(o.cost or 0)
+			local why=reason(o.defer or o.plan_reason or o.strategy or o.tag)
+			if not buy and not o.defer then
+				if (o.cost or 0)>job.money then why=tr("не хватает золота","not enough gold")
+				elseif o.aug_fit=="curse" then why=tr("проклятие","curse")
+				elseif (o.gain or 0)<=0 then why=tr("нет прироста","no gain")
+				elseif (o.net or score)<=0 then why=tr("цена выше выгоды","cost exceeds value")
+				else why=why..tr(" · ниже приоритет"," · lower priority") end
+			end
+			label=title(o.item).." · "..action
+			tip=why..string.format(tr("\nЦена %.0f · баланс %.0f","\nCost %.0f · balance %.0f"),o.cost or 0,job.money)
+			if not o.defer and (o.gain or 0)>-5000 then
+				tip=tip..string.format(tr("\nВыгода с учётом цены %+.0f","\nNet value %+.0f"),score)
+			end
+			local a=o.projection
+			if a then
+				local b=job.ctx.baseline
+				tip=tip..string.format(tr("\nБосс за 10 с ~%+.0f · EHP %+.0f","\nBoss in 10s ~%+.0f · EHP %+.0f"),10*(a.boss-b.boss),a.ehp-b.ehp)
+				if a.reach_seconds and a.reach_seconds~=0 then tip=tip..string.format(tr("\nВ радиусе за 10 с ~%+.1f с","\nIn range per 10s ~%+.1f s"),a.reach_seconds) end
+				if a.enrage then tip=tip..string.format("\nEnrage / 60s ~%+.1f s",a.enrage-b.enrage) end
+				if a.shock and a.skill~="ursa_earthshock" then tip=tip..string.format("\nEarthshock / 60s ~%+.2f",a.shock-b.shock) end
+				if a.healing then tip=tip..string.format("\nPurifying Flames / 60s ~%+.0f HP",a.healing-b.healing) end
+				if a.acorn then tip=tip..string.format("\nAcorn Shot ~%+.0f",a.acorn-b.acorn) end
+				if a.casts then tip=tip..string.format(tr("\n%s за 60 с ~%+.2f примен.","\n%s per 60s ~%+.2f casts"),a.skill,a.casts-b.casts) end
+			end
+		end
+		show(i+18,label,tip)
+	end
+end
 local function show_plan(job)
 	local c=job.ctx
 	if not c or not c.prof or not c.prof.bias or not c.metrics then for i=1,#rows do show(i,nil) end;return end
+	details(job)
 	local h=c.prof.hero
 	local bias=c.prof.bias
 	local p=job.picked and job.picked[1] or job.save_target
@@ -226,8 +360,8 @@ local function show_plan(job)
 	show(2,(job.picked and job.picked[1] and tr("Купить · ","Buy · ") or tr("Копить · ","Save · "))..
 		(goal and title(goal) or p and title(p.kind or "offer") or tr("ждём выбор","waiting")))
 	local reasons={meta="мета",cooldown="перезарядка",affix="примочка",dodge="уклонение",health="защита",mana="мана",mobility="мобильность",damage="урон",spells="заклинания",speed="скорость атак",upgrade="улучшение",finish="завершение сборки",priority="ваш выбор"}
-	local why=p and (p.strategy or c.goal) or c.goal
-	show(3,p and string.format("%.0f / %.0f · %s",job.money,p.cost or 0,P.is_ru and reasons[why] or title(why or "core")))
+	local why=p and (p.plan_reason or p.strategy or c.goal) or c.goal
+	show(3,p and string.format("%.0f / %.0f · %s",job.money,p.cost or 0,P.is_ru and reasons[why] or reason(why or "core")))
 	local targets,seen={},{}
 	local function add(id)
 		if id and id~=goal and not seen[id] and #targets<3 and ((job.state.counts or {})[id] or 0)==0 and not B.is_banned_item(id,c.view) and not B.route_skip({item=id})
@@ -236,6 +370,10 @@ local function show_plan(job)
 		end
 	end
 	add(p and p.parent_item)
+	if c.six then
+		add(c.six.next and c.six.next.id)
+		for _,r in ipairs(c.six.slots) do if not r.done then add(r.id) end end
+	end
 	add(c.finish)
 	if B.kunkka_sabre() then
 		add("item_echo_sabre")
@@ -259,10 +397,13 @@ local function show_plan(job)
 	for _,id in ipairs(ranked) do add(id) end
 	for _,id in ipairs(scope.plan().items or {}) do add(id) end
 	show(4,#targets>0 and tr("Далее · ","Next · ")..list(targets))
+	if c.six and c.six.mode=="collection" and not scope.ACH.relic_mode() then
+		show(4,tr("Включите покупки для достижений","Enable achievement purchases"))
+	end
 	local budget=job.left or job.money
 	local next_goal=job.save_target or (p and p.parent_item and {item=p.parent_item,cost=(p.parent_cost or 0)-(p.cost or 0)})
 	local target=next_goal and next_goal.item or targets[1]
-	local price=next_goal and next_goal.cost
+	local price=next_goal and next_goal.cost or (c.six and c.six.by[target] and c.six.by[target].cost)
 	if not price and target and items[target] then
 		price=items[target].c
 		local used={}
@@ -290,14 +431,27 @@ end
 B.show_plan=show_plan
 function B.reset_forecast()
 	for i=1,#rows do show(i,nil) end
-	if current then current.want:Visible(false);current.ban:Visible(false);current=nil end
+	hide(current);current=nil
 end
+local function mode_visibility()
+	ui.meta:Visible(ui.adaptive:Get())
+	ui.build_mode:Visible(ui.adaptive:Get() and ui.meta:Get())
+end
+mode_visibility()
+ui.build_mode:SetCallback(function()
+	B.branch=nil
+	B.reset_forecast()
+	if B.release_shop then B.release_shop() end
+end)
 ui.meta:SetCallback(function()
-	B.loadout_cache=nil
+	mode_visibility()
+	B.loadout_cache,B.branch=nil,nil
 	if B.release_shop then B.release_shop() end
 	B.reset_forecast()
 end)
 ui.adaptive:SetCallback(function()
+	mode_visibility()
+	B.loadout_cache,B.branch=nil,nil
 	if B.release_shop then B.release_shop() end
 	B.reset_forecast()
 end)

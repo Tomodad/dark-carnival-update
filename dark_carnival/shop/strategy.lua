@@ -65,8 +65,23 @@ function B.observe_combat(hero,t)
 		return
 	end
 	r.dead=false
-	local enemies=use("assets.dc_fight").enemies(hero,Entity.GetAbsOrigin(hero),1000)
+	local pos=Entity.GetAbsOrigin(hero)
+	local enemies=use("assets.dc_fight").enemies(hero,pos,1000)
 	if #enemies==0 then return end
+	-- Sample the nearest visible target once per half second. Extra reach
+	-- only counts if enemies actually spent time just outside attack range.
+	if NPC.IsRanged(hero) and NPC.GetAttackRange then
+		local reach=(NPC.GetAttackRange(hero) or 0)+(NPC.GetAttackRangeBonus and NPC.GetAttackRangeBonus(hero) or 0)
+		local near=math.huge
+		for _,u in ipairs(enemies) do
+			if u.visible~=false and u.x and u.y then near=math.min(near,(u.x-pos.x)^2+(u.y-pos.y)^2) end
+		end
+		if reach>0 and near<math.huge then
+			local bin=math.ceil((math.sqrt(near)-reach)/10)
+			r.reach=r.reach or {}
+			r.reach[bin]=(r.reach[bin] or 0)+1
+		end
+	end
 	r.n=r.n+1
 	r.seconds=r.n*0.5
 	r.foes=(r.foes or 0)+#enemies
@@ -300,11 +315,22 @@ local alternatives={
 	magic=item_set("kaya aether_lens veil_of_discord"),
 	tank=item_set("vanguard blade_mail sange"),
 }
-function B.prepare_route(c,st)
+function B.prepare_route(c,st,options)
 	local prof=c.prof
 	c.income,c.sampled=B.shop_budget(c.round,st.money)
 	prof.fill_budget=fill_budget(c,st,st.money)
-	if prof.bias then B.history_for(c,st); B.adapt_route(c,st,B.boss_hint(c)) end
+	if prof.bias then
+		B.history_for(c,st)
+		B.adapt_route(c,st,B.boss_hint(c))
+		c.six=B.plan_six(c,st,options)
+		if c.six then
+			if c.six.strict then c.targets={} end
+			for _,r in ipairs(c.six.slots) do
+				c.targets[r.id],c.preferred[r.id]=true,true
+			end
+			for id in pairs(c.six.path) do c.preferred[id]=true end
+		end
+	end
 	local boots,damage,speed,cores,aoe,_,_,spell=equipped_roles(st)
 	local hero=Heroes.GetLocal()
 	c.jaw=hero and use("assets.dc_fight").has_relic(hero,"jaw_of_the_vile")
@@ -349,6 +375,11 @@ function B.prepare_route(c,st)
 			if not (ITEM_DATA[id].boots or B.TEAM_AURAS[id]) then need[id]=true end
 		end
 		for id in pairs(need) do if B.route_reject(id,prof.bias) then need[id]=nil end end
+	end
+	if c.six then
+		local target=c.six.next
+		if target and target.paid>0 then c.finish=target.id end
+		return
 	end
 	if c.spike or c.dry or cores==0 and not boots then return end
 	local route=B.route
@@ -593,7 +624,11 @@ local function route_value(o,st,c,raw)
 		or raw<=-5000 or (st.free or 0)<1 or B.same_count(st.counts,id)>0 or B.is_banned_item(id,c.view)
 		or B.has_finished_parent_of(id,st.counts) or (o.tag or ""):find("trap") then return end
 	local rank=b.meta_index[id]
-	if rank and c.targets and c.targets[id] and o.aug_fit~="curse" and (o.mult or 0)>=0.78 then
+	local slot=c.six and c.six.by[id]
+	if slot and not slot.done and o.aug_fit~="curse" and (o.mult or 0)>=0.65 then
+		return math.min(price,B.item_cost(id,price))*(slot==c.six.next and 1.32 or 1.12),slot.reason
+	end
+	if rank and not c.six and c.targets and c.targets[id] and o.aug_fit~="curse" and (o.mult or 0)>=0.78 then
 		-- Use an actual shop price, never a nominal full price for a partial upgrade.
 		local fair=math.min(price,B.item_cost(id,price))
 		return fair*(rank<=3 and 1.28 or 1.05), "meta"
@@ -616,8 +651,10 @@ local function route_value(o,st,c,raw)
 end
 
 function B.shop_gain(o,st,ctx,trial)
-	if B.excluded(o.item) or B.excluded(o.part_item) then return -9999 end
+	o.plan_reason=nil
+	if B.excluded(o.item) or B.excluded(o.part_item) then o.defer="user_ban";return -9999 end
 	local raw,rep=o.worth(st,trial and o or nil)
+	if not B.plan_allows(ctx,o) then o.defer="strict";return -9999 end
 	if not raw then return -9999,rep end
 	-- The achievement bonus must never pay for displacing a finished core.
 	if (o.is_ach_relic or o.is_ach_relic_part) and type(rep)=="table" and not rep.raw and (rep.cost or 0)>=1500 then
@@ -630,6 +667,7 @@ function B.shop_gain(o,st,ctx,trial)
 	if floor and not defer and value<floor then value,why=floor,source end
 	o.defer,o.strategy=defer,why
 	if ctx.metrics then value=B.adaptive_gain(o,value,rep,st,ctx) end
+	if ctx.six then value=B.plan_gain(o,value,rep,st,ctx) end
 	if not defer and value>0 and not ctx.spike and (B.wanted(o.item) or B.wanted(o.parent_item)) then
 		value=value+math.max(value*0.45,700)
 		o.strategy="priority"
@@ -908,7 +946,7 @@ function build.OnGameEnd()
 	B._gs_val, B._gs_next = nil, nil
 	scope.sizes, scope.sizes_n = {}, 0
 	B.room,B.sample_at,shop.strategy,B._gm_scan,B._npc_board_c=nil,nil,nil,nil,nil
-	B.departure,B.income,B.route=nil,nil,nil
+	B.departure,B.income,B.route,B.branch=nil,nil,nil,nil
 	buyer.final = nil
 	buyer.craft_expect,buyer.pending_tool,buyer.pending_tool_aff=nil,nil,nil
 	buyer.missing_balance_since=nil

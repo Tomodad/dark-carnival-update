@@ -1667,7 +1667,7 @@ end
 -- a free slot after we have already paid. Manual pins always own their slots.
 local MAX_PINS=3
 function B.can_reserve_part(o,offers,final_s)
-	if B.oracle_skip(o) or B.route_skip(o,true) then return false end
+	if not B.plan_allows(shop.strategy,o) or B.oracle_skip(o) or B.route_skip(o,true) then return false end
 	if o.item=="item_dc_trident" and hero_key()=="oracle" and not B.keep_pin(o)
 		and not (B.wanted(o.item) or B.target_relic(o.item)) then return false end
 	if o.pinned or final_s or not ui.auto_pin:Get() then return true end
@@ -1803,7 +1803,8 @@ function B.manage_pins(money,reserve)
 				local gain_ok = started_craft or (o.gain == nil) or (o.gain > 0)
 				local is_good_part = c_parent ~= nil and c_depth == 1 and (o.mult or 0) >= 0.90 and not B.is_raw_component(o.item)
 				local is_good_upg = (o.is_upgrade and owned_real > 0 and (o.mult or 0) >= 0.85) or is_guided_boot
-				local is_wanted = started_craft or (gain_ok and B.wanted(o.item))
+				local plan_rank=B.plan_rank(shop.strategy,o)
+				local is_wanted = started_craft or (gain_ok and (B.wanted(o.item) or plan_rank>0))
 					or is_ach_relic
 					or is_ach_part
 					or (gain_ok and (
@@ -1815,7 +1816,7 @@ function B.manage_pins(money,reserve)
 						or (o.pinned and (o.mult or 0) >= 0.84)
 					))
 				if is_wanted then
-					local pri = (started_craft and 5000 or 0) + (paid and 12000 or 0)
+					local pri = (started_craft and 5000 or 0) + (paid and 12000 or 0) + plan_rank*260
 						+ (B.wanted(o.item) and 4200 or 0)
 						+ (is_ach_relic and 4200 or 0)
 						+ (is_ach_part and (ach_rp_sib_pin > 0 and 2700 or 1900) or 0)
@@ -2405,7 +2406,7 @@ local function free_search(sp,st,can_socket,search_build)
 				-- At a large balance the planner already passed on generic cards.
 				-- Preserve specific build goals and unfinished upgrades, even if too expensive.
 				if not o.defer and o.aug_fit~="curse" and not B.route_skip(o,false)
-					and (o.is_core or o.is_upgrade or id==c.finish or (c.targets and c.targets[id])
+					and (B.plan_rank(c,o)>0 or ((not c.six or not c.six.strict) and (o.is_core or o.is_upgrade)) or id==c.finish or (not c.six and c.targets and c.targets[id])
 						or (buyer.crafted_items and buyer.crafted_items[id])
 						or (not search_build and (o.mult or 0)>=1)) then return false end
 			end
@@ -2433,12 +2434,16 @@ function B.search_before_purchase(p,money)
 		or p.is_ach_relic_part or p.is_good_souvenir or p.signature_aug or p.strategy=="dodge"
 		or p.item=="item_cyclone" or p.item=="item_wind_waker" or B.wanted(p.item)
 		or p.item==c.finish or (ITEM_DATA[p.item] or {}).boots then return false end
-	for _,id in ipairs(a.meta.items) do
-		if id==p.item or B.is_part_of(p.item,id) then return false end
+	if c.six then
+		if B.plan_rank(c,p)>0 then return false end
+	else
+		for _,id in ipairs(a.meta.items) do
+			if id==p.item or B.is_part_of(p.item,id) then return false end
+		end
 	end
 	for _,o in ipairs(shop.picked or {}) do
 		local item=(o.live or o).item
-		if item and a.meta_index[item] then return false end
+		if item and ((c.six and c.six.by[item]) or (not c.six and a.meta_index[item])) then return false end
 	end
 	return true
 end
@@ -2490,7 +2495,7 @@ function B.can_reroll(money, life, want_max_life)
 				pinned_need = pinned_need + math.max(o.cost or 0, o.parts_sum or 0)
 			else
 				unpinned_offers = unpinned_offers + 1
-				if not o.defer and (o.is_core or (o.mult or 0) >= 1.00) and o.aug_fit ~= "curse" and B.count_owned(o.item) == 0 then
+				if not o.defer and (B.plan_rank(shop.strategy,o)>0 or o.is_core or (o.mult or 0) >= 1.00) and o.aug_fit ~= "curse" and B.count_owned(o.item) == 0 then
 					has_good_unpinned = true
 				end
 			end
@@ -2528,6 +2533,7 @@ function B.can_reroll(money, life, want_max_life)
 	buyer.visit_money = math.max(buyer.visit_money or 0, money)
 	local reserve = 0
 	if life and life.price and B.want_life_priority and (B.want_life_priority(life)) then reserve = life.price end
+	if not final_s and shop.strategy and shop.strategy.six then reserve=reserve+shop.strategy.six.reserve end
 	local budget = math.max(final_s and 1200 or 500, buyer.visit_money * (final_s and 0.90 or 0.14))
 	if (buyer.reroll_spent or 0) + cost > budget or (money - cost) < reserve then
 		return false, nil
@@ -3884,6 +3890,7 @@ function B.craft_receipt(ce,t,money)
 end
 
 local function send_purchase(pick, way, forced_part)
+	if not B.plan_allows(shop.strategy,pick) then return false end
 	if B.route_skip(pick,pick.kind=="part" or (forced_part and pick.cost and shop.money and pick.cost>shop.money)) then return false end
 	-- A teammate may have completed the aura since the cards were scored.
 	local blocked=B.purchase_block(pick.item,true) or (forced_part and B.purchase_block(forced_part.item,true))

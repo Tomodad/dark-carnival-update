@@ -101,6 +101,7 @@ return {
 			"shop/team",
 			"shop/synergies",
 			"shop/adaptive",
+			"shop/lineup",
 			"shop/forecast",
 			"shop/strategy",
 		},

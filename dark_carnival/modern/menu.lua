@@ -17,6 +17,7 @@ local M = {
 	autoplay = ru and "Бот" or "Autoplay",
 	pick = ru and "Лобби" or "Lobby",
 	shop = ru and "Лавка" or "Shop",
+	tricks = ru and "Абузы" or "Tricks",
 }
 
 -- Create the groups in reading order. Controllers still start in dependency order.
@@ -31,32 +32,55 @@ function M.group(page, name)
 	return section[name]
 end
 
+-- Preserve per-profile options when moving them between tabs. The legacy
+-- control is hidden and kept in sync for users who roll back.
+function M.moved_switch(from,to,id,default,icon,changed)
+	local saved=from:Find(id) or from:Switch(id,default)
+	saved:Visible(false)
+	local control=to:Find(id) or to:Switch(id,saved:Get(),icon)
+	control:SetCallback(function()
+		if saved:Get()~=control:Get() then saved:Set(control:Get()) end
+		if changed then changed() end
+	end)
+	return control
+end
+
+function M.link(from,id,icon,title,to)
+	local button=from:Find(id) or from:Button(id,function() end)
+	button:Icon(icon)
+	button:ForceLocalization(title)
+	button:SetCallback(function() to:Open() end)
+	return button
+end
+
 function M.prepare()
 	local quick = M.group("Dark Carnival", "Navigation")
 	quick:ForceLocalization(ru and "Быстрый доступ" or "Quick access")
 	M.group("Dark Carnival", "Updates")
 	local function tab(page, id, icon, names)
 		for _, name in ipairs(names) do M.group(page, name) end
-		local target = M.group(page, names[1])
-		local button = quick:Find(id) or quick:Button(id, function() end)
-		button:Icon(icon)
-		button:ForceLocalization(page)
-		button:SetCallback(function() target:Open() end)
+		M.link(quick,id,icon,page,M.group(page,names[1]))
 	end
 	tab(M.autoplay, "Go to bot", "\u{f544}", {
-		"Self-Play", "What It Does", "Compatibility", "Dodger v4", "Summons", "Auto-Leave", "Run History",
+		"Self-Play", "What It Does", "Summons", "Compatibility", "Dodger v4", "Auto-Leave", "Run History",
 	})
 	tab(M.pick, "Go to lobby", "\u{f007}", {"Hero Select", "Upgrades", "Achievements", "Telegram & Party"})
-	tab(M.shop, "Go to shop", "\u{f290}", {"Build Helper", "Inventory", "Auto-Buy"})
-	local swap = M.group(M.shop, "Inventory")
-	for _, where in ipairs({quick, M.group(M.autoplay, "Self-Play")}) do
-		local button = where:Find("Go to item swaps") or where:Button("Go to item swaps", function() end)
-		button:Icon("\u{f362}")
-		button:ForceLocalization(ru and "Свап предметов" or "Item swaps")
-		button:SetCallback(function() swap:Open() end)
-	end
+	tab(M.shop, "Go to shop", "\u{f290}", {
+		"Build Helper", "Build plan", "Auto-Buy", "Plan targets", "Shop decisions", "Build details", "Inventory", "Swap rules",
+	})
+	tab(M.tricks, "Go to tricks", "\u{f0d0}", {"Item tricks", "Shop tricks"})
 	tab(M.fight, "Go to combat", "\u{f05b}", {"Combo", "Sniper"})
 	tab(M.helpers, "Go to helpers", "\u{f06e}", {"Visuals"})
+	local plan,swap=M.group(M.shop,"Build plan"),M.group(M.shop,"Inventory")
+	local dodge=M.group(M.autoplay,"Compatibility")
+	for _,where in ipairs({quick,M.group(M.autoplay,"Self-Play")}) do
+		M.link(where,"Go to build plan","\u{f0ae}",ru and "План сборки" or "Build plan",plan)
+		M.link(where,"Go to item swaps","\u{f362}",ru and "Свап предметов" or "Item swaps",swap)
+	end
+	for _,where in ipairs({quick,M.group(M.fight,"Combo")}) do
+		M.link(where,"Go to dodger","\u{f3ed}",ru and "Настройки доджера" or "Dodger settings",dodge)
+	end
+	M.link(M.group(M.helpers,"Visuals"),"Go to hazards","\u{f06e}",ru and "Карта угроз" or "Threat map",M.group(M.autoplay,"Dodger v4"))
 end
 
 -- Keep saved values when a dependent field is folded away.

@@ -3624,6 +3624,130 @@ local function shopChecks3898()
         reset()
         io.stdout:write("4.0.11: 31 heroes, 117 routes, shop upgrade budgets and toggle OK\n")
     end
+    do -- Six-slot contracts for every published path, all purchase modes.
+        local oldskills=hero.abilities
+        local modes={"strict","adaptive","survival","damage","collection","custom"}
+        local function setup(h)
+            reset()
+            hero.name="npc_dota_hero_"..h
+            hero.abilities={}
+            B.branch,B.loadout_cache=nil,nil
+            return B.build_rules()
+        end
+        local function context(h,r,st,round)
+            local prof={hero=h,primary="agi",bias=B.build_bias(h,{held={[r.relics[1]]=true},affixes={r.prefix,r.prefix}})}
+            assert(prof.bias.meta==r,h.."/"..r.skill)
+            B.sync_core(prof,nil)
+            local c={prof=prof,preferred={},round=round or 7,dmg=165,aps=1.6,income=1900}
+            B.adapt_route(c,st,nil)
+            c.six=assert(B.plan_six(c,st))
+            return c
+        end
+        local st={counts={},equipped={},money=3800,free=6,backpack={}}
+        local n=0
+        for index,mode in ipairs(modes) do
+            s.ui.build_mode:Set(index-1)
+            assert(B.build_mode()==mode)
+            for h,paths in pairs(B.meta_routes) do
+                setup(h)
+                for _,key in ipairs(B.hero_flex[h]) do assert(s.ITEM_DATA["item_"..key],h..key) end
+                for _,r in ipairs(paths) do
+                    local c=context(h,r,st)
+                    local p=c.six
+                    local why=h.."/"..r.skill.."/"..mode
+                    assert(#p.slots==6,why.." incomplete "..#p.slots)
+                    assert(p.next and p.budget==15200 and p.reserve<=3800,why)
+                    local hits,boots=0,0
+                    for i,row in ipairs(p.slots) do
+                        if c.prof.bias.meta_index[row.id] then hits=hits+1 end
+                        if s.ITEM_DATA[row.id].boots then boots=boots+1 end
+                        assert(p.by[row.id]==row and row.index==i and row.paid==0 and row.cost>0,why)
+                        for j=1,i-1 do
+                            local prior=p.slots[j].id
+                            assert(row.id~=prior and not B.is_part_of(row.id,prior) and not B.is_part_of(prior,row.id),why)
+                        end
+                    end
+                    assert(boots<=1 and hits>=2,why.." meta "..hits)
+                    local chosen={item=p.next.id,cost=2000}
+                    assert(B.plan_rank(c,chosen)>0 and B.plan_gain(chosen,2200,nil,st,c)>2200,why)
+                    n=n+1
+                end
+            end
+        end
+        assert(n==702)
+        local a=setup("ursa")
+        local r=B.meta_routes.ursa[1]
+        local function choose(i,label)
+            for k,v in ipairs(a.order[i].items) do
+                if v==label then a.order[i]:Set(k-1);return end
+            end
+            error("missing goal "..label)
+        end
+        choose(1,"Echo Sabre");choose(2,"Daedalus");choose(3,"Echo Sabre")
+        local c=context("ursa",r,st)
+        assert(c.six.next.id=="item_echo_sabre" and c.six.slots[2].id=="item_greater_crit")
+        local function custom_card(id,gain)
+            return {item=id,gain=gain,cost=2150,mult=1,apply=function() end}
+        end
+        local first,second=custom_card("item_echo_sabre",3100),custom_card("item_greater_crit",5100)
+        local job={ctx=c,specials={scrolls={}},offers={second,first},state=st,money=3800}
+        local step=B.plan_shop(job.offers,job.money,B.sim_state(st),c.prof,job)
+        for i=1,12 do if step() then break end end
+        assert(job.picked[1]==first,"custom priority ignored")
+        B.show_plan(job)
+        a.ban:Set("Echo Sabre",true)
+        assert(context("ursa",r,st).six.next.id=="item_greater_crit")
+        a.ban:Set("Echo Sabre",false)
+        for i=1,3 do a.order[i]:Set(0) end
+        s.ui.build_mode:Set(0)
+        setup("ursa")
+        c=context("ursa",r,st)
+        local other={item="item_radiance",cost=1200,worth=function() return 9999 end}
+        assert(B.shop_gain(other,st,c)<0 and other.defer=="strict")
+        assert(B.plan_allows(c,{item="item_lesser_crit"}) and B.plan_allows(c,{kind="life"}))
+        assert(not B.plan_allows(c,{item="item_radiance",kind="part"}))
+        assert(B.plan_allows(c,{item="item_radiance",manual_pin=true}))
+        s.ui.build_mode:Set(4)
+        setup("ursa")
+        c=context("ursa",r,st)
+        assert(B.plan_gain({is_ach_relic=true,item="item_watchers_gaze"},2000,nil,st,c)>2000)
+        s.ui.build_mode:Set(1)
+        setup("ursa")
+        local one={money=7200,counts={item_broadsword=1,item_pers=1},equipped={},free=4}
+        c=context("ursa",r,one,13)
+        assert(c.six.visits==0 and c.six.reserve==0)
+        local bf=assert(c.six.by.item_bfury)
+        local echo=assert(c.six.by.item_echo_sabre)
+        assert(bf.paid>=1400 and bf.paid+echo.paid==s.ITEM_DATA.item_broadsword.c+s.ITEM_DATA.item_pers.c)
+        one.counts.item_broadsword=4
+        local extra=context("ursa",r,one,13).six
+        assert(extra.by.item_bfury.paid==3400 and extra.by.item_echo_sabre.paid==1000)
+        local old={route=r,invested=7000}
+        local v={affixes={"ursa_enrage","ursa_enrage"}}
+        assert(B.pick_meta("ursa",v)~=r and B.pick_meta("ursa",v,old)==r)
+        v.held={rampage_paws=true}
+        assert(B.pick_meta("ursa",v,old)==B.meta_routes.ursa[2])
+        hero.abilities={[0]=ability("ursa_earthshock",{cd_len=8}),[1]=ability("ursa_enrage",{cd_len=30,specials={duration=5}})}
+        c=context("ursa",r,st)
+        local q=B.estimate(c,"item_dc_quickening_charm")
+        assert(q.shock>c.baseline.shock and q.enrage>c.baseline.enrage)
+        assert(B.estimate(c,"item_greater_crit").boss>(165+88)*1.6)
+        setup("oracle")
+        hero.abilities={[0]=ability("oracle_purifying_flames_dc",{cd_len=2.5,specials={duration=10,heal_per_second=45}})}
+        c=context("oracle",B.meta_routes.oracle[1],st)
+        assert(c.baseline.healing==10800 and B.estimate(c,"item_octarine_core").healing>10800)
+        setup("sniper")
+        c=context("sniper",B.meta_routes.sniper[1],st)
+        c.metrics.samples,c.metrics.reach=20,{[10]=6,[20]=3}
+        assert(B.estimate(c,"item_dragon_lance").reach_seconds==3)
+        setup("hoodwink")
+        hero.abilities={[0]=ability("hoodwink_acorn_shot",{specials={bounce_count=4,acorn_shot_damage_pct=75}})}
+        c=context("hoodwink",B.meta_routes.hoodwink[1],st)
+        assert(B.estimate(c,"item_mjollnir").acorn>c.baseline.acorn)
+        hero.abilities=oldskills
+        reset()
+        io.stdout:write("4.1.0: 702 build plans, custom slots, strict filtering, parts and projections OK\n")
+    end
     do -- Round 6, 7422 gold. Two recipes share exactly one owned Perseverance.
         hero.name,hero.ranged="npc_dota_hero_ursa",false
         hero.items={[0]=ability("item_power_treads"),[1]=ability("item_pers")}
@@ -23254,7 +23378,43 @@ local function run_update(ru)
     world.state = Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS
     build_match()
     world.version_title=nil
+    local tricks=ru and "Абузы" or "Tricks"
+    -- Simulate a saved 4.0.15 profile with non-default values.
+    local previous=Menu.Create("Miscellaneous","Other","Dark Carnival",shop,"Shop tricks")
+    previous:Switch("Kunkka Echo Sabre",true)
+    previous:Switch("Free rolls only",true)
+    Menu.Create("Miscellaneous","Other","Dark Carnival",page,"What It Does"):Switch("Power Treads Abuse",false)
     script = dofile(SCRIPT)
+    do
+        for _,pair in ipairs({
+            {shop.."/Shop tricks/",tricks.."/Item tricks/","Kunkka Echo Sabre",true},
+            {shop.."/Shop tricks/",tricks.."/Shop tricks/","Free rolls only",true},
+            {page.."/What It Does/",tricks.."/Item tricks/","Power Treads Abuse",false}
+        }) do
+            local old,new=get(pair[1]..pair[3]),get(pair[2]..pair[3])
+            assert(not old:Visible() and new:Visible() and new:Get()==pair[4],pair[3])
+            new:Set(not pair[4])
+            assert(old:Get()==new:Get(),pair[3])
+        end
+        local prefix=shop.."/Build plan/"
+        local adaptive,meta,mode=get(prefix.."Adaptive Build"),get(prefix.."Battlepass hero builds"),get(prefix.."Purchase Mode")
+        meta:Set(false)
+        assert(not mode:Visible())
+        meta:Set(true)
+        adaptive:Set(false)
+        assert(not meta:Visible() and not mode:Visible())
+        adaptive:Set(true)
+        assert(meta:Visible() and mode:Visible() and mode:Get()==1)
+        for i=1,22 do
+            local pane=i>=19 and "Shop decisions" or i>=11 and "Plan targets" or i>=7 and "Build details" or (i>=2 and i<=5) and "Shop decisions" or "Plan targets"
+            assert(not get(shop.."/"..pane.."/Build row "..i):Visible())
+        end
+        get(shop.."/Auto-Buy/Go to free rolls"):Set(true)
+        assert(world.opened==root..tricks.."/Shop tricks")
+        get(tricks.."/Shop tricks/Go to rerolls"):Set(true)
+        assert(world.opened==root..shop.."/Auto-Buy")
+        io.stdout:write(tag.." navigation and saved tricks OK\n")
+    end
     for path in pairs(widgets) do
         assert(not path:find("2.1",1,true), "Старая настройка " .. path)
     end
@@ -23267,6 +23427,8 @@ local function run_update(ru)
      do
          for button, group in pairs({
              bot = page .. "/Self-Play", lobby = lobby .. "/Hero Select", shop = shop .. "/Build Helper",
+             tricks = tricks .. "/Item tricks", ["build plan"]=shop.."/Build plan",
+             ["item swaps"]=shop.."/Inventory", dodger=page.."/Compatibility",
              combat = (ru and "Бой (вручную)" or "Combat") .. "/Combo",
              helpers = (ru and "Помощники и ESP" or "Helpers & ESP") .. "/Visuals",
          }) do
