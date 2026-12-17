@@ -724,8 +724,9 @@ local ATTRIBUTE = {[0] = "str", [1] = "agi", [2] = "int"}
 local function hero_profile(v)
 	local hero = Heroes.GetLocal()
 	local is_att = plan().attacker
+	local bias=B.loadout and B.loadout(hero_key())
 	-- if replay data clearly builds right-click core (e.g. Act 2 Lina), adapt weights automatically
-	if v and v.path then
+	if not bias and v and v.path then
 		local att_c, spl_c = 0, 0
 		for name in pairs(v.path) do
 			local d = ITEM_DATA[name]
@@ -735,7 +736,8 @@ local function hero_profile(v)
 		if att_c >= 3 and att_c > spl_c then is_att = true
 		elseif spl_c >= 3 and spl_c > att_c then is_att = false end
 	end
-	local attack = is_att and 0.78 or 0.25
+	if bias then is_att=bias.focus=="attack" end
+	local attack = bias and bias.attack or (is_att and 0.78 or 0.25)
 	local spell = 1 - attack
 	local ranged = hero and NPC.IsRanged(hero)
 	local surv = ui.survivability ~= nil and ui.survivability:Get() == true
@@ -754,7 +756,7 @@ local function hero_profile(v)
 	if primary then w[primary] = math.max(w[primary], 1.2) else w.str, w.agi, w.int = 1, 1, 1 end
 	w.all = (w.str + w.agi + w.int) / 3
 	return {w = w, effect = {a = 0.4 + attack, s = 0.4 + spell, n = 1}, surv = surv, attacker = is_att,
-		hero=hero_key(),primary=primary,ranged=ranged}
+		hero=hero_key(),primary=primary,ranged=ranged,bias=bias}
 end
 
 local function strip_dc(name)

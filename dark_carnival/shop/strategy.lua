@@ -169,6 +169,14 @@ function B.shop_context(prof,v,options,money)
 	local hero=Heroes.GetLocal()
 	local profile=profiles[hero_key()] or {prof.attacker and "ranged" or "burst"}
 	local role=profile[1]
+	if prof.bias and prof.bias.focus=="spell"
+		and (role=="ranged" or role=="cleave" and prof.hero~="spirit_breaker") then
+		profile={"burst","arcane_boots","kaya","veil_of_discord"}
+		role=profile[1]
+	elseif prof.bias and prof.bias.focus=="attack" and (role=="burst" or role=="support" or role=="frontline" and prof.hero=="dark_seer") then
+		profile={"ranged","power_treads","maelstrom","lesser_crit"}
+		role=prof.ranged and "ranged" or "duelist"
+	end
 	local round_n,r,enough=B.room_profile(prof)
 	local aps=hero and NPC.GetAttacksPerSecond and NPC.GetAttacksPerSecond(hero,false) or 0
 	local dmg=hero and NPC.GetMinDamage and (NPC.GetMinDamage(hero) or 0)+(NPC.GetBonusDamage(hero) or 0) or 0
@@ -335,10 +343,17 @@ function B.prepare_route(c,st)
 	elseif not c.attack and not spell then c.goal="spells"
 	elseif c.attack and not speed then c.goal="speed";need.item_yasha=true
 	else c.goal="upgrade" end
+	if prof.bias then
+		prof.targets=c.targets
+		for id in pairs(c.targets or {}) do
+			if not (ITEM_DATA[id].boots or B.TEAM_AURAS[id]) then need[id]=true end
+		end
+		for id in pairs(need) do if B.route_reject(id,prof.bias) then need[id]=nil end end
+	end
 	if c.spike or c.dry or cores==0 and not boots then return end
 	local route=B.route
 	local function allowed(id)
-		return id and B.same_count(st.counts,id)==0 and not B.is_banned_item(id,c.view) and not unsupported(id,c)
+		return id and not B.route_reject(id,prof.bias) and B.same_count(st.counts,id)==0 and not B.is_banned_item(id,c.view) and not unsupported(id,c)
 	end
 	local best=0
 	for _,e in ipairs(st.equipped) do
@@ -388,6 +403,7 @@ function B.strategy_gain(o,base,st,c)
 	local block=B.purchase_block(id)
 	if block then return -9999,block end
 	if B.oracle_skip(o) then return -9999,"oracle_attack" end
+	if B.route_skip(o,o.kind=="part") then return -9999,"hero_route" end
 	-- Never reserve an unfinished mask at the expense of an urgent purchase.
 	if id=="item_mask_of_madness" or id=="item_dc_mask_of_madness" then
 		local key=hero_key():gsub("_dc$","")
@@ -467,6 +483,10 @@ function B.strategy_gain(o,base,st,c)
 	local hit=fraction(((1+dmg/math.max(c.dmg,75))*(1+as/math.max(c.aps*160,120))-1)*2.1)
 	local cast=fraction(amp/14+cdr/24)
 	local output=c.attack and hit or cast
+	if c.prof and c.prof.bias and c.prof.bias.attack then
+		local share=c.prof.bias.attack
+		output=hit*share+cast*(1-share)
+	end
 	if pve_items.clear[id] and not aoe and (not pve_items.physical[id] or c.attack) then
 		output=math.max(output,c.packs and 1 or 0.72)
 	elseif id=="item_greater_crit" and damage then
@@ -504,6 +524,9 @@ function B.strategy_gain(o,base,st,c)
 		+0.10*synergy+0.10*confidence+0.05*economy
 	local bonus=(utility-0.42)*2350
 	if c.finish==id and o.is_upgrade then bonus=bonus+450 end
+	if c.targets and c.targets[id] and o.is_upgrade and not c.spike and o.aug_fit~="curse" and c.prof.hero~="oracle" then
+		bonus=bonus+420
+	end
 	if c.prof and c.prof.hero=="oracle" and B.oracle_core[id] then
 		bonus=bonus+(o.is_upgrade and 850 or 350)
 		if id=="item_octarine_core" and c.dry or id=="item_bloodstone" and c.hurt then bonus=bonus+450 end

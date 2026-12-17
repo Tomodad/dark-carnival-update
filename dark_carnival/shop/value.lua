@@ -354,8 +354,8 @@ end
 
 B.oracle_core={item_kaya_and_sange=true,item_ultimate_scepter=true,item_octarine_core=true,
 	item_bloodstone=true,item_shivas_guard=true,item_dc_spell_prism=true,item_dc_timeless_relic=true}
-local function oracle_pair(name,counts)
-	if (name~="item_sange" and name~="item_kaya") or hero_key()~="oracle"
+local function caster_pair(name,counts)
+	if (name~="item_sange" and name~="item_kaya") or (hero_key()~="oracle" and not (B.loadout(hero_key()) or {}).caster)
 		or B.wanted("item_dc_trident") or B.wanted("item_sange_and_yasha") or B.wanted("item_yasha_and_kaya")
 		or B.purchase_block("item_kaya_and_sange") then return false end
 	for _,id in ipairs({"item_sange_and_yasha","item_yasha_and_kaya","item_kaya_and_sange","item_dc_trident"}) do
@@ -365,7 +365,7 @@ local function oracle_pair(name,counts)
 end
 
 function B.core_part_of(name, v, counts)
-	if oracle_pair(name,counts) then return "item_kaya_and_sange",0.5,1,false end
+	if caster_pair(name,counts) then return "item_kaya_and_sange",0.5,1,false end
 	local parents=name and parents_by_part[base_item(name)]
 	if not parents then return nil,0,99,false end
 	local row=recipe_cache(counts,v)
@@ -385,6 +385,7 @@ function B.core_part_of(name, v, counts)
 	end
 	local function consider(cname, sh)
 		local depth=parents[cname]
+		if depth and B.route_skip({item=cname,part_item=name},true) then return end
 		if not depth or B.same_count(counts,cname)>0 then return end
 		local cd = ITEM_DATA[cname]
 		local is_boot = cd and cd.boots == true or false
@@ -585,7 +586,7 @@ local function pair_info(name, counts, v)
 	end
 	if not eligible then return nil,false,nil,0 end
 	local function eval_parent(cname)
-		if parents[cname]~=1 or B.purchase_block(cname) or B.NEVER_BUY[cname] or B.EARLY_JUNK[cname] or B.REMOVED_742[cname] then return false end
+		if parents[cname]~=1 or B.route_skip({item=cname,part_item=name},true) or B.purchase_block(cname) or B.NEVER_BUY[cname] or B.EARLY_JUNK[cname] or B.REMOVED_742[cname] then return false end
 		if cname == "item_trident" and ITEM_DATA.item_dc_trident then return false end
 		if B.same_count(counts, cname) > 0 then return false end
 		local d = ITEM_DATA[cname]
@@ -711,7 +712,7 @@ end
 -- Simulated purchases mutate counts in place. Reuse an answer only for the same
 -- snapshot, including removals and repeated components, during one planning pass.
 function B.pair_upgrade_info(name,counts,v)
-	if oracle_pair(name,counts) then
+	if caster_pair(name,counts) then
 		local sibling=name=="item_sange" and "item_kaya" or "item_sange"
 		if B.same_count(counts,sibling)>0 then return "item_kaya_and_sange",true,sibling,0 end
 		return nil,false,nil,0
@@ -1211,6 +1212,10 @@ function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_co
 			mult = mult * 1.04
 		end
 	end
+	if prof and prof.targets and prof.targets[name] and mult>=0.85 and not dup_fin
+		and not (d and d.boots) and not B.TEAM_AURAS[name] and not tag:find("^trap") and not tag:find("wrong_boot") then
+		mult=math.max(mult,1.065)
+	end
 	if B.oracle_core[name] and prof and prof.hero=="oracle" and mult>=0.75
 		and not dup_fin and not tag:find("^trap") then
 		mult=math.max(mult,1.10)
@@ -1524,7 +1529,8 @@ end
 local function shard_worth()
 	if B.shard_bought_at then return 0, S.why_have_shard end
 	local hero = Heroes.GetLocal()
-	if hero and NPC.HasModifier(hero, "modifier_item_aghanims_shard") then return 0, S.why_have_shard end
+	if hero and ((NPC.HasShard and NPC.HasShard(hero)) or NPC.HasModifier(hero, "modifier_item_aghanims_shard")
+		or NPC.HasModifier(hero,"modifier_item_aghanims_shard_consumed")) then return 0, S.why_have_shard end
 	local targets = SHARD_OF[hero_key()]
 	if not targets then return 1400, nil end
 	local factor, best = 0.8, targets[1]

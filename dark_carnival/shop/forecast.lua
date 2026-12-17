@@ -181,7 +181,9 @@ local function show_plan(job)
 	local p=job.picked and job.picked[1] or job.save_target
 	local goal=p and (p.part_item or p.item or p.parent_item)
 	local stats=c.view and c.view.data
-	show(1,title(h).." · "..(bias.live and "DC Brain "..(stats.games or 0) or tr("встроенный план","offline plan")))
+	local focus=c.role=="frontline" and tr("защита","frontline") or c.role=="support" and tr("поддержка","support")
+		or c.focus=="attack" and tr("атаки","attacks") or tr("заклинания","spells")
+	show(1,title(h).." · "..focus.." · "..(bias.live and "DC Brain "..(stats.games or 0) or tr("встроенный план","offline plan")))
 	show(2,(job.picked and job.picked[1] and tr("Купить · ","Buy · ") or tr("Копить · ","Save · "))..
 		(goal and title(goal) or p and title(p.kind or "offer") or tr("ждём выбор","waiting")))
 	local reasons={health="защита",mana="мана",mobility="мобильность",damage="урон",spells="заклинания",speed="скорость атак",upgrade="улучшение",finish="завершение сборки",priority="ваш выбор"}
@@ -189,7 +191,8 @@ local function show_plan(job)
 	show(3,p and string.format("%.0f / %.0f · %s",job.money,p.cost or 0,P.is_ru and reasons[why] or title(why or "core")))
 	local targets,seen={},{}
 	local function add(id)
-		if id and id~=goal and not seen[id] and #targets<3 and ((job.state.counts or {})[id] or 0)==0 and not B.is_banned_item(id,c.view) then
+		if id and id~=goal and not seen[id] and #targets<3 and ((job.state.counts or {})[id] or 0)==0 and not B.is_banned_item(id,c.view) and not B.route_skip({item=id})
+			and not B.conflicting_boot(id,job.state.counts) then
 			targets[#targets+1]=id;seen[id]=true
 		end
 	end

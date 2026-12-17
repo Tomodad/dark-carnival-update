@@ -5,10 +5,10 @@ scope.B.relic_builds={
 	-- arc_warden
 	flux_repulsor={"magic","arc_warden_flux"},
 	double_bubble={"speed","arc_warden_magnetic","item_greater_crit","item_hydras_breath","item_mjollnir"},
-	blastfire_wraith={"hit","arc_warden_spark","item_greater_crit","item_hydras_breath","item_mjollnir"},
+	blastfire_wraith={"speed","arc_warden_spark","item_greater_crit","item_hydras_breath","item_mjollnir"},
 	attunement_core={"hit","arc_warden_tempest"},
 	-- axe
-	raging_rotor={"mana","axe_counter","item_ristuls_devotion","item_ultimate_scepter"},
+	raging_rotor={"mana","axe_counter","item_octarine_core","item_ultimate_scepter"},
 	red_mist_war_drum={"tank","axe_berserkers"},
 	executioners_whetstone={"cooldown","axe_culling","item_ristuls_devotion","item_ultimate_scepter"},
 	bloody_stew={"heal","axe_battle"},
@@ -21,7 +21,7 @@ scope.B.relic_builds={
 	frosty_locket={"magic","crystal_maiden_crystal","item_octarine_core","item_ultimate_scepter","item_wind_waker"},
 	miniature_igloo={"cooldown","crystal_maiden_frostbite","item_octarine_core","item_ultimate_scepter","item_wind_waker"},
 	chilling_cane={"mana","crystal_maiden_brilliance"},
-	arctic_coat={"tank","crystal_maiden_freezing","item_dc_spell_prism","item_octarine_core","item_ultimate_scepter"},
+	arctic_coat={"cooldown","crystal_maiden_freezing","item_dc_spell_prism","item_octarine_core","item_ultimate_scepter"},
 	-- dark_seer
 	damathryx_belt={"heal","dark_seer_surge"},
 	quantum_knuckles={"hit","dark_seer_vacuum"},
@@ -36,9 +36,9 @@ scope.B.relic_builds={
 	dezun_charm={"heal","dazzle_shadow","item_dc_spell_prism","item_octarine_core","item_ultimate_scepter"},
 	gravediggers_cloak={"cooldown","dazzle_shallow"},
 	hexbloom_orchid={"speed","dazzle_poison","item_dc_spell_prism","item_octarine_core","item_ultimate_scepter"},
-	nothl_sigil={"heal","dazzle_nothl"},
+	nothl_sigil={"speed","dazzle_nothl","item_ultimate_scepter"},
 	-- gyrocopter
-	rocket_rig={"magic","gyrocopter_rocket","item_greater_crit","item_hydras_breath","item_octarine_core"},
+	rocket_rig={"magic","gyrocopter_rocket","item_ultimate_scepter","item_dc_spell_prism","item_octarine_core"},
 	aviators_radio={"cooldown","gyrocopter_homing","item_greater_crit","item_hydras_breath","item_ultimate_scepter"},
 	napalm_array={"hit","gyrocopter_flak","item_greater_crit","item_hydras_breath","item_ultimate_scepter"},
 	wingmans_badge={"summon","gyrocopter_call","item_dc_spell_prism","item_greater_crit","item_octarine_core"},
@@ -48,7 +48,7 @@ scope.B.relic_builds={
 	conifer_caltrops={"run","hoodwink_scurry","item_greater_crit","item_hydras_breath","item_mjollnir"},
 	squirrel_scope={"magic","hoodwink_sharpshooter","item_greater_crit","item_hydras_breath","item_mjollnir"},
 	-- invoker
-	frostbound_compass={"speed","invoker_cold"},
+	frostbound_compass={"magic","invoker_cold"},
 	resounding_gong={"cooldown","invoker_deafening"},
 	emberfall_gauntlets={"hit","invoker_alacrity"},
 	meteoric_lodestone={"magic","invoker_chaos"},
@@ -61,7 +61,7 @@ scope.B.relic_builds={
 	-- kez
 	adepts_talon={"tank","kez_shodo"},
 	kraws_old_faithful={"hit","kez_raptor"},
-	resonant_uchigatana={"hit","kez_echo","item_greater_crit","item_satanic","item_trident"},
+	resonant_uchigatana={"hit","kez_echo","item_greater_crit","item_satanic","item_dc_trident"},
 	shadowhawks_charm={"speed","kez_ravens"},
 	-- kunkka
 	sea_legs={"run","kunkka_x"},
@@ -69,19 +69,19 @@ scope.B.relic_builds={
 	claddish_cutlass={"hit","kunkka_tidebringer","item_greater_crit","item_ristuls_devotion","item_ultimate_scepter"},
 	tiny_boat={"magic","kunkka_torrent"},
 	-- largo
-	bottomless_gullet={"mana","largo_catchy"},
-	frogling_flippers={"run","largo_frogstomp"},
-	swan_song_score={"heal","largo_croak"},
+	bottomless_gullet={"tank","largo_catchy","item_octarine_core"},
+	frogling_flippers={"tank","largo_frogstomp","item_heart","item_kaya_and_sange"},
+	swan_song_score={"magic","largo_croak"},
 	stomping_metronome={"mana","largo_amphibian"},
 	-- legion_commander
-	pyrebrand={"tank","legion_commander_press","item_greater_crit","item_ristuls_devotion","item_ultimate_scepter"},
-	bronze_legion_emblem={"summon","legion_commander_gladiators","item_greater_crit","item_ristuls_devotion","item_satanic"},
+	pyrebrand={"tank","legion_commander_press","item_heart","item_ristuls_devotion","item_ultimate_scepter"},
+	bronze_legion_emblem={"cooldown","legion_commander_overwhelming","item_greater_crit","item_ristuls_devotion","item_satanic"},
 	stonehall_gauntlet={"speed","legion_commander_moment","item_greater_crit","item_ristuls_devotion","item_satanic"},
 	commanders_warhorn={"hit","legion_commander_gladiators","item_greater_crit","item_ristuls_devotion","item_satanic"},
 	-- lina
 	dancing_dragon={"magic","lina_dragon"},
-	brightest_core={"cooldown","lina_light"},
-	smoldering_soul={"speed","lina_slow","item_greater_crit","item_hydras_breath","item_satanic"},
+	brightest_core={"hit","lina_light","item_hydras_breath","item_greater_crit"},
+	smoldering_soul={"hit","lina_fiery","item_greater_crit","item_hydras_breath","item_satanic"},
 	splintered_bolt={"magic","lina_laguna","item_octarine_core","item_ultimate_scepter","item_yasha_and_kaya"},
 	-- marci
 	porters_gauntlets={"tank","marci_grapple"},
@@ -94,7 +94,7 @@ scope.B.relic_builds={
 	legion_standard={"tank","mars_bulwark","item_dc_spell_prism","item_ristuls_devotion","item_ultimate_scepter"},
 	colosseum={"cooldown","mars_arena","item_dc_spell_prism","item_ristuls_devotion","item_ultimate_scepter"},
 	-- mirana
-	starcallers_sight={"magic","mirana_starfall","item_greater_crit","item_hydras_breath","item_trident"},
+	starcallers_sight={"magic","mirana_starfall","item_octarine_core","item_black_king_bar"},
 	moonlit_fletching={"cooldown","mirana_arrow"},
 	moonstrider_saddle={"run","mirana_leap"},
 	sunburst_quiver={"speed","mirana_solar","item_greater_crit","item_hydras_breath","item_mjollnir"},
@@ -111,22 +111,22 @@ scope.B.relic_builds={
 	-- shredder
 	warped_saw={"mana","shredder_chakram","item_kaya_and_sange","item_octarine_core","item_ultimate_scepter","item_wind_waker"},
 	barbed_plate={"tank","shredder_reactive","item_kaya_and_sange","item_ultimate_scepter"},
-	whirlwind_rig={"magic","shredder_timber"},
+	whirlwind_rig={"magic","shredder_whirling"},
 	lifeline_chain={"tank","shredder_timber","item_kaya_and_sange","item_octarine_core","item_ultimate_scepter"},
 	-- snapfire
 	spread_shooter={"hit","snapfire_lil","item_dc_ballista","item_greater_crit","item_satanic"},
 	sugarsnaps={"heal","snapfire_firesnap"},
-	autocannon={"speed","snapfire_mortimer"},
-	dragon_shells={"magic","snapfire_mortimer"},
+	autocannon={"magic","snapfire_mortimer","item_octarine_core","item_dc_spell_prism"},
+	dragon_shells={"magic","snapfire_scatterblast","item_octarine_core","item_kaya_and_sange"},
 	-- sniper
 	drum_magazine={"speed","sniper_take","item_greater_crit","item_hydras_breath","item_satanic"},
 	sawed_off_barrel={"hit","sniper_headshot"},
 	training_scope={"cooldown","sniper_assassinate","item_greater_crit","item_hydras_breath","item_satanic"},
-	flak_bombs={"magic","sniper_shrapnel","item_greater_crit","item_hydras_breath","item_satanic"},
+	flak_bombs={"magic","sniper_shrapnel","item_mjollnir","item_greater_crit"},
 	-- spirit_breaker
-	frenzied_whistle={"run","spirit_breaker_charge","item_octarine_core","item_trident","item_ultimate_scepter"},
-	imperators_regalia={"run","spirit_breaker_bulldoze","item_octarine_core","item_trident","item_ultimate_scepter"},
-	heavy_dice={"speed","spirit_breaker_greater","item_octarine_core","item_trident","item_ultimate_scepter"},
+	frenzied_whistle={"run","spirit_breaker_charge","item_octarine_core","item_dc_trident","item_ultimate_scepter"},
+	imperators_regalia={"run","spirit_breaker_bulldoze","item_octarine_core","item_dc_trident","item_ultimate_scepter"},
+	heavy_dice={"speed","spirit_breaker_greater","item_octarine_core","item_dc_trident","item_ultimate_scepter"},
 	planeshifting_gauntlets={"cooldown","spirit_breaker_nether"},
 	-- techies
 	medic_spring={"heal","techies_suicide"},
@@ -149,10 +149,10 @@ scope.B.relic_builds={
 	nesting_urn={"summon","venomancer_plague","item_octarine_core","item_ultimate_scepter","item_wind_waker"},
 	spiteblood_gland={"cooldown","venomancer_noxious","item_dc_spell_prism","item_octarine_core","item_ultimate_scepter"},
 	-- void_spirit
-	dimensional_blade={"hit","void_spirit_astral","item_greater_crit","item_octarine_core","item_trident","item_ultimate_scepter"},
+	dimensional_blade={"hit","void_spirit_astral","item_greater_crit","item_octarine_core","item_dc_trident","item_ultimate_scepter"},
 	rift_aid_kit={"heal","void_spirit_dissimilate"},
-	reverberating_gloves={"speed","void_spirit_resonant","item_greater_crit","item_trident","item_ultimate_scepter"},
-	aether_echoes={"magic","void_spirit_astral","item_greater_crit","item_trident","item_ultimate_scepter"},
+	reverberating_gloves={"speed","void_spirit_resonant","item_greater_crit","item_dc_trident","item_ultimate_scepter"},
+	aether_echoes={"magic","void_spirit_astral","item_dc_spell_prism","item_octarine_core","item_ultimate_scepter"},
 	-- windrunner
 	sunbreeze_twine={"cooldown","windrunner_shackleshot"},
 	behemoths_sinew={"magic","windrunner_powershot","item_greater_crit","item_hydras_breath","item_satanic"},
@@ -253,5 +253,50 @@ scope.B.offline_core={
 	venomancer={"item_octarine_core","item_ultimate_scepter","item_dc_boots_of_bearing","item_wind_waker"},
 	void_spirit={"item_dc_trident","item_greater_crit","item_ultimate_scepter","item_octarine_core","item_treads_of_ermacor"},
 	windrunner={"item_power_treads","item_greater_crit","item_hydras_breath","item_mjollnir","item_satanic"},
+}
+
+-- Share of attack on a 0..100 scale, primary equipment, attack/utility
+-- alternatives, spell/secondary alternatives and protection under pressure.
+-- These are bids for real offers, never an unconditional shopping queue.
+local function gear(str)
+	local result={}
+	for token in str:gmatch("%S+") do result[#result+1]="item_"..token end
+	return result
+end
+local function route(weight,core,attack,spell,defense)
+	return {weight=weight/100,core=gear(core),attack=gear(attack),spell=gear(spell),defense="item_"..defense}
+end
+scope.B.hero_routes={
+	arc_warden=route(72,"greater_crit mjollnir","hydras_breath butterfly","octarine_core ultimate_scepter","hurricane_pike"),
+	axe=route(32,"ultimate_scepter shivas_guard","assault blade_mail","octarine_core kaya_and_sange","heart"),
+	bex=route(14,"ultimate_scepter octarine_core","ristuls_devotion guardian_greaves","bloodstone dc_spell_prism","shivas_guard"),
+	crystal_maiden=route(13,"ultimate_scepter octarine_core","guardian_greaves kaya_and_sange","dc_spell_prism bloodstone","black_king_bar"),
+	dark_seer=route(22,"ultimate_scepter shivas_guard","assault mjollnir","octarine_core bloodstone","kaya_and_sange"),
+	dawnbreaker=route(60,"ultimate_scepter assault","greater_crit echo_sabre","octarine_core shivas_guard","heart"),
+	dazzle=route(19,"guardian_greaves octarine_core","mjollnir hurricane_pike","ultimate_scepter dc_spell_prism","shivas_guard"),
+	gyrocopter=route(71,"ultimate_scepter greater_crit","hydras_breath mjollnir","octarine_core dc_spell_prism","satanic"),
+	hoodwink=route(71,"greater_crit mjollnir","hydras_breath butterfly","octarine_core ultimate_scepter","hurricane_pike"),
+	invoker=route(23,"ultimate_scepter octarine_core","mjollnir greater_crit","dc_spell_prism kaya_and_sange","shivas_guard"),
+	keeper_of_the_light=route(12,"octarine_core ultimate_scepter","guardian_greaves dc_boots_of_bearing","dc_spell_prism kaya_and_sange","shivas_guard"),
+	kez=route(82,"greater_crit ultimate_scepter","satanic butterfly","assault sange_and_yasha","black_king_bar"),
+	kunkka=route(57,"ultimate_scepter greater_crit","assault echo_sabre","octarine_core dc_spell_prism","shivas_guard"),
+	largo=route(10,"guardian_greaves kaya_and_sange","heart shivas_guard","octarine_core ultimate_scepter","heart"),
+	legion_commander=route(77,"assault greater_crit","satanic echo_sabre","ultimate_scepter ristuls_devotion","black_king_bar"),
+	lina=route(57,"ultimate_scepter yasha_and_kaya","greater_crit hydras_breath","octarine_core dc_spell_prism","black_king_bar"),
+	marci=route(78,"ultimate_scepter greater_crit","satanic basher","assault echo_sabre","black_king_bar"),
+	mars=route(55,"ultimate_scepter assault","greater_crit echo_sabre","octarine_core dc_spell_prism","shivas_guard"),
+	mirana=route(64,"ultimate_scepter mjollnir","greater_crit hydras_breath","octarine_core dc_spell_prism","hurricane_pike"),
+	muerta=route(68,"greater_crit mjollnir","hydras_breath butterfly","octarine_core yasha_and_kaya","black_king_bar"),
+	oracle=route(10,"ultimate_scepter octarine_core","guardian_greaves kaya_and_sange","dc_spell_prism bloodstone","shivas_guard"),
+	shredder=route(12,"kaya_and_sange ultimate_scepter","shivas_guard guardian_greaves","bloodstone octarine_core","eternal_shroud"),
+	snapfire=route(59,"greater_crit ultimate_scepter","hydras_breath mjollnir","octarine_core dc_spell_prism","hurricane_pike"),
+	sniper=route(85,"greater_crit hydras_breath","mjollnir butterfly","dc_ballista ultimate_scepter","hurricane_pike"),
+	spirit_breaker=route(49,"ultimate_scepter sange_and_yasha","assault berserkers_sabatons","octarine_core dc_spell_prism","shivas_guard"),
+	techies=route(12,"ultimate_scepter octarine_core","kaya_and_sange shivas_guard","dc_spell_prism bloodstone","black_king_bar"),
+	troll_warlord=route(84,"greater_crit satanic","mjollnir butterfly","ultimate_scepter sange_and_yasha","black_king_bar"),
+	ursa=route(84,"greater_crit satanic","assault basher","ultimate_scepter sange_and_yasha","black_king_bar"),
+	venomancer=route(19,"octarine_core ultimate_scepter","ristuls_devotion dc_boots_of_bearing","bloodstone dc_spell_prism","shivas_guard"),
+	void_spirit=route(43,"ultimate_scepter octarine_core","greater_crit echo_sabre","kaya_and_sange dc_spell_prism","shivas_guard"),
+	windrunner=route(72,"mjollnir greater_crit","hydras_breath monkey_king_bar","ultimate_scepter octarine_core","hurricane_pike"),
 }
 end

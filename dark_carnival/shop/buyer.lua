@@ -1609,7 +1609,7 @@ end
 -- a free slot after we have already paid. Manual pins always own their slots.
 local MAX_PINS=3
 function B.can_reserve_part(o,offers,final_s)
-	if B.oracle_skip(o) then return false end
+	if B.oracle_skip(o) or B.route_skip(o,true) then return false end
 	if o.item=="item_dc_trident" and hero_key()=="oracle" and not B.keep_pin(o)
 		and not (B.wanted(o.item) or B.target_relic(o.item)) then return false end
 	if o.pinned or final_s or not ui.auto_pin:Get() then return true end
@@ -1739,7 +1739,7 @@ function B.manage_pins(money,reserve)
 			if B.keep_pin(o) then
 				want_map[o]=true
 				manual_slots=manual_slots+1
-			elseif not o.defer and (not already_have) and (not is_banned) and (not is_curse_noncore) and (not final_unaffordable)
+			elseif not o.defer and not B.route_skip(o) and (not already_have) and (not is_banned) and (not is_curse_noncore) and (not final_unaffordable)
 				and (started_craft or cap_ok or is_ach_relic or is_ach_part)
 				and ((o.cost or 0) > money or o.pinned or (reserve and started_craft)) then
 				local gain_ok = started_craft or (o.gain == nil) or (o.gain > 0)
@@ -1941,7 +1941,7 @@ end
 -- When the same saved card is already pinned, spending on a useful part
 -- reduces the balance due by exactly the same amount. Leave room to combine.
 function B.pinned_start(o,money,cost,cur_cap,free)
-	if not o or not B.allow_partial_aura(o,money) or not o.pinned or o.aug_fit=="curse" or o.defer or not o.item or not o.parts or #o.parts<2
+	if not o or B.route_skip(o,true) or not B.allow_partial_aura(o,money) or not o.pinned or o.aug_fit=="curse" or o.defer or not o.item or not o.parts or #o.parts<2
 		or (cost or 0)<=money or money<math.max(420,cost*0.36) or (cur_cap or 6)>3 or (free or 0)<3
 		or B.NEVER_BUY[o.item] or B.purchase_block(o.item) or not B.slots_can_fit(o) then return false end
 	local pt=B.next_unowned_part(o,nil,money)
@@ -2089,21 +2089,23 @@ end
 -- Late-game 6/6 weak-slot swap: when sitting on large excess gold (e.g. 6.5k-27k+) with no direct upgrade available,
 -- safely replace 1 dead orphaned raw component (e.g. Blade of Alacrity / Talisman of Evasion) or wrong-boot-branch
 -- item (e.g. Drums alongside Arcane Boots) ONLY when a strong finished T3/T4 card (>= 3800g) is affordable right now.
-local function oracle_replaceable(name,slot,cost,filled,card,offers)
+local function route_replaceable(name,slot,cost,filled,card,offers,targets)
 	if slot>=6 or filled~=0 or cost>2100 or B.wanted(name) or B.target_relic(name)
-		or B.oracle_core[name] or B.is_part_of(name,card.item,1) then return false end
+		or targets[name] or B.is_part_of(name,card.item,1) then return false end
 	for _,o in ipairs(offers or {}) do
 		if o.pinned and (o.item==name or B.is_part_of(name,o.item,1)) then return false end
 	end
-	return name=="item_yasha" or B.EARLY_JUNK[name] or (B.is_raw_component(name) and cost<=1600)
+	return (name=="item_yasha" and (hero_key()=="oracle" or B.route_skip({item=name}))) or B.EARLY_JUNK[name] or (B.is_raw_component(name) and cost<=1600)
 end
 
 function B.try_swap_weak_slot(money, final_s, t)
 	if not ui.sell_weak:Get() then return false end
 	if buyer.tool_job or buyer.socket then return false end
 	local relic_mode_on = ACH and ACH.relic_mode and ACH.relic_mode()
-	local oracle=hero_key()=="oracle" and B.is_late_shop() and not final_s and not relic_mode_on
-	local min_gold = relic_mode_on and 2400 or (final_s and 4000 or (oracle and 3800 or 6500))
+	local ctx=shop.strategy
+	local targets=hero_key()=="oracle" and B.oracle_core or ctx and ctx.prof and ctx.prof.hero==hero_key() and ctx.targets
+	local late=targets and B.is_late_shop() and not final_s and not relic_mode_on
+	local min_gold = relic_mode_on and 2400 or (final_s and 4000 or (late and 3800 or 6500))
 	if (money or 0) < min_gold then return false end
 	local max_swaps = final_s and 3 or 2
 	if (buyer.swaps or 0) >= max_swaps or t < (buyer.next_swap_t or 0) then return false end
@@ -2126,7 +2128,7 @@ function B.try_swap_weak_slot(money, final_s, t)
 	local free_now = B.free_total_slots()
 	for _, o in ipairs(shop.offers or {}) do
 		local k = (o.item or "?") .. ":" .. tostring(o.slot or 0)
-		if not o.defer and o.item and o.parts and o.slot ~= nil and not buyer.skip[k]
+		if not o.defer and not B.route_skip(o) and o.item and o.parts and o.slot ~= nil and not buyer.skip[k]
 			and not B.NEVER_BUY[o.item] and not B.EARLY_JUNK[o.item]
 			and not (B.REMOVED_742 and B.REMOVED_742[o.item])
 			and B.count_owned(o.item) == 0 then
@@ -2137,10 +2139,10 @@ function B.try_swap_weak_slot(money, final_s, t)
 			local full_c = B.item_cost(o.item, need_g)
 			local mult = o.mult or 0
 			local curse_bad = (o.aug_fit == "curse") and not o.is_core
-			local oracle_upgrade=oracle and B.oracle_core[o.item] and mult>=1.05 and o.aug_fit~="curse"
+			local route_upgrade=late and targets[o.item] and mult>=1.05 and o.aug_fit~="curse"
 				and not B.purchase_block(o.item) and not B.excluded(o.item) and (shop.state.free or 0)==0
 			local qual_ok = is_ach_r or (full_c >= 3800 and mult >= (final_s and 0.95 or 1.05)
-				and (money >= (final_s and 4000 or 6500) or oracle_upgrade))
+				and (money >= (final_s and 4000 or 6500) or route_upgrade))
 			if (not is_dup_boot) and (not curse_bad) and qual_ok and need_g > 0 and money >= need_g and B.all_parts_buyable(o) then
 				local _, _, _, non_rec_miss = B.card_part_counts(o)
 				local req_slots = math.max(1, non_rec_miss or 1)
@@ -2157,10 +2159,10 @@ function B.try_swap_weak_slot(money, final_s, t)
 	local first=B.next_unowned_part(best_card)
 	if not first or B.purchase_block(best_card.item,true) or B.purchase_block(first.item,true) then return false end
 	local new_c = B.item_cost(best_card.item, best_card.cost or 0)
-	local oracle_swap=oracle and B.oracle_core[best_card.item] and best_card.aug_fit~="curse"
-	if oracle_swap then
+	local route_swap=late and targets[best_card.item] and best_card.aug_fit~="curse"
+	if route_swap then
 		for _,part in ipairs(best_card.parts) do
-			if not part.owned and (not part.item or B.purchase_block(part.item,true)) then return false end
+			if not part.owned and (not part.item or B.purchase_block(part.item,true) or B.excluded(part.item)) then return false end
 		end
 	end
 	local swapping_for_relic = B.target_relic(best_card.item)
@@ -2229,8 +2231,9 @@ function B.try_swap_weak_slot(money, final_s, t)
 					local is_raw = B.is_raw_component(nm)
 					local is_junk = B.EARLY_JUNK[nm] == true
 					local pri = nil
-					if oracle_swap then
-						if oracle_replaceable(nm,slot,oc,filled,best_card,shop.offers) and new_c>=oc+1800 then
+					if route_swap then
+						if route_replaceable(nm,slot,oc,filled,best_card,shop.offers,targets) and new_c>=oc+1800
+							and not (Item.IsCombineLocked and Item.IsCombineLocked(it)) then
 							pri=4800-oc
 						end
 					elseif (wrong_boot or dup_base) and (new_c >= 3800 or swapping_for_relic) then
@@ -3572,6 +3575,7 @@ function B.craft_receipt(ce,t,money)
 end
 
 local function send_purchase(pick, way, forced_part)
+	if B.route_skip(pick,pick.kind=="part" or (forced_part and pick.cost and shop.money and pick.cost>shop.money)) then return false end
 	-- A teammate may have completed the aura since the cards were scored.
 	local blocked=B.purchase_block(pick.item,true) or (forced_part and B.purchase_block(forced_part.item,true))
 	if not blocked and pick.kind=="part" and not B.allow_partial_aura(pick,shop.money) then return false end
@@ -3876,7 +3880,8 @@ local function log_shop_plan(money)
 		local skipped={}
 		for _,o in ipairs(shop.offers or {}) do
 			if o.defer then
-				local why=o.defer=="oracle_attack" and "Ораклу нужна магическая сборка"
+				local why=o.defer=="hero_route" and "не подходит герою и текущей сборке"
+					or o.defer=="oracle_attack" and "Ораклу нужна магическая сборка"
 					or o.defer=="horizon" and "слишком долго копить"
 					or o.defer=="branch" and "не подходит ветка или бюджет"
 					or o.defer=="covered" and "уже есть вампиризм"

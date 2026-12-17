@@ -625,7 +625,7 @@ function B.plan_shop(options, money, state, prof, job)
 					local popt = { kind = "part", item = o.item, slot = o.slot, parts = o.parts,
 						cost = part.price, tag = ptag, mult = o.mult, is_core = o.is_core,
 						is_ach_relic = o.is_ach_relic, is_ach_relic_part = o.is_ach_relic_part,
-						is_upgrade = (not final_s) or (o.is_upgrade == true), is_save_step = true, pinned = o.pinned,
+						is_upgrade = (not final_s) or (o.is_upgrade == true), is_save_step = true, pinned = o.pinned, manual_pin = o.manual_pin,
 						parent_cost = o.cost, parent_item = o.item, part_item = part.item }
 					popt.worth = function() return pw end
 					o.part_net=pw-eff_lambda(money,state)*part.price

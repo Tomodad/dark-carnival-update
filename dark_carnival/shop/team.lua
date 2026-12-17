@@ -433,6 +433,20 @@ function B.run_vector(by_item)
 				classify_text(mn)
 			end
 		end
+		vec.learned={}
+		for i=0,11 do
+			local ab=NPC.GetAbilityByIndex(hero,i)
+			if ab and not Ability.IsHidden(ab) then
+				local level=Ability.GetLevel(ab) or 0
+				if level>0 then vec.learned[#vec.learned+1]={name=Ability.GetName(ab) or "",level=level} end
+			end
+		end
+		-- An equipped souvenir can appear before its modifier.
+		for i=0,6 do
+			local it=NPC.GetItemByIndex(hero,i==6 and 16 or i)
+			local nm=it and Ability.GetName(it)
+			if nm and nm:find("^item_dark_carnival_relic_") then classify_text("modifier_"..nm) end
+		end
 		if not by_item then
 			local gm=B.game_mode()
 			if gm then by_item=(B.AUG or use("assets.dc_augments")).read_affix_manager(gm) end

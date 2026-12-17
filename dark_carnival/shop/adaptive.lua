@@ -55,48 +55,159 @@ for _,rule in pairs(B.relic_builds) do
 		B.skill_axes[prefix]=prior and prior~=rule[1] and "cooldown" or rule[1]
 	end
 end
+-- Match the ability family first. A souvenir can change the effect
+-- of a spell without changing every affix on that spell.
+local default_axis={
+	lina_fiery="speed",lina_light="magic",lina_slow="magic",legion_commander_overwhelming="magic",
+	shredder_timber="tank",snapfire_mortimer="magic",void_spirit_astral="magic",
+	dark_seer_vacuum="magic",invoker_alacrity="speed",dazzle_nothl="heal",
+	venomancer_snakekiss="heal",bex_eldritch="magic",axe_counter="tank",
+}
+for id,kind in pairs(default_axis) do B.skill_axes[id]=kind end
+local also={
+	autocannon="snapfire_scatterblast",dragon_shells="snapfire_mortimer",
+	whirlwind_rig="shredder_timber",smoldering_soul="lina_slow",
+	kraws_old_faithful="kez_grappling",aether_echoes="void_spirit_dissimilate",
+	dancing_dragon="lina_light",sunburst_quiver="mirana_celestial",
+	warped_saw="shredder_twisted",pulsar_explosion="dawnbreaker_celestial",
+	frosty_locket="crystal_maiden_glacial",aviators_radio="gyrocopter_call",
+	conifer_caltrops="hoodwink_acorn",bandits_net="hoodwink_acorn",
+}
+local function family(hero,id)
+	local token=id:match("^"..hero.."_(%w+)")
+	return token and hero.."_"..token
+end
+local function link(out,prefix,kind)
+	if not prefix then return end
+	out.linked[prefix]=true
+	out.effects[prefix]=out.effects[prefix] or {}
+	out.effects[prefix][kind]=true
+end
 function B.build_bias(hero,vector)
-	local out={weights={},linked={},ties={},sources={},hero=hero,held=vector.held,affixes=vector.affixes or {}}
-	for key in pairs(vector.held or {}) do
+	local out={weights={},linked={},effects={},ties={},sources={},hero=hero,held=vector.held or {},affixes=vector.affixes or {}}
+	local lean=0
+	local function signal(kind,w,personal)
+		if not kind or kind=="neutral" then return end
+		add(out.weights,kind,w)
+		local amt=personal and w or w*0.25
+		if kind=="hit" or kind=="speed" then lean=lean+amt
+		elseif kind=="magic" or kind=="mana" or kind=="heal" or kind=="cooldown" or kind=="summon" then lean=lean-amt end
+	end
+	for key,owned in pairs(out.held) do
 		local rule=B.relic_builds[key]
-		if rule then
-			out.sources[#out.sources+1]=key
-		end
-		if rule and rule[1]~="neutral" then
-			add(out.weights,rule[1],1)
-			if rule[2] then out.linked[rule[2]]=true end
-			for i=3,#rule do add(out.ties,rule[i],1) end
-		end
+		if rule and owned then out.sources[#out.sources+1]=key end
 	end
 	table.sort(out.sources)
-	for _,id in ipairs(vector.affixes or {}) do
+	for _,key in ipairs(out.sources) do
+		local r=B.relic_builds[key]
+		signal(r[1],1,r[2])
+		link(out,r[2],r[1])
+		link(out,also[key],r[1])
+		for i=3,#r do add(out.ties,r[i],1) end
+	end
+	for _,raw in ipairs(out.affixes) do
+		local id=raw:lower():gsub("^item_dark_carnival_affix_","")
 		local linked=B.augment_relic(id)
 		if linked then
 			local r=B.relic_builds[linked]
-			if r and vector.held and vector.held[linked] then add(out.weights,r[1],0.65) end
+			if r and out.held[linked] then signal(r[1],0.65,r[2]) end
 		else
-			local matched=false
-			for prefix in pairs(out.linked) do
-				if id:sub(1,#prefix)==prefix then add(out.weights,B.skill_axes[prefix],0.55);matched=true end
+			local prefix=family(hero,id)
+			local effect=prefix and out.effects[prefix]
+			if hero=="hoodwink" and prefix and prefix:find("^hoodwink_bush") then effect=out.effects.hoodwink_bush end
+			if effect then
+				local n=0
+				for _ in pairs(effect) do n=n+1 end
+				for kind in pairs(effect) do signal(kind,0.55/n,true) end
+			elseif prefix then
+				signal(B.skill_axes[prefix] or axis(id),0.32,true)
+			elseif id=="support_ability_hoodwink_acorn_shot" and hero=="hoodwink" then
+				signal("hit",0.32,true)
+			elseif id:find("^event_npc_tonko_") or id=="event_npc_zappy_spell_amp" then
+				signal(id:find("cooldown") and "cooldown" or "magic",0.32,false)
 			end
-			if id:find("^mirana_leap_") then add(out.weights,"speed",0.45) end
-			if not matched then
-				local family=id:match("^"..hero.."_(%w+)")
-				local role=family and B.skill_axes[hero.."_"..family]
-				add(out.weights,role or axis(id) or "cooldown",0.32)
-			end
+			if id:find("^mirana_leap_") then signal("speed",0.45,true) end
 		end
 	end
-	out.conifer=vector.held and vector.held.conifer_caltrops
-	if out.conifer then add(out.weights,"hit",1.3) end
+	-- Learned levels add a small, bounded vote. An unlearned ultimate
+	-- and hidden replacement buttons cannot redirect the opening purchase.
+	for _,spell in ipairs(vector.learned or {}) do
+		local prefix=family(hero,spell.name)
+		local kind=B.skill_axes[prefix]
+		if kind then
+			signal(kind,0.055*math.min(4,spell.level),true)
+		end
+	end
+	out.conifer=out.held.conifer_caltrops
+	if out.conifer then signal("hit",1.3,true) end
+	local rule=B.hero_routes[hero]
+	if rule then
+		local base=rule.weight
+		local hybrid=(base>=0.40 and base<=0.75) or out.held.quantum_knuckles
+			or out.held.emberfall_gauntlets or out.held.hexbloom_orchid or out.held.nothl_sigil
+		local low=base>=0.76 and 0.66 or hybrid and 0.22 or 0.08
+		local high=hybrid and 0.88 or base>=0.76 and 0.92 or 0.39
+		local weight=base
+		if hybrid and base<0.40 then weight=0.44 end
+		out.attack=clamp(weight+clamp(lean,-2,2)*0.18,low,high)
+		out.caster=base<0.30 and not hybrid
+		out.focus=out.attack>=0.54 and "attack" or "spell"
+	end
 	return out
+end
+
+-- Cache the analysis on the inventory snapshot. The socket reader replaces
+-- this snapshot on loadout changes, including changes within the same visit.
+function B.loadout(hero)
+	if not B.hero_routes[hero] or not scope.ui.adaptive:Get() then return end
+	local vec=B.run_vector()
+	local cache=B.loadout_cache
+	if not cache or cache.vec~=vec or cache.bias.hero~=hero then
+		cache={vec=vec,bias=B.build_bias(hero,vec)}
+		B.loadout_cache=cache
+	end
+	return cache.bias
+end
+
+-- Avoid off-role standalone components, including automatic pairs.
+-- A full Trident card is scored separately from a speculative partial buy.
+local attack_only=words("yasha sange_and_yasha yasha_and_kaya maelstrom mjollnir lesser_crit greater_crit desolator monkey_king_bar butterfly echo_sabre harpoon basher bfury hydras_breath dc_ballista satanic armlet mask_of_madness dc_mask_of_madness")
+local spells_only=words("kaya kaya_and_sange yasha_and_kaya soul_booster tiara_of_selemene bloodstone octarine_core ethereal_blade veil_of_discord")
+local ranged_only=words("hydras_breath dc_ballista")
+local melee_only=words("echo_sabre bfury")
+local melee={axe=true,dark_seer=true,dawnbreaker=true,kez=true,kunkka=true,largo=true,
+	legion_commander=true,marci=true,mars=true,shredder=true,spirit_breaker=true,ursa=true,void_spirit=true}
+function B.route_reject(id,bias)
+	if not bias or not id or not B.hero_routes[bias.hero] then return false end
+	local h=bias.hero
+	if h~="troll_warlord" and ((melee[h] and ranged_only[id]) or (not melee[h] and melee_only[id])) then return true end
+	if bias.caster and attack_only[id] then return true end
+	if h=="axe" and (id=="item_greater_crit" or id=="item_lesser_crit" or id=="item_maelstrom" or id=="item_mjollnir") then return true end
+	if B.hero_routes[h].weight>=0.76 and spells_only[id] then return true end
+	return false
+end
+
+function B.route_skip(o,partial)
+	local id=o.item
+	local bias=B.loadout(scope.hero_key())
+	if not bias or not id then return false end
+	local avoid=B.route_reject(id,bias) or B.route_reject(o.part_item,bias)
+		or (partial and bias.caster and (id=="item_dc_trident" or id=="item_trident"))
+	if not avoid or o.is_ach_relic or o.is_ach_relic_part or B.keep_pin(o)
+		or B.wanted(id) or B.wanted(o.part_item) or B.target_relic(id) then return false end
+	return true
 end
 
 function B.affix_fit(id,prof,v,host)
 	local bias=prof and prof.bias
 	if not bias or not id then return 1 end
 	local key=id:lower():gsub("^item_dark_carnival_affix_","")
+	local kind=B.skill_axes[family(bias.hero,key)]
 	local gain=0
+	if kind then
+		local attack=kind=="hit" or kind=="speed"
+		if (attack and bias.focus=="attack") or (not attack and bias.focus=="spell") then gain=0.08 end
+	end
 	for prefix in pairs(bias.linked) do
 		if key:sub(1,#prefix)==prefix then gain=0.28;break end
 	end
@@ -120,7 +231,8 @@ end
 function B.sync_core(prof,v)
 	local h=prof.hero or ""
 	if not B.offline_core[h] then h=h:gsub("_dc$","") end
-	local bias=B.build_bias(h,B.run_vector())
+	local bias={}
+	for k,value in pairs(prof.bias or B.build_bias(h,B.run_vector())) do bias[k]=value end
 	prof.bias=bias
 	local ranked={}
 	if v and v.data and (v.data.games or 0)>=12 then
@@ -208,6 +320,15 @@ local bosses={
 	aghanim=words("black_king_bar pipe hurricane_pike force_staff"),
 }
 B.boss_profiles=bosses
+local boots={item_dc_boots_of_bearing="tranquil",item_boots_of_bearing="tranquil",
+	item_guardian_greaves="arcane",item_treads_of_ermacor="treads",item_berserkers_sabatons="phase"}
+function B.conflicting_boot(id,counts)
+	local d=items[id]
+	if not d or not d.boots then return false end
+	local branch=B.owned_boot_branch(counts)
+	if not branch then return false end
+	return branch=="t3_done" or (boots[id] and boots[id]~=branch) or B.is_wrong_boot_sibling(id,branch,counts)
+end
 function B.adapt_route(c,st,boss)
 	local h=Heroes.GetLocal()
 	if not h or not c.prof.bias then return end
@@ -222,11 +343,41 @@ function B.adapt_route(c,st,boss)
 	local function boost(id,value)
 		if items[id] then add(c.edges,id,value) end
 	end
+	local rule=B.hero_routes[a.hero]
+	if rule then
+		-- Use observed attack damage only with reliable combat samples.
+		-- It cannot unlock an unrelated route on a specialist.
+		local attack=a.attack
+		if c.share and not a.caster then attack=attack+clamp((c.share-attack)*0.28,-0.09,0.09) end
+		c.focus=attack>=0.54 and "attack" or "spell"
+		c.targets={}
+		local function prefer(id,weight)
+			if not items[id] or B.purchase_block(id) or B.route_reject(id,a) then return end
+			if B.conflicting_boot(id,st.counts) then return end
+			c.targets[id]=true
+			boost(id,weight)
+		end
+		for i,id in ipairs(rule.core) do
+			if not (attack<0.5 and attack_only[id] and rule.weight>=0.40) then prefer(id,0.24-0.03*i) end
+		end
+		for i,id in ipairs(rule[c.focus]) do prefer(id,0.25-0.04*i) end
+		if c.hurt or c.spike then prefer(rule.defense,0.32) end
+		if (c.dry or c.baseline.mana<0) and attack<0.60 then prefer("item_octarine_core",0.26) end
+		if a.caster and (a.weights.heal or 0)>0 then prefer("item_guardian_greaves",0.18) end
+		if (a.weights.summon or 0)>0 and (c.role=="summon" or a.hero=="bex") then prefer("item_ristuls_devotion",0.19) end
+		if a.held.frogling_flippers or a.held.pyrebrand then prefer("item_heart",0.24) end
+		if a.held.raging_rotor then prefer("item_octarine_core",0.23) end
+		if a.held.frosty_locket then prefer("item_dc_spell_prism",0.20) end
+		if a.held.frenzied_whistle or a.held.imperators_regalia then prefer("item_berserkers_sabatons",0.23) end
+		if a.conifer then prefer("item_treads_of_ermacor",0.20) end
+		if a.held.flak_bombs and c.packs then prefer("item_mjollnir",0.22) end
+		if a.held.moonstrider_saddle then prefer("item_mjollnir",0.18) end
+	end
 	for kind,n in pairs(a.weights) do
 		for id in pairs(fits[kind] or {}) do boost(id,0.11*math.min(2,n)) end
 	end
 	for id,n in pairs(a.ties) do boost(id,0.055*math.min(2,n)) end
-	for i,id in ipairs(a.core) do
+	for i,id in ipairs(a.core or {}) do
 		local stage=B.path_step(c.view,id)
 		local typical=type(stage)=="table" and tonumber(stage.round)
 		local near=not typical or typical<=c.round+2
@@ -237,7 +388,9 @@ function B.adapt_route(c,st,boss)
 		for id in pairs(words("black_king_bar force_staff hurricane_pike satanic")) do boost(id,0.07) end
 	end
 	for id,v in pairs(c.edges) do
-		if v>=0.15 then c.preferred[id]=true end
+		if B.route_reject(id,a) or B.purchase_block(id) or B.conflicting_boot(id,st.counts) then
+			c.edges[id],c.preferred[id]=nil,nil
+		elseif v>=0.15 then c.preferred[id]=true end
 	end
 end
 
@@ -267,6 +420,10 @@ function B.adaptive_gain(o,value,rep,st,c)
 	local bonus=clamp(dps*0.17+ehp*(c.hurt and 0.33 or 0.14)+(after.heal-before.heal)/900,-0.09,0.14)
 	if c.dry and after.mana>before.mana then bonus=bonus+0.04 end
 	local edge=c.edges[id] or 0
+	if c.targets and not c.targets[id] and not o.is_upgrade and not o.pinned and not B.wanted(id)
+		and (c.focus=="spell" and attack_only[id] or c.focus=="attack" and spells_only[id]) then
+		edge=math.min(0,edge)-0.09
+	end
 	local row,total=c.history and c.history[id],c.history and c.history.total
 	if row and total and row[1]>=8 and total[1]>=16 then
 		local prior=total[2]/total[1]

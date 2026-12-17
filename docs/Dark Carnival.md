@@ -12,7 +12,7 @@ tags:
   - lua
   - dark-carnival
 updated: 2026-12-17
-version: "4.0.8"
+version: "4.0.9"
 upstream_version: "3.6.1"
 repository: "https://github.com/int3re/dark-carnival-update"
 ---
@@ -21,7 +21,7 @@ repository: "https://github.com/int3re/dark-carnival-update"
 
 [Репозиторий](https://github.com/int3re/dark-carnival-update) · [Установка](https://github.com/int3re/dark-carnival-update#установка) · [Карта модулей](#карта-модулей) · [Обновление и восстановление](#обновление-и-восстановление) · [Журнал изменений](#журнал-изменений)
 
-В 4.0.8 для каждого типа этапа работает одна тактика. Навигация, бой, уклонение и закупки используют общее состояние матча. При ручной установке скопируйте в `scripts` загрузчик `dark_carnival.lua` и папку `dark_carnival` со всеми 114 модулями.
+В 4.0.9 для каждого типа этапа работает одна тактика. Навигация, бой, уклонение и закупки используют общее состояние матча. При ручной установке скопируйте в `scripts` загрузчик `dark_carnival.lua` и папку `dark_carnival` со всеми 114 модулями.
 
 ## Как устроено меню
 
@@ -260,7 +260,7 @@ end
 | Симптом | Что проверить |
 | --- | --- |
 | Много строк `file access denied` с `path=''` | Проверьте версию корневого загрузчика. У 3.7.0 он может обращаться к пустому пути ещё до старта автообновлённого модуля. При необходимости обновите файл в корне `scripts` вместе с каталогом модулей. |
-| Неясно, загрузился ли скрипт | Найдите `[DarkCarnival] 4.0.8 loaded`. Общий статус перезагрузки не подтверждает запуск отдельного скрипта. |
+| Неясно, загрузился ли скрипт | Найдите `[DarkCarnival] 4.0.9 loaded`. Общий статус перезагрузки не подтверждает запуск отдельного скрипта. |
 | Ошибка про `_ENV` до запуска | Старая сборка не успевает обновиться. Скопируйте загрузчик и папку модулей по пути из журнала клиента. |
 | Не найден `dark_carnival.main` | Рядом с загрузчиком должен быть файл `dark_carnival/main.lua`. Проверьте вложенность после распаковки архива. |
 | Изменение в исходниках не видно | Посмотрите активную версию. При необходимости переключитесь на встроенную сборку и перезагрузите скрипты. |
@@ -301,7 +301,56 @@ lua tests/dark_carnival_smoke.lua
 
 **Actions → Upstream** проверяет оригинал в 00:17, 06:17, 12:17 и 18:17 UTC и после отправки main. При расхождении откройте сводку проверки, изучите коммиты, перенесите изменения по модулям и сохраните историю слияния. Проверьте, что `latest.txt` указывает на версию форка, а файл доставки остаётся только в теге.
 
+## Приоритеты закупки для каждого героя
+
+Откройте **Лавка → План сборки → Адаптивная сборка**. По умолчанию эта настройка включена. Верхняя строка показывает направление. Ниже видны ближайшая покупка или цель накопления, доступное золото и следующие варианты. Наведите мышку на строку сувениров и примочек, чтобы увидеть учтённые эффекты.
+
+В таблице приведены базовые кандидаты и вариант защиты при большом входящем уроне. Очерёдность зависит от цен, уже купленных частей, доступных слотов, командных аур и потребностей последней комнаты. Конкретный предмет может отсутствовать в лавке. Ручные приоритеты учитываются после проверки запретов.
+
+| Герой | Базовые кандидаты | Под угрозой | Что влияет на выбор |
+|---|---|---|---|
+| Arc Warden | Daedalus, Mjollnir | Hurricane Pike | Магнитное поле и копия усиливают атаки. Flux смещает приоритет к перезарядке. |
+| Axe | Aghanim’s Scepter, Shiva’s Guard | Heart | Для Counter Helix важны броня и выживаемость, для Raging Rotor ещё и мана на серию. |
+| Bex | Aghanim’s Scepter, Octarine Core | Shiva’s Guard | Для ужасов полезны ауры, для Shriek и Howling Mass важна частота применения. |
+| Crystal Maiden | Aghanim’s Scepter, Octarine Core | Black King Bar | Frosty Locket усиливает интерес к частой Nova, Arctic Coat к усилению ульты. |
+| Dark Seer | Aghanim’s Scepter, Shiva’s Guard | Kaya and Sange | Атаки после Vacuum учитываются с Quantum Knuckles. Для Ion Shell важны заклинания. |
+| Dawnbreaker | Aghanim’s Scepter, Assault Cuirass | Heart | Luminosity усиливает физическую ветку, молот и приземление усиливают ветку заклинаний. |
+| Dazzle | Guardian Greaves, Octarine Core | Shiva’s Guard | Shadow Wave и Grave требуют перезарядки. С Nothl Sigil и Hexbloom Orchid полезны атаки. |
+| Gyrocopter | Aghanim’s Scepter, Daedalus | Satanic | Flak Cannon и Side Gunner ценят урон. Ракеты и Call Down усиливают ветку заклинаний. |
+| Hoodwink | Daedalus, Mjollnir | Hurricane Pike | Conifer Caltrops и Seed Repeater усиливают модификаторы атак для желудей. |
+| Invoker | Aghanim’s Scepter, Octarine Core | Shiva’s Guard | Метеор и Sun Strike усиливают магию, Emberfall Gauntlets открывает ветку Alacrity. |
+| Keeper of the Light | Octarine Core, Aghanim’s Scepter | Shiva’s Guard | Illuminate и Spirit Form ценят силу заклинаний, Chakra и барьеры ценят перезарядку. |
+| Kez | Daedalus, Aghanim’s Scepter | Black King Bar | Echo Slash и Raptor Dance усиливают урон атак. Парирование поддерживает выживаемость. |
+| Kunkka | Aghanim’s Scepter, Daedalus | Shiva’s Guard | Tidebringer ценит урон удара. Корабли и Torrent ценят частоту применения. |
+| Largo | Guardian Greaves, Kaya and Sange | Heart | Frogling Flippers усиливает ценность силы. Песни и Croak требуют маны и выживаемости. |
+| Legion Commander | Assault Cuirass, Daedalus | Black King Bar | Moment of Courage и дуэль усиливают физическую ветку. Pyrebrand ценит регенерацию. |
+| Lina | Aghanim’s Scepter, Yasha and Kaya | Black King Bar | Fiery Soul и Smoldering Soul усиливают атаки, Dragon Slave и Laguna Blade усиливают магию. |
+| Marci | Aghanim’s Scepter, Daedalus | Black King Bar | Для Unleash важен урон серии, для контактного боя важны защита и восстановление. |
+| Mars | Aghanim’s Scepter, Assault Cuirass | Shiva’s Guard | God’s Rebuke усиливает удары, Spear и Arena делают полезнее перезарядку. |
+| Mirana | Aghanim’s Scepter, Mjollnir | Hurricane Pike | Leap и Solar Flare усиливают атаки. С Starcaller’s Sight растёт ценность заклинаний. |
+| Muerta | Daedalus, Mjollnir | Black King Bar | Gunslinger и Pierce the Veil зависят от атак, The Calling и Dead Shot от заклинаний. |
+| Oracle | Aghanim’s Scepter, Octarine Core | Shiva’s Guard | Для лечения и защиты важны перезарядка и запас маны на серии заклинаний. |
+| Timbersaw | Kaya and Sange, Aghanim’s Scepter | Eternal Shroud | Двойной Chakram требует маны, Reactive Armor усиливает ценность защиты в толпе. |
+| Snapfire | Daedalus, Aghanim’s Scepter | Hurricane Pike | Lil’ Shredder усиливает атаки, Autocannon и Dragon Shells усиливают заклинания. |
+| Sniper | Daedalus, Hydra’s Breath | Hurricane Pike | Headshot и Take Aim ценят урон и скорость атак. Flak Bombs усиливает зачистку. |
+| Spirit Breaker | Aghanim’s Scepter, Sange and Yasha | Shiva’s Guard | Для Charge и Bulldoze важны скорость передвижения и перезарядка, для Bash частота атак. |
+| Techies | Aghanim’s Scepter, Octarine Core | Black King Bar | Для мин и Sticky Bomb важна мана, для Blast Off важна защита при входе. |
+| Troll Warlord | Daedalus, Satanic | Black King Bar | Fervor и Battle Trance усиливают продолжительные атаки, топоры помогают зачищать группы. |
+| Ursa | Daedalus, Satanic | Black King Bar | Fury Swipes и Overpower ценят непрерывный контакт, Enrage помогает пережить ответный урон. |
+| Venomancer | Octarine Core, Aghanim’s Scepter | Shiva’s Guard | Для Plague Ward учитываются командные ауры, для ядов частота применения и усиление магии. |
+| Void Spirit | Aghanim’s Scepter, Octarine Core | Shiva’s Guard | Dimensional Blade усиливает атаки после рывка. Aether Echoes усиливает заклинания. |
+| Windranger | Mjollnir, Daedalus | Hurricane Pike | Focus Fire ценит эффекты при попадании, Powershot повышает ценность заклинаний. |
+
+При расчёте используются установленные примочки из шести основных слотов. Бонус примочки для конкретного сувенира учитывается только при наличии этого сувенира. Проклятия и изменения характеристик от событий учитываются отдельно от специализации героя. Герои с несколькими направлениями получают небольшой дополнительный вес за изученные способности и за подтверждённый урон в прошлой комнате. Веса и пороги подбирались по механикам и проверялись на стенде. Они не предсказывают процент побед.
+
 ## Журнал изменений
+
+### 2026-12-17 — 4.0.9
+
+- **Закупка всех 31 героев.** У каждого героя появились свои приоритеты для урона, развития способностей и защиты. В «Лавка → План сборки» виден текущий акцент. Статистика помогает выбирать между подходящими вещами. При включённой адаптации направление задают герой, прокачка, сувениры и установленные примочки.
+- **Компоненты и закрепления.** Маги пропускают случайную Yasha и неподходящие физические ветки, а герои с упором на атаки пропускают лишние магические компоненты. Проверка действует при планировании, закреплении, докупке и перед отправкой команды. Сохранены ручные закрепления, приоритеты игрока, исключения и покупки для достижений.
+- **Связки.** У Snapfire Autocannon учитывает Scatterblast во время ульты, Dragon Shells учитывает заряды первого навыка. У Largo с Frogling Flippers повышается ценность силы. Lina, Void Spirit, Mirana и другие гибриды могут менять направление по ходу забега.
+- **Заполненные слоты.** При включённой продаже слабых вещей на этапах 10–12 бот может освободить место для доступного ключевого улучшения от 3 800 золота. Для этой замены защищены занятые сокеты, заблокированные вещи и компоненты закреплённых карточек.
 
 ### 2026-12-17 — 4.0.8
 

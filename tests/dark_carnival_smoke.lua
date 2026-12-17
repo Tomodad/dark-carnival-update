@@ -3377,6 +3377,113 @@ local function shopChecks3898()
         B.room,B.route,B._run_vec_c=nil,nil,nil
     end
     reset()
+    do -- Adaptive route contracts for the full roster
+        local n,aff,rel,personal=0,0,0,0
+        local skills=hero.abilities
+        hero.abilities={}
+        local hostile={path={item_mjollnir={},item_greater_crit={},item_hydras_breath={}}}
+        local function setup(key)
+            reset()
+            hero.name="npc_dota_hero_"..key.."_dc"
+            sh.round_num=10
+            return {counts={},equipped={},free=6,money=5941,backpack={}}
+        end
+        for key in pairs(s.HERO_PLAN) do
+            local st=setup(key)
+            local policy=assert(B.hero_routes[key],key)
+            local prof=s.hero_profile(hostile)
+            B.sync_core(prof,nil)
+            assert(prof.bias.hero==key and prof.bias.attack==policy.weight,key)
+            local c=B.shop_context(prof)
+            c.hurt=true
+            B.prepare_route(c,st)
+            assert(c.targets[policy.defense],key.." protection "..policy.defense)
+            for _,items in ipairs({policy.core,policy.attack,policy.spell}) do
+                for _,id in ipairs(items) do assert(s.ITEM_DATA[id],key.." "..id) end
+            end
+            local first=policy.core[1]
+            assert(c.targets[first] and c.preferred[first],key.." core "..first)
+            local function score(item)
+                return B.shop_gain({item=item,mult=1.1,cost=3800,worth=function() return 5000 end},st,c)
+            end
+            assert(score(first)>0,key.." could not buy "..first)
+            if prof.bias.caster then
+                assert(not c.attack and score("item_mjollnir")<0 and score("item_yasha")<0,key)
+                assert(not B.can_reserve_part({item="item_dc_trident"},{},false),key)
+                assert(not B.route_skip({item="item_dc_trident"}),key)
+                assert(B.pair_upgrade_info("item_sange",{item_kaya=1})=="item_kaya_and_sange",key)
+                assert(not B.pair_upgrade_info("item_sange",{item_yasha=1}),key)
+                assert(not B.route_skip({item="item_yasha",pinned=true,manual_pin=true}),key)
+                assert(not B.route_skip({item="item_yasha",is_ach_relic_part=true}),key)
+            elseif policy.weight>=0.76 then
+                assert(score("item_bloodstone")<0 and not B.can_reserve_part({item="item_kaya"},{},false),key)
+            end
+            for id in pairs(s.ITEM_IDS) do
+                local raw=id:sub(#prefix+1):lower()
+                if id:sub(1,#prefix)==prefix and raw:sub(1,#key+1)==key.."_" then
+                    aff=aff+1
+                    local linked=B.augment_relic(raw)
+                    local b=B.build_bias(key,{affixes={raw},held=linked and {[linked]=true} or {}})
+                    assert(next(b.weights) and b.attack>0 and b.attack<1,id)
+                    assert(B.skill_axes[key.."_"..raw:match("^"..key.."_(%w+)")],id)
+                end
+            end
+            n=n+1
+        end
+        for id in pairs(s.ITEM_IDS) do
+            if id:find("^item_dark_carnival_affix_relic_") then
+                local key=assert(B.augment_relic(id),id)
+                assert(B.relic_builds[key],id)
+                assert(not next(B.build_bias("oracle",{affixes={id},held={}}).weights),id)
+                rel=rel+1
+            end
+        end
+        for key,r in pairs(B.relic_builds) do
+            if r[2] then
+                local owner=assert(r[2]:match("^(.*)_%w+$"))
+                assert(B.hero_routes[owner],key)
+                local b=B.build_bias(owner,{held={[key]=true}})
+                assert(b.weights[r[1]] and b.linked[r[2]],key)
+                personal=personal+1
+            end
+        end
+        assert(n==31 and personal==125 and aff==557 and rel==238)
+        assert(B.conflicting_boot("item_guardian_greaves",{item_tranquil_boots=1}))
+        assert(not B.conflicting_boot("item_guardian_greaves",{item_arcane_boots=1}))
+        local function focus(h,key,aug)
+            local b=B.build_bias(h,{held={[key]=true},affixes={aug}})
+            return b.focus,b
+        end
+        assert(focus("lina","splintered_bolt","lina_laguna_blade_damage")=="spell")
+        assert(focus("lina","smoldering_soul","lina_fiery_soul_level")=="attack")
+        assert(focus("snapfire","autocannon","snapfire_mortimer_kisses_level")=="spell")
+        assert(focus("snapfire","spread_shooter","snapfire_lil_shredder_level")=="attack")
+        assert(focus("void_spirit","dimensional_blade","void_spirit_astral_step_level")=="attack")
+        assert(focus("void_spirit","aether_echoes","void_spirit_astral_step_level")=="spell")
+        assert(focus("hoodwink","conifer_caltrops","hoodwink_scurry_level")=="attack")
+        setup("lina")
+        hero.abilities[0]=ability("lina_dragon_slave_dc",{level=4})
+        assert(s.hero_profile().bias.focus=="spell","Lina ignored trained nukes")
+        hero.abilities[0]=ability("lina_fiery_soul",{level=4})
+        B._run_vec_c=nil
+        assert(s.hero_profile().bias.focus=="attack","Lina ignored Fiery Soul")
+        hero.abilities=skills
+        setup("bex")
+        assert(B.route_skip({item="item_maelstrom"}))
+        s.ui.adaptive:Set(false)
+        assert(not B.route_skip({item="item_maelstrom"}) and not s.hero_profile().bias)
+        s.ui.adaptive:Set(true)
+        setup("largo")
+        hero.items[16]=ability("item_dark_carnival_relic_frogling_flippers")
+        hero.items[8]=ability("item_dark_carnival_relic_tailwind")
+        local v=B.run_vector({})
+        assert(v.held.frogling_flippers and not v.held.tailwind)
+        local c=B.shop_context(s.hero_profile())
+        B.prepare_route(c,{counts={},equipped={},money=5520,free=6})
+        assert(c.targets.item_heart and c.edges.item_heart>0.2)
+        reset()
+        io.stdout:write("4.0.9: 31 shop profiles, 125 hero souvenirs, 557 hero affixes, 238 souvenir affixes, role switches and overrides OK\n")
+    end
     do
         local n,r,a=0,0,0
         for key,path in pairs(B.offline_core) do
@@ -12916,6 +13023,18 @@ local function regressions3862()
         assert(not B.try_swap_weak_slot(5941,false,world.t),"sold a pinned component")
         shop.offers[2]=nil
         assert(B.try_swap_weak_slot(5941,false,world.t) and sold==hero.items[3],"Oracle could not replace cheap gear at 5941")
+        local prev_strategy=shop.strategy
+        hero.name="npc_dota_hero_crystal_maiden_dc"
+        shop.strategy=B.shop_context(s.hero_profile())
+        B.prepare_route(shop.strategy,st)
+        s.buyer.next_swap_t,s.buyer.swaps,sold=nil,0,nil
+        local lock=Item.IsCombineLocked
+        Item.IsCombineLocked=function(it) return it==hero.items[3] end
+        assert(not B.try_swap_weak_slot(5941,false,world.t),"CM sold a locked component")
+        Item.IsCombineLocked=lock
+        assert(B.try_swap_weak_slot(5941,false,world.t) and sold==hero.items[3],"CM could not finish Octarine")
+        hero.name="npc_dota_hero_oracle"
+        shop.strategy=prev_strategy
         B.read_grid,Player.PrepareUnitOrders=grid,order
         s.ui.sell_weak:Set(sell)
         s.ui.auto_pin:Set(pin)
