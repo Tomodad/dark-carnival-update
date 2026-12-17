@@ -1,6 +1,6 @@
 # Dark Carnival
 
-**Актуальная версия — [4.0.10](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v4.0.10)** · [Версия автообновления](latest.txt)
+**Актуальная версия — [4.0.11](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v4.0.11)** · [Версия автообновления](latest.txt)
 
 [![Проверка сборки](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml) [![Проверка оригинала](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml)
 
@@ -28,7 +28,7 @@ scripts/
     └── … остальные папки из архива
 ```
 
-**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 4.0.10 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
+**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 4.0.11 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
 
 <details>
 <summary>Переход со старых версий 3.7.0 и 3.7.1</summary>
@@ -79,6 +79,13 @@ scripts/
 В **Лавка → Автозакупка → Покупки для достижений** можно включить приоритет недостающих реликвий. По умолчанию он выключен. Предметы, которые полезны для обычной сборки, по-прежнему доступны. После получения реликвии приоритет снимается, в том числе пока прогресс ждёт подтверждения после босса.
 
 На Snapfire и Venomancer лавка рассматривает маску для Slippers, когда уже есть Phase Boots, два основных предмета стоимостью от 1500 каждый и нет Armlet. Для самой маски нужны свободное место и достаточно золота. Если в предыдущем бою герой погибал или часто оставался с малым запасом здоровья, покупка маски откладывается. Ветка Phase Boots с Armlet ведёт к Berserker’s Sabatons.
+
+## Что изменилось в 4.0.11
+
+- В **Лавка → План сборки** появилась **Мета Battlepass.ru**. Она включена по умолчанию и работает вместе с адаптивной сборкой. Для 31 героя доступно 117 вариантов. В подсказке видны предметы, обувь, основные сувениры и размер выборки.
+- План меняется по ходу забега с учётом полученных сувениров, примочек и изученных способностей. Например, у [Dawnbreaker](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/dawnbreaker) начальная ветка Luminosity отдаёт приоритет Solar Battery, Daedalus, Echo Sabre и Satanic.
+- Помятыш может предложить примочку для случайного сувенира. Бот оценивает весь набор и может предпочесть улучшение слабому предложению. При сборе коллекции новый доступный сувенир остаётся приоритетным.
+- Если золота не хватает на обе покупки, лавка сравнивает платный сувенир с доступным завершением предмета. Исправлено распознавание Arcanist’s Armor у [Axe](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/axe).
 
 ## Что изменилось в 4.0.10
 

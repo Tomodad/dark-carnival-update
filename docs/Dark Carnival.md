@@ -12,7 +12,7 @@ tags:
   - lua
   - dark-carnival
 updated: 2026-12-17
-version: "4.0.10"
+version: "4.0.11"
 upstream_version: "3.6.1"
 repository: "https://github.com/int3re/dark-carnival-update"
 ---
@@ -21,7 +21,7 @@ repository: "https://github.com/int3re/dark-carnival-update"
 
 [Репозиторий](https://github.com/int3re/dark-carnival-update) · [Установка](https://github.com/int3re/dark-carnival-update#установка) · [Карта модулей](#карта-модулей) · [Обновление и восстановление](#обновление-и-восстановление) · [Журнал изменений](#журнал-изменений)
 
-В 4.0.10 для каждого типа этапа работает одна тактика. Навигация, бой, уклонение и закупки используют общее состояние матча. При ручной установке скопируйте в `scripts` загрузчик `dark_carnival.lua` и папку `dark_carnival` со всеми 114 модулями.
+В 4.0.11 для каждого типа этапа работает одна тактика. Навигация, бой, уклонение и закупки используют общее состояние матча. При ручной установке скопируйте в `scripts` загрузчик `dark_carnival.lua` и папку `dark_carnival` со всеми 114 модулями.
 
 ## Как устроено меню
 
@@ -260,7 +260,7 @@ end
 | Симптом | Что проверить |
 | --- | --- |
 | Много строк `file access denied` с `path=''` | Проверьте версию корневого загрузчика. У 3.7.0 он может обращаться к пустому пути ещё до старта автообновлённого модуля. При необходимости обновите файл в корне `scripts` вместе с каталогом модулей. |
-| Неясно, загрузился ли скрипт | Найдите `[DarkCarnival] 4.0.10 loaded`. Общий статус перезагрузки не подтверждает запуск отдельного скрипта. |
+| Неясно, загрузился ли скрипт | Найдите `[DarkCarnival] 4.0.11 loaded`. Общий статус перезагрузки не подтверждает запуск отдельного скрипта. |
 | Ошибка про `_ENV` до запуска | Старая сборка не успевает обновиться. Скопируйте загрузчик и папку модулей по пути из журнала клиента. |
 | Не найден `dark_carnival.main` | Рядом с загрузчиком должен быть файл `dark_carnival/main.lua`. Проверьте вложенность после распаковки архива. |
 | Изменение в исходниках не видно | Посмотрите активную версию. При необходимости переключитесь на встроенную сборку и перезагрузите скрипты. |
@@ -344,6 +344,53 @@ lua tests/dark_carnival_smoke.lua
 При расчёте используются установленные примочки из шести основных слотов. Бонус примочки для конкретного сувенира учитывается только при наличии этого сувенира. Проклятия и изменения характеристик от событий учитываются отдельно от специализации героя. Герои с несколькими направлениями получают небольшой дополнительный вес за изученные способности и за подтверждённый урон в прошлой комнате. Веса и пороги подбирались по механикам и проверялись на стенде. Они не предсказывают процент побед.
 
 ## Журнал изменений
+
+### 2026-12-17 — 4.0.11
+
+- В **Лавка → План сборки** появилась **Мета Battlepass.ru**. Она включена по умолчанию и работает вместе с адаптивной сборкой. Для 31 героя доступно 117 вариантов. В подсказке видны предметы, обувь, основные сувениры и размер выборки.
+- План меняется по ходу забега с учётом полученных сувениров, примочек и изученных способностей. Например, у [Dawnbreaker](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/dawnbreaker) начальная ветка Luminosity отдаёт приоритет Solar Battery, Daedalus, Echo Sabre и Satanic.
+- Помятыш может предложить примочку для случайного сувенира. Бот оценивает весь набор и может предпочесть улучшение слабому предложению. При сборе коллекции новый доступный сувенир остаётся приоритетным.
+- Если золота не хватает на обе покупки, лавка сравнивает платный сувенир с доступным завершением предмета. Исправлено распознавание Arcanist’s Armor у [Axe](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/axe).
+
+#### Стартовые варианты Battlepass.ru
+
+Статистика «Безумия» зафиксирована 17 декабря 2026 года. Во время игры загрузка с сайта не требуется. Ссылки ведут на страницы героев. Показаны начальные варианты, доступность предметов и ситуация в бою могут изменить порядок покупок. Размер выборки и разница в доле побед описывают сыгранные матчи. Они не гарантируют победу. Варианты без оценки сайта получают меньший вес.
+
+При смене ветки учитываются основные сувениры и совпадения примочек со способностями. Ручные запреты, уже купленная обувь и потребность в защите продолжают влиять на закупку. В ветке Engorge у Bex выбор обуви оставлен обычному планировщику. У Кунки режим Сабли выбирает Tidebringer.
+
+| Герой | Способность | Первый сувенир в рекомендации | Основные предметы | Забеги |
+|---|---|---|---|---:|
+| [Arc Warden](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/arc-warden) | Magnetic Field | Double Bubble | Daedalus, Hydra's Breath, Mjollnir | 327 |
+| [Axe](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/axe) | Counter Helix | Raging Rotor | Aghanim's Scepter, Ristul's Devotion, Arcanist's Armor | 2115 |
+| [Bex and Bogg](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/bex-and-bogg) | Cosmic Horrors | Bloated Bilesac | Octarine Core, Aghanim's Scepter, Wind Waker | 466 |
+| [Crystal Maiden](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/crystal-maiden) | Freezing Field | Arctic Coat | Aghanim's Scepter, Octarine Core, Wind Waker | 826 |
+| [Dark Seer](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/dark-seer) | Ion Shell | Ishkafels Kaleidoscope | Aghanim's Scepter, Ristul's Devotion, Wind Waker | 665 |
+| [Dawnbreaker](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/dawnbreaker) | Luminosity | Solar Battery | Daedalus, Echo Sabre, Satanic | 1157 |
+| [Dazzle](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/dazzle) | Shallow Grave | Dezun Charm | Octarine Core, Spell Prism, Aghanim's Scepter | 1124 |
+| [Gyrocopter](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/gyrocopter) | Flak Cannon | Napalm Array | Daedalus, Aghanim's Scepter, Hydra's Breath | 1417 |
+| [Hoodwink](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/hoodwink) | Acorn Shot | Seed Repeater | Daedalus, Hydra's Breath, Mjollnir | 1736 |
+| [Invoker](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/invoker) | Alacrity | Emberfall Gauntlets | Octarine Core, Wind Waker, Aghanim's Scepter | 246 |
+| [Keeper of the Light](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/keeper-of-the-light) | Chakra Magic | Wizards Staff | Octarine Core, Wind Waker, Aghanim's Scepter | 470 |
+| [Kez](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/kez) | Falcon Rush | Resonant Uchigatana | Daedalus, Satanic, Trident | 896 |
+| [Kunkka](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/kunkka) | Ghostship | Captains Wheel | Aghanim's Scepter, Octarine Core, Spell Prism | 1513 |
+| [Largo](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/largo) | Croak of Genius | Stomping Metronome | Aghanim's Scepter, Ristul's Devotion, Kaya and Sange | 188 |
+| [Legion Commander](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/legion-commander) | Gladiators, Unite! | Commanders Warhorn | Daedalus, Ristul's Devotion, Satanic | 7532 |
+| [Lina](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/lina) | Fiery Soul | Smoldering Soul | Daedalus, Hydra's Breath, Satanic | 1623 |
+| [Marci](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/marci) | Unleash | Tempest Wraps | Daedalus, Aghanim's Scepter, Satanic | 1646 |
+| [Mars](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/mars) | Arena Of Blood | Colosseum | Aghanim's Scepter, Ristul's Devotion, Spell Prism | 3418 |
+| [Mirana](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/mirana) | Solar Flare | Sunburst Quiver | Daedalus, Hydra's Breath, Satanic | 795 |
+| [Muerta](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/muerta) | Gunslinger | Deadeye Flintlocks | Daedalus, Hydra's Breath, Mjollnir | 1582 |
+| [Oracle](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/oracle) | False Promise | False Prophets Manuscripts | Octarine Core, Spell Prism, Wind Waker | 527 |
+| [Timbersaw](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/timbersaw) | Chakram | Warped Saw | Kaya and Sange, Wind Waker, Octarine Core | 1920 |
+| [Snapfire](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/snapfire) | Lil' Shredder | Spread Shooter | Daedalus, Ballista, Satanic | 8109 |
+| [Sniper](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/sniper) | Headshot | Flak Bombs | Daedalus, Hydra's Breath, Satanic | 2454 |
+| [Spirit Breaker](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/spirit-breaker) | Charge of Darkness | Frenzied Whistle | Aghanim's Scepter, Octarine Core, Trident | 807 |
+| [Techies](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/techies) | Proximity Mines | Bombastic Ordnance | Octarine Core, Wind Waker, Spell Prism | 331 |
+| [Troll Warlord](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/troll-warlord) | Fervor | Rage Band | Daedalus, Satanic, Watcher's Gaze | 1163 |
+| [Ursa](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/ursa) | Fury Swipes | Bear Scouts Sash | Daedalus, Satanic, Echo Sabre | 830 |
+| [Venomancer](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/venomancer) | Snakekiss | Serpent Locket | Octarine Core, Wind Waker, Aghanim's Scepter | 608 |
+| [Void Spirit](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/void-spirit) | Astral Step | Dimensional Blade | Trident, Daedalus, Octarine Core | 1051 |
+| [Windranger](https://battlepass.ru/dota2/temnyy-karnaval/balagan-bezumiya/geroi/windranger) | Focus Fire | Scattering Prism | Daedalus, Hydra's Breath, Satanic | 2930 |
 
 ### 2026-12-17 — 4.0.10
 

@@ -3448,6 +3448,59 @@ local function shopChecks3898()
         reset()
         io.stdout:write("4.0.10: Kunkka build, Doozy, charge reservation and free shop search OK\n")
     end
+    do -- Battlepass snapshot and Crumpy rewards
+        local n,total=0,0
+        for key in pairs(B.hero_routes) do
+            n=n+1
+            local routes=assert(B.meta_routes[key],key)
+            assert(B.pick_meta(key,{})==routes[1],key.." default")
+            for _,r in ipairs(routes) do
+                total=total+1
+                assert(r.n>0 and #r.items==3 and #r.relics>=2 and #r.opening==3,key)
+                assert((not r.boot and r.skill=="Engorge") or (s.ITEM_DATA[r.boot].boots and s.ITEM_IDS[r.boot]),r.boot)
+                for _,group in ipairs({r.items,r.opening}) do
+                    for _,id in ipairs(group) do assert(s.ITEM_DATA[id] and s.ITEM_IDS[id],id) end
+                end
+                for _,id in ipairs(r.relics) do assert(B.relic_builds[id] and s.ITEM_IDS["item_dark_carnival_relic_"..id],id) end
+                local b=B.build_bias(key,{affixes={r.prefix,r.prefix},held={[r.relics[1]]=true}})
+                assert(b.meta==r,key.." "..r.skill)
+                for _,id in ipairs(r.items) do assert(not B.route_reject(id,b),key.." "..id) end
+                assert(B.affix_fit(r.prefix.."_level",{bias=b})>1,r.skill)
+            end
+        end
+        assert(n==31 and total==117)
+        assert(B.pick_meta("crystal_maiden",{held={frosty_locket=true}}).skill=="Crystal Nova")
+        assert(B.pick_meta("hoodwink",{held={conifer_caltrops=true}}).skill=="Scurry")
+        assert(B.pick_meta("dawnbreaker",{affixes={"dawnbreaker_fire_wreath_level"}}).skill=="Luminosity")
+        assert(s.item_by_title("Arcanist's Armor")=="item_dc_arcanists_armor")
+        assert(s.ITEM_DATA.item_dc_arcanists_armor.c==8250)
+        hero.name,hero.ranged="npc_dota_hero_dawnbreaker_dc",false
+        local prof=s.hero_profile(nil)
+        local st={counts={},equipped={},backpack={},free=6,bp_free=3,money=2000}
+        local ctx=B.shop_context(prof)
+        B.prepare_route(ctx,st)
+        assert(prof.bias.meta.skill=="Luminosity" and ctx.targets.item_greater_crit and ctx.targets.item_echo_sabre and ctx.targets.item_satanic)
+        assert(ctx.edges.item_greater_crit>ctx.edges.item_assault)
+        local card={item="item_greater_crit",is_upgrade=true,cost=1800,gain=2050}
+        local gift={item="item_dark_carnival_relic_tailwind",kind="lto",cost=1400,gain=2550}
+        assert(B.compare_reward(gift,2550,card,2050,2000,0,ctx)==card)
+        assert(B.compare_reward(gift,2550,card,2050,3400,0,ctx)==gift)
+        gift.tag="ach_souvenir"
+        assert(B.compare_reward(gift,2550,card,2050,2000,0,ctx)==gift)
+        gift.tag=nil
+        local first
+        card.apply=function() first="upgrade" end
+        gift.apply=function() first="souvenir" end
+        local step=B.plan_shop({gift,card},2000,st,prof,{specials={scrolls={}},ctx=ctx})
+        step()
+        assert(first=="upgrade","paid souvenir vs upgrade")
+        s.ui.meta:Set(false)
+        assert(not s.hero_profile(nil).bias.meta)
+        s.ui.meta:Set(true)
+        assert(s.hero_profile(nil).bias.meta)
+        reset()
+        io.stdout:write("4.0.11: 31 heroes, 117 routes, shop upgrade budgets and toggle OK\n")
+    end
     do -- Adaptive route contracts for the full roster
         local n,aff,rel,personal=0,0,0,0
         local skills=hero.abilities
@@ -3704,6 +3757,40 @@ local function shopChecks3898()
         hero.mods.modifier_item_dark_carnival_relic_tailwind=true
         menu.children={card(0,"tailwind"),card(1,"old_pebble")}
         assert(sh.souvenir_pick(npc,955)==1,"shop: duplicate free souvenir")
+        reset()
+        hero.name,hero.ranged="npc_dota_hero_dawnbreaker",false
+        local crumpy="npc_dota_dark_carnival_funhouse_event_npc_crumpy_souvenir"
+        s.dialog.npc=crumpy
+        local function reward(i,title)
+            return panel("EventOption"..i,nil,{panel("Title",nil,nil,{kind="Label",text=title})})
+        end
+        local rare=reward(1,"Rare Souvenir Augment")
+        local legendary=reward(2,"Легендарная примочка для сувенира")
+        local ach,has=s.ACH.souvenir_mode,s.ACH.has_souvenir
+        s.ACH.souvenir_mode=function() return false end
+        menu.children={card(0,"solar_battery"),legendary}
+        assert(sh.souvenir_pick(crumpy,955)==0,"start with core")
+        menu.children={rare,legendary}
+        assert(sh.souvenir_pick(crumpy,955)==nil,"nothing to improve")
+        hero.mod_list={{name="modifier_item_dark_carnival_relic_solar_battery"}}
+        hero.mods.modifier_item_dark_carnival_relic_solar_battery=true
+        B._run_vec_c=nil
+        menu.children={card(0,"old_pebble"),rare,legendary}
+        assert(sh.souvenir_pick(crumpy,955)==2,"upgrade core over weak souvenir")
+        s.dialog.npc="npc_dota_dark_carnival_funhouse_event_npc_souvenir_dealer"
+        assert(sh.souvenir_pick(s.dialog.npc,955)==2,"dealer alias")
+        s.dialog.npc=crumpy
+        menu.children={rare}
+        assert(sh.souvenir_pick(crumpy,955)==1,"rare upgrade available")
+        menu.children={reward(0,"Trade your Solar Battery for Old Pebble"),reward(1,"Receive a random souvenir")}
+        assert(sh.souvenir_pick(crumpy,955)==nil,"no blind trade")
+        menu.children={card(0,"old_pebble"),rare,legendary}
+        s.ACH.souvenir_mode=function() return true end
+        s.ACH.has_souvenir=function() return false end
+        assert(sh.souvenir_pick(crumpy,955)==0,"missing souvenir first")
+        s.ACH.souvenir_mode,s.ACH.has_souvenir=ach,has
+        s.dialog.npc=npc
+        assert(sh.souvenir_pick(npc,955)==0,"no upgrade on entry")
         s.cached.EventNPCDialog,s.dialog=nil,nil
         reset()
     end

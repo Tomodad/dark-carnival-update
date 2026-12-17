@@ -1212,6 +1212,17 @@ function B.build_mult(name, v, counts, free_slots, surv_owned, prof, fallback_co
 			mult = mult * 1.04
 		end
 	end
+	-- A missing DC Brain path is not a low win-rate sample. Only promote an
+	-- actual build target, never a duplicate, bad component or recorded trap.
+	local bias=prof and prof.bias
+	local rank=bias and bias.meta_index and bias.meta_index[name]
+	if rank and not dup_fin and not raw_comp and mult>0 and not tag:find("trap")
+		and not tag:find("supp") and not tag:find("wrong_boot") and not B.route_reject(name,bias)
+		and (mult>=0.85 or tag=="offmeta_end" or tag=="offmeta" or tag=="neutral") then
+		mult=math.max(mult,1+(0.30-0.045*rank)*bias.confidence)
+		is_core=true
+		if tag=="offmeta" or tag=="offmeta_end" then tag="meta" end
+	end
 	if prof and prof.targets and prof.targets[name] and mult>=0.85 and not dup_fin
 		and not (d and d.boots) and not B.TEAM_AURAS[name] and not tag:find("^trap") and not tag:find("wrong_boot") then
 		mult=math.max(mult,1.065)

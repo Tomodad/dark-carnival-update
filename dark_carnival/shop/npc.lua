@@ -224,9 +224,52 @@ local function souvenir_stats(v, relic)
 	return st
 end
 
+-- Crumpy rolls an augment for a random owned souvenir. Compare the whole
+-- pool, and never turn a trade, random reward or a Leave button into an upgrade.
+local reward_titles={
+	["LEGENDARY SOUVENIR AUGMENT"]=2,["ЛЕГЕНДАРНАЯ ПРИМОЧКА ДЛЯ СУВЕНИРА"]=2,
+	["RARE SOUVENIR AUGMENT"]=1,["РЕДКАЯ ПРИМОЧКА ДЛЯ СУВЕНИРА"]=1,
+}
+local function reward_kind(card)
+	local rarity,trade
+	each_child(card,function(p)
+		if not p:IsVisible() then return false end
+		local t=text_of(p)
+		if not t or t=="" then return end
+		local name=upper(t):match("^%s*(.-)%s*$")
+		if name:find("^TRADE YOUR ") or name:find("^ЗАМЕНИТЬ ") then trade=true end
+		rarity=reward_titles[name] or rarity
+	end)
+	if trade then return -1 end
+	if rarity and not card:HasClass("Disabled") and not card:HasClass("CannotAfford") then return rarity end
+end
+
+function B.prefer_augment(prof,rarity,key,fit,extra,st)
+	local bias=prof and prof.bias
+	if not (rarity and bias and bias.meta) then return false end
+	local n,sum=0,0
+	for id,owned in pairs(bias.held or {}) do
+		if owned then
+			n=n+1
+			local rank=B.meta_rank(prof,id)
+			if not B.skip_souvenir(id) then sum=sum+(rank==1 and 1 or rank and 0.8 or 0.35) end
+		end
+	end
+	if n==0 or sum==0 then return false end
+	if not key then return true end
+	local rank=B.meta_rank(prof,key)
+	if rank==1 or (key=="kraken_shell" and B.kunkka_sabre()) then return false end
+	local quality=rank and (rank==2 and 0.92 or 0.77) or (TIER_POINTS[SOUVENIR_TIER[key]] or 2)*0.14
+	local stats=st and st.pick and math.min(0.15,st.pick*0.15) or 0
+	local gain=(rarity==2 and 0.54 or 0.19)+(sum/n)*0.45
+	return gain>quality*(fit or 1)+math.min(0.20,(extra or 0)*0.15)+stats
+end
+
 -- replay data beats the tier list; the tier list only decides when no card has data.
 -- When Achievement Souvenir mode is on, uncollected souvenirs always take priority over already collected ones.
-local function best_souvenir(dialog_panel)
+local function best_souvenir(dialog_panel,npc)
+	local upgrade,rarity,best_fit,best_extra,best_stats
+	local crumpy=npc and (npc:find("crumpy",1,true) or npc:find("souvenir_dealer",1,true))
 	local best, best_points, best_panel
 	local best_new, best_new_points, best_new_panel
 	local v = stats_view()
@@ -236,6 +279,13 @@ local function best_souvenir(dialog_panel)
 	each_child(dialog_panel, function(p)
 		if not (p:GetID() or ""):match("^EventOption%d+$") then return end
 		if not p:IsVisible() then return false end
+		if crumpy then
+			local kind=reward_kind(p)
+			if kind then
+				if kind>0 and kind>(rarity or 0) then upgrade,rarity=p,kind end
+				return false
+			end
+		end
 		local relic,fit,extra=card_souvenir(p,prof,v)
 		if not relic then return false end
         local tier = relic and SOUVENIR_TIER[relic]
@@ -248,7 +298,13 @@ local function best_souvenir(dialog_panel)
 		end
 		if relic then
 			points=math.max(0.1,points+extra)*fit
-			if not best_points or points > best_points then best, best_points, best_panel = relic, points, p end
+			local rank=B.meta_rank(prof,relic)
+			if rank and fit>=0.9 then points=points+(rank==1 and 17 or 7/rank)*prof.bias.confidence end
+			if relic=="kraken_shell" and B.kunkka_sabre() then points=points+20 end
+			if not best_points or points > best_points then
+				best, best_points, best_panel = relic, points, p
+				best_fit,best_extra,best_stats=fit,extra,st
+			end
 			if ach_sv and not ACH.has_souvenir(relic) then
 				if not best_new_points or points > best_new_points then best_new, best_new_points, best_new_panel = relic, points, p end
 			end
@@ -257,6 +313,9 @@ local function best_souvenir(dialog_panel)
 	end)
 	if ach_sv and best_new then
 		return best_new, best_new_points, best_new_panel
+	end
+	if upgrade and B.prefer_augment(prof,rarity,best,best_fit,best_extra,best_stats) then
+		return nil,nil,upgrade,rarity
 	end
 	return best, best_points, best_panel
 end
@@ -270,7 +329,7 @@ function shared.souvenir_pick(npc,entindex,allow_skip)
     if d and (d.npc~=npc or (d.entindex and entindex and d.entindex~=entindex)) then return end
     local panel=find("EventNPCDialog")
     if not panel or not B.npc_panel_visible(panel,true) then return end
-    local _,_,card=best_souvenir(panel)
+    local _,_,card=best_souvenir(panel,npc)
     if card and card:IsVisible() then
         return tonumber((card:GetID() or ""):match("^EventOption(%d+)$"))
     end
@@ -323,7 +382,9 @@ local function npc_target(panel)
 	local relic, points, souvenir_panel
 	-- souvenir pictures linger in the dialog panel; Crumpy's event calls him souvenir_dealer
 	if shared.souvenir_npc(dnpc) then
-		relic, points, souvenir_panel = best_souvenir(panel)
+		local rarity
+		relic, points, souvenir_panel, rarity = best_souvenir(panel,dnpc)
+		if rarity then return souvenir_panel, scope.PAGES.is_ru and "Улучшить сувенир" or "Upgrade souvenir",false end
         if not relic then return nil,nil,false end
 	end
 	if relic and points then

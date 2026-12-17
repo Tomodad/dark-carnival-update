@@ -83,8 +83,50 @@ local function link(out,prefix,kind)
 	out.effects[prefix]=out.effects[prefix] or {}
 	out.effects[prefix][kind]=true
 end
+-- Match the public route to the current run. The first entry is the site's
+-- default. A single generic drop should not overwhelm a signature souvenir.
+local function matches(id,prefix)
+	return id==prefix or id:sub(1,#prefix+1)==prefix.."_"
+end
+function B.pick_meta(hero,vector)
+	local routes=B.meta_routes[hero]
+	if not routes or not scope.ui.meta:Get() or not scope.ui.adaptive:Get() then return end
+	local best,score
+	for i,r in ipairs(routes) do
+		if hero=="kunkka" and B.kunkka_sabre() and r.prefix=="kunkka_tidebringer" then return r end
+		local prior=(i==1 and 1.25 or 0)+clamp(r.delta or 0,-5,5)*0.12*r.n/(r.n+400)
+		local votes=0
+		for j,id in ipairs(r.relics) do
+			if vector.held and vector.held[id] then votes=votes+(j==1 and 3.5 or 0.9/j) end
+		end
+		local aff=0
+		for _,id in ipairs(vector.affixes or {}) do
+			if matches(id:lower():gsub("^item_dark_carnival_affix_",""),r.prefix) then aff=aff+1 end
+		end
+		for _,ab in ipairs(vector.learned or {}) do
+			if matches(ab.name,r.prefix) then votes=votes+math.min(ab.level or 0,4)*0.07 end
+		end
+		local value=prior+votes+math.min(aff,4)*1.12
+		if not score or value>score then score,best=value,r end
+	end
+	return best
+end
+
+function B.meta_rank(prof,key)
+	local route=prof and prof.bias and prof.bias.meta
+	if route then
+		for i,id in ipairs(route.relics) do if id==key then return i end end
+	end
+end
+
 function B.build_bias(hero,vector)
 	local out={weights={},linked={},effects={},ties={},sources={},hero=hero,held=vector.held or {},affixes=vector.affixes or {}}
+	out.meta=B.pick_meta(hero,vector)
+	if out.meta then
+		out.meta_index={}
+		for i,id in ipairs(out.meta.items) do out.meta_index[id]=i end
+		out.confidence=out.meta.delta and 0.65+0.35*out.meta.n/(out.meta.n+500) or 0.55
+	end
 	local lean=0
 	local function signal(kind,w,personal)
 		if not kind or kind=="neutral" then return end
@@ -217,6 +259,7 @@ function B.affix_fit(id,prof,v,host)
 	end
 	local rel=B.augment_relic(key)
 	if rel and bias.held and bias.held[rel] then gain=0.33 end
+	if bias.meta and matches(key,bias.meta.prefix) then gain=math.max(gain,0.22*bias.confidence)+0.06*bias.confidence end
 	local row=v and v.augments and (v.augments[id] or v.augments[key])
 	if row and (row.n or 0)>=35 and host then
 		for i,preferred in ipairs(row.hosts or {}) do
@@ -349,6 +392,10 @@ function B.adapt_route(c,st,boss)
 		-- It cannot unlock an unrelated route on a specialist.
 		local attack=a.attack
 		if c.share and not a.caster then attack=attack+clamp((c.share-attack)*0.28,-0.09,0.09) end
+		if a.meta and a.hero=="kunkka" then
+			if a.meta.prefix=="kunkka_tidebringer" then attack=math.max(attack,0.60)
+			elseif attack<=0.65 then attack=math.min(attack,0.48) end
+		end
 		c.focus=attack>=0.54 and "attack" or "spell"
 		c.targets={}
 		local function prefer(id,weight)
@@ -356,6 +403,21 @@ function B.adapt_route(c,st,boss)
 			if B.conflicting_boot(id,st.counts) then return end
 			c.targets[id]=true
 			boost(id,weight)
+		end
+		if a.meta then
+			local strength=a.confidence*(c.spike and 0.42 or c.hurt and 0.7 or 1)
+			for i,id in ipairs(a.meta.items) do
+				prefer(id,(0.53-i*0.06)*strength)
+			end
+			prefer(a.meta.boot,0.30*strength)
+			if c.round<=3 then
+				for _,id in ipairs(a.meta.opening) do
+					if not B.purchase_block(id) and not B.conflicting_boot(id,st.counts) then
+						c.preferred[id]=true
+						boost(id,0.12*strength)
+					end
+				end
+			end
 		end
 		for i,id in ipairs(rule.core) do
 			if not (attack<0.5 and attack_only[id] and rule.weight>=0.40) then prefer(id,0.24-0.03*i) end

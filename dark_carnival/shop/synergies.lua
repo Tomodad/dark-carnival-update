@@ -299,4 +299,197 @@ scope.B.hero_routes={
 	void_spirit=route(43,"ultimate_scepter octarine_core","greater_crit echo_sabre","kaya_and_sange dc_spell_prism","shivas_guard"),
 	windrunner=route(72,"mjollnir greater_crit","hydras_breath monkey_king_bar","ultimate_scepter octarine_core","hurricane_pike"),
 }
+
+-- Battlepass.ru /dota2/temnyy-karnaval/balagan-bezumiya/geroi, Insanity, 2026-12-17.
+-- Relative win rate is in percentage points within this hero. A missing estimate stays nil.
+local function path(skill,prefix,n,delta,boot,core,open,relics)
+	local function words(txt,p)
+		local out={}
+		for key in txt:gmatch("%S+") do out[#out+1]=(p or "")..key end
+		return out
+	end
+	return {skill=skill,prefix=prefix,n=n,delta=delta,boot=boot and "item_"..boot,
+		items=words(core,"item_"),opening=words(open,"item_"),relics=words(relics)}
+end
+scope.B.meta_routes={
+	arc_warden={
+		path("Magnetic Field","arc_warden_magnetic_field",327,nil,"power_treads","greater_crit hydras_breath mjollnir","gloves belt_of_strength power_treads","double_bubble blastfire_wraith attunement_core flux_repulsor"),
+		path("Spark Wraith","arc_warden_spark_wraith",305,nil,"power_treads","greater_crit hydras_breath dc_trident","gloves belt_of_strength power_treads","blastfire_wraith attunement_core double_bubble flux_repulsor"),
+		path("Tempest Double","arc_warden_tempest_double",277,nil,"power_treads","greater_crit hydras_breath satanic","gloves belt_of_strength power_treads","attunement_core double_bubble blastfire_wraith gatling_core"),
+		path("Flux","arc_warden_flux",214,nil,"power_treads","greater_crit dc_trident hydras_breath","gloves belt_of_strength power_treads","flux_repulsor blastfire_wraith attunement_core double_bubble"),
+	},
+	axe={
+		path("Counter Helix","axe_counter_helix",2115,4.7,"berserkers_sabatons","ultimate_scepter ristuls_devotion dc_arcanists_armor","blades_of_attack chainmail belt_of_strength","raging_rotor red_mist_war_drum berserkers_blood bristleback"),
+		path("Battle Hunger","axe_battle_hunger",579,-4.5,"berserkers_sabatons","ultimate_scepter ristuls_devotion dc_arcanists_armor","blades_of_attack chainmail phase_boots","raging_rotor bloody_stew red_mist_war_drum executioners_whetstone"),
+		path("Berserker's Call","axe_berserkers_call",518,-5.3,"berserkers_sabatons","ultimate_scepter ristuls_devotion dc_arcanists_armor","blades_of_attack chainmail phase_boots","red_mist_war_drum raging_rotor executioners_whetstone bristleback"),
+		path("Culling Blade","axe_culling_blade",476,-6.9,"berserkers_sabatons","ultimate_scepter ristuls_devotion dc_arcanists_armor","blades_of_attack chainmail phase_boots","executioners_whetstone raging_rotor red_mist_war_drum bloody_stew"),
+	},
+	bex={
+		path("Cosmic Horrors","bex_cosmic_horrors",466,-1.3,"dc_boots_of_bearing","octarine_core ultimate_scepter wind_waker","wind_lace void_stone ring_of_regen","bloated_bilesac fertile_wraps curse_whistle engorgers_orb"),
+		path("Shriek of Shuggoth","bex_shriek",423,1.4,"dc_boots_of_bearing","octarine_core ultimate_scepter wind_waker","ring_of_basilius wind_lace void_stone","curse_whistle bloated_bilesac engorgers_orb fertile_wraps"),
+		path("Engorge","bex_howling_mass",163,nil,nil,"octarine_core ultimate_scepter ristuls_devotion","wind_lace void_stone ring_of_regen","engorgers_orb fertile_wraps bloated_bilesac"),
+		path("Eldritch Grasp","bex_eldritch_grasp",161,nil,"dc_boots_of_bearing","octarine_core ultimate_scepter wind_waker","wind_lace dc_tranquil_boots ring_of_regen","fertile_wraps bloated_bilesac"),
+	},
+	crystal_maiden={
+		path("Freezing Field","crystal_maiden_freezing_field",826,0.3,"dc_boots_of_bearing","ultimate_scepter octarine_core wind_waker","wind_lace ring_of_regen dc_tranquil_boots","arctic_coat chilling_cane frosty_locket miniature_igloo"),
+		path("Crystal Nova","crystal_maiden_crystal_nova",427,-2.1,"dc_boots_of_bearing","ultimate_scepter octarine_core wind_waker","wind_lace ring_of_regen dc_tranquil_boots","frosty_locket arctic_coat chilling_cane miniature_igloo"),
+		path("Frostbite","crystal_maiden_frostbite",321,nil,"dc_boots_of_bearing","ultimate_scepter octarine_core wind_waker","wind_lace ring_of_regen dc_tranquil_boots","miniature_igloo frosty_locket chilling_cane arctic_coat"),
+		path("Arcane Aura","crystal_maiden_brilliance_aura",237,nil,"dc_boots_of_bearing","octarine_core ultimate_scepter wind_waker","wind_lace ring_of_regen dc_tranquil_boots","arctic_coat gorgons_gem miniature_igloo chilling_cane"),
+	},
+	dark_seer={
+		path("Ion Shell","dark_seer_ion_shell",665,-1.5,"guardian_greaves","ultimate_scepter ristuls_devotion wind_waker","ring_of_basilius wind_lace robe","ishkafels_kaleidoscope pocket_mirror quantum_knuckles damathryx_belt"),
+		path("Wall of Replica","dark_seer_wall_of_replica",377,1.6,"dc_boots_of_bearing","ultimate_scepter ristuls_devotion octarine_core","wind_lace ring_of_basilius ring_of_regen","pocket_mirror quantum_knuckles ishkafels_kaleidoscope aggrons_lucky_tibia"),
+		path("Surge","dark_seer_surge",372,2.2,"dc_boots_of_bearing","ristuls_devotion wind_waker ultimate_scepter","wind_lace ring_of_basilius robe","pocket_mirror proximity_mine damathryx_belt ishkafels_kaleidoscope"),
+		path("Vacuum","dark_seer_vacuum",301,nil,"guardian_greaves","ultimate_scepter ristuls_devotion octarine_core","ring_of_basilius robe wind_lace","quantum_knuckles pocket_mirror ishkafels_kaleidoscope proximity_mine"),
+	},
+	dawnbreaker={
+		path("Luminosity","dawnbreaker_luminosity",1157,4.1,"berserkers_sabatons","greater_crit echo_sabre satanic","blades_of_attack gloves chainmail","solar_battery sunward_armor pulsar_explosion gleaming_hammer"),
+		path("Starbreaker","dawnbreaker_fire_wreath",515,-2.8,"berserkers_sabatons","greater_crit ristuls_devotion echo_sabre","blades_of_attack chainmail gloves","sunward_armor solar_battery pulsar_explosion gleaming_hammer"),
+		path("Solar Guardian","dawnbreaker_solar_guardian",469,-3.6,"berserkers_sabatons","ristuls_devotion ultimate_scepter greater_crit","blades_of_attack chainmail gloves","pulsar_explosion gleaming_hammer sunward_armor solar_battery"),
+		path("Celestial Hammer","dawnbreaker_celestial_hammer",388,-4,"berserkers_sabatons","ultimate_scepter ristuls_devotion greater_crit","blades_of_attack chainmail gloves","pulsar_explosion gleaming_hammer solar_battery sunward_armor"),
+	},
+	dazzle={
+		path("Shallow Grave","dazzle_shallow_grave",1124,2.5,"guardian_greaves","octarine_core dc_spell_prism ultimate_scepter","void_stone wizard_hat ring_of_basilius","dezun_charm gravediggers_cloak hexbloom_orchid froglings"),
+		path("Shadow Wave","dazzle_shadow_wave",530,nil,"guardian_greaves","ultimate_scepter octarine_core dc_spell_prism","wizard_hat staff_of_wizardry void_stone","dezun_charm hexbloom_orchid gravediggers_cloak froglings"),
+		path("Poison Touch","dazzle_poison_touch",237,nil,"guardian_greaves","ultimate_scepter octarine_core wind_waker","void_stone wind_lace wizard_hat","hexbloom_orchid nothl_sigil dezun_charm gravediggers_cloak"),
+		path("Nothl Projection","dazzle_nothl_projection",191,nil,"guardian_greaves","octarine_core ultimate_scepter dc_spell_prism","void_stone wizard_hat ring_of_basilius","nothl_sigil dezun_charm hexbloom_orchid"),
+	},
+	gyrocopter={
+		path("Flak Cannon","gyrocopter_flak_cannon",1417,0.3,"treads_of_ermacor","greater_crit ultimate_scepter hydras_breath","gloves blades_of_attack boots_of_elves","napalm_array eldwurms_heart wingmans_badge moon_glaive"),
+		path("Call Down","gyrocopter_call_down",926,-2.1,"power_treads","octarine_core greater_crit dc_spell_prism","gloves boots_of_elves blades_of_attack","wingmans_badge aviators_radio napalm_array rocket_rig"),
+		path("Rocket Barrage","gyrocopter_rocket_barrage",866,0.6,"power_treads","octarine_core greater_crit dc_spell_prism","gloves blades_of_attack boots_of_elves","rocket_rig wingmans_badge napalm_array aviators_radio"),
+		path("Homing Missile","gyrocopter_homing_missile",446,1.7,"treads_of_ermacor","greater_crit ultimate_scepter hydras_breath","gloves blades_of_attack boots_of_elves","aviators_radio napalm_array wingmans_badge rocket_rig"),
+	},
+	hoodwink={
+		path("Acorn Shot","hoodwink_acorn_shot",1736,2.7,"treads_of_ermacor","greater_crit hydras_breath mjollnir","gloves boots_of_elves power_treads","seed_repeater conifer_caltrops bandits_net moon_glaive"),
+		path("Scurry","hoodwink_scurry",651,-0.6,"treads_of_ermacor","greater_crit hydras_breath mjollnir","gloves boots_of_elves power_treads","conifer_caltrops seed_repeater bandits_net proximity_mine"),
+		path("Bushwhack","hoodwink_bushwhack",458,-3.7,"treads_of_ermacor","greater_crit hydras_breath mjollnir","gloves boots_of_elves power_treads","bandits_net seed_repeater conifer_caltrops squirrel_scope"),
+		path("Sharpshooter","hoodwink_sharpshooter",361,nil,"treads_of_ermacor","greater_crit hydras_breath mjollnir","gloves boots_of_elves power_treads","squirrel_scope seed_repeater bandits_net conifer_caltrops"),
+	},
+	invoker={
+		path("Alacrity","invoker_alacrity",246,nil,"power_treads","octarine_core wind_waker ultimate_scepter","robe void_stone gloves","emberfall_gauntlets resounding_gong meteoric_lodestone frostbound_compass"),
+		path("Chaos Meteor","invoker_chaos_meteor",204,nil,"boots","octarine_core ultimate_scepter dc_spell_prism","robe void_stone mantle","meteoric_lodestone solar_mirror resounding_gong emberfall_gauntlets"),
+		path("Sun Strike","invoker_sun_strike",160,nil,"power_treads","octarine_core ultimate_scepter dc_spell_prism","robe void_stone gloves","solar_mirror meteoric_lodestone"),
+	},
+	keeper_of_the_light={
+		path("Chakra Magic","keeper_of_the_light_chakra_magic",470,0.4,"dc_boots_of_bearing","octarine_core wind_waker ultimate_scepter","wind_lace ring_of_regen dc_tranquil_boots","wizards_staff prayer_beads celestial_saddle sanctified_shroud"),
+		path("Spirit Form","keeper_of_the_light_spirit_form",275,nil,"dc_boots_of_bearing","octarine_core wind_waker ultimate_scepter","wind_lace ring_of_regen dc_tranquil_boots","wizards_staff celestial_saddle prayer_beads sanctified_shroud"),
+		path("Illuminate","keeper_of_the_light_illuminate",274,nil,"dc_boots_of_bearing","octarine_core wind_waker ultimate_scepter","wind_lace ring_of_regen fluffy_hat","celestial_saddle wizards_staff prayer_beads sanctified_shroud"),
+		path("Blinding Light","keeper_of_the_light_blinding_light",150,nil,"boots","octarine_core wind_waker ultimate_scepter","wind_lace void_stone ring_of_regen","sanctified_shroud wizards_staff"),
+	},
+	kez={
+		path("Falcon Rush","kez_falcon_rush",896,4.4,"treads_of_ermacor","greater_crit satanic dc_trident","blades_of_attack gloves boots_of_elves","resonant_uchigatana blade_dance tag_team juxtapose"),
+		path("Shodo Sai","kez_shodo_sai",527,1.7,"treads_of_ermacor","greater_crit satanic dc_trident","blades_of_attack gloves boots_of_elves","resonant_uchigatana blade_dance kraws_old_faithful juxtapose"),
+		path("Kazurai Katana","kez_kazurai_katana",276,nil,"treads_of_ermacor","greater_crit satanic echo_sabre","blades_of_attack gloves lifesteal","blade_dance tag_team juxtapose"),
+		path("Talon Toss","kez_talon_toss",258,nil,"power_treads","greater_crit satanic dc_trident","blades_of_attack gloves boots_of_elves","kraws_old_faithful blade_dance jaw_of_the_vile tag_team"),
+	},
+	kunkka={
+		path("Ghostship","kunkka_ghostship",1513,4.1,"berserkers_sabatons","ultimate_scepter octarine_core dc_spell_prism","blades_of_attack chainmail phase_boots","captains_wheel tiny_boat claddish_cutlass sea_legs"),
+		path("Tidebringer","kunkka_tidebringer",1353,-1.3,"berserkers_sabatons","greater_crit ristuls_devotion echo_sabre","blades_of_attack chainmail phase_boots","claddish_cutlass captains_wheel tiny_boat tag_team"),
+		path("Torrent","kunkka_torrent",1154,-3.7,"phase_boots","ultimate_scepter octarine_core ristuls_devotion","blades_of_attack chainmail phase_boots","captains_wheel tiny_boat sea_legs claddish_cutlass"),
+	},
+	largo={
+		path("Croak of Genius","largo_croak_of_genius",188,nil,"guardian_greaves","ultimate_scepter ristuls_devotion kaya_and_sange","ring_of_basilius wind_lace wizard_hat","stomping_metronome swan_song_score frogling_flippers"),
+		path("Frogstomp","largo_frogstomp",186,nil,"guardian_greaves","ultimate_scepter ristuls_devotion kaya_and_sange","ring_of_basilius wizard_hat arcane_boots","stomping_metronome frogling_flippers swan_song_score"),
+		path("Island Elixir","largo_healing_song",163,nil,"guardian_greaves","ultimate_scepter ristuls_devotion wind_waker","ring_of_basilius wizard_hat wind_lace","stomping_metronome frogling_flippers"),
+		path("Bullbelly Blitz","largo_fight_song",161,nil,"guardian_greaves","ultimate_scepter kaya_and_sange ristuls_devotion","ring_of_basilius wind_lace wizard_hat","stomping_metronome swan_song_score frogling_flippers"),
+	},
+	legion_commander={
+		path("Gladiators, Unite!","legion_commander_gladiators_unite",7532,4,"berserkers_sabatons","greater_crit ristuls_devotion satanic","blades_of_attack chainmail gloves","commanders_warhorn stonehall_gauntlet bronze_legion_emblem pyrebrand"),
+		path("Moment of Courage","legion_commander_moment_of_courage",3843,-1.3,"berserkers_sabatons","greater_crit satanic ristuls_devotion","blades_of_attack chainmail gloves","stonehall_gauntlet commanders_warhorn bronze_legion_emblem pyrebrand"),
+		path("Overwhelming Odds","legion_commander_overwhelming_odds",1520,-10,"berserkers_sabatons","greater_crit ristuls_devotion satanic","blades_of_attack chainmail phase_boots","bronze_legion_emblem stonehall_gauntlet commanders_warhorn pyrebrand"),
+		path("Press The Attack","legion_commander_press_the_attack",1144,-8,"berserkers_sabatons","ultimate_scepter greater_crit ristuls_devotion","blades_of_attack chainmail phase_boots","pyrebrand stonehall_gauntlet commanders_warhorn bronze_legion_emblem"),
+	},
+	lina={
+		path("Fiery Soul","lina_fiery_soul",1623,4.1,"power_treads","greater_crit hydras_breath satanic","gloves robe blades_of_attack","smoldering_soul brightest_core dancing_dragon lightning_hands"),
+		path("Laguna Blade","lina_laguna_blade",1359,-1.8,"power_treads","octarine_core ultimate_scepter wind_waker","robe void_stone gloves","splintered_bolt dancing_dragon brightest_core smoldering_soul"),
+		path("Dragon Slave","lina_dragon_slave",1033,-4,"power_treads","octarine_core ultimate_scepter greater_crit","robe gloves void_stone","dancing_dragon brightest_core splintered_bolt smoldering_soul"),
+		path("Light Strike Array","lina_light_strike_array",953,-0.2,"power_treads","octarine_core ultimate_scepter greater_crit","robe void_stone gloves","dancing_dragon brightest_core smoldering_soul splintered_bolt"),
+	},
+	marci={
+		path("Unleash","marci_unleash",1646,0.9,"berserkers_sabatons","greater_crit ultimate_scepter satanic","blades_of_attack gloves chainmail","tempest_wraps royal_escort_sash springstep_boots tag_team"),
+		path("Bodyguard","marci_bodyguard",789,0.5,"berserkers_sabatons","greater_crit ultimate_scepter satanic","blades_of_attack gloves chainmail","royal_escort_sash tempest_wraps springstep_boots tag_team"),
+		path("Bodyguard и Unleash","marci_bodyguard",379,3.7,"berserkers_sabatons","greater_crit ultimate_scepter satanic","blades_of_attack gloves chainmail","tempest_wraps royal_escort_sash springstep_boots tag_team"),
+	},
+	mars={
+		path("Arena Of Blood","mars_arena_of_blood",3418,2.8,"berserkers_sabatons","ultimate_scepter ristuls_devotion dc_spell_prism","blades_of_attack chainmail ring_of_health","colosseum legion_standard boomstick total_rebuke"),
+		path("Spear of Mars","mars_spear",736,-3,"berserkers_sabatons","ultimate_scepter ristuls_devotion dc_spell_prism","blades_of_attack chainmail gloves","boomstick colosseum legion_standard total_rebuke"),
+		path("Bulwark","mars_bulwark",585,-3.7,"berserkers_sabatons","ultimate_scepter ristuls_devotion dc_spell_prism","blades_of_attack chainmail phase_boots","legion_standard colosseum total_rebuke boomstick"),
+		path("God's Rebuke","mars_gods_rebuke",926,-4.5,"berserkers_sabatons","ultimate_scepter ristuls_devotion dc_spell_prism","blades_of_attack chainmail lifesteal","total_rebuke colosseum legion_standard boomstick"),
+	},
+	mirana={
+		path("Solar Flare","mirana_solar_flare",795,2.5,"treads_of_ermacor","greater_crit hydras_breath satanic","gloves boots_of_elves power_treads","sunburst_quiver moonstrider_saddle starcallers_sight moonlit_fletching"),
+		path("Starstorm","mirana_starfall",314,nil,"treads_of_ermacor","greater_crit ultimate_scepter octarine_core","gloves boots_of_elves power_treads","starcallers_sight sunburst_quiver moonstrider_saddle moonlit_fletching"),
+		path("Leap","mirana_leap",276,nil,"treads_of_ermacor","greater_crit hydras_breath satanic","gloves boots_of_elves blades_of_attack","moonstrider_saddle sunburst_quiver gatling_core eldwurms_heart"),
+		path("Sacred Arrow","mirana_arrow",228,nil,"treads_of_ermacor","greater_crit ultimate_scepter hydras_breath","gloves boots_of_elves blade_of_alacrity","moonlit_fletching sunburst_quiver moonstrider_saddle starcallers_sight"),
+	},
+	muerta={
+		path("Gunslinger","muerta_gunslinger",1582,1.1,"treads_of_ermacor","greater_crit hydras_breath mjollnir","gloves blades_of_attack robe","deadeye_flintlocks veilwalkers_shroud gatling_core lightning_hands"),
+		path("Pierce the Veil","muerta_pierce_the_veil",1360,0.4,"treads_of_ermacor","greater_crit hydras_breath mjollnir","gloves blades_of_attack robe","veilwalkers_shroud deadeye_flintlocks gatling_core lightning_hands"),
+		path("Dead Shot","muerta_dead_shot",502,-3.7,"power_treads","greater_crit hydras_breath mjollnir","gloves blades_of_attack robe","deadeye_flintlocks veilwalkers_shroud restless_round gatling_core"),
+		path("The Calling","muerta_the_calling",441,-0.2,"treads_of_ermacor","greater_crit hydras_breath mjollnir","gloves blades_of_attack robe","veilwalkers_shroud deadeye_flintlocks revenant_charm restless_round"),
+	},
+	oracle={
+		path("False Promise","oracle_false_promise",527,3.8,"guardian_greaves","octarine_core dc_spell_prism wind_waker","wizard_hat wind_lace void_stone","false_prophets_manuscripts pyromancers_flint fatespinners_threads wheel_of_fortune"),
+		path("Purifying Flames","oracle_purifying_flames",297,nil,"guardian_greaves","octarine_core wind_waker dc_spell_prism","wizard_hat void_stone ring_of_basilius","pyromancers_flint false_prophets_manuscripts fatespinners_threads froglings"),
+		path("Fate's Edict","oracle_fates_edict",226,nil,"guardian_greaves","octarine_core ultimate_scepter wind_waker","wizard_hat void_stone wind_lace","fatespinners_threads false_prophets_manuscripts pyromancers_flint wheel_of_fortune"),
+		path("Fortune's End","oracle_fortunes_end",215,nil,"guardian_greaves","octarine_core ultimate_scepter dc_spell_prism","wizard_hat void_stone wind_lace","wheel_of_fortune false_prophets_manuscripts pyromancers_flint fatespinners_threads"),
+	},
+	shredder={
+		path("Chakram","shredder_chakram",1920,5.4,"guardian_greaves","kaya_and_sange wind_waker octarine_core","wizard_hat ring_of_basilius arcane_boots","warped_saw barbed_plate nishai_totem death_ward"),
+		path("Reactive Armor","shredder_reactive_armor",540,-6.5,"guardian_greaves","kaya_and_sange ultimate_scepter dc_arcanists_armor","wizard_hat ring_of_basilius arcane_boots","barbed_plate warped_saw nishai_totem lifeline_chain"),
+		path("Timber Chain","shredder_timber_chain",356,nil,"guardian_greaves","kaya_and_sange octarine_core ultimate_scepter","ring_of_basilius wizard_hat arcane_boots","lifeline_chain whirlwind_rig warped_saw nishai_totem"),
+		path("Whirling Death","shredder_whirling_death",771,-5.8,"guardian_greaves","kaya_and_sange octarine_core wind_waker","wizard_hat ring_of_basilius arcane_boots","whirlwind_rig warped_saw nishai_totem barbed_plate"),
+	},
+	snapfire={
+		path("Lil' Shredder","snapfire_lil_shredder",8109,1.8,"treads_of_ermacor","greater_crit dc_ballista satanic","blades_of_attack belt_of_strength gloves","spread_shooter dragon_shells moon_glaive autocannon"),
+	},
+	sniper={
+		path("Headshot","sniper_headshot",2454,-0.2,"treads_of_ermacor","greater_crit hydras_breath satanic","gloves blades_of_attack boots_of_elves","flak_bombs drum_magazine training_scope gatling_core"),
+		path("Take Aim","sniper_take_aim",2241,1,"treads_of_ermacor","greater_crit hydras_breath satanic","gloves blades_of_attack boots_of_elves","drum_magazine training_scope gatling_core flak_bombs"),
+		path("Assassinate","sniper_assassinate",1503,-1,"treads_of_ermacor","greater_crit hydras_breath satanic","gloves blades_of_attack boots_of_elves","training_scope flak_bombs drum_magazine gatling_core"),
+		path("Shrapnel","sniper_shrapnel",1305,-0.4,"treads_of_ermacor","greater_crit hydras_breath satanic","gloves blades_of_attack boots_of_elves","flak_bombs training_scope drum_magazine sawed_off_barrel"),
+	},
+	spirit_breaker={
+		path("Charge of Darkness","spirit_breaker_charge_of_darkness",807,0.2,"phase_boots","ultimate_scepter octarine_core dc_trident","blades_of_attack chainmail phase_boots","frenzied_whistle imperators_regalia heavy_dice planeshifting_gauntlets"),
+		path("Greater Bash","spirit_breaker_greater_bash",471,-2.5,"phase_boots","ultimate_scepter dc_trident octarine_core","blades_of_attack chainmail phase_boots","heavy_dice frenzied_whistle imperators_regalia planeshifting_gauntlets"),
+		path("Bulldoze","spirit_breaker_bulldoze",344,nil,"phase_boots","ultimate_scepter octarine_core dc_trident","blades_of_attack chainmail phase_boots","imperators_regalia frenzied_whistle heavy_dice proximity_mine"),
+		path("Nether Strike","spirit_breaker_nether_strike",247,nil,"phase_boots","ultimate_scepter octarine_core dc_trident","blades_of_attack chainmail phase_boots","planeshifting_gauntlets heavy_dice frenzied_whistle imperators_regalia"),
+	},
+	techies={
+		path("Proximity Mines","techies_land_mines",331,nil,"guardian_greaves","octarine_core wind_waker dc_spell_prism","void_stone wizard_hat wind_lace","bombastic_ordnance spare_coil aggrons_lucky_tibia cluster_charge"),
+		path("Sticky Bomb","techies_sticky_bomb",299,nil,"dc_force_boots","octarine_core dc_trident wind_waker","void_stone wizard_hat wind_lace","cluster_charge bombastic_ordnance spare_coil death_ward"),
+		path("Reactive Tazer","techies_reactive_tazer",228,nil,"guardian_greaves","octarine_core wind_waker dc_spell_prism","void_stone wizard_hat fluffy_hat","spare_coil cluster_charge bombastic_ordnance"),
+		path("Blast Off!","techies_suicide",167,nil,"guardian_greaves","octarine_core wind_waker dc_spell_prism","wind_lace wizard_hat fluffy_hat","medic_spring cluster_charge bombastic_ordnance"),
+	},
+	troll_warlord={
+		path("Fervor","troll_warlord_fervor",1163,3.1,"treads_of_ermacor","greater_crit satanic watchers_gaze","blades_of_attack lifesteal gloves","rage_band blade_dance tag_team hypnotic_salts"),
+		path("Battle Trance","troll_warlord_battle_trance",1099,4.7,"berserkers_sabatons","greater_crit satanic watchers_gaze","blades_of_attack lifesteal gloves","hypnotic_salts rage_band blade_dance tag_team"),
+		path("Berserker's Rage","troll_warlord_berserkers_rage",601,3.8,"treads_of_ermacor","greater_crit satanic watchers_gaze","blades_of_attack lifesteal gloves","rage_band tag_team blade_dance hypnotic_salts"),
+		path("Whirling Axes (Melee)","troll_warlord_whirling_axes",2272,-5.4,"treads_of_ermacor","ultimate_scepter greater_crit dc_spell_prism","blades_of_attack gloves lifesteal","berserkers_kit trick_hatchets berserkers_blood hypnotic_salts"),
+	},
+	ursa={
+		path("Fury Swipes","ursa_fury_swipes",830,2.7,"treads_of_ermacor","greater_crit satanic echo_sabre","blades_of_attack lifesteal gloves","bear_scouts_sash sharp_shredders dirty_claws rampage_paws"),
+		path("Enrage","ursa_enrage",426,-2.4,"treads_of_ermacor","greater_crit ultimate_scepter satanic","blades_of_attack gloves lifesteal","rampage_paws bear_scouts_sash dirty_claws sharp_shredders"),
+		path("Overpower","ursa_overpower",325,nil,"berserkers_sabatons","greater_crit satanic bfury","blades_of_attack lifesteal gloves","sharp_shredders bear_scouts_sash rampage_paws dirty_claws"),
+		path("Earthshock","ursa_earthshock",254,nil,"treads_of_ermacor","greater_crit satanic ultimate_scepter","blades_of_attack gloves lifesteal","dirty_claws rampage_paws sharp_shredders bear_scouts_sash"),
+	},
+	venomancer={
+		path("Snakekiss","venomancer_snakekiss",608,1.4,"dc_boots_of_bearing","octarine_core wind_waker ultimate_scepter","wind_lace fluffy_hat ring_of_regen","serpent_locket spiteblood_gland miasma_fang caustic_finale"),
+		path("Noxious Plague","venomancer_noxious_plague",602,1.5,"dc_boots_of_bearing","ultimate_scepter octarine_core wind_waker","wind_lace void_stone ring_of_regen","spiteblood_gland miasma_fang serpent_locket fatal_bonds"),
+		path("Plague Ward","venomancer_plague_ward",486,-2.6,"dc_boots_of_bearing","octarine_core wind_waker ultimate_scepter","wind_lace ring_of_regen void_stone","nesting_urn miasma_fang serpent_locket spiteblood_gland"),
+		path("Venomous Gale","venomancer_venomous_gale",312,nil,"dc_boots_of_bearing","octarine_core ultimate_scepter wind_waker","wind_lace ring_of_regen void_stone","miasma_fang spiteblood_gland fatal_bonds serpent_locket"),
+	},
+	void_spirit={
+		path("Astral Step","void_spirit_astral_step",1051,2.2,"treads_of_ermacor","dc_trident greater_crit octarine_core","belt_of_strength gloves power_treads","dimensional_blade aether_echoes reverberating_gloves fire_remnant"),
+		path("Resonant Pulse","void_spirit_resonant_pulse",631,-0.9,"treads_of_ermacor","dc_trident greater_crit ultimate_scepter","gloves belt_of_strength power_treads","reverberating_gloves dimensional_blade aether_echoes nishai_totem"),
+		path("Aether Remnant","void_spirit_aether_remnant",481,-2.5,"treads_of_ermacor","dc_trident greater_crit octarine_core","gloves belt_of_strength power_treads","aether_echoes dimensional_blade reverberating_gloves fire_remnant"),
+		path("Dissimilate","void_spirit_dissimilate",416,-0.7,"treads_of_ermacor","dc_trident greater_crit octarine_core","belt_of_strength gloves power_treads","dimensional_blade aether_echoes rift_aid_kit reverberating_gloves"),
+	},
+	windrunner={
+		path("Focus Fire","windrunner_focusfire",2930,3.8,"power_treads","greater_crit hydras_breath satanic","gloves belt_of_strength power_treads","scattering_prism bladed_fletchettes kazurai_katana sunbreeze_twine"),
+		path("Windrun","windrunner_windrun",1036,-2.8,"power_treads","greater_crit hydras_breath satanic","gloves belt_of_strength power_treads","bladed_fletchettes scattering_prism behemoths_sinew moon_glaive"),
+		path("Powershot","windrunner_powershot",576,-9.1,"power_treads","greater_crit hydras_breath satanic","belt_of_strength gloves power_treads","behemoths_sinew scattering_prism bladed_fletchettes kazurai_katana"),
+	},
+}
 end

@@ -26,10 +26,13 @@ local function toggle(id,label,value)
 	return a
 end
 ui.adaptive=toggle("Adaptive Build",tr("Адаптивная сборка","Adaptive build"),true)
+ui.meta=toggle("Battlepass hero builds",tr("Мета Battlepass.ru","Battlepass.ru builds"),true)
+ui.meta:ToolTip(tr("Сборки «Безумия» от 17.12.2026. Смена плана по сувенирам и примочкам. Помятыш может предложить улучшение. Нужна адаптивная сборка.",
+	"Insanity builds from 17 Dec 2026. Adapts to souvenirs and augments, including Crumpy's upgrades. Requires Adaptive build."))
 ui.history=toggle("Local build history",tr("Личная статистика на ПК","Local build history"),true)
 ui.history:ToolTip(tr("Учитываются только ваши завершённые матчи с подтверждённым результатом. Отключение останавливает запись и использование истории.","Only confirmed outcomes count. Disable to stop saving and using local history."))
 local rows,last={},{}
-for i=1,10 do
+for i=1,11 do
 	local id="Build row "..i
 	rows[i]=group:Find(id) or group:Label(id)
 	rows[i]:Visible(false)
@@ -88,7 +91,7 @@ local function option(id,ru,tip,en)
 	a:ForceLocalization(tr(ru,id))
 	a:ToolTip(tr(tip,en))
 	a:SetCallback(function()
-		B._emp_sock_sig,B._npc_board_c=nil,nil
+		B._emp_sock_sig,B._npc_board_c,B.loadout_cache=nil,nil,nil
 		if B.release_shop then B.release_shop() end
 	end)
 	return a
@@ -216,6 +219,10 @@ local function show_plan(job)
 	local focus=c.role=="frontline" and tr("защита","frontline") or c.role=="support" and tr("поддержка","support")
 		or c.focus=="attack" and tr("атаки","attacks") or tr("заклинания","spells")
 	show(1,title(h).." · "..focus.." · "..(bias.live and "DC Brain "..(stats.games or 0) or tr("встроенный план","offline plan")))
+	local route=bias.meta
+	show(11,route and ("Battlepass · "..route.skill),route and (
+		list(route.items).."\n"..(route.boot and title(route.boot) or tr("Обувь по ситуации","Adaptive boots")).."\n"..list(route.relics).."\n"..
+		tr("Забегов · ","Runs · ")..route.n..(route.delta and string.format(" · %+.1f pp",route.delta) or tr(" · мало данных"," · limited data"))))
 	show(2,(job.picked and job.picked[1] and tr("Купить · ","Buy · ") or tr("Копить · ","Save · "))..
 		(goal and title(goal) or p and title(p.kind or "offer") or tr("ждём выбор","waiting")))
 	local reasons={health="защита",mana="мана",mobility="мобильность",damage="урон",spells="заклинания",speed="скорость атак",upgrade="улучшение",finish="завершение сборки",priority="ваш выбор"}
@@ -282,6 +289,11 @@ function B.reset_forecast()
 	for i=1,#rows do show(i,nil) end
 	if current then current.want:Visible(false);current.ban:Visible(false);current=nil end
 end
+ui.meta:SetCallback(function()
+	B.loadout_cache=nil
+	if B.release_shop then B.release_shop() end
+	B.reset_forecast()
+end)
 ui.adaptive:SetCallback(function()
 	if B.release_shop then B.release_shop() end
 	B.reset_forecast()
@@ -292,7 +304,10 @@ function B.preview_hero()
 	if a and prior~=a and ui.adaptive:Get() then
 		for i=2,#rows do show(i,nil) end
 		show(1,title(a.hero).." · "..tr("до лавки","preview"))
-		show(4,list(B.offline_core[a.hero]))
+		local bias=B.loadout(a.hero)
+		local meta=bias and bias.meta
+		show(4,list(meta and meta.items or B.offline_core[a.hero]))
+		show(11,meta and ("Battlepass · "..meta.skill),meta and list(meta.relics))
 	end
 end
 end

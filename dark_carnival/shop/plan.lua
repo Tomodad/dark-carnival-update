@@ -320,7 +320,10 @@ local function lto_option(entry, prof, v, is_bot)
 			if w<0 then fit=0;break end
 			extra=extra+w
 		end
-		entry.is_good_souvenir = fit>=0.95 and (tier == "S" or tier == "A" or tier == "B" or wr_good)
+		local rank=B.meta_rank(prof,relic)
+		entry.souvenir_rank=rank
+		if rank and fit>=0.9 then val=val*(1+(rank==1 and 0.45 or 0.18)*prof.bias.confidence) end
+		entry.is_good_souvenir = fit>=0.95 and (tier == "S" or tier == "A" or tier == "B" or wr_good or rank==1)
 		val=val*fit+math.min(val*0.25,extra)
 		if fit>0 and ACH.relic_mode() and ACH.souvenir_mode() and not ACH.has_souvenir(relic) then
 			local rnd = B.current_round and B.current_round() or 0
@@ -534,6 +537,22 @@ function B.finish_value(o,net,money,lambda)
     return net + (lambda or 0)*o.cost
 end
 
+-- Protect a ready upgrade when buying an optional souvenir would break
+-- its budget. Collection objectives and the primary souvenir keep their value.
+function B.compare_reward(best,net,finish,value,money,lambda,ctx)
+	if not (ctx and ctx.prof and ctx.prof.bias and ctx.prof.bias.meta and best and finish and value
+		and best.item and best.item:find("^item_dark_carnival_relic_") and best.tag~="ach_souvenir"
+		and not best.pinned and not best.is_ach_relic and best.cost and finish.aug_fit~="curse") then return best end
+	local need=math.max(finish.cost,finish.parts_sum or 0)
+	if best.cost+need<=money then return best end
+	local priority=finish.pinned or B.wanted(finish.item) or ctx.finish==finish.item
+	local core=ctx.prof.bias.meta_index[finish.item] or finish.is_core
+	local cost=(net or 0)+(lambda or 0)*best.cost
+	local threshold=best.souvenir_rank==1 and 1.15 or best.souvenir_rank and 0.90 or 0.70
+	if priority or (core and value>=cost*threshold) then return finish end
+	return best
+end
+
 function B.compare_scroll(best,net,finish,value,money,lambda)
     if not (best and best.kind=="scroll" and finish and value and best.cost) then return best end
     local need=math.max(finish.cost,finish.parts_sum or 0)
@@ -708,7 +727,7 @@ function B.plan_shop(options, money, state, prof, job)
 		end
 		options=remaining
 	end
-	local check_scroll=job.specials and job.specials.scrolls and #job.specials.scrolls>0
+	local check_scroll=(job.specials and job.specials.scrolls and #job.specials.scrolls>0) or (prof and prof.bias and prof.bias.meta)
 	local function choose()
 		local finish,finish_value
 		state.money = money
@@ -768,8 +787,10 @@ function B.plan_shop(options, money, state, prof, job)
 			end
 		end
 		if not best then return false end
+		local initial=best
+		best=B.compare_reward(best,best_net,finish,finish_value,money,lam,ctx)
 		best=B.compare_scroll(best,best_net,finish,finish_value,money,lam)
-		if best.kind==nil and not best.scroll_check and not best.is_ach_relic and not best.is_ach_relic_part then
+		if best.kind==nil and best==initial and not best.scroll_check and not best.is_ach_relic and not best.is_ach_relic_part then
 			best=B.best_pair(cards,best,money,state,ctx,eff_lambda)
 		end
 		best.order, best.replaced_then = #picked + 1, best.replaced_now
@@ -830,6 +851,7 @@ function B.plan_shop(options, money, state, prof, job)
 				end
 			end
 			if best_left then
+				best_left=B.compare_reward(best_left,best_gain,finish,finish_value,money,0,ctx)
 				best_left=B.compare_scroll(best_left,best_gain,finish,finish_value,money,0)
 				if best_left==finish then best_gain=finish_value end
 				Log.Write(string.format("[Build] Финальная лавка: тратим остаток (%dg) на %s (+%d)",
