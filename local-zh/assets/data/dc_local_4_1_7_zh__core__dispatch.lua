@@ -19,35 +19,63 @@ local function new_snapshot()
 	generation = generation + 1
 	tick.frame,tick.empty_slots,tick.side_check,tick.live_indices = generation,{},nil,{}
 end
--- Do not dereference cached Panorama panels in the frame that tears down
--- DotaHud. Keep lifecycle, orders, GC and reload callbacks available.
+-- End of match can also be a manual exit or a server timeout. Do not
+-- touch Panorama during teardown. Only the four periodic handlers pause.
 local function dashboard_ready()
-	local p=Panorama.GetPanelByName("DotaDashboard",false)
+	local p = Panorama.GetPanelByName("DotaDashboard", false)
 	return p and p:IsValid() and p:IsVisible()
 end
-function tick.wait_for_dashboard(t)
-	local start=tick.leaving_at
-	if not start then return false end
-	local age=t-start
-	if age>=0 and age<2.5 then
-		if age<0.35 or t<(tick.exit_poll_at or 0) then return true end
-		tick.exit_poll_at=t+0.12
-		local ok,playing=pcall(Engine.IsInGame)
-		if not ok then return true end
-		if playing then
-			local got,state=pcall(GameRules.GetGameState)
-			local gs=Enum.GameState
-			if not got or not (state==gs.DOTA_GAMERULES_STATE_HERO_SELECTION or state==gs.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS) then return true end
-		else
-			local read,ready=pcall(dashboard_ready)
-			if not read or not ready then tick.dash_since=nil;return true end
-			tick.dash_since=tick.dash_since or t
-			if t-tick.dash_since<0.25 then return true end
+-- A request can fail while still connected. Only OnGameEnd confirms teardown.
+local ended = false
+local function resume_target()
+	local playing = Engine.IsInGame()
+	if playing == false then
+		if dashboard_ready() then return "dashboard" end
+	elseif playing == true then
+		local state = GameRules.GetGameState()
+		local gs = Enum.GameState
+		if state == nil then return end
+		if not ended and state == (scope.STATE_POST_GAME or gs.DOTA_GAMERULES_STATE_POST_GAME) then
+			return "retry"
 		end
+		if state == gs.DOTA_GAMERULES_STATE_HERO_SELECTION
+			or state == gs.DOTA_GAMERULES_STATE_STRATEGY_TIME
+			or state == gs.DOTA_GAMERULES_STATE_PRE_GAME
+			or state == gs.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS then return "match" end
 	end
-	tick.leaving_at,tick.exit_poll_at,tick.dash_since=nil,nil,nil
+end
+local function reset_wait(t)
+	tick.leaving_at, tick.exit_poll_at = t, nil
+	tick.dash_since, tick.exit_target = nil, nil
+end
+local function begin_exit(t)
+	ended = true
+	reset_wait(t)
+	Log.Write("[DC-Guard] OnGameEnd: pause UI")
+end
+function tick.wait_for_dashboard(t)
+	local start = tick.leaving_at
+	if not start then return false end
+	if t < start then reset_wait(t); return true end
+	if t - start < 2.5 or t < (tick.exit_poll_at or 0) then return true end
+	local gap = tick.exit_poll_at and t - tick.exit_poll_at > 0.6
+	tick.exit_poll_at = t + 0.2
+	local ok, target = pcall(resume_target)
+	if not ok or not target then
+		tick.dash_since, tick.exit_target = nil, nil
+		return true
+	end
+	if gap or target ~= tick.exit_target then
+		tick.exit_target, tick.dash_since = target, t
+		return true
+	end
+	if t - tick.dash_since < 0.75 then return true end
+	ended = false
+	reset_wait(nil)
+	Log.Write("[DC-Guard] resume UI: " .. target)
 	return false
 end
+Log.Write("[DC-Guard] postgame v1 loaded")
 
 local __err_at = {}
 -- Time per handler: one call over 50 ms is written to the log (once in 5 s each), and so is a handler that
@@ -64,6 +92,7 @@ for name in pairs(__names) do
 	end
 	local ui_tick=name=="OnUpdate" or name=="OnUpdateEx" or name=="OnFrame" or name=="OnDraw"
 	suite[name] = function(...)
+		if name == "OnGameEnd" then begin_exit(os.clock()) end
 		if ui_tick and tick.leaving_at and tick.wait_for_dashboard(os.clock()) then return end
 		local result
 		local nested = name == "OnUpdate" and tick.frame ~= nil

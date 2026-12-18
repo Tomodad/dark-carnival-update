@@ -745,10 +745,7 @@ end
 -- Auto-captures hovered (i) achievement tooltips in Main Menu while mouse is still over them.
 -- Uses a hidden Panorama Label bridge so JS can pass DOTAHeroImage/DOTAItemImage/DOTAAbilityImage data cleanly to Lua.
 local last_tip_times = {}
-local seen_inactive_tips = {}
-local scanned_inactive_panels = setmetatable({}, {__mode = "k"})
 local last_fb_probe_t = 0
-local tip_bridge_lbl = nil
 
 local JS_READ_ACH_TOOLTIP = [[
 (function(){
@@ -852,7 +849,7 @@ local function quick_tip_header(root_p)
 end
 
 function M.capture_live_tooltip(force_all)
-	if not (Panorama and Panorama.GetPanelByName) then return false end
+	if routines.leaving_at or not (Panorama and Panorama.GetPanelByName) then return false end
 	local now = os.clock()
 	local tip_root = p_call(Panorama.GetPanelByName, "Tooltips", false)
 	if not tip_root or not p_call(tip_root.IsValid, tip_root) then return false end
@@ -872,13 +869,15 @@ function M.capture_live_tooltip(force_all)
 			if pid == "__dc_ach_bridge" then
 				if not bridge_found then
 					bridge_found = ch
-				else
+				elseif force_all then
 					-- Remove duplicate bridge labels left by older hot-reloads
 					p_call(ch.DeleteAsync, ch, 0)
 				end
 			elseif pt:find("DarkCarnivalAchievement", 1, true) or pid:find("DarkCarnivalAchievement", 1, true) or cls_str:find("AchievementTooltip", 1, true) then
 				local active = cls_str:find("TooltipVisible", 1, true) ~= nil
-				candidates[#candidates + 1] = {panel = ch, active = active, vis = vis}
+				if force_all or (active and vis) then
+					candidates[#candidates + 1] = {panel = ch, active = active}
+				end
 			end
 		end
 	end
@@ -888,15 +887,19 @@ function M.capture_live_tooltip(force_all)
 		if fb and p_call(fb.IsValid, fb) then
 			local cls = p_call(fb.GetClassList, fb) or {}
 			local cls_str = type(cls) == "table" and table.concat(cls, " ") or ""
-			candidates[1] = {panel = fb, active = cls_str:find("TooltipVisible", 1, true) ~= nil, vis = p_call(fb.IsVisible, fb) == true}
+			local active = cls_str:find("TooltipVisible", 1, true) ~= nil
+			if force_all or (active and p_call(fb.IsVisible, fb) == true) then
+				candidates[1] = {panel = fb, active = active}
+			end
 		end
 	end
-	if #candidates == 0 and not force_all then return false end
+	if #candidates == 0 or routines.leaving_at then return false end
 
-	-- Reuse single bridge label across hot-reloads
+	-- Resolve the bridge under the current root; never reuse a previous scene's handle.
+	local tip_bridge_lbl
 	if bridge_found and p_call(bridge_found.IsValid, bridge_found) then
 		tip_bridge_lbl = bridge_found
-	elseif not (tip_bridge_lbl and p_call(tip_bridge_lbl.IsValid, tip_bridge_lbl)) then
+	else
 		local existing = p_call(tip_root.FindChildTraverse, tip_root, "__dc_ach_bridge")
 		if existing and p_call(existing.IsValid, existing) then
 			tip_bridge_lbl = existing
@@ -905,31 +908,16 @@ function M.capture_live_tooltip(force_all)
 		end
 	end
 
-	-- Prefer active (TooltipVisible) candidates; never re-walk already-scanned inactive panels on passive ticks
-	local has_active = false
-	for _, c in ipairs(candidates) do
-		if c.active then has_active = true break end
-	end
-
 	local captured_any = false
 	local changed = false
 	for _, c in ipairs(candidates) do
 		local ach_tip = c.panel
-		local should_inspect = force_all or c.active or (not has_active and not scanned_inactive_panels[ach_tip])
-		if should_inspect and not force_all then
-			-- Cheap header-only pre-check (skips walking 186+ souvenir icons when tooltip was already captured recently)
+		if routines.leaving_at then break end
+		local should_inspect = true
+		if not force_all then
 			local qt, qp = quick_tip_header(ach_tip)
-			if not c.active then
-				scanned_inactive_panels[ach_tip] = true
-				if qt == "" then should_inspect = false end
-			end
-			if should_inspect and qt ~= "" then
-				local qsig = qt .. ":" .. qp
-				if c.active and (now - (last_tip_times[qsig] or 0)) < 12.0 then
-					should_inspect = false
-				elseif not c.active and seen_inactive_tips[qsig] then
-					should_inspect = false
-				end
+			if qt ~= "" and now - (last_tip_times[qt .. ":" .. qp] or 0) < 12.0 then
+				should_inspect = false
 			end
 		end
 		if should_inspect then
@@ -977,16 +965,7 @@ function M.capture_live_tooltip(force_all)
 				local tip_key = tostring(title_txt ~= "" and title_txt or entry_cnt)
 				local qsig = tip_key .. ":" .. tostring(prog_txt)
 				local sig = qsig .. ":" .. tostring(entry_cnt)
-				local allow = false
-				if force_all then
-					allow = true
-				elseif c.active then
-					allow = (now - (last_tip_times[sig] or 0)) >= 12.0
-				elseif not seen_inactive_tips[sig] then
-					seen_inactive_tips[sig] = true
-					seen_inactive_tips[qsig] = true
-					allow = true
-				end
+				local allow = not routines.leaving_at and (force_all or now - (last_tip_times[sig] or 0) >= 12.0)
 				if allow then
 					last_tip_times[sig] = now
 					last_tip_times[qsig] = now

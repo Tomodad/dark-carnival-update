@@ -9,6 +9,12 @@
 
 升级上游时，先对照 `modern/augments` 及 `shop/plan`、`shop/final`、`shop/buyer` 的同类逻辑，避免叠加重复规则；合并后重新生成校验清单。
 
+## 赛后界面保护（DC-Guard v1）
+
+收到 `OnGameEnd` 后暂停界面相关的周期回调，至少等待 2.5 秒，再确认大厅或下一局状态连续稳定 0.75 秒后恢复。成就模块不再自动采集隐藏提示面板。
+
+在 `debug.log` 搜索 `[DC-Guard]`：`postgame v1 loaded` 表示本次启动已加载补丁；`OnGameEnd: pause UI` 表示赛后暂停；`resume UI: dashboard` 或 `resume UI: match` 表示恢复。加载记录本身不能证明赛后崩溃已解决。
+
 ## 恢复到已有环境
 
 1. 退出游戏，备份原入口和模块。保留宿主提供的 `assets/JSON.lua`、数据和个人设置。

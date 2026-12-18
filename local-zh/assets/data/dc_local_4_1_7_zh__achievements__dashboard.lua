@@ -103,7 +103,10 @@ local function sync_modes()
 end
 
 local last_sig = ""
+local refresh_pending = false
 local function refresh_status()
+	if routines.leaving_at then refresh_pending = true; return end
+	refresh_pending = false
 	local sv, rl, h5, pend = ACH.counts()
 	local d5_flag = ACH.mode_diff5 and "1" or "0"
 	local sig = string.format("%d:%d:%d:%d:%s", sv, rl, h5, pend, d5_flag)
@@ -140,6 +143,7 @@ end)
 ui.diff5_buy:SetCallback(function() sync_modes() end)
 
 ui.dump:SetCallback(function()
+	if routines.leaving_at then return end
 	sync_modes()
 	ask_gc_event_points(true)
 	if ACH and ACH.capture_live_tooltip then ACH.capture_live_tooltip(true) end
@@ -172,20 +176,22 @@ function ach_mod.OnGCMessage(msg)
 end
 
 function ach_mod.OnFrame()
+	if routines.leaving_at then return end
+	if refresh_pending then refresh_status() end
 	local t = os.clock()
 	if t < next_scan_t then return end
 	next_scan_t = t + 1.2
 	sync_modes()
 	if not (ACH.mode_souvenirs or ACH.mode_relics or ACH.mode_diff5 or (routines.play_switch and routines.play_switch:Get())) then return end
-	local in_game = Engine and Engine.IsInGame and Engine.IsInGame() == true
+	local in_menu = Engine and Engine.IsInGame and Engine.IsInGame() == false
 	if t >= next_gc_ask_t and stats_attempts < 3 then
 		stats_attempts = stats_attempts + 1
 		next_gc_ask_t = t + 6
 		ask_gc_event_points(false)
 		if ACH.gc_ready and ACH.gc_ready.stats then stats_attempts = 3 end
 	end
-	-- Passive tooltip scanner in Main Menu (backup if GC 9144 hasn't responded yet!)
-	if not in_game and ACH and ACH.capture_live_tooltip then
+	-- Only inspect the tooltip being shown, never stale hidden panels.
+	if in_menu and ACH and ACH.capture_live_tooltip then
 		ACH.capture_live_tooltip(false)
 	end
 	refresh_status()
