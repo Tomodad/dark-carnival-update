@@ -3823,6 +3823,31 @@ local function shopChecks3898()
                 sh.offers,sh.counts,sh.state,sh.strategy={y,k},bag.counts,bag,c
                 B.send_lock_item=function(slot,id,want) assert(want and slot==3 and id==k.item,"lost Yasha");return true end
                 assert(B.manage_pins(77) and y.pinned and k.pinned,"pin Kaya alongside Yasha")
+                bag={counts={item_power_treads=1,item_hydras_breath=1,item_dc_trident=1,item_mjollnir=1,item_greater_crit=1},
+                    equipped={},money=1830,free=1,bp_free=3,backpack={}}
+                c=context("arc_warden",r,bag,12)
+                c.income,c.prof.w,c.prof.effect=1800,{},{}
+                local mask={item="item_lifesteal",index=2,price=927}
+                local sat={item="item_satanic",slot=3,cost=5459,parts_sum=5459,mult=1,defer="horizon",
+                    parts={{item="item_reaver",index=0,price=2884},{item="item_claymore",index=1,price=1648},mask}}
+                sh.offers,sh.counts,sh.state,sh.strategy={sat},bag.counts,bag,c
+                assert(not B.saving_value(sat,c,1830) and B.late_mask(c,sat,1830)==mask,"late mask")
+                mask.augments={{rarity=-1}}
+                assert(not B.late_mask(c,sat,1830))
+                mask.augments=nil
+                assert(not B.late_mask(c,sat,926))
+                local job={ctx=c,specials={}}
+                local step=B.plan_shop({sat},1830,B.sim_state(bag),c.prof,job)
+                for i=1,15 do if step() then break end end
+                local pick=assert(job.picked[1],"R12 Satanic skipped")
+                pick=pick.live or pick
+                assert(pick.part_item=="item_lifesteal" and B.next_unowned_part(pick,nil,1830)==mask and B.partial_useful(c,pick,1830,false))
+                bag.free,bag.counts.item_lifesteal,mask.owned=0,1,true
+                assert(not B.late_mask(c,sat,1830))
+                sat.cost,sat.parts_sum=4532,4532
+                by.pin_next,by.pin_tries=0,{}
+                B.send_lock_item=function(slot,id,want) assert(want and slot==3 and id==sat.item);return true end
+                assert(B.manage_pins(903) and sat.pinned,"lost partial Satanic")
             end
             B.send_lock_item,B.is_final_shop,by.pin_next,by.pin_tries=send,final,next_at,tries
             sh.offers,sh.counts,sh.state,sh.strategy=offers,counts,state,strategy
@@ -5134,6 +5159,13 @@ local function heroChecks3897()
         assert(f.aw_hold(hero,{creep(140),creep(-140)},world.t),"opposite melee outside one circle")
         assert(not f.aw_hold(hero,{creep(5)},world.t),"attacker inside both")
         assert(not f.aw_hold(hero,{creep(930)},world.t),"hold without a shot")
+        local edge=creep(NPC.GetAttackRange(hero)+NPC.GetAttackRangeBonus(hero)+15)
+        assert(f.aw_hold(hero,{edge},world.t),"edge range inside both fields")
+        edge.vx=1000
+        assert(not f.aw_hold(hero,{edge},world.t),"do not chase a departing target")
+        local trace
+        f.aw_trace(hero,world.t,"hold",function(_,_,msg) trace=msg end)
+        assert(trace and trace:find("внутри=2 баф=true",1,true),trace)
         hero.mod_list=nil
         assert(not f.aw_hold(hero,pack,world.t),"hold on cast order alone")
         equip("arc_warden",mf)
@@ -5141,6 +5173,9 @@ local function heroChecks3897()
         local boss=unit(450,9000)
         boss.big=true
         ctx=context(boss)
+        ctx.wave_left=1
+        assert(not hb.aw_field_need(hero,{boss},world.t,true,ctx),"field at closing door")
+        ctx.wave_left=nil
         assert(hb.arc_warden(hero,ctx),"boss field")
         world.t=world.t+1.6
         ctx.dodge_pending=true
@@ -5163,6 +5198,22 @@ local function heroChecks3897()
         assert(f.aw_peel(hero,ctx) and used==q and who==pursuers[1].npc,"Flux on pursuer")
         world.t=world.t+2
         assert(not f.aw_peel(hero,ctx,function(ab) return ab~=q end),"passive Spark")
+        equip("arc_warden",e)
+        local run=api.match
+        run.next_order,run.next_think,run.swing,run.last_move,run.anim,run.last_shot=0,0,nil,nil,nil,nil
+        assert(play.arc_cover(hero,pursuers,world.t,4,0.70,false,true) and used==e and where.x<0,"kite cover")
+        assert(not play.arc_cover(hero,pursuers,world.t,4,0.70,false,true),"kite cover spam")
+        equip("arc_warden")
+        local victim=creep(NPC.GetAttackRange(hero)+NPC.GetAttackRangeBonus(hero)+15)
+        victim.ranged=true
+        hero.mod_list={{name="modifier_arc_warden_magnetic_field_attack_speed"}}
+        hb.aw_record_field(-274,0,300,4,world.t)
+        hb.aw_record_field(274,0,300,4,world.t,"clone")
+        hero.attack,hero.move_to=nil,nil
+        run.next_order,run.next_think,run.swing,run.last_move,run.anim,run.last_shot=0,0,nil,nil,nil,nil
+        assert(play.combat_step(hero,{victim},nil,nil,nil,nil,false))
+        assert(hero.attack==victim.npc and not hero.move_to and run.task=="fight","edge shot from overlap")
+        hero.mod_list=nil
         io.stdout:write("4.1.4: Arc field pressure, clone, overlap, melee and pursuit OK\n")
     end
     do

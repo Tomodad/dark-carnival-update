@@ -1702,6 +1702,14 @@ end
 
 -- Read the settled card before sending a toggle. A pending toggle is
 -- optimistic in sync_pin, so only a new HUD read can confirm the result.
+local function keep_late_satanic(o,counts)
+	local c=shop.strategy
+	return o.item=="item_satanic" and o.defer=="horizon" and c and c.round==12
+		and c.six and c.six.flexible and c.six.meta.item_satanic==2
+		and B.same_count(counts,"item_lifesteal")>0 and B.same_count(counts,o.item)==0
+		and not B.excluded(o.item)
+end
+
 function B.reserve_paid_part(t,money,final_s)
 	local req=buyer.part_pin
 	if not req then return false end
@@ -1720,7 +1728,7 @@ function B.reserve_paid_part(t,money,final_s)
 		if t-req.at<1.1 then buyer.next=t+0.12;return true end
 		return finish("карточка сменилась")
 	end
-	if o.defer then return finish("ограничение "..tostring(o.defer)) end
+	if o.defer and not keep_late_satanic(o,shop.counts) then return finish("ограничение "..tostring(o.defer)) end
 	local pending=B.lock_pending and B.lock_pending[o.slot]
 	if pending and pending.item==o.item then
 		if t-req.at>4 then return finish("нет ответа лавки") end
@@ -1808,6 +1816,9 @@ function B.manage_pins(money,reserve)
 			if B.keep_pin(o) then
 				want_map[o]=true
 				manual_slots=manual_slots+1
+			elseif not final_s and not is_banned and not already_have and keep_late_satanic(o,counts) then
+				meta[o].why_pin="Morbid Mask для Satanic"
+				cands[#cands+1]={o=o,pri=paid and 17000 or 5000,premium=true}
 			elseif not final_s and cap_ok and not is_banned and not already_have and o.aug_fit~="curse"
 				and (not o.defer or o.defer=="hero_route" or o.defer=="branch" or o.defer=="horizon")
 				and B.trident_part(shop.strategy,o,counts)

@@ -621,8 +621,9 @@ function B.plan_shop(options, money, state, prof, job)
 	-- with 0 stats instead of buying affix scrolls / tools / rerolls!
 	local allow_synth_parts = part_slots_free > 0 and ((not final_s) or active_slots_free > 0)
 	for _, o in ipairs(options) do
-		if allow_synth_parts and not o.defer and o.kind == nil and B.allow_partial_aura(o,money) and o.parts and o.slot ~= nil
-			and (o.cost or 0) > money and B.partial_useful(ctx,o,money,final_s) and B.can_reserve_part(o,options,final_s) then
+		local mask=active_slots_free>0 and o.kind==nil and (o.cost or 0)>money and B.late_mask(ctx,o,money,state.counts)
+		if allow_synth_parts and (mask or not o.defer) and o.kind == nil and B.allow_partial_aura(o,money) and o.parts and o.slot ~= nil
+			and (o.cost or 0) > money and (mask or B.partial_useful(ctx,o,money,final_s)) and B.can_reserve_part(o,options,final_s) then
 			local _, owned_real_sy = B.card_part_counts(o)
 			-- At 6/6 items, NEVER start nibbling a brand-new unowned sibling item (e.g. 200g Fluffy Hat for 2200g Force Staff
 			-- when only 699g left) — reserve that gold for direct boot/item upgrades, Shard, and empty sockets!
@@ -641,7 +642,7 @@ function B.plan_shop(options, money, state, prof, job)
 				or (final_s and (o.mult or 0) >= 0.78 and (o.gain or 0) > 0)
 			)
 			if want then
-				local part = B.next_unowned_part and B.next_unowned_part(o, nil, money) or nil
+				local part = mask or (B.next_unowned_part and B.next_unowned_part(o, nil, money))
 				local is_tiny_new = (owned_real_sy == 0) and (not o.is_boots_upgrade) and not (o.is_ach_relic or o.is_ach_relic_part)
 					and part and B.is_raw_component(part.item) and (part.price or 0) < 900
 					and (cur_cap_sy >= cap_sy - 1 or money < (o.cost or 0) * 0.36)
@@ -660,7 +661,8 @@ function B.plan_shop(options, money, state, prof, job)
 					local pin = part.item or ("row:" .. tostring(part.index))
 					local ptag = string.format("шаг->%s:%s",
 						tostring(o.item):gsub("^item_", ""), tostring(pin):gsub("^item_", ""))
-					local popt = { kind = "part", item = o.item, slot = o.slot, parts = o.parts,
+					if mask then pw=math.max(pw,part.price+450) end
+					local popt = { kind = "part", item = o.item, slot = o.slot, parts = mask and {part} or o.parts,
 						cost = part.price, tag = ptag, mult = o.mult, is_core = o.is_core,
 						is_ach_relic = o.is_ach_relic, is_ach_relic_part = o.is_ach_relic_part,
 						is_upgrade = (not final_s) or (o.is_upgrade == true), is_save_step = true, pinned = o.pinned, manual_pin = o.manual_pin,

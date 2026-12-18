@@ -132,7 +132,7 @@ function hb.aw_has_double_bubble(hero, clone, mf_ab)
 	return false
 end
 
-function hb.aw_record_field(x, y, r, dur, t)
+function hb.aw_record_field(x, y, r, dur, t, source)
 	t = t or GameRules.GetGameTime()
 	local until_t = t + math.max(2.5, dur or 5.5)
 	hb.aw_fields = hb.aw_fields or {}
@@ -141,7 +141,7 @@ function hb.aw_record_field(x, y, r, dur, t)
 		local f = hb.aw_fields[i]
 		if f and t < f.until_t then kept[#kept + 1] = f end
 	end
-	kept[#kept + 1] = {x = x, y = y, r = r or 325, until_t = until_t, created = t}
+	kept[#kept + 1] = {x = x, y = y, r = r or 325, until_t = until_t, created = t, source = source or "hero"}
 	hb.aw_fields = kept
 	hb.aw_mf_cast_t = t
 	fight.aw_field = kept[#kept]
@@ -150,7 +150,7 @@ end
 -- Count attack opportunities around the unit that will stand in the field.
 -- Map-wide scan size and the clone's mere presence are not reasons to spend a charge.
 function hb.aw_field_need(unit,units,t,dbl,ctx,partner)
-	if ctx.dodge_pending or ctx.exit_rush or ctx.last_hit then return false end
+	if ctx.dodge_pending or ctx.exit_rush or ctx.last_hit or (ctx.wave_left and ctx.wave_left<=2) then return false end
 	local elapsed=t-(hb.aw_mf_cast_t or -99)
 	if elapsed>=0 and elapsed<(dbl and 1.5 or 0.75) then return false end
 	local x,y=origin(unit)
@@ -304,6 +304,35 @@ end
 
 -- Each field protects only against attackers outside its own boundary.
 -- Project an approaching melee unit a little way through the next swing.
+-- Match the normal attack selector, including collision radii, but
+-- never walk out for a target already moving out of reach.
+function fight.aw_shot(hero,u,x,y)
+	if not (u and u.npc and fight.volley_target(u,true)) then return false end
+	local r=NPC.GetAttackRange(hero)+NPC.GetAttackRangeBonus(hero)+(NPC.GetHullRadius(hero) or 24)+(u.hull or 24)
+	local dx,dy=u.x-x,u.y-y
+	return dx*dx+dy*dy<=r*r and (dx+0.12*(u.vx or 0))^2+(dy+0.12*(u.vy or 0))^2<=r*r
+end
+
+function fight.aw_trace(hero,t,action,report)
+	if not hb.aw_fields or #hb.aw_fields==0 then return end
+	local x,y=origin(hero)
+	local last=hb.aw_trace_t
+	if last and t>=last and t-last<0.24 and action==hb.aw_trace_action then return end
+	hb.aw_trace_t,hb.aw_trace_action=t,action
+	local n,centers=0,{}
+	for _,f in ipairs(hb.aw_fields) do
+		if t>=f.created and t<f.until_t then
+			local margin=f.r-dist(x,y,f.x,f.y)
+			if margin>=0 then n=n+1 end
+			centers[#centers+1]=string.format("%s(%.0f,%.0f) r=%.0f край=%+.0f",f.source,f.x,f.y,f.r,margin)
+		end
+	end
+	if #centers==0 then return end
+	local buff=hb.aw_mf_info(hero,t)
+	report("FIELD",action..n..tostring(buff),string.format("%s я=(%.0f,%.0f) внутри=%d баф=%s %s",
+		action,x,y,n,tostring(buff),table.concat(centers," ")),1.0)
+end
+
 function fight.aw_hold(hero,units,t)
 	if not hb.aw_fields or #hb.aw_fields==0 then return false end
 	local x,y=origin(hero)
@@ -318,8 +347,8 @@ function fight.aw_hold(hero,units,t)
 	local in_range=false
 	for _,u in ipairs(units) do
 		local d=dist(x,y,u.x,u.y)
-		if d<=math.max(900,reach+30) and fight.volley_target(u,true) then
-			if d<=reach then in_range=true end
+		if d<=math.max(900,reach+(NPC.GetHullRadius(hero) or 24)+(u.hull or 24)) and fight.volley_target(u,true) then
+			if not in_range and fight.aw_shot(hero,u,x,y) then in_range=true end
 			if d<=math.max(350,(u.reach or 0)+65) or u.on_me or u.ranged then
 				local safe=false
 				for _,f in ipairs(covered) do
@@ -399,7 +428,7 @@ function hb.aw_main_field(hero,clone,units,mf,ctx,t)
 	local ok,cp,inst=hb.cast_pos(mf,x,y,ctx)
 	if ok then
 		hb.aw_record_field(x,y,r,hb.aw_mf_duration(mf),t)
-		ctx.aim_log=string.format(" · поле %d, в радиусе атаки %d",layer,n)
+		ctx.aim_log=string.format(" · поле %d, в радиусе атаки %d, центр=(%.0f,%.0f) r=%.0f",layer,n,x,y,r)
 	end
 	return ok,cp,inst
 end
@@ -929,7 +958,7 @@ function hb.arc_warden_micro_clone(hero, ctx)
 						cast_acted = hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION, nil, Vector(mx, my, mz), mf, ctx)
 						if cast_acted then
 							hb.aw_clone_mark_cast(cid, mf, t)
-							hb.aw_record_field(mx, my, mf_r, hb.aw_mf_duration(mf), t)
+							hb.aw_record_field(mx, my, mf_r, hb.aw_mf_duration(mf), t, "clone")
 							active_f = hb.aw_active_field(cx, cy, t)
 						end
 					end

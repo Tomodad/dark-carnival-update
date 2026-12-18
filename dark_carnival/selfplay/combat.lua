@@ -1395,7 +1395,7 @@ local function spot_cost(x, y, units, margin, focus, range, want, now_t)
 	local awf = fight.aw_field
 	if awf and t < awf.until_t and c < 0.35 then
 		local fdx, fdy = x - awf.x, y - awf.y
-		local fr = (awf.r or 325) - 28
+		local fr = (awf.r or 325) - 10
 		if fdx * fdx + fdy * fdy <= fr * fr then
 			c = c - 0.55
 		end
@@ -2150,7 +2150,7 @@ function spot.boss_orbit_spot(hero, boss_u, hx, hy, z, units, margin, range, ran
 		and not enraged and (not bst or ((bst.cast_r or 0) == 0 and (bst.aura_r or 0) == 0))
 		and not (flank_heavy and here_fd > 0.57 and here_d < ((bprof.aoe_r or 460) + 90))
 	local has_aw_mf = ranged and fight.aw_field and t < (fight.aw_field.until_t or 0)
-		and fight.dist(hx, hy, fight.aw_field.x, fight.aw_field.y) <= math.max(95, (fight.aw_field.r or 325) - 35)
+		and fight.dist(hx, hy, fight.aw_field.x, fight.aw_field.y) <= math.max(95, (fight.aw_field.r or 325) - 10)
 		and (no_front or here_fd <= 0.57) and hp_h >= 0.50
 	if (is_caster_boss or melee_busy_elsewhere or ((has_gatling or has_aw_mf) and not enraged and not closing))
 		and here_haz < 0.8
@@ -3744,8 +3744,26 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		or box_chaser or NPC.IsStunned(hero) or NPC.HasState(hero,ms_st.MODIFIER_STATE_DISARMED))
 		and t>=(shared.dodge_until or 0) and spot.point_hazard(hx,hy,t)<0.25
 		and (not shared.danger_at or (shared.danger_at(hx,hy) or 0)<=0.25)
-		and target and target.npc and fight.dist(hx,hy,target.x,target.y)<=range-24
-		and clear_line(pos,Vector(target.x,target.y,pos.z)) and fight.aw_hold(hero,units,t)
+		and fight.aw_hold(hero,units,t)
+	if hold_field and not fight.aw_shot(hero,target,hx,hy) then
+		-- A distant team focus can clear target. Prefer a shot from
+		-- cover, except when an objective requires closing immediately.
+		hold_field=not (finish or (team_focus and team_focus.prio_destroy) or (target and target.prio_destroy))
+		if hold_field then
+			local nearby=target_in_range(hero,units,hx,hy,range,pos.z,false,shot_time)
+			if not fight.aw_shot(hero,nearby,hx,hy) then
+				nearby=nil
+				for _,u in ipairs(units) do
+					if not u.decoy and fight.aw_shot(hero,u,hx,hy) and clear_line(pos,Vector(u.x,u.y,pos.z)) then
+						nearby=u
+						break
+					end
+				end
+			end
+			if nearby then target=nearby else hold_field=false end
+		end
+	end
+	hold_field=hold_field and clear_line(pos,Vector(target.x,target.y,pos.z))
 	-- Do not run the breakout planner between every swing while lifestealing.
 	-- The 60 Hz dodge pass, objective movement and threat checks still own movement.
 	if run._is_troll and target and not (exit_rush or door_left or (goal and (pull or 0)>=1.4) or retreat_hint or run.minigame or run.guard_zone or is_tethered
@@ -3992,6 +4010,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	if hold_field and not shield and fight.volley_target(target,true) then
 		run.mv,run.spot,run.flee_lock=nil,nil,nil
 		set_task("fight","magnetic_field")
+		fight.aw_trace(hero,t,"hold",think_log)
 		if ready or NPC.IsRunning(hero) then
 			if not start_swing(hero,target.npc,t,point,units,false,true) then return false end
 		end
@@ -4239,6 +4258,14 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		end
 	end
 	local function move(x, y, label)
+		if hero_key(hero):gsub("_dc$","")=="arc_warden" then
+			fight.aw_trace(hero,t,label,think_log)
+			-- A melee threat may trigger a step after fight_step already
+			-- ran without kiting. Cover that first step as well.
+			if (label=="kite" or label=="retreat" or label=="evade") and not (run.survive_boss
+				or is_tethered or run.guard_zone or run.minigame or fight.brawl or shield or exit_rush or door_left)
+				and spot.point_hazard(hx,hy,t)<0.25 and scope.arc_cover(hero,units,t,math.huge,hp,false,true) then return true end
+		end
 		set_task(label)
 		run.swing = nil
 		if NPC.IsStunned(hero) then return true end
@@ -5623,13 +5650,13 @@ function scope.axe_exit_cover(hero,goal,t,slack,hp,units)
 	return true
 end
 
-function scope.arc_cover(hero,units,t,slack,hp,boxed)
+function scope.arc_cover(hero,units,t,slack,hp,boxed,step)
 	if hero_key(hero):gsub("_dc$","")~="arc_warden" or slack<1.25 or hp<0.24 or run.swing
 		or t<(run.next_order or 0) or shared.dc_dodger_pending or spot.active or shared.dc_spotlight_active
 		or t<(shared.dodge_until or 0) or scope.hero_restricted(hero) or fight.busy(hero)
 		or NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero) then return false end
 	local ctx=fight.engagement(hero,units,nil,TAG)
-	ctx.kiting,ctx.trapped,ctx.exit_rush=true,boxed,not boxed
+	ctx.kiting,ctx.trapped,ctx.exit_rush=true,boxed,not (boxed or step)
 	ctx.max_cast_point,ctx.danger_fn=0.36,shared.danger_at
 	local cast,cp
 	if boxed then cast,cp=fight.aw_overlap(hero,ctx,combat_spell_enabled) end
@@ -5781,6 +5808,8 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 		ctx.max_cast_point = ctx.max_cast_point and math.min(ctx.max_cast_point, lim_cp) or lim_cp
 	end
 	ctx.danger_fn = shared.danger_at
+	local hkl = hero_key(hero):lower()
+	if hkl:find("arc_warden",1,true) and wants("Survive") and not wants("DefeatBoss") then ctx.wave_left=phase_left() end
 	-- Parallel summon/clone micro (Arc Warden Tempest Double + controllable clones/golems) — never blocks main hero!
 	if not (opts.breakout or opts.local_defense) and fight.micro_summons then
 		ctx.items_enabled=ui.items:Get() and not (run.minigame or run.in_airlock or run.in_vestibule)
@@ -5821,7 +5850,6 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 		return false
 	end
 	local largo_in_song = (largo_state == "songmode")
-	local hkl = hero_key(hero):lower()
 	if run._is_sb or hkl=="spirit_breaker" or hkl=="spirit_breaker_dc" then
 		ctx.exit_rush=opts.exit_rush
 		if wants("Survive") and not wants("DefeatBoss") then

@@ -1,6 +1,6 @@
 # Dark Carnival
 
-**Актуальная версия — [4.1.4](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v4.1.4)** · [Версия автообновления](latest.txt)
+**Актуальная версия — [4.1.5](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v4.1.5)** · [Версия автообновления](latest.txt)
 
 [![Проверка сборки](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml) [![Проверка оригинала](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml)
 
@@ -28,7 +28,7 @@ scripts/
     └── … остальные папки из архива
 ```
 
-**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 4.1.4 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
+**Проверка запуска** — в журнале должна появиться строка `[DarkCarnival] 4.1.5 loaded`. Сообщение `Reload ScriptSystem [SUCCESS]` относится ко всей системе скриптов.
 
 <details>
 <summary>Переход со старых версий 3.7.0 и 3.7.1</summary>
@@ -86,6 +86,11 @@ scripts/
 В **Лавка → Автозакупка → Покупки для достижений** можно включить приоритет недостающих реликвий. По умолчанию он выключен. Предметы, которые полезны для обычной сборки, по-прежнему доступны. После получения реликвии приоритет снимается, в том числе пока прогресс ждёт подтверждения после босса.
 
 На Snapfire и Venomancer лавка рассматривает маску для Slippers, когда уже есть Phase Boots, два основных предмета стоимостью от 1500 каждый и нет Armlet. Для самой маски нужны свободное место и достаточно золота. Если в предыдущем бою герой погибал или часто оставался с малым запасом здоровья, покупка маски откладывается. Ветка Phase Boots с Armlet ведёт к Berserker’s Sabatons.
+
+## Что изменилось в 4.1.5
+
+- Arc Warden учитывает размеры героя и цели на краю дальности атаки, выбирает доступного врага под куполом и прикрывает первый шаг отхода. В журнале FIELD видны центры полей героя и двойника, положение Арка и наличие эффекта.
+- Лавка на последних этапах может купить Morbid Mask для метового Satanic в свободный основной слот, даже когда прогноз дохода не покрывает оставшуюся стоимость. На 12-м этапе автозакреп сохраняет начатую сборку.
 
 ## Что изменилось в 4.1.4
 

@@ -423,7 +423,26 @@ function B.spend_allowed(c,o,money,cost,counts)
 		(o.manual_pin and ui.manual_pin:Get()) or false
 end
 
+-- A mask fills an active slot immediately even if the remaining shops
+-- cannot pay for Reaver. Never extend the forecast to other ingredients.
+function B.late_mask(c,o,money,counts)
+	if o.item~="item_satanic" or (o.defer and o.defer~="horizon") or not c or (c.round or 0)<12 then return end
+	local p=c.six
+	if not (p and p.flexible and p.meta.item_satanic==2) or B.excluded("item_lifesteal")
+		or B.purchase_block(o.item) or B.excluded(o.item) then return end
+	counts=counts or p.counts
+	if B.same_count(counts,"item_lifesteal")>0 or B.same_count(counts,o.item)>0 then return end
+	for _,part in ipairs(o.parts or {}) do
+		if part.item=="item_lifesteal" and not part.owned and not part.recipe and not part.disabled
+			and (part.price or 0)>0 and part.price<=money and part.price<=1250 then
+			for _,aug in ipairs(part.augments or {}) do if (aug.rarity or 0)<0 then return end end
+			return B.next_unowned_part({item=o.item,parts={part}},nil,money)
+		end
+	end
+end
+
 function B.partial_useful(c,o,money,final)
+	if o.part_item=="item_lifesteal" and B.late_mask(c,o,money) then return true end
 	local p=c and c.six
 	if not (p and p.flexible) or (o.manual_pin and ui.manual_pin:Get()) or B.wanted(o.item)
 		or o.is_ach_relic or o.is_ach_relic_part then return true end
