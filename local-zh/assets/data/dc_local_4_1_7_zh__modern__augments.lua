@@ -435,6 +435,22 @@ local function socket_kind(sock, raw_aff)
 end
 
 -- Evaluate the placement score of putting `aug` (of `aug_kind`) into empty socket `(cell, sock)` of `item_name`.
+-- ZH: rank only vacant equipped sockets. Never force a replacement or a backpack move.
+local function crit_priority(kind, name, index, cell, affixes, count)
+	if name~="item_lesser_crit" and name~="item_greater_crit" then return 0 end
+	local rank=name=="item_greater_crit" and 2 or 1
+	if kind=="stat_bonus" then return rank end
+	if kind~="support_all" and kind~="support_adjacent" then return 0 end
+	for _,other in ipairs(cell.sockets or {}) do
+		local i=other.index
+		if i and i~=index and (not count or i<count) and (kind=="support_all" or math.abs(i-index)==1) then
+			local raw=affixes and affixes[i]
+			if (raw or not other.empty) and socket_kind(other,raw)=="stat_bonus" then return rank end
+		end
+	end
+	return 0
+end
+
 function M.score_socket(cell, sock, item_name, aug, aug_kind, cell_affixes, keep, ctx)
 	local socks = cell.sockets or {}
 	local ns = #socks
@@ -590,6 +606,7 @@ function M.best_socket(view, aug, raw_name, hero, ctx)
 	end
 
 	local best_place, best_place_sc = nil, -math.huge
+	local best_priority = 0
 	local best_park, best_park_sc = nil, -math.huge
 	local best_swap, best_swap_gain = nil, 0
 	local needs_active=aug_kind=="extra_charge" or aug_kind=="active_bonus"
@@ -620,7 +637,9 @@ function M.best_socket(view, aug, raw_name, hero, ctx)
 					if item and iname and not (bad_slots and bad_slots[sk_key]) then
 						local sc = M.score_socket(cell, sock, iname, aug, aug_kind, cell_affs, keep, ctx)
 						if equipped then
-							if sc > best_place_sc then
+							local priority = prof and prof.attacker and crit_priority(aug_kind,iname,sidx,cell,cell_affs,real_n_sk) or 0
+							if priority > best_priority or (priority == best_priority and sc > best_place_sc) then
+								best_priority = priority
 								best_place_sc = sc
 								best_place = {cell = cell, sock = sock, item = item, slot = cell.slot, iname = iname, score = sc}
 							end

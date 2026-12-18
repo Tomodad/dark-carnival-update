@@ -22,6 +22,48 @@ local function wake(t)
 	return true
 end
 
+-- The final shop has no next-round savings target. Keep enough to buy
+-- a scroll or a souvenir after rolling, including discounted offers.
+function F.roll_budget(money,cost)
+	if not money or not cost or cost<0 or cost>money then return false,nil end
+	local sp=shop.specials or {}
+	local sockets=shop.state and (shop.state.empty_sockets or 0)>0
+	local floor
+	local function consider(p)
+		local price=p.price or p.cost
+		if price and price>0 and not p.is_curse and (not floor or price<floor) then floor=price end
+	end
+	if sockets then for _,p in ipairs(sp.scrolls or {}) do consider(p) end end
+	for _,p in ipairs(sp.offers or {}) do
+		if p.item and p.item:match("^item_dark_carnival_relic_") then consider(p) end
+	end
+	if money-cost<(floor or 400) then return false,nil end
+	if cost==0 then return (buyer.free_rerolls or 0)<6,0 end
+	return (buyer.rerolls or 0)<24,cost
+end
+
+-- ZH: after normal purchases and useful scrolls, spend surplus even with no sockets.
+-- Use the real (not simulated) relic set and the existing hero/affix exclusions.
+function F.souvenir(money,key)
+	local best,score
+	for _,p in ipairs((shop.specials and shop.specials.offers) or {}) do
+		local id=p.item and p.item:match("^item_dark_carnival_relic_(.+)$")
+		local cost=p.price or p.cost
+		if id and p.kind=="offer" and p.index~=nil and p.worth and cost and cost>0 and cost<=money
+			and not p.is_curse and not buyer.skip[key(p)] and not B.NEVER_BUY[p.item]
+			and not B.purchase_block(p.item) and B.plan_allows(shop.strategy,p)
+			and not B.route_blocked(shop.strategy,p,shop.counts,false)
+			and B.souvenir_fit(id,shop.prof)>0 then
+			local value=p.worth(shop.state)
+			if value and value>0 and (not best or value>score or (value==score and cost<best.cost)) then
+				p.cost=cost
+				best,score=p,value
+			end
+		end
+	end
+	return best
+end
+
 -- Returns busy while waiting for one placement, otherwise an affordable scroll
 -- (if any). Never buy an augment without a matching empty equipped socket.
 function F.step(t, money, key)

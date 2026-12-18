@@ -2515,6 +2515,10 @@ function B.can_reroll(money, life, want_max_life)
 	local cost = sp.reroll
 	if ui.free_search:Get() and (cost~=0 or (shop.save_target and not shop.save_target.pinned)) then return false,nil end
 	if cost < 0 or cost > money then return false, nil end
+	if final_s then
+		if want_max_life and life and life.price and money>=life.price then return false,nil end
+		return scope.final_shop.roll_budget(money,cost)
+	end
 	local st = shop.state
 	local cap_n = B.owned_cap_count(st)
 	local phase = B.build_phase(st, shop.view)
@@ -2617,14 +2621,6 @@ function B.can_reroll(money, life, want_max_life)
 		end
 	end
 	-- Phase-aware paid reroll thresholds (scales up cleanly in final shop for 100% gold conversion!)
-	if final_s then
-		local max_f = money >= 4500 and 24 or 12
-		local max_fc = money >= 4500 and 2400 or 1400
-		if money >= 650 and paid < max_f and cost <= math.min(max_fc, money * 0.45) and (money - cost) >= 400 then
-			return true, cost
-		end
-		return false, nil
-	end
 	if phase == "affixes" and has_open_sockets then
 		local max_ap = money >= 9000 and 8 or 4
 		if money >= 1600 and paid < max_ap and cost <= math.min(900, money * 0.16) and (money - cost) >= 900 then
@@ -2676,6 +2672,15 @@ end
 
 function B.trigger_reroll(way,cost)
 	local panel = shop.specials and shop.specials.reroll_panel
+	if B.is_final_shop() then
+		if way~=1 or not ui.auto_reroll:Get() or not panel or not panel:IsValid() then return false end
+		local live={}
+		B.read_reroll(live)
+		if not live.reroll_ready or live.reroll_panel~=panel or live.reroll~=cost then return false end
+		if cost>0 and (ui.free_search:Get() or not scope.final_shop.roll_budget(gold(),cost)) then return false end
+		if cost==0 and live.free_left~=shop.specials.free_left then return false end
+		return click(B.REROLL_JS_1,panel)
+	end
 	if cost==0 or ui.free_search:Get() then
 		if way~=1 or cost~=0 or not panel or not panel:IsValid() or not B.live_free_roll(panel,shop.specials.free_left) then return false end
 		return click(B.REROLL_JS_1,panel)
@@ -3982,7 +3987,10 @@ function B.craft_receipt(ce,t,money)
 end
 
 local function send_purchase(pick, way, money, forced_part)
-	if not B.spend_allowed(shop.strategy,pick,money,forced_part and forced_part.price) then return false end
+	-- Only the last-shop fallback can use gold reserved for a future combine.
+	local surplus = not forced_part and B.is_final_shop() and (pick.kind=="scroll"
+		or (pick.kind=="offer" and pick.item and pick.item:match("^item_dark_carnival_relic_")))
+	if not surplus and not B.spend_allowed(shop.strategy,pick,money,forced_part and forced_part.price) then return false end
 	if not B.plan_allows(shop.strategy,pick) or covered(pick)
 		or B.sword_covered(forced_part and forced_part.item or pick.part_item,shop.counts) then return false end
 	if B.route_blocked(shop.strategy,pick,shop.counts,pick.kind=="part" or (forced_part and pick.cost and shop.money and pick.cost>shop.money)) then return false end
@@ -4439,8 +4447,14 @@ local function auto_buy()
 				or (rw.free_left==1 and (sp.reroll or 0)>0)
 		end
 		local gold_dropped = money < rw.gold
-		local paid_synced = (rw.cost or 0) <= 0 or gold_dropped or t >= rw.until_t
-		if (sig_changed and paid_synced) or gold_dropped then
+		local paid_synced = (rw.cost or 0) <= 0 or gold_dropped or (not rw.final and t >= rw.until_t)
+		local confirmed = (sig_changed and paid_synced) or gold_dropped
+		if rw.final and rw.cost>0 then
+			-- A stale balance or stale stock must not trigger a second paid click.
+			confirmed = gold_dropped and (sig_changed or t>=rw.until_t)
+			if confirmed and (not sig_changed or rw.gold-money~=rw.cost) then buyer.reroll_blocked=true end
+		end
+		if confirmed then
 			local spent = math.max(0, rw.gold - money)
 			if (rw.cost or 0) == 0 and spent == 0 then
 				buyer.free_rerolls = (buyer.free_rerolls or 0) + 1
@@ -4462,7 +4476,7 @@ local function auto_buy()
 		elseif t < rw.until_t then
 			buyer.next = t + 0.30
 			return
-		elseif rw.way == 1 and (rw.cost or 0)>0 and not ui.free_search:Get() then
+		elseif not rw.final and rw.way == 1 and (rw.cost or 0)>0 and not ui.free_search:Get() then
 			rw.way = 2
 			rw.until_t = t + 1.15
 			B.trigger_reroll(2,rw.cost)
@@ -4522,7 +4536,8 @@ local function auto_buy()
 				work.money=money
 				work.gear=true
 			end
-			if buyer.final and buyer.last_kind == "scroll" and not buyer.active and buyer.key then
+			if not buyer.active and buyer.key and ((buyer.final and buyer.last_kind == "scroll")
+				or (buyer.last_kind=="offer" and B.is_final_shop())) then
 				buyer.skip[buyer.key] = true
 			end
 			if buyer.last_mode then B.preferred_buy_way = buyer.last_mode end
@@ -4959,6 +4974,7 @@ local function auto_buy()
 			local busy
 			busy, pick = scope.final_shop.step(t, money, pick_key)
 			if busy then return end
+			if not pick then pick = scope.final_shop.souvenir(money,pick_key) end
 		end
 	end
 	if not pick or B.search_before_purchase(pick,money) then
@@ -4986,6 +5002,7 @@ local function auto_buy()
 					sig = sig_before,
 					gold = money,
 					cost = rcost,
+					final = final_s,
 					free_left = shop.specials.free_left,
 					way = 1,
 					until_t = t + 1.15,

@@ -431,7 +431,9 @@ function B.want_life_priority(life)
 		return math.max(0, math.min(4, math.floor(v or d)))
 	end
 	local tgt, why
-	if pre_boss and (keep_on or boss_on) then
+	if B.is_final_shop() then
+		tgt, why = 4, "final"
+	elseif pre_boss and (keep_on or boss_on) then
 		tgt, why = slider(ui.target_lives_boss, 4), "boss"
 	elseif keep_on then
 		tgt, why = slider(ui.target_lives, 2), "regular"
