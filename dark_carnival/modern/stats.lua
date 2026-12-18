@@ -23,7 +23,7 @@ local ROOT_MIRRORS = {
 -- below this many games at the player's difficulty, the all-difficulty numbers are shown instead
 local MIN_GAMES = 12
 local DIFFICULTY = {"Clown", "Joker", "Jester", "Harlequin", "Puppet King", "Insanity"}
-local DIFFICULTY_RU = {"Клоун", "Джокер", "Шут", "Арлекин", "Король марионеток", "Безумие"}
+local DIFFICULTY_RU = {"Клоун", "Джокер", "Шут", "Арлекин", "Король кукол", "Безумие"}
 
 local M = {
 	index = nil, ---@type table?
@@ -360,12 +360,25 @@ local function read_hud_difficulty(quick)
 	local dhud = pcall1(Panorama.GetPanelByName, "DotaHud", false)
     -- Prefer the actual difficulty badge. Walking the first 220 children
     -- misses it after reload and unrelated enemy labels can contain "Clown".
-    local root=dhud or croot
-    if root then
-        local badge=pcall1(root.FindChildTraverse,root,"AscensionLevelContainer")
-            or pcall1(root.FindChildTraverse,root,"AscensionLabelContainer")
-        if badge then walk(badge,0,true) end
+    -- The live HUD has one ID. The level and label containers are CSS
+    -- classes, and the localized labels are siblings of the badge.
+    local function inspect(root)
+        if not root or found then return end
+        local badge=pcall1(root.FindChildTraverse,root,"AscensionLevelBadge")
+        if badge and pcall1(badge.IsVisible,badge)~=false then
+            local parent=pcall1(badge.GetParent,badge)
+            if parent and pcall1(parent.HasClass,parent,"AscensionLevelContainer") then
+                walk(parent,0,true)
+            end
+        end
+        if not found then
+            local old=pcall1(root.FindChildTraverse,root,"AscensionLevelContainer")
+                or pcall1(root.FindChildTraverse,root,"AscensionLabelContainer")
+            if old then walk(old,0,true) end
+        end
     end
+    inspect(dhud)
+    if croot~=dhud then inspect(croot) end
     if found or quick then return found end
     local roots = {}
 	if dhud then
@@ -417,11 +430,11 @@ function M.read_difficulty(force_hud)
     local t_now=os.clock()
     sync_match(t_now,force_hud)
     if M.difficulty and M._diff_from_hud and not force_hud then return M.difficulty end
-	if not M.difficulty and (force_hud or t_now >= (M._lobby_diff_next or 0)) then
+	if (not M.difficulty or M.difficulty=="1") and not M._diff_from_hud and (force_hud or t_now >= (M._lobby_diff_next or 0)) then
 		M._lobby_diff_next = t_now + 2.0
 		local ok, raw = pcall(GameRules.GetLobbyObjectJson)
 		local level = ok and type(raw) == "string" and tonumber(raw:match('"custom_difficulty"%s*:%s*(%d+)'))
-		if level then
+		if level and level<=6 then
 			local d = (level == 0) and 1 or level
 			M.difficulty = tostring(d)
 		end

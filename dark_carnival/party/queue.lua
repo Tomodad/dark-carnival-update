@@ -553,7 +553,10 @@ function tg.OnUpdate()
 		local d_val = tonumber(STATS.read_difficulty()) or 0
 		if d_val > 0 then
 			match.diff = d_val
-			if STATS._diff_from_hud then match.diff_hud = true end
+			if STATS._diff_from_hud then
+				match.diff_hud=true
+				Log.Write(string.format("[DC-TG] HUD подтвердил сложность %d (матч %s)",d_val,tostring(match.match_id)))
+			end
 		end
 	end
 	if shared.run_stage and shared.run_stage ~= "" then

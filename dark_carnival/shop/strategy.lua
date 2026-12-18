@@ -267,7 +267,7 @@ function B.saving_value(o,c,cash)
 	if c.round and c.round>0 and not o.is_ach_relic and not o.is_ach_relic_part then
 		if visits>math.min(3,13-c.round) then return nil end
 		if visits>1 and not o.is_upgrade and (c.boss or c.hurt or c.round<=3)
-			and not B.trident_part(c,o) then
+			and not B.trident_part(c,o) and not B.wind_step(c,o) then
 			local part=o.parts and B.next_unowned_part(o,nil,cash)
 			if not part or not c.preferred[part.item] then return nil end
 		end
@@ -627,7 +627,8 @@ end
 local function route_value(o,st,c,raw)
 	local b=c.prof and c.prof.bias
 	local id,price=o.item,o.cost or 0
-	if not (b and b.meta and id and o.parts and not o.kind and price>0 and price<=(st.money or 0))
+	local wind=o.kind=="offer" and B.wind_step(c,o,st.counts)
+	if not (b and b.meta and id and (wind or (o.parts and not o.kind)) and price>0 and price<=(st.money or 0))
 		or raw<=-5000 or (st.free or 0)<1 or B.same_count(st.counts,id)>0 or B.is_banned_item(id,c.view)
 		or B.has_finished_parent_of(id,st.counts) or (o.tag or ""):find("trap") then return end
 	local rank=b.meta_index[id]
@@ -650,6 +651,9 @@ local function route_value(o,st,c,raw)
 		local loss=0
 		for _,aug in ipairs(o.augments or {}) do loss=loss+math.max(0,-(aug.worth or 0)) end
 		if loss<=300 then return price+640-loss,"affix" end
+	end
+	if B.wind_step(c,o,st.counts) and price<=B.item_cost(id,price)*1.25 then
+		return price+700,"wind_waker"
 	end
 	if id=="item_cyclone" and price<=3000 and o.aug_fit~="curse"
 		and (c.round>=10 or (b.hero=="ursa" and has_bonus(o,"ursa_enrage") and st.money-price>=2000)) then

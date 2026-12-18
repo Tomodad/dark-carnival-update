@@ -82,7 +82,7 @@ local function route(p,d,t,ms,hull)
     return field.eval_segment(p.x,p.y,d.x,d.y,t,ms,physical,0.06,{lag=0.045,hull=hull})
 end
 
-local function escape(s,p,t,ms,hull,q,goal,avoid)
+local function escape(s,p,t,ms,hull,q,goal,avoid,plan_only)
     local h=q.primary
     local reach=math.min(530,math.max(122,(q.max_dout or 0)+52))
     local center=q.safe_zone
@@ -118,10 +118,23 @@ local function escape(s,p,t,ms,hull,q,goal,avoid)
         consider(p.x+math.cos(a)*reach,p.y+math.sin(a)*reach)
     end
     if best and (not avoid or value<4000) then
+        if plan_only then return best end
         if order(s,t,"dodge",best,nil) then s.hold=t+math.min(0.35,dist(p.x,p.y,best.x,best.y)/ms) end
         return true
     end
     return false
+end
+
+-- Shared geometry only. The double keeps its own item/attack controller.
+function G.double_escape(unit,p,anchor,t)
+    if shared.auto_dodge_v4 and not shared.auto_dodge_v4:Get() then return end
+    if #field.active_list()==0 and #field.safe_zones()==0 then return end
+    local ms=math.max(100,NPC.GetMoveSpeed(unit) or 340)
+    local hull=math.max(16,NPC.GetHullRadius(unit) or 30)
+    local q=field.query(p.x,p.y,t,physical,0,hull)
+    if q.outside_safe or (q.danger>0 and q.min_tti<=math.max(0.82,(q.max_dout or 0)/ms+0.28)) then
+        return escape({},p,t,ms,hull,q,anchor,false,true),q.min_tti
+    end
 end
 
 local function command(s,t,hero,anchor,alive)

@@ -212,7 +212,7 @@ local function invoker_bar(hero)
 	local entries = {}
 	for i = 1, #mods do
 		local m = mods[i]
-		local mn = (Modifier.GetName(m) or ""):lower()
+		local mn = (Modifier.GetName(m) or ""):lower():gsub("_dc_instance$","_instance"):gsub("_instance_dc$","_instance")
 		local letter
 		if mn == INVOKER_ORB_MODS.Q then letter = "Q"
 		elseif mn == INVOKER_ORB_MODS.W then letter = "W"
@@ -647,39 +647,64 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 			return true, 96
 		end
 		-- Ground Sun Strike: read dynamic radius/delay (supports Solar Mirror souvenir charges + bigger AoE + faster land)
-		local ss_rad = 180
+		local ss_rad = 175
 		local ss_delay = 1.7
-		local has_mirror = NPC.HasModifier(hero, "modifier_item_dark_carnival_relic_solar_mirror")
+		local has_mirror=fight.has_relic(hero,"solar_mirror")
+		if has_mirror and (ctx.skip_solar or ctx.exit_rush or ctx.spotlight or ctx.trapped or ctx.kiting or (ctx.hp or 1)<0.55) then
+			return false,0
+		end
 		if ab and inv_valid_ab(ab) then
 			local ok_a, aoe = pcall(Ability.GetLevelSpecialValueFor, ab, "area_of_effect", 1)
 			if ok_a and type(aoe) == "number" and aoe > 100 then ss_rad = aoe end
 			local ok_d, dl = pcall(Ability.GetLevelSpecialValueFor, ab, "delay", 1)
 			if ok_d and type(dl) == "number" and dl > 0.2 and dl < 2.5 then ss_delay = dl end
 		end
-		if has_mirror then ss_rad = math.max(ss_rad, 280); ss_delay = math.min(ss_delay, 0.9) end
-		local best_u, best_sc = nil, -1
-		for i = 1, #units do
-			local u = units[i]
-			local spd = math.sqrt((u.vx or 0) ^ 2 + (u.vy or 0) ^ 2)
-			local sc = u.weight + (u.big and 3 or 0) + (spd < 85 and 2.2 or 0)
-			if disabled(u.npc) or NPC.HasModifier(u.npc, "modifier_invoker_tornado") or NPC.HasModifier(u.npc, "modifier_invoker_ice_wall_slow_debuff") then
-				sc = sc + 4.5
-			end
-			if sc > best_sc then best_sc, best_u = sc, u end
+		if has_mirror then
+			local mirror=NPC.GetItem(hero,"item_dark_carnival_relic_solar_mirror",true)
+			local extra=mirror and scope.special(mirror,{"sun_strike_bonus_radius"}) or 0
+			local delay=mirror and scope.special(mirror,{"sun_strike_delay"}) or 0
+			ss_rad=math.max(ss_rad,175+(extra>0 and extra or 200))
+			ss_delay=delay>0 and delay or 0.5
 		end
-		local x, y, score, hits = fight.best_circle(hx, hy, units, ss_rad, 2000, ss_delay, best_u or ctx.focus, false, 1.9)
-		if not x or hits <= 0 then return false, 0 end
-		if not has_mirror and not ctx.big and hits < 2 and score < 1.8 and (ctx.mana or 1) < 0.45 then return false, 0 end
+		-- Aim at impact, including cast time and latency. A melee chaser stops
+		-- at contact instead of continuing through the hero for another second.
+		local dt=ss_delay+inv_latency()+(ab and Ability.GetCastPoint(ab,false) or 0.05)
+		local projected={}
+		for _,u in ipairs(units) do
+			if fight.volley_target(u) and fight.expected_health(u,u.hp or Entity.GetHealth(u.npc),t,dt)>0 then
+				local vx,vy=u.vx or 0,u.vy or 0
+				local lead=dt
+				if disabled(u.npc) then
+					lead=0
+				elseif u.on_me and not u.ranged then
+					local dx,dy=hx-u.x,hy-u.y
+					local speed=math.sqrt(vx*vx+vy*vy)
+					local distance=math.sqrt(dx*dx+dy*dy)
+					if speed>10 and dx*vx+dy*vy>0.90*distance*speed then
+						lead=math.min(dt,math.max(0,distance-100)/speed)
+					end
+				end
+				projected[#projected+1]={x=u.x+vx*lead,y=u.y+vy*lead,vx=0,vy=0,hull=0,
+					weight=ctx.big and ((u.weight or 1)+(u.big and 3 or 0)) or (1+math.min(0.05,(u.weight or 1)*0.01))}
+			end
+		end
+		local x,y,score,hits=fight.best_circle(hx,hy,projected,ss_rad,2000,0,nil,false)
+		if not x or hits<=0 then return false,0 end
+		-- Sol Apex Mirror exchanges units between beams. Avoid unsafe destinations.
+		if has_mirror and ctx.danger_fn and (ctx.danger_fn(x,y) or 0)>0.25 then return false,0 end
+		if not has_mirror and not ctx.big and hits<2 and score<1.8 and (ctx.mana or 1)<0.45 then return false,0 end
 		if do_cast and ab then
 			if inv_safe_cast_pos(hero, ab, Vector(x, y, hz), push, ctx.tag) then
 				pcall(mark, ab)
 				inv_record_cast(canon, ab, t)
+				ctx.aim_log=string.format("Sun Strike (%.0f,%.0f), целей %d, прогноз %.2f с",x,y,hits,dt)
 				return true, 0.05
 			end
 			invoker_mem.fail_until[canon] = t+0.15
 			return false, 0
 		end
 		local post_torn = (t - (invoker_mem.tornado_at or -99)) <= 2.3
+		if hits>=2 and not ctx.boss_fight and (NPC.GetCurrentLevel(hero) or 1)<=4 then return true,138 end
 		return true, (post_torn and 88 or ((has_mirror and 86 or 68) + (ctx.big and 10 or 0)))
 	elseif canon == "invoker_ice_wall" then
 		if ab and inv_has_quas_scepter(hero, ab) then
@@ -761,8 +786,11 @@ local function inv_eval_cast(hero, canon, ab, ctx, do_cast)
 end
 
 -- Auto-Orbs: triple Exort on attack, triple Quas on low HP, triple Wex when running or after Ghost Walk
-local function can_prepare(invoke,spell,mana)
+-- The event spell may not have an engine handle until the first Invoke.
+-- Only prepare EEE in that case. Issuing the strike still requires a live slot.
+local function can_prepare(invoke,spell,mana,canon)
 	local ok1,a=pcall(Ability.GetManaCost,invoke)
+	if not spell then return canon=="invoker_sun_strike" and ok1 and type(a)=="number" and mana>=a+100 end
 	local ok2,b=pcall(Ability.GetManaCost,spell)
 	return ok1 and ok2 and type(a)=="number" and type(b)=="number" and mana>=a+b
 end
@@ -771,6 +799,8 @@ function fight.invoker_auto_orbs(hero, tag, push, allow_fn, plan)
 	if not hero or not Entity.IsAlive(hero) then return false end
 	local hname = (NPC.GetUnitName(hero) or ""):lower()
 	if not hname:find("invoker", 1, true) then return false end
+	local hidx=Entity.GetIndex(hero)
+	if invoker_mem.hero~=hidx or invoker_mem.last_seen>GameRules.GetGameTime()+30 then inv_reset_mem(hidx) end
 	if invoker_mem.want or __hero_channel_like(hero) or NPC.HasState(hero, SILENCED) then return false end
 	local t = GameRules.GetGameTime()
 	if t - (invoker_mem.last_invoke_ok or -99) < 0.45 then return false end
@@ -789,9 +819,9 @@ function fight.invoker_auto_orbs(hero, tag, push, allow_fn, plan)
 				for i = 1, #PRE_ORDER do
 					local cand = PRE_ORDER[i]
 					local cand_ab = inv_find_ability(hero,cand,d_c,f_c,d_ab,f_ab)
-					if cand~="invoker_ghost_walk" and cand ~= d_c and cand ~= f_c and cand_ab and not invoker_mem.cast_broken[cand]
-						and (not allow_fn or allow_fn(Ability.GetName(cand_ab))~=false)
-						and can_prepare(invoke_ab,cand_ab,NPC.GetMana(hero) or 0)
+					if cand~="invoker_ghost_walk" and cand ~= d_c and cand ~= f_c and (cand_ab or cand=="invoker_sun_strike") and not invoker_mem.cast_broken[cand]
+						and (not allow_fn or allow_fn(cand_ab and Ability.GetName(cand_ab) or cand.."_dc")~=false)
+						and can_prepare(invoke_ab,cand_ab,NPC.GetMana(hero) or 0,cand)
 						and inv_spell_cd(cand, cand_ab, t) <= 0.15
 						and t >= (invoker_mem.fail_until[cand] or 0)
 						and inv_recipe_learned(INVOKER_SPELLS[cand], lv) and inv_spell_allowed(cand, allow_fn) then
@@ -874,7 +904,7 @@ function fight.invoker_fast_tick(hero, tag, push)
 			"d=" .. tostring(d_c), "f=" .. tostring(f_c), "inv=" .. tostring(inm),
 			"cd=" .. string.format("%.1f", ok_cd and (icd or 0) or -1), "cast=" .. tostring(ok_ca and ica), "bar=" .. bar_s)
 		-- If Invoke went on CD (>0.5s) yet slot D is nil, Umbrella's C++ hides this custom _dc ability -> skip it for the match
-		if reason == "slot_timeout" and ok_cd and (icd or 0) > 0.5 and d_c == nil then
+		if want~="invoker_sun_strike" and reason == "slot_timeout" and ok_cd and (icd or 0) > 0.5 and d_c == nil then
 			invoker_mem.cast_broken[want] = true
 		end
 		invoker_mem.fail_until[want] = t + 6.0
@@ -994,7 +1024,7 @@ function fight.invoker_step(hero, ctx, allow_fn)
 		for _,canon in ipairs(candidates) do
 			if canon==want and inv_spell_allowed(canon,allow_fn) then
 				local ab=inv_find_ability(hero,canon,inv_slots(hero))
-				keep=ab and (not allow_fn or allow_fn(Ability.GetName(ab))~=false)
+				keep=(ab or canon=="invoker_sun_strike") and (not allow_fn or allow_fn(ab and Ability.GetName(ab) or canon.."_dc")~=false)
 				break
 			end
 		end
@@ -1042,15 +1072,10 @@ function fight.invoker_step(hero, ctx, allow_fn)
 						can_use = t >= (invoker_mem.cd_until[canon] or 0) and mana >= 100
 					end
 				elseif inv_ready then
-					if ab then
-						local cd = inv_spell_cd(canon, ab, t)
-						can_use = cd <= 0.15 and can_prepare(invoke_ab,ab,mana)
-					else
-						-- Ability is nil in Umbrella's ability tables (hidden _dc Lua ability) -> cannot be cast via API
-						can_use = false
-					end
+					can_use = inv_spell_cd(canon,ab,t)<=0.15 and can_prepare(invoke_ab,ab,mana,canon)
 				end
-				if can_use and ab and (not allow_fn or allow_fn(Ability.GetName(ab))~=false) and fight.cast_window(ab, ctx) then
+				if can_use and (not allow_fn or allow_fn(ab and Ability.GetName(ab) or canon.."_dc")~=false)
+					and (not ab or fight.cast_window(ab, ctx)) then
 					local ok_eval, sc = inv_eval_cast(hero, canon, ab, canon=="invoker_ghost_walk" and ctx or eval_ctx, false)
 					if ok_eval and sc > 0 then
 						-- Strongly prefer firing a ready spell already in D/F before invoking a new one!
@@ -1088,6 +1113,7 @@ function fight.invoker_step(hero, ctx, allow_fn)
 	local recipe = INVOKER_SPELLS[best_canon]
 	local cur = invoker_bar(hero)
 	local presses = invoker_minimal_orbs(cur, recipe)
+	ctx.invoke_spell=best_canon
 	invoker_mem.want = best_canon
 	invoker_mem.presses = presses
 	invoker_mem.idx = 1

@@ -11,7 +11,7 @@ local lead, fighting_range = scope.lead, scope.fighting_range
 --   * Runs continuously from fight.micro_summons_tick (even while main hero dodges, orb-walks, channels, or is DEAD!).
 --   * Magnetic Field (arc_warden_magnetic_field_dc): ALWAYS placed UNDER main hero/allies/clone (never on enemies!),
 --     stacking charges with Double Bubble souvenir (item_dark_carnival_relic_double_bubble).
---   * Summon Runes (arc_warden_summon_runes_dc): spawns 2 power runes right next to hero (40u) so plates.grab_nearby_rune
+--   * Summon Runes (arc_warden_summon_runes_dc): spawns power runes under the hero so plates.grab_nearby_rune
 --     instantly picks them up via DOTA_UNIT_ORDER_PICKUP_RUNE; clone can also grab runes near itself if main hero is dead/far!
 --   * Flux (arc_warden_flux_dc): heals & buffs critically hurt main hero/ally when needed, else nukes & knocks back around focus!
 --   * Clone uses ALL active items (slots 0..5 + neutral slot 16), retargets prio_destroy/bosses immediately, closes range, and kites at low HP.
@@ -767,7 +767,7 @@ end
 function hb.aw_clone_nearby_rune(clone, hero, hero_alive, danger_fn)
 	if not (Runes and Runes.GetAll) then return nil end
 	local ok_r, rlist = pcall(Runes.GetAll)
-	if not (ok_r and type(rlist) == "table" and #rlist > 0) then return nil end
+	if not (ok_r and type(rlist) == "table") then return nil end
 	local cx, cy = origin(clone)
 	local hx, hy = nil, nil
 	if hero_alive then hx, hy = origin(hero) end
@@ -778,7 +778,7 @@ function hb.aw_clone_nearby_rune(clone, hero, hero_alive, danger_fn)
 			if ro then
 				local dc = dist(cx, cy, ro.x, ro.y)
 				if dc < best_d then
-					local main_close = hero_alive and hx and dist(hx, hy, ro.x, ro.y) < 340
+					local main_close = hero_alive and hx and dist(hx, hy, ro.x, ro.y) < 560
 					local unsafe = danger_fn and (danger_fn(ro.x, ro.y) or 0) > 0.25
 					if not main_close and not unsafe then
 						best, best_d = r, dc
@@ -845,7 +845,54 @@ end
 -- Full Turbo Tempest Double parallel controller (runs at ~16Hz via fight.micro_summons_tick & fight.micro_summons)
 local flux_mods={"modifier_arc_warden_flux_dc","modifier_arc_warden_flux"}
 local function needs_flux(unit,t)
+	local pending=hb.aw_flux_at
+	if pending and pending.unit==unit and t>=pending.t and t-pending.t<0.85 then return false end
 	return hb.aw_debuff_rem(unit,flux_mods,t)<=0.6
+end
+
+local function friendly_flux(ab)
+	local team=Ability.GetTargetTeam and Ability.GetTargetTeam(ab) or 0
+	return has(team,TEAM_FRIENDLY_BIT) or (team==0 and Ability.GetName(ab)=="arc_warden_flux_dc")
+end
+
+function fight.aw_heal(hero,ctx,allow)
+	if ctx.dodge_pending or ctx.spotlight or ctx.last_hit or ctx.exit_rush then return false end
+	local t=GameRules.GetGameTime()
+	local hp=Entity.GetHealth(hero)/math.max(1,Entity.GetMaxHealth(hero))
+	if hp>(ctx.kiting and 0.80 or 0.72) or not needs_flux(hero,t) then return false end
+	local x,y=origin(hero)
+	if ctx.danger_fn and (ctx.danger_fn(x,y) or 0)>0.25 then return false end
+	local q=hb.find_ab(hero,{"arc_warden_flux_dc","arc_warden_flux"},allow)
+	if not q or not friendly_flux(q) or not hb.ready_ok(hero,q,ctx) then return false end
+	local ok,cp,inst=hb.cast_tgt(q,hero,ctx)
+	if ok then
+		hb.aw_flux_at={unit=hero,t=t}
+		ctx.aim_log=" · Flux на себя"
+	end
+	return ok,cp,inst
+end
+
+local function dodge_double(player,clone,cid,hero,alive,ctx,t)
+	hb.aw_escape=hb.aw_escape or {}
+	local last=hb.aw_escape[cid]
+	if last and t>=last.t and t-last.t<0.14 then return true end
+	local p=Entity.GetAbsOrigin(clone)
+	local dest,eta=hb.golem.double_escape(clone,p,alive and Entity.GetAbsOrigin(hero) or p,t)
+	if dest then
+		-- Interrupt only a cast that cannot finish before the incoming hit.
+		local left=(hb.clone_busy_until[cid] or 0)-t
+		if left>0 and eta and eta>left+dist(p.x,p.y,dest.x,dest.y)/math.max(100,NPC.GetMoveSpeed(clone) or 340)+0.10 then return true end
+		if last and t>=last.t and t-last.t<0.24 and dist(dest.x,dest.y,last.x,last.y)<65 then return true end
+		if hb.aw_clone_order(player,clone,Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,nil,dest,nil,ctx) then
+			hb.aw_escape[cid]={x=dest.x,y=dest.y,t=t}
+			hb.clone_busy_until[cid],hb.clone_target[cid]=nil,nil
+			if ctx.golem_run and ctx.golem_run._ui_debug then
+				Log.Write(string.format("[SelfPlay] %.1f Arc double dodge #%d (%.0f,%.0f) -> (%.0f,%.0f)",t,cid,p.x,p.y,dest.x,dest.y))
+			end
+		end
+		return true
+	end
+	return last and t>=last.t and t-last.t<0.28
 end
 
 -- Don't park the double on its owner or send it through a dangerous lane.
@@ -890,6 +937,7 @@ function hb.arc_warden_micro_clone(hero, ctx)
 		local clone = clones[ci]
 		local cid = Entity.GetIndex(clone)
 		if not NPC.IsStunned(clone) and not NPC.HasState(clone, HEXED) and not __hero_channel_like(clone)
+			and not dodge_double(player,clone,cid,hero,hero_alive,ctx,t)
 			and not hb.aw_clone_in_cast_phase(clone, cid, t) then
 			local cpos = Entity.GetAbsOrigin(clone)
 			local cx, cy, cz = cpos.x, cpos.y, cpos.z
@@ -906,13 +954,13 @@ function hb.arc_warden_micro_clone(hero, ctx)
 			local active_f = hb.aw_active_field(cx, cy, t)
 			local cast_acted = false
 			local threatened=hero_alive and (ctx.kiting or ctx.trapped or ctx.exit_rush or ctx.breakout
-				or Entity.GetHealth(hero)<0.30*Entity.GetMaxHealth(hero))
+				or Entity.GetHealth(hero)<=0.78*Entity.GetMaxHealth(hero))
 			local cover=threatened and hb.find_ab(clone,{"arc_warden_flux_dc","arc_warden_flux"})
 			if cover and not NPC.HasState(clone,SILENCED) and ready(clone,cover) and Ability.IsCastable(cover,cmana)
-				and Ability.GetTargetTeam and has(Ability.GetTargetTeam(cover) or 0,TEAM_FRIENDLY_BIT)
+				and friendly_flux(cover)
 				and dist(cx,cy,hx,hy)<=hb.ab_range(clone,cover,700) and needs_flux(hero,t) then
 				cast_acted=hb.aw_clone_order(player,clone,Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET,hero,nil,cover,ctx)
-				if cast_acted then hb.aw_clone_mark_cast(cid,cover,t) end
+				if cast_acted then hb.aw_clone_mark_cast(cid,cover,t);hb.aw_flux_at={unit=hero,t=t} end
 			end
 			if not cast_acted and threatened and remote and (ctx.exit_rush or ctx.breakout or dist(cx,cy,hx,hy)>950)
 				and not ctx.spotlight and not ctx.boss_fight and (not ctx.danger_fn or (ctx.danger_fn(cx,cy) or 0)<=0.25) then
@@ -924,9 +972,10 @@ function hb.arc_warden_micro_clone(hero, ctx)
 			end
 
 			-- 0) If clone is right next to a rune that main hero isn't grabbing, pick it up!
-			local near_rune = not threatened and hb.aw_clone_nearby_rune(clone, hero, hero_alive, ctx.danger_fn)
+			local near_rune = not cast_acted and not threatened and hb.aw_clone_nearby_rune(clone, hero, hero_alive, ctx.danger_fn)
 			if near_rune and Enum.UnitOrder and Enum.UnitOrder.DOTA_UNIT_ORDER_PICKUP_RUNE then
 				cast_acted = hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_PICKUP_RUNE, near_rune, nil, nil, ctx)
+				if cast_acted then hb.clone_busy_until[cid]=t+0.26 end
 			end
 
 			-- Check whether clone has any key non-passive spells ready before firing Mask of Madness
@@ -964,43 +1013,44 @@ function hb.arc_warden_micro_clone(hero, ctx)
 					end
 				end
 
-				-- 2b) Summon Runes RIGHT NEXT TO MAIN HERO (40u safe walkable offset so main hero immediately picks up both power runes!)
+				-- 2b) Summon Runes under the main hero (safe position so main hero immediately picks up both power runes!)
 				if not cast_acted and sr and not ctx.exit_rush and ready(clone, sr) and Ability.IsCastable(sr, cmana) then
+					local drop={x=cx,y=cy}
 					if has(hb.ab_beh(sr), B_NO_TARGET) and not has(hb.ab_beh(sr), B_POINT) then
 						cast_acted = hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET, nil, nil, sr, ctx)
 					else
 						local rng = hb.ab_range(clone, sr, 1000)
 						local rx, ry, rz = cx, cy, cz
 						if hero_alive and dist(cx, cy, hx, hy) <= rng - 45 then
-							local fx, fy = hb.hero_forward(hero)
-							rx, ry, rz = hx + (fx or 0) * 40, hy + (fy or 0) * 40, hz
-							if not hb.aw_safe_pt(rx, ry, rz, ctx.danger_fn) then rx, ry = hx, hy end
+							if hb.aw_safe_pt(hx,hy,hz,ctx.danger_fn) then rx,ry,rz=hx,hy,hz end
 						else
 							local fx, fy = hb.hero_forward(clone)
 							local tx, ty = cx + (fx or 0) * 40, cy + (fy or 0) * 40
 							if hb.aw_safe_pt(tx, ty, cz, ctx.danger_fn) then rx, ry = tx, ty end
 						end
+						drop.x,drop.y=rx,ry
 						cast_acted = hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION, nil, Vector(rx, ry, rz), sr, ctx)
 					end
 					if cast_acted then
 						hb.aw_clone_mark_cast(cid, sr, t)
-						hb.aw_rune_spawn_t = t
-						fight.aw_rune_spawn_t = t
+						if hero_alive and dist(hx,hy,drop.x,drop.y)<=560 then
+							hb.aw_rune_spawn_t,fight.aw_rune_spawn_t,fight.aw_drop=t,t,drop
+						end
 					end
 				end
 
-				-- 2c) Flux: Max-DPS nuke/slow/knockback on boss/focus; emergency heal only if main hero < 30% or ally < 28%
+				-- 2c) Flux: Max-DPS nuke/slow/knockback on boss/focus; prioritize healing the main hero
 				if not cast_acted and flx and ready(clone, flx) and Ability.IsCastable(flx, cmana) then
 					local rng = hb.ab_range(clone, flx, 700)
 					local tteam = Ability.GetTargetTeam and (Ability.GetTargetTeam(flx) or 0) or 0
 					local can_ally = has(tteam, TEAM_FRIENDLY_BIT)
 					local main_hp = hero_alive and (Entity.GetHealth(hero) / math.max(1, Entity.GetMaxHealth(hero))) or 1
 					local heal_tgt = nil
-					if can_ally and hero_alive and main_hp < 0.30 and needs_flux(hero,t) and dist(cx, cy, hx, hy) <= rng then
+					if can_ally and hero_alive and main_hp < 0.72 and needs_flux(hero,t) and dist(cx, cy, hx, hy) <= rng then
 						heal_tgt = hero
 					elseif can_ally then
 						local ally = hb.best_ally(clone, rng, "hurt", c_units)
-						if ally and needs_flux(ally,t) and (Entity.GetHealth(ally) / math.max(1, Entity.GetMaxHealth(ally))) < 0.28 then
+						if ally and ally~=hero and needs_flux(ally,t) and (Entity.GetHealth(ally) / math.max(1, Entity.GetMaxHealth(ally))) < 0.28 then
 							heal_tgt = ally
 						end
 					end
@@ -1014,6 +1064,7 @@ function hb.arc_warden_micro_clone(hero, ctx)
 						end
 					end
 					if cast_acted then
+						if heal_tgt then hb.aw_flux_at={unit=heal_tgt,t=t} end
 						hb.aw_clone_mark_cast(cid, flx, t)
 					end
 				end
@@ -1282,6 +1333,7 @@ function fight.aw_peel(hero,ctx,allow_fn)
 	if qr and ctx.hp<=0.40 and Ability.GetTargetTeam and has(Ability.GetTargetTeam(q) or 0,TEAM_FRIENDLY_BIT)
 		and needs_flux(hero,t) then
 		ok,cp,inst=hb.cast_tgt(q,hero,ctx)
+		if ok then hb.aw_flux_at={unit=hero,t=t} end
 	elseif flux and (not er or n<3 or fight.has_relic(hero,"flux_repulsor")) then
 		ok,cp,inst=hb.cast_tgt(q,flux.npc,ctx)
 	elseif er and (n>=2 or Entity.GetHealth(runner.npc)>dmg) then
@@ -1316,6 +1368,8 @@ function hb.arc_warden(hero, ctx, allow_fn)
 	-- only respect extreme panic sprint caps (<= 0.12s, e.g. last-second exit rush)!
 	local mild_limit = not ctx.dodge_pending and ctx.max_cast_point and ctx.max_cast_point>0.12
 
+	local healed,heal_cp= fight.aw_heal(hero,ctx,allow_fn)
+	if healed then return true,heal_cp,false end
 	if (ctx.kiting or ctx.trapped) and not fight.aw_hold(hero,units,t) then
 		local ok,cp,inst=fight.aw_peel(hero,ctx,allow_fn)
 		if ok then return ok,cp,inst end
@@ -1339,35 +1393,31 @@ function hb.arc_warden(hero, ctx, allow_fn)
 		local ok,cp,inst=hb.aw_main_field(hero,clone1,units,mf,ctx,t)
 		if ok then return ok,cp,inst end
 	end
-	local has_b=hb.aw_mf_info(hero,t)
 
 	local tight_kite = (ctx.kiting or ctx.trapped) and (near_d < 380)
 	if (ctx.kiting or ctx.trapped) and hb.aw_peel_t and t>=hb.aw_peel_t and t-hb.aw_peel_t<1.10 then return false end
 
-	-- 3) Summon Runes: spawn right at hero's safe walkable feet (40u ahead) so plates.grab_nearby_rune instantly grabs both runes!
+	-- 3) Summon Runes: spawn at the hero’s current safe position so plates.grab_nearby_rune instantly grabs both runes!
 	--    Skip while tightly chased in melee so we never drop runes inside the mob pack and stutter trying to loot them!
 	local sr = hb.find_ab(hero, {"arc_warden_summon_runes_dc"}, allow_fn)
-	if sr and not (tight_kite or ctx.exit_rush or ctx.last_hit) and ctx.hp >= 0.42 and hb.ready_ok(hero, sr, ctx) and near_d <= fighting_range(ctx) then
+	if sr and not (tight_kite or ctx.exit_rush or ctx.last_hit or ctx.dodge_pending) and ctx.hp >= 0.42 and hb.ready_ok(hero, sr, ctx) and near_d <= fighting_range(ctx) then
 		if has(hb.ab_beh(sr), B_NO_TARGET) and not has(hb.ab_beh(sr), B_POINT) then
 			local ok, cp, inst = hb.cast_nt(sr, ctx)
-			if ok then hb.aw_rune_spawn_t = t; fight.aw_rune_spawn_t = t end
+			if ok then hb.aw_rune_spawn_t = t; fight.aw_rune_spawn_t = t; fight.aw_drop={x=hx,y=hy} end
 			return ok, cp, inst
 		end
-		local fx, fy = hb.hero_forward(hero)
-		local offset=has_b and 0 or 40
-		local rx, ry = hx + (fx or 0) * offset, hy + (fy or 0) * offset
-		if not hb.aw_safe_pt(rx, ry, hz, ctx.danger_fn) then
-			rx, ry = hx, hy
-		end
+		local rx,ry=hx,hy
+		if not hb.aw_safe_pt(rx,ry,hz,ctx.danger_fn) then return false end
 		local ok, cp, inst = hb.cast_pos(sr, rx, ry, ctx)
 		if ok then
 			hb.aw_rune_spawn_t = t
 			fight.aw_rune_spawn_t = t
+			fight.aw_drop={x=rx,y=ry}
 		end
 		return ok, cp, inst
 	end
 
-	-- 4) Flux: Max-DPS nuke/slow/knockback on boss/focus/rushing melee; emergency heal ONLY when critically low (<30% HP)
+	-- 4) Flux: Max-DPS nuke/slow/knockback on boss/focus/rushing melee; emergency ally save after the earlier self-heal check
 	local flx = hb.find_ab(hero, {"arc_warden_flux_dc", "arc_warden_flux"}, allow_fn)
 	if flx and hb.ready_ok(hero, flx, ctx) then
 		local rng = hb.ab_range(hero, flx, 700)
@@ -1375,7 +1425,7 @@ function hb.arc_warden(hero, ctx, allow_fn)
 		local can_ally = has(tteam, TEAM_FRIENDLY_BIT)
 		if can_ally then
 			local save=hb.aid_target(hero,ctx,rng,0.30,false)
-			if save then return hb.cast_tgt(flx,save,ctx) end
+			if save and needs_flux(save,t) then return hb.cast_tgt(flx,save,ctx) end
 		end
 		-- Prioritize close rushing melee while kiting (slow + Flux Repulsor peel!), else focus/boss!
 		local u = nil
@@ -1402,7 +1452,7 @@ function hb.arc_warden(hero, ctx, allow_fn)
 		local sx, sy, hits = hb.aw_best_spark_pos(hx, hy, units, rng, ctx.focus, ctx.mana, false)
 		if sx then
 			local spa = NPC.GetSecondsPerAttack and NPC.GetSecondsPerAttack(hero, false) or 0.6
-			local rapid_gun = has_b and spa > 0 and spa < 0.32 and near_d <= fighting_range(ctx) + 30 and (hits or 1) < 3
+			local rapid_gun = hb.aw_mf_info(hero,t) and spa > 0 and spa < 0.32 and near_d <= fighting_range(ctx) + 30 and (hits or 1) < 3
 			if (not rapid_gun) or (t - (hb.aw_main_sw_t or -99) >= 1.35) then
 				local ok, cp, inst = hb.cast_pos(sw, sx, sy, ctx)
 				if ok then hb.aw_main_sw_t = t end

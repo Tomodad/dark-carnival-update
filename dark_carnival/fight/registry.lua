@@ -55,7 +55,8 @@ function hb.reset()
 	hb.aw_mf_cast_t, hb.aw_peel_t = -99, nil
 	hb.aw_main_sw_t = -99
 	hb.aw_fields = {}
-	fight.aw_rune_spawn_t = nil
+	hb.aw_escape,hb.aw_flux_at,hb.aw_trace_t={},nil,nil
+	fight.aw_rune_spawn_t,fight.aw_drop=nil,nil
 	fight.aw_field = nil
 	fight.lc_arena = nil
 	hb.summon_micro_t = -99

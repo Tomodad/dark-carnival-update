@@ -452,6 +452,16 @@ function B.partial_useful(c,o,money,final)
 	return B.meta_grade(c,o)>0
 end
 
+-- Eul's is a playable intermediate, even before a final Wind Waker is affordable.
+function B.wind_step(c,o,counts)
+	if not o or o.item~="item_cyclone" or o.aug_fit=="curse" then return false end
+	local p=c and c.six
+	if not (p and p.flexible and p.meta.item_wind_waker==2 and p.required.item_cyclone) then return false end
+	counts=counts or p.counts
+	return B.same_count(counts,"item_cyclone")==0 and B.same_count(counts,"item_wind_waker")==0
+		and not B.purchase_block("item_wind_waker") and not B.purchase_block("item_cyclone")
+end
+
 -- A sword may be a required intermediate even if its standalone
 -- attributes are off-role. Check the whole route, including slot seven.
 function B.trident_part(c,o,counts)

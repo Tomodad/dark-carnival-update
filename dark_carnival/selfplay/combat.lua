@@ -4007,6 +4007,13 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		snap_volley=volley, tide=tide,exit_rush=exit_rush,kiting=kiting_now, max_cp=cast_max_cp, trapped=trapped, boss_uptime=solo_boss,
 		next_attack_in=solo_boss and run.anim and math.max(0,run.anim.t+spa-t) or 0,
 		no_dash=is_tethered or is_rooted or exit_rush, chain_escape=kiting_now and not spot.active}) then return true end
+	-- Do not interrupt a shot or leave overlapping fields for a rune.
+	if fight.aw_drop and fight.aw_rune_spawn_t and t>=fight.aw_rune_spawn_t and t-fight.aw_rune_spawn_t<6
+		and not (run.swing or shield or exit_rush or door_left or shared.dc_dodger_pending or spot.active
+			or shared.dc_spotlight_active or trapped or run.guard_zone or run.survive_boss or run.minigame)
+		and t>=(shared.dodge_until or 0) and spot.point_hazard(hx,hy,t)<0.25
+		and plates.grab_nearby_rune(hero,(hold_field or kiting_now) and 98 or 240,
+			{drop=fight.aw_drop,avoid_mobs=not hold_field and close_melee>0}) then return true end
 	if hold_field and not shield and fight.volley_target(target,true) then
 		run.mv,run.spot,run.flee_lock=nil,nil,nil
 		set_task("fight","magnetic_field")
@@ -5885,7 +5892,9 @@ function fight_step(hero, units, on_the_move, no_attack, opts)
 	-- so selfplay keeps kiting, dodging, moving, using items, and attacking without freezing!
 	if is_invoker and fight.invoker_step then
 		local inv_state, inv_cp = fight.invoker_step(hero, ctx)
+		if ctx.invoke_spell then think_log("BRAIN","invoker_recipe","Собираю "..ctx.invoke_spell,0.8) end
 		if inv_state == "cast" then
+			if ctx.aim_log then think_log("BRAIN","invoker_sun",ctx.aim_log,0.25) end
 			run.next_order = now() + math.max(0.05, (inv_cp or 0.05) + 0.03)
 			run.last_move = nil
 			return true
@@ -6146,6 +6155,13 @@ function sustain(hero)
 			run.next_order = now() + 0.08
 			return true
 		end
+	elseif hkl:find("arc_warden",1,true) and ui.fight:Get() and not (run.dialog or run.in_airlock or run.minigame
+		or shared.dc_dodger_pending or shared.dc_spotlight_active or spot.active) and now()>=(shared.dodge_until or 0)
+		and not fight.busy(hero) and not scope.hero_restricted(hero) then
+		local ctx=fight.context(hero,{},nil,TAG,false)
+		ctx.danger_fn=shared.danger_at
+		local ok,cp=fight.aw_heal(hero,ctx,combat_spell_enabled)
+		if ok then run.next_order=now()+(cp or 0)+0.10;return true end
 	elseif hkl:find("invoker", 1, true) ~= nil and fight.invoker_auto_orbs then
 		fight.invoker_auto_orbs(hero, TAG, false)
 	end

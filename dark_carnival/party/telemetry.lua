@@ -845,13 +845,10 @@ local function read_post_game_ui(want_hero, want_persona, want_match_id, expect_
 			if asc then
 				local av = find_by_class(asc, "AscensionValue", 3)
 				local av_n = av and parse_int_label(first_label_text(av, 2)) or nil
-				if av_n and av_n >= 1 and av_n <= 6 then
-					info.diff = av_n
-				else
-					local al = find_by_class(asc, "AscensionLabel", 3)
-					local d_t = al and diff_from_text(utf8_lo(first_label_text(al, 2))) or 0
-					if d_t > 0 then info.diff = d_t end
-				end
+				local al = find_by_class(asc, "AscensionLabel", 3)
+				local d_t = al and diff_from_text(utf8_lo(first_label_text(al, 2))) or 0
+				if av_n and av_n>=1 and av_n<=6 then info.diff=av_n end
+				if info.diff<=1 and d_t>0 then info.diff=d_t end
 			end
 
 			-- 5) Optional last stage name from .RoundRows -> last .PostGameRoundRow -> .EncounterName
@@ -1030,6 +1027,8 @@ local function send_match_log(outcome, pg_info, snap_override)
 		if done then d5_list[#d5_list + 1] = h end
 	end
 	table.sort(d5_list)
+	Log.Write(string.format("[DC-TG] Матч %s · HUD=%s · игра=%s · итог=%s · отправка=%d · герои 5+ %d/31 (список %d) · сувениры %d · реликвии %d",
+		mid,tostring(snap.diff_hud==true),tostring(snap.diff),tostring(pg.diff),diff,h5_cnt,#d5_list,sv_cnt,rl_cnt))
 
 	post_json("/api/match/log", {
 		key = key,

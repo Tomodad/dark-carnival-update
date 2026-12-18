@@ -1821,11 +1821,12 @@ function B.manage_pins(money,reserve)
 				cands[#cands+1]={o=o,pri=paid and 17000 or 5000,premium=true}
 			elseif not final_s and cap_ok and not is_banned and not already_have and o.aug_fit~="curse"
 				and (not o.defer or o.defer=="hero_route" or o.defer=="branch" or o.defer=="horizon")
-				and B.trident_part(shop.strategy,o,counts)
+				and (B.trident_part(shop.strategy,o,counts) or B.wind_step(shop.strategy,o,counts))
 				and (o.cost or 0)<=money+math.min(3,shop.strategy.six.visits or 0)*(shop.strategy.income or 1800) then
-				meta[o].why_pin="компонент Trident"
+				local wind=B.wind_step(shop.strategy,o,counts)
+				meta[o].why_pin=wind and "Eul’s для Wind Waker" or "компонент Trident"
 				cands[#cands+1]={o=o,pri=(paid and 12000 or 0)+(started_craft and 5000 or 0)
-					+(B.trident_part(shop.strategy,o,counts)=="finish" and 4200 or 2600),premium=true}
+					+(wind and 3500 or B.trident_part(shop.strategy,o,counts)=="finish" and 4200 or 2600),premium=true}
 			elseif not o.defer and B.plan_allows(shop.strategy,o) and not B.route_skip(o) and (not already_have) and (not is_banned) and (not is_curse_noncore) and (not final_unaffordable)
 				and (started_craft or cap_ok or is_ach_relic or is_ach_part)
 				and ((o.cost or 0) > money or o.pinned or (reserve and started_craft)) then

@@ -3852,6 +3852,35 @@ local function shopChecks3898()
             B.send_lock_item,B.is_final_shop,by.pin_next,by.pin_tries=send,final,next_at,tries
             sh.offers,sh.counts,sh.state,sh.strategy=offers,counts,state,strategy
             s.ui.auto_pin:Set(enabled)
+            setup("invoker")
+            local route
+            for _,r in ipairs(B.meta_routes.invoker) do if r.prefix=="invoker_alacrity" then route=r end end
+            for mode=0,1 do
+                s.ui.build_mode:Set(mode)
+                local bag={counts={item_boots=1},equipped={},money=20,free=5,backpack={}}
+                local c=context("invoker",assert(route),bag,1)
+                c.income,c.plan,c.vector,c.view=1200,{},{},{}
+                local eul={item="item_cyclone",slot=3,cost=2710,mult=1,parts={},defer="horizon"}
+                assert(B.wind_step(c,eul) and B.saving_value(eul,c,20),"Eul's not reserved for Wind Waker")
+                assert(not B.wind_step(c,eul,{item_cyclone=1}) and not B.wind_step(c,eul,{item_wind_waker=1}))
+                eul.aug_fit="curse"
+                assert(not B.wind_step(c,eul))
+                eul.aug_fit=nil
+                sh.offers,sh.counts,sh.state,sh.strategy={eul},bag.counts,bag,c
+                s.ui.auto_pin:Set(true)
+                by.pin_next,by.pin_tries=0,{}
+                B.is_final_shop=function() return false end
+                B.send_lock_item=function(slot,id,want) assert(want and slot==3 and id==eul.item);return true end
+                assert(B.manage_pins(20) and eul.pinned,"Eul's pin")
+                bag.money,eul.defer,eul.worth=2800,nil,function() return 1 end
+                assert(B.shop_gain(eul,bag,c)>2710,"affordable Eul's skipped")
+                eul.pinned,eul.parts,eul.kind,eul.cost=false,nil,"offer",2080
+                assert(B.shop_gain(eul,bag,c)>2080,"discounted Eul's skipped")
+            end
+            B.send_lock_item,B.is_final_shop,by.pin_next,by.pin_tries=send,final,next_at,tries
+            sh.offers,sh.counts,sh.state,sh.strategy=offers,counts,state,strategy
+            s.ui.auto_pin:Set(enabled)
+            setup("arc_warden")
             io.stdout:write("4.1.4: Arc hold Yasha and Kaya for Trident OK\n")
         end
         do
@@ -5214,6 +5243,27 @@ local function heroChecks3897()
         assert(play.combat_step(hero,{victim},nil,nil,nil,nil,false))
         assert(hero.attack==victim.npc and not hero.move_to and run.task=="fight","edge shot from overlap")
         hero.mod_list=nil
+        equip("arc_warden",q)
+        q.target_team=3
+        hero.hp=hero.max_hp*0.60
+        ctx=context(creep(360))
+        assert(hb.arc_warden(hero,ctx) and used==q and who==hero and not f.aw_heal(hero,ctx),"self Flux")
+        hero.hp=hero.max_hp
+        local prev,issue,code=Runes,Player.PrepareUnitOrders,Enum.UnitOrder.DOTA_UNIT_ORDER_PICKUP_RUNE
+        local picked={}
+        Enum.UnitOrder.DOTA_UNIT_ORDER_PICKUP_RUNE=code or 114
+        local a,b=npc("rune",2,65,0),npc("rune",2,80,0)
+        Runes={GetAll=function() return {a,b} end}
+        Player.PrepareUnitOrders=function(_,ord,target)
+            assert(ord==Enum.UnitOrder.DOTA_UNIT_ORDER_PICKUP_RUNE)
+            picked[#picked+1]=target
+            return true
+        end
+        local opts={drop={x=0,y=0}}
+        assert(play.plates.grab_nearby_rune(hero,98,opts) and picked[1]==a,"first rune")
+        world.t=world.t+0.29
+        assert(play.plates.grab_nearby_rune(hero,98,opts) and picked[2]==b,"second rune")
+        Runes,Player.PrepareUnitOrders,Enum.UnitOrder.DOTA_UNIT_ORDER_PICKUP_RUNE=prev,issue,code
         io.stdout:write("4.1.4: Arc field pressure, clone, overlap, melee and pursuit OK\n")
     end
     do
@@ -7030,6 +7080,52 @@ local function hero_regressions3895()
         assert(reads<=25,"Invoker repeatedly scanned D/F while evaluating recipes")
         NPC.GetAbilityByIndex=get
     end
+    do
+        local ex=ability("invoker_exort",{mana_cost=0,cast_point=0})
+        local invoke=ability("invoker_invoke",{mana_cost=0,cast_point=0})
+        local sun=ability("invoker_sun_strike_dc",{mana_cost=100,behavior=B_POINT,cast_point=0.05})
+        equip("invoker_dc",ex,invoke)
+        local old=hero.level
+        hero.level,hero.mod_list=1,{}
+        local u,v=unit(720,440),unit(790,480)
+        u.elite,v.elite,u.vx,v.vx=false,false,-230,-230
+        local ctx=f.context(hero,{u,v},u,"dc_hero_probe",false)
+        local calls=0
+        Ability.CastNoTarget=function(a)
+            if a==ex then
+                calls=calls+1
+                hero.mod_list[calls]={name="modifier_invoker_exort_instance",made=world.t}
+            elseif a==invoke then
+                assert(calls==3,"EEE incomplete")
+                hero.abilities[3]=sun
+            else error(a.name) end
+        end
+        Ability.CastPosition=function(a,p) assert(a==sun);where=p end
+        assert(not f.invoker_step(hero,ctx,function() return false end))
+        hero.mod_list,calls={},0
+        world.t=world.t+0.2
+        assert(f.invoker_step(hero,ctx)=="invoke","EEE from hidden slot")
+        for n=1,4 do world.t=world.t+0.12;f.invoker_step(hero,ctx) end
+        assert(where and where.x>265 and where.x<420,"Sun Strike moving wave")
+        world.t=world.t+2
+        u.track={hp_t=world.t,hp_seen=u.hp,npc=u.npc,hp_rate=2000}
+        v.hp=0
+        where=nil
+        f.invoker_step(hero,ctx)
+        assert(not where,"Sun Strike wasted before impact")
+        u.track,u.x,u.vx,u.on_me=nil,320,-310,true
+        world.t=world.t+1
+        assert(f.invoker_step(hero,ctx)=="cast" and where.x>=90 and where.x<=110,"overshot melee contact")
+        world.t=world.t+2
+        hero.items.item_dark_carnival_relic_solar_mirror=ability("item_dark_carnival_relic_solar_mirror")
+        u.x,u.on_me=950,false
+        where=nil
+        ctx.kiting=true
+        assert(not f.invoker_step(hero,ctx) and not where,"unsafe Mirror swap")
+        ctx.kiting=false
+        assert(f.invoker_step(hero,ctx)=="cast" and where.x>720 and where.x<810,"Mirror delay")
+        hero.level,hero.mod_list,hero.items=old,nil,{}
+    end
     NPC.GetMagicalArmorValue,NPC.GetBaseSpellAmp,NPC.GetBarriers,NPC.GetHealthRegen=mr,amp,barrier,regen
     Ability.CastNoTarget,Ability.CastPosition,Ability.CastTarget,Ability.Toggle,Player.PrepareUnitOrders=cast,point,tgt,toggle,prepare
     io.stdout:write("Heroes: aliases, autocast, vector veto, stance, forecasts, saves and Invoker slots OK\n")
@@ -7908,6 +8004,17 @@ local function regressions3892()
         stats._hud_diff_next=0
         world.hud=panel("DotaHud",nil,{panel("AscensionLabelContainer",nil,{label("Harlequin")})})
         assert(stats.read_difficulty()=="4" and stats._diff_from_hud,"late HUD ignored")
+        world.match_id=9151324822
+        stats.reset()
+        stats._hud_diff_tries=5
+        world.hud=panel("DotaHud",nil,{panel("DarkCarnivalGameHUD",nil,{
+            panel("",{"AscensionLevelContainer"},{panel("AscensionLevelBadge",{"AscensionLevelBadge"}),
+                panel("",{"AscensionLabelContainer"},{label("КОРОЛЬ КУКОЛ")})})})})
+        assert(stats.read_difficulty()=="5" and stats._diff_from_hud,"live HUD uses classes, not container IDs")
+        world.hud=nil
+        stats.reset()
+        assert(stats.read_difficulty()=="5" and stats._diff_from_hud,"reload during Arc match")
+        assert(api.party.report_difficulty({diff=stats.difficulty,diff_hud=stats._diff_from_hud},{diff=1})==5)
         world.hud,world.match_id,GameRules.GetLobbyObjectJson=prev_hud,mid,lobby
         stats.reset()
     end
@@ -8375,6 +8482,24 @@ local function regressions3891()
         world.t=world.t+0.25
         f.micro_summons_tick(hero,"dc_selfplay",false,nil,true)
         assert(casts==1,"double used the main hero's enemies instead of nearby allies")
+        local H=play.use("assets.dc_hazard")
+        local auto=play.shared.auto_dodge_v4
+        play.shared.auto_dodge_v4=nil
+        world.t=world.t+1
+        H.reset()
+        H.tick(hero)
+        H.active_list()[1]={sh="capsule",layer="lin",t=3,dt="pure",wheel=true,w=70,spd=992,dist=3000,
+            x=2074,y=72,vx=992,vy=0,ux=1,uy=0,t0=world.t,t_exp=world.t+3.1,bkb=true,label="cog_wheel_projectile_l"}
+        local moved
+        Player.PrepareUnitOrders=function(plr,ord,target,pos,ab,owner,who)
+            assert(who==clone and ord==Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,"clone escape stole main orders")
+            moved=pos
+            return true
+        end
+        f.micro_summons_tick(hero,"dc_selfplay",false,nil,true)
+        assert(moved and moved.y<0 and hb.aw_escape[Entity.GetIndex(clone)],"Tempest Double missed incoming wheel")
+        H.reset()
+        play.shared.auto_dodge_v4=auto
         hb.aw_find_clones,hb.aw_clone_nearby_rune=clones,rune
         hero.name,f.enemies,f.heroes,Player.PrepareUnitOrders=name,units,all,order
     end

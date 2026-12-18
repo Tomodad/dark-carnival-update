@@ -708,7 +708,7 @@ function B.plan_shop(options, money, state, prof, job)
 			local ach_r_sv = B.target_relic(o.item) and o.aug_fit ~= "curse" and B.count_owned(o.item) == 0
 			local high_prio = B.plan_rank(ctx,o)>0 or o.is_core or (o.is_upgrade and (o.mult or 0) >= 0.95) or ((o.mult or 0) >= 1.15 and o.parts) or ach_r_sv
 			local allowed_sv = ((cur_cap_sv < cap_sv) or o.is_upgrade or (not B.is_cap_item(o.item))) or ach_r_sv
-			if not o.defer and allowed_sv and high_prio and o.kind ~= "craft" and o.item and o.cost and o.cost > money and o.gain and o.gain > lambda * o.cost and o.aug_fit ~= "curse" then
+			if not o.defer and allowed_sv and high_prio and o.kind ~= "craft" and o.kind ~= "offer" and o.item and o.cost and o.cost > money and o.gain and o.gain > lambda * o.cost and o.aug_fit ~= "curse" then
 				local min_frac = o.parts and 0.30 or 0.58
 				local delay=B.saving_value(o,ctx,money)
 				if delay and (money >= o.cost * min_frac or (o.cost - money) <= 2000 or o.pinned) then

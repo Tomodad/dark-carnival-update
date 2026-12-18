@@ -1227,11 +1227,20 @@ function plates.grab_nearby_rune(hero, max_r, opts)
 		if not (r and Entity.IsEntity(r) and Entities.Contains(r) and not Entity.IsDormant(r)) then return end
 		local idx = Entity.GetIndex(r)
 		if run.pickup_skip[idx] then return end
+		local retry=run.rune_retry and run.rune_retry[idx]
+		if retry and retry>t and retry-t<=0.66 then return end
 		local o = Entity.GetAbsOrigin(r)
 		if not o or math.abs((o.z or pos.z) - pos.z) > 260 then return end
 		local d = (o - pos):Length2D()
 		if d >= best_d then return end
-		if shared.danger_at and shared.danger_at(o.x, o.y) > 0.25 then return end
+		if opts and opts.drop and fight.dist(o.x,o.y,opts.drop.x,opts.drop.y)>260 then return end
+		if shared.danger_at then
+			if (shared.danger_at(o.x,o.y) or 0)>0.25 then return end
+			for i=1,math.ceil(d/80)-1 do
+				local k=80*i/d
+				if (shared.danger_at(pos.x+(o.x-pos.x)*k,pos.y+(o.y-pos.y)*k) or 0)>0.25 then return end
+			end
+		end
 		-- Never run back into a chasing melee pack just to grab a ground rune while kiting!
 		if opts and opts.avoid_mobs then
 			local mobs_on = fight.enemies(hero, o, 280)
@@ -1266,8 +1275,16 @@ function plates.grab_nearby_rune(hero, max_r, opts)
 		return false
 	end
 	run.rune_click_next = t + 0.22
-	order(ORDER.DOTA_UNIT_ORDER_PICKUP_RUNE, best)
-	return true
+	local sent=order(ORDER.DOTA_UNIT_ORDER_PICKUP_RUNE,best)
+	if sent then
+		run.rune_retry=run.rune_retry or {}
+		run.rune_retry[best_idx]=t+0.65
+		if opts and opts.drop then
+			run.next_order=math.max(run.next_order or 0,t+math.min(0.35,0.12+best_d/600))
+			think_log("RUNE",tostring(best_idx),string.format("Подбор Runic Infusion #%s d=%.0f",best_idx,best_d),0.50)
+		end
+	end
+	return sent
 end
 
 -- Seconds left on the stage clock, from the mode's own entity (nil until it turns up).
