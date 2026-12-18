@@ -315,7 +315,7 @@ local function read_kv(blob)
 	while pos <= #blob do
 		local kind = blob:byte(pos)
 		pos = pos + 1
-		if kind == 8 or kind == 11 then break end
+		if kind == 8 or kind == 11 then return out,true end
 		local key = cstring()
 		if not key then break end
 		if kind == 1 then
@@ -685,6 +685,14 @@ function build.OnPostReceivedNetMessage(msg)
 		if B then
 			local now = os.clock()
 			B.socket_changed_at = now
+			if B.socket_event then
+				local encoded=js:match('"data":%s*"([^"]*)"')
+				pcall(function()
+					if not encoded then return B.socket_event({},now) end
+					local data,complete=read_kv(from_base64(encoded))
+					if complete then B.socket_event(data,now) end
+				end)
+			end
 			B.sockets_full_sig = nil
 			if B.pending_loose_move then
 				B.loose_next = math.min(B.loose_next or (now + 0.18), now + 0.18)

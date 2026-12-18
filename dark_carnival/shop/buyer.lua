@@ -2910,7 +2910,7 @@ function B.trace_socket(event,id,detail)
 		local dir=Engine.GetCheatDirectory():gsub("[\\/]$","").."\\assets\\data\\"
 		local file=dir.."dc_sockets.log"
 		local input=io.open(file,"rb")
-		local old=input and input:read(12288) or ""
+		local old=input and input:read(16384) or ""
 		if input then input:close() end
 		if #old>=12288 then old=old:sub(-8000):gsub("^[^\n]*\n","") end
 		local out=io.open(file,"wb")
@@ -2951,12 +2951,26 @@ end
 function B.recheck_sockets(t,cur,slotted,counts,ids,hero,by)
 	local status=B.socket_capacity(hero,counts,ids,by)
 	local free=status=="free"
+	if status=="unknown" and next(B.perm_bad_affixes or {}) and t>=(B.socket_probe or 0) then
+		B.socket_probe=t+1
+		local grid=scope.read_grid(true)
+		local skip=B.socket_blocks(hero,t,B.bad_sock_slots)
+		for _,cell in ipairs(grid and grid.cells or {}) do
+			local it=cell.slot<=5 and NPC.GetItemByIndex(hero,cell.slot)
+			local ix=it and Entity.GetIndex(it)
+			if ix and not counts[ix] then
+				for _,sock in ipairs(cell.sockets) do
+					if sock.empty and not skip[cell.slot..":"..sock.index] and not (ids[ix] and ids[ix][sock.index]) then free=true end
+				end
+			end
+		end
+	end
 	if status~="full" then B.sockets_full_sig=nil end
 	for id,since in pairs(B.perm_bad_affixes or {}) do
 		if not cur[id] or slotted[id] then
 			B.perm_bad_affixes[id],B.bad_affixes[id],B.bad_affix_fails[id]=nil,nil,nil
 		elseif free and type(since)=="number" and t-since>=6 and (B.bad_affix_fails[id] or 0)==2 then
-			-- One last attempt only after the manager shows real capacity.
+			-- One last attempt only after the manager or the HUD shows capacity.
 			B.perm_bad_affixes[id],B.bad_affixes[id]=nil,nil
 			local key=B.retry_socket and B.retry_socket[id]
 			if key then B.bad_sock_slots[key],B.sock_slot_fails[key]=nil,nil end
@@ -2965,9 +2979,111 @@ function B.recheck_sockets(t,cur,slotted,counts,ids,hero,by)
 				for _,other in ipairs(B.loose_queue) do if other==id then queued=true;break end end
 				if not queued then B.loose_queue[#B.loose_queue+1]=id end
 			end
+			if B.retry_socket then B.retry_socket[id]=nil end
 			B.trace_socket("retry-verified",id,key)
 		end
 	end
+end
+
+-- Global events are wakeups. Only an explicit local destination and affix
+-- can acknowledge a pending move without waiting for replication.
+function B.socket_event(data,now)
+	local p=B.pending_loose_move or (buyer.socket and buyer.socket.pending) or (buyer.final and buyer.final.pending)
+	if not p then return end
+	local id=p.affix or p.id
+	local sent=p.sent_at or p.sent or p.at
+	if not id or not sent or now<sent or now-sent>2 or type(data)~="table" then return end
+	if not B.socket_event_keys then
+		local keys={}
+		for key in pairs(data) do keys[#keys+1]=tostring(key) end
+		table.sort(keys)
+		B.socket_event_keys=true
+		B.trace_socket("event-keys",id,table.concat(keys,","))
+	end
+	local pid=data.player_id or data.PlayerID
+	if pid then
+		local me=Players.GetLocal()
+		if not me or not tonumber(pid) or tonumber(pid)<0 or tonumber(pid)~=Player.GetPlayerID(me) then return end
+	end
+	local hero=Heroes.GetLocal()
+	if data.entindex_hero and (not hero or tonumber(data.entindex_hero)~=Entity.GetIndex(hero)) then return end
+	if tonumber(data.dest_item or data.entindex_item or data.item_entindex or data.item_idx or data.item)==(p.item_idx or p.item)
+		and tonumber(data.dest_socket or data.socket_index or data.socket_idx or data.socket)==(p.sock_idx or p.socket)
+		and tonumber(data.new_affix or data.entindex_affix or data.affix_entindex or data.affix)==id then
+		p.receipt=id
+	end
+end
+
+-- A filled icon can prove progress, but cannot distinguish two copies.
+function B.socket_progress(p,actual,cur)
+	if not p.empty or not p.name then return false end
+	if actual then return cur and cur[actual] and matches_skill(p.name,cur[actual]) end
+	local hero=Heroes.GetLocal()
+	if not hero then return false end
+	local grid=scope.read_grid(true)
+	for _,cell in ipairs(grid and grid.cells or {}) do
+		local item=NPC.GetItemByIndex(hero,cell.slot)
+		if item and Entity.GetIndex(item)==(p.item_idx or p.item) then
+			for _,sock in ipairs(cell.sockets) do
+				if sock.index==(p.sock_idx or p.socket) and sock.empty==false then
+					return matches_skill(sock.ability,p.name) or matches_skill(sock.second,p.name)
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- Each occupied icon accounts for at most one copy. Keep this inference
+-- local to the snapshot, never turn an icon into an entity confirmation.
+function B.socket_coverage(view,cur,slotted)
+	local covered,icons={},{}
+	for _,cell in ipairs(view and view.cells or {}) do
+		for _,sock in ipairs(cell.sockets or {}) do
+			if sock.affix then covered[sock.affix]=true
+			elseif sock.empty==false and sock.ability and sock.ability~="" then
+				icons[#icons+1]=sock.ability
+			end
+		end
+	end
+	for _,icon in ipairs(icons) do
+		local best,rank
+		for id,name in pairs(cur) do
+			if not covered[id] and not slotted[id] and matches_skill(icon,name) then
+				local priority=(B.slotted_affixes and B.slotted_affixes[id]) and 2
+					or ((B.bad_affixes and B.bad_affixes[id]) and 1 or 0)
+				if not best or priority>rank or (priority==rank and id<best) then best,rank=id,priority end
+			end
+		end
+		if best then covered[best]=true end
+	end
+	return covered
+end
+
+-- A timeout is not proof that the socket was empty. Quarantine that
+-- physical destination across queues, including after an inventory reorder.
+function B.hold_socket(p,t,delay)
+	local item,index=p.item_idx or p.item,p.sock_idx or p.socket
+	B.socket_holds=B.socket_holds or {}
+	local row=B.socket_holds[item] or {}
+	B.socket_holds[item]=row
+	row[index]=t+(delay or 6)
+end
+
+function B.socket_blocks(hero,t,base)
+	local blocked={}
+	for key,v in pairs(base or {}) do blocked[key]=v end
+	if not B.socket_holds then return blocked end
+	for item,row in pairs(B.socket_holds) do
+		for i,until_t in pairs(row) do if until_t<=t then row[i]=nil end end
+		if not next(row) then B.socket_holds[item]=nil end
+	end
+	for slot=0,5 do
+		local it=NPC.GetItemByIndex(hero,slot)
+		local row=it and B.socket_holds[Entity.GetIndex(it)]
+		for i in pairs(row or {}) do blocked[slot..":"..i]=true end
+	end
+	return blocked
 end
 
 local function socket_step()
@@ -2979,18 +3095,26 @@ local function socket_step()
 		if t<(job.next or 0) then return end
 		local lib=B.AUG or use("assets.dc_augments")
 		local _,slotted,_,ids=lib.read_affix_manager(B.game_mode())
-		if ids[p.item] and ids[p.item][p.socket]==p.id then
+		local actual=ids[p.item] and ids[p.item][p.socket]
+		if actual==p.id or (not actual and p.receipt==p.id) then
+			if not actual then B.hold_socket(p,t) end
 			B.slotted_affixes=B.slotted_affixes or {}
 			B.slotted_affixes[p.id]=true
 			B.trace_socket("shop-confirm",p.id,p.item..":"..p.socket)
 			B._emp_sock_sig,B._npc_board_c,B._run_vec_c=nil,nil,nil
 			Log.Write("[Build] Подтверждена вставка примочки #"..p.id)
+		elseif not slotted[p.id] and not actual and B.socket_progress(p) then
+			B.hold_socket(p,t)
+			B.bad_affixes=B.bad_affixes or {}
+			B.bad_affixes[p.id]=t
+			B.trace_socket("shop-grid-filled",p.id,p.item..":"..p.socket)
 		elseif not slotted[p.id] then
 			if t-p.sent<1.15 then
 				job.next=t+0.15
 				return
 			end
 			B.deferred_loose=B.deferred_loose or {}
+			B.hold_socket(p,t)
 			B.deferred_loose[p.id]=true
 			B.need_hud_loose_click=true
 			B.trace_socket("shop-timeout",p.id,p.item..":"..p.socket)
@@ -3043,7 +3167,7 @@ local function socket_step()
 		prof = prof,
 		v = v,
 		state = state,
-		bad_slots = B.bad_sock_slots,
+		bad_slots = B.socket_blocks(hero,t,B.bad_sock_slots),
 	})
 	local best = adv and (adv.kind == "place" or adv.kind == "swap") and adv.target or nil
 	local seen = {}
@@ -3068,13 +3192,13 @@ local function socket_step()
 		return
 	end
 	B.sockets_full_sig = nil
+	job.pending={id=new,item=Entity.GetIndex(best.item),socket=best.sock.index,sent=t,name=cur_aff[new],empty=best.sock.empty}
 	net.send("dark_carnival_move_affix", {{"affix", new}, {"dest_item", Entity.GetIndex(best.item)},
 		{"dest_slot", -1}, {"dest_socket", best.sock.index}})
 	Log.Write(string.format("[Build] Вставляю примочку %d (%s) в %s (сокет %d | %s)",
 		math.floor(new), tostring(adv and adv.aug_kind or "?"), Ability.GetName(best.item), math.floor(best.sock.index), table.concat(seen, " ")))
 	if B.seen_affixes then B.seen_affixes[new] = true end
 	B.trace_socket("shop-send",new,Ability.GetName(best.item)..":"..best.sock.index)
-	job.pending={id=new,item=Entity.GetIndex(best.item),socket=best.sock.index,sent=t}
 	job.next=t+0.15
 end
 
@@ -3128,25 +3252,6 @@ end
 
 -- Panorama exposes the skill icon, which may represent several different
 -- affixes. A newly filled socket proves progress, not the identity of a copy.
-local function grid_progress(pm,cur,actual)
-	if not pm.empty or not pm.name or not pm.slot then return false end
-	if actual then return cur[actual] and matches_skill(pm.name,cur[actual]) end
-	local hero=Heroes.GetLocal()
-	local item=hero and NPC.GetItemByIndex(hero,pm.slot)
-	if not item or Entity.GetIndex(item)~=pm.item_idx then return false end
-	local grid=scope.read_grid(true)
-	for _,cell in ipairs(grid and grid.cells or {}) do
-		if cell.slot==pm.slot then
-			for _,sock in ipairs(cell.sockets) do
-				if sock.index==pm.sock_idx and sock.empty==false and sock.ability then
-					return matches_skill(sock.ability,pm.name)
-				end
-			end
-		end
-	end
-	return false
-end
-
 -- Grid clicks and direct moves share one outstanding request. A global
 -- socket change can come from an ally and is never a receipt on its own.
 function B.check_loose_move(t,cur,slotted,ids)
@@ -3154,12 +3259,13 @@ function B.check_loose_move(t,cur,slotted,ids)
 	if not pm then return false end
 	local id=pm.affix
 	local actual=ids[pm.item_idx] and ids[pm.item_idx][pm.sock_idx]
-	local exact=id and (actual==id or slotted[id])
+	local exact=id and (actual==id or slotted[id] or (not actual and pm.receipt==id))
 	local elapsed=t-pm.sent_at
 	if not exact and elapsed<0.45 then return true end
-	local changed=not exact and (not id or not actual) and grid_progress(pm,cur,actual)
+	local changed=not exact and (not id or not actual) and B.socket_progress(pm,actual,cur)
 	if exact or changed then
 		local confirmed=exact and id or actual
+		if not actual then B.hold_socket(pm,t) end
 		if confirmed then
 			B.slotted_affixes[confirmed]=true
 			if B.deferred_loose then B.deferred_loose[confirmed]=nil end
@@ -3172,18 +3278,19 @@ function B.check_loose_move(t,cur,slotted,ids)
 			B.bad_affixes[id]=t
 		end
 		B.trace_socket(exact and "confirmed" or "grid-filled",confirmed,pm.item_idx..":"..pm.sock_idx)
-		B.pending_loose_move,B.no_grid_sock_try,B.need_hud_loose_click=nil,nil,nil
+		B.pending_loose_move,B.need_hud_loose_click=nil,nil
 		B.hud_loose_tries,B.hud_loose_next,B.hud_request_until=0,t+0.5,nil
 		B._emp_sock_sig,B._npc_board_c,B._run_vec_c=nil,nil,nil
 		B.socket_changed_at,B.sockets_full_sig=t,nil
 		if confirmed then
-			Log.Write("[Build] "..(actual==confirmed and "Подтверждена авто-вставка #" or "Уже в другом гнезде #")..confirmed)
+			Log.Write("[Build] "..((actual==confirmed or pm.receipt==confirmed) and "Подтверждена авто-вставка #" or "Уже в другом гнезде #")..confirmed)
 		else
 			Log.Write("[Build] Гнездо заполнено через HUD, ожидаю ID для "..pm.name)
 		end
 		return true
 	end
 	if elapsed<1.6 then return true end
+	B.hold_socket(pm,t)
 	B.pending_loose_move=nil
 	B.need_hud_loose_click=true
 	if not id then
@@ -3208,12 +3315,7 @@ function B.check_loose_move(t,cur,slotted,ids)
 	if fails>=2 then
 		B.perm_bad_affixes=B.perm_bad_affixes or {}
 		B.perm_bad_affixes[id],B.bad_affixes[id]=t,t
-		B.no_grid_sock_try=nil
 	else
-		if pm.guessed_sock then
-			B.no_grid_sock_try=B.no_grid_sock_try or {}
-			B.no_grid_sock_try[id]=pm.sock_idx+1
-		end
 		B.loose_next=t+1.5
 	end
 	Log.Write("[Build] Нет подтверждения #"..id..(fails>=2 and ", отложено до смены предметов" or ", перепроверю гнездо"))
@@ -3403,24 +3505,27 @@ function B.try_auto_socket_loose(sync_only)
 			end
 			return
 		end
+		local move={affix=id,name=cur[id] or ability,empty=true,item_idx=dest,slot=adv.target.cell.slot,
+			sock_idx=sock.index,queued=true,sent_at=t}
 		local clicked=false
 		if sock.panel then
 			local ok,valid=pcall(sock.panel.IsValid,sock.panel)
 			if ok and valid then
+				B.pending_loose_move=move
 				local sent,result=pcall(Engine.RunScript,B.CLICK_SOCKET_JS,sock.panel)
 				clicked=sent and result~=false
 			end
 		end
 		if not clicked then
 			if not id or uncertain[id] or B.bad_affixes[id] then
+				B.pending_loose_move=nil
 				B.schedule_close_grid(t,0.05)
 				return
 			end
+			B.pending_loose_move=move
 			net.send("dark_carnival_move_affix",{{"affix",id},{"dest_item",dest},{"dest_socket",sock.index},{"dest_slot",-1}})
 		end
 		B.trace_socket(clicked and "grid-click" or "grid-send",id,Ability.GetName(item)..":"..sock.index)
-		B.pending_loose_move={affix=id,name=cur[id] or ability,empty=true,item_idx=dest,slot=adv.target.cell.slot,
-			sock_idx=sock.index,queued=true,sent_at=t}
 		B.loose_grid_since,B.sockets_full_sig,B.loose_next,B.hud_request_until=nil,nil,t+0.25,nil
 		Log.Write(string.format("[Build] Вставка %s -> %s (%d), жду подтверждения",id and "#"..id or ability,Ability.GetName(item),sock.index))
 		B.schedule_close_grid(t,0.45)
@@ -3432,7 +3537,7 @@ function B.try_auto_socket_loose(sync_only)
 	-- IMPORTANT (verified in dump): Entity.GetOwner(affix) is ALWAYS nil in Dark Carnival!
 	-- We identify our own hero's augments via prefix "item_dark_carnival_affix_<hero_key>_" (coop enforces unique heroes),
 	-- exclude teammates' hero prefixes, track confirmed slotted affixes + filled socket counts, and verify each move
-	-- via the server's incoming "on_affix_socket_changed" (msg 148) acknowledgement.
+	-- from the observed destination. Global notifications alone are not acknowledgements.
 	B.loose_grid_since = nil
 
 	local hero = Heroes.GetLocal()
@@ -3443,11 +3548,11 @@ function B.try_auto_socket_loose(sync_only)
 	-- Collect exact slotted entity indices, per-item affix map & real server socket counts from m_hAffixManager
 	-- BEFORE scanning InventoryAugmentGrid so stale closed-grid child indices (e.g. phantom socket 4/5) are filtered out!
 	local gview = read_grid(true)
-	if next(mgr_sock_counts) then
-		gview=aug_lib.charge_grid(hero,mgr_sock_counts,affix_by_item,mgr_ids,gview)
-	end
+	local blocks=B.socket_blocks(hero,t,B.bad_sock_slots)
+	local merged=aug_lib.charge_grid(hero,mgr_sock_counts,affix_by_item,mgr_ids,gview)
+	if #merged.cells>0 or gview then gview=merged end
 	local best_sock, best_keep, filled_total, filled_hero_total = nil, -1e9, 0, 0
-	local filled_by_ab = {}
+	local covered=B.socket_coverage(gview,cur,mgr_slotted)
 	if gview and gview.cells then
 		local v_s = B.stats_view()
 		local prof_s = hero_profile(v_s)
@@ -3463,7 +3568,7 @@ function B.try_auto_socket_loose(sync_only)
 					local mgr_occ = cell_affs ~= nil and cell_affs[sidx] ~= nil
 					if sk.empty and not mgr_occ then
 						local sk_key = tostring(cell.slot) .. ":" .. tostring(sidx)
-						if it_c and cell.slot <= 5 and not B.bad_sock_slots[sk_key] then
+						if it_c and cell.slot <= 5 and not blocks[sk_key] then
 							local ks = B.keep_score(it_nm, prof_s, v_s, nil)
 							if it_nm~="item_moon_shard" and ks > best_keep then
 								best_keep = ks
@@ -3474,8 +3579,7 @@ function B.try_auto_socket_loose(sync_only)
 						filled_total = filled_total + 1
 						local ab_txt = (sk.ability and sk.ability ~= "") and sk.ability or (cell_affs and cell_affs[sidx] or nil)
 						if ab_txt and ab_txt ~= "" then
-							local la = ab_txt:lower():gsub("^item_dark_carnival_affix_", ""):gsub("_dc$", "")
-							filled_by_ab[la] = (filled_by_ab[la] or 0) + 1
+							local la = skill_key(ab_txt)
 							if hk ~= "" and la:find("^" .. hk .. "_") then
 								filled_hero_total = filled_hero_total + 1
 							end
@@ -3571,7 +3675,8 @@ function B.try_auto_socket_loose(sync_only)
 	B.last_inv_sig = cur_sig
 	if best_sock then B.sockets_full_sig=nil end
 	-- Give the native local prompt a turn before another blind global ID.
-	if best_sock and not guessed_sock and B.need_hud_loose_click and t>=(B.loose_open_next or 0) and request_loose_hud(t,cur_sig) then return end
+	if (B.need_hud_loose_click or (not gview and #B.loose_queue>0)) and t>=(B.loose_open_next or 0)
+		and request_loose_hud(t,cur_sig) then return end
 	if B.sockets_full_sig and B.sockets_full_sig == cur_sig then return end
 	if gview and not best_sock then
 		local status=B.socket_capacity(hero,mgr_sock_counts,mgr_ids,affix_by_item)
@@ -3596,11 +3701,16 @@ function B.try_auto_socket_loose(sync_only)
 	-- Fallback item target when InventoryAugmentGrid hasn't initialized yet (very start of match)
 	local guessed_sock = false
 	if not best_sock then
+		-- With no capacity data allow one probe per item. Never invent socket
+		-- indices from a failed move, or keep probing the same item on reorder.
+		B.socket_probed=B.socket_probed or {}
 		local v_s = B.stats_view()
 		local prof_s = hero_profile(v_s)
 		for sl = 0, 5 do
 			local it_c = NPC.GetItemByIndex(hero, sl)
-			if it_c and Ability.GetName(it_c)~="item_moon_shard" then
+			local ix=it_c and Entity.GetIndex(it_c)
+			if ix and not B.socket_probed[ix] and not blocks[sl..":0"] and mgr_sock_counts[ix]==nil and not (mgr_ids[ix] and mgr_ids[ix][0])
+				and Ability.GetName(it_c)~="item_moon_shard" then
 				local ks = B.keep_score(Ability.GetName(it_c), prof_s, v_s, nil)
 				if ks > best_keep then
 					best_keep = ks
@@ -3608,7 +3718,11 @@ function B.try_auto_socket_loose(sync_only)
 				end
 			end
 		end
-		if not best_sock then return end
+		if not best_sock then
+			if #B.loose_queue>0 then B.trace_socket("wait-grid",B.loose_queue[1],"no verified destination") end
+			B.loose_next=t+0.75
+			return
+		end
 		guessed_sock = true
 	end
 
@@ -3653,12 +3767,11 @@ function B.try_auto_socket_loose(sync_only)
 		or (gview and best_sock ~= nil and (recent_inv_chg or has_deferred))
 		or (not gview and (next(B.slotted_affixes) == nil or has_deferred))
 	local hero_affs, generic_affs = {}, {}
-	local total_hero_cur = 0
 	for idx, nm in pairs(cur) do
 		if not nm:find("^item_dark_carnival_affix_relic_") or (in_queue[idx] and B.augment_relic(nm)) then
 			local is_my_hero_aff = hero_pref and nm:sub(1, #hero_pref) == hero_pref
-			if is_my_hero_aff then total_hero_cur = total_hero_cur + 1 end
-			if idx and not mgr_slotted[idx] and not (B.perm_bad_affixes and B.perm_bad_affixes[idx]) then
+			if idx and not mgr_slotted[idx] and not covered[idx] and not B.slotted_affixes[idx]
+				and not B.bad_affixes[idx] and not (B.perm_bad_affixes and B.perm_bad_affixes[idx]) then
 				if is_my_hero_aff then
 					hero_affs[#hero_affs + 1] = {idx = idx, name = nm, queued = in_queue[idx] == true}
 				elseif uncertain[idx] and not B.slotted_affixes[idx] then
@@ -3691,54 +3804,12 @@ function B.try_auto_socket_loose(sync_only)
 		end)
 	end
 
-	-- Pick a verified unslotted hero augment whenever total hero augments exceed hero sockets filled in grid
-	local target_aff = nil
-	local hero_excess = mgr_has_data or (not gview) or (total_hero_cur > filled_hero_total)
-	if #hero_affs > 0 and hero_excess then
-		local ab_left = {}
-		for k, cnt in pairs(filled_by_ab) do ab_left[k] = cnt end
-		-- Pass 1: deduct already-confirmed slotted affixes first so same-ability loose augments stay unmatched!
-		for _, af in ipairs(hero_affs) do
-			if B.slotted_affixes[af.idx] then
-				local norm = af.name:gsub("_dc_", "_")
-				for ab_k, rem in pairs(ab_left) do
-					if rem > 0 and norm:find(ab_k, 1, true) then
-						ab_left[ab_k] = rem - 1
-						break
-					end
-				end
-			end
-		end
-		-- Pass 2: collect non-slotted candidates; prefer ones NOT covered by remaining filled_by_ab (and queued ones)
-		local unmatched, fallback = {}, {}
-		for _, af in ipairs(hero_affs) do
-			if (not B.slotted_affixes[af.idx]) and (not B.bad_affixes[af.idx]) then
-				local norm = af.name:gsub("_dc_", "_")
-				local cov = nil
-				if not mgr_has_data then
-					for ab_k, rem in pairs(ab_left) do
-						if rem > 0 and norm:find(ab_k, 1, true) then cov = ab_k break end
-					end
-				end
-				if cov then
-					ab_left[cov] = ab_left[cov] - 1
-					fallback[#fallback + 1] = af
-				else
-					unmatched[#unmatched + 1] = af
-				end
-			end
-		end
-		table.sort(unmatched, function(a, b)
-			if (misses[a.idx] or 0)~=(misses[b.idx] or 0) then return (misses[a.idx] or 0)<(misses[b.idx] or 0) end
-			if a.queued ~= b.queued then return a.queued end
-			return a.idx < b.idx
-		end)
-		target_aff = unmatched[1]
-		-- Hot-reload case: #hero_affs > filled_hero_total and same-ability gem matched wrong idx -> try remaining candidate
-		if (not target_aff) and gview and (#hero_affs > filled_hero_total) then
-			target_aff = fallback[1]
-		end
-	end
+	table.sort(hero_affs, function(a,b)
+		if (misses[a.idx] or 0)~=(misses[b.idx] or 0) then return (misses[a.idx] or 0)<(misses[b.idx] or 0) end
+		if a.queued~=b.queued then return a.queued end
+		return a.idx<b.idx
+	end)
+	local target_aff=hero_affs[1]
 	if B.kunkka_sabre() then
 		for _,af in ipairs(generic_affs) do
 			if aug_lib.classify(nil,af.name)=="extra_charge" then target_aff=af;break end
@@ -3759,6 +3830,7 @@ function B.try_auto_socket_loose(sync_only)
 		if guessed_sock and restricted then
 			gview=aug_lib.charge_grid(hero,mgr_sock_counts,affix_by_item,mgr_ids)
 			if #gview.cells==0 then
+				B.need_hud_loose_click=true
 				B.loose_open_next=t+0.65
 				return
 			end
@@ -3768,7 +3840,7 @@ function B.try_auto_socket_loose(sync_only)
 			local v_s = B.stats_view()
 			local prof_s = hero_profile(v_s)
 			local avoid=B.retry_socket and B.retry_socket[target_aff.idx]
-			local skip=B.bad_sock_slots
+			local skip=blocks
 			if avoid then skip=setmetatable({[avoid]=true},{__index=skip}) end
 			local adv_l = aug_lib.best_socket(gview, nil, target_aff.name, hero, {
 				affix_by_item = affix_by_item,
@@ -3783,7 +3855,13 @@ function B.try_auto_socket_loose(sync_only)
 			})
 			if adv_l and adv_l.kind == "place" and adv_l.target then
 				chosen = adv_l.target
-			elseif restricted then
+			elseif not restricted or avoid or next(B.socket_holds or {}) then
+				-- The solver rejected every free destination. Do not silently
+				-- reuse the blocked first socket through the fallback.
+				B.loose_next=t+0.75
+				if avoid then B.retry_socket[target_aff.idx]=nil end
+				return
+			else
 				-- Don't waste +1 Item Charge / Active Bonus on passive-only items! Defer until an active item enters inventory.
 				B.deferred_loose = B.deferred_loose or {}
 				B.deferred_loose[target_aff.idx] = true
@@ -3800,11 +3878,10 @@ function B.try_auto_socket_loose(sync_only)
 			end
 		end
 		local sock_idx = chosen.sock.index
-		if guessed_sock and B.no_grid_sock_try and B.no_grid_sock_try[target_aff.idx] then
-			sock_idx = B.no_grid_sock_try[target_aff.idx]
-		end
+		if guessed_sock then B.socket_probed[Entity.GetIndex(chosen.item)]=true end
+		local source=guessed_sock and "unverified" or (mgr_sock_counts[Entity.GetIndex(chosen.item)] and "manager" or "hud")
 		local short_nm = target_aff.name:gsub("^item_dark_carnival_affix_", "")
-		B.trace_socket("send",target_aff.idx,short_nm.." "..Ability.GetName(chosen.item)..":"..sock_idx)
+		B.trace_socket("send",target_aff.idx,short_nm.." "..Ability.GetName(chosen.item)..":"..sock_idx.." via="..source)
 		B.pending_loose_move = {
 			affix = target_aff.idx, name=target_aff.name, empty=not guessed_sock,
 			item_idx = Entity.GetIndex(chosen.item),

@@ -5567,6 +5567,113 @@ local function shopChecks3897()
         Entity.GetField,Entity.Get,Entities.Contains=old,lookup,contains
         assert(slotted[1673] and slotted[1856] and counts[id]==2 and ids[id][1]==1856 and not ids[id][0] and by[id][1]=="")
     end
+    do -- Trident and all other hosts from the 4.1.6 socket trace share the same reader and queue.
+        local old,contains=Entity.GetField,Entities.Contains
+        local gm,mgr={},{}
+        Entities.Contains=function(v) return v==gm end
+        Entity.GetField=function(v,k) if v==gm and k=="m_hAffixManager" then return mgr end end
+        local sockets={[0]={m_hAffix=-1},[1]={m_hAffix=1751},[2]={m_hAffix=0},
+            [3]={m_hAffix=1774},[4]={m_hAffix=2366},[5]={m_hAffix=2367}}
+        mgr.m_vecItemState={{m_hItem=main,m_vecSocketState=sockets}}
+        local _,slotted,counts,ids=lib.read_affix_manager(gm)
+        assert(counts[id]==6 and ids[id][5]==2367 and slotted[1751] and not ids[id][0])
+        sockets[2]={}
+        _,slotted,counts,ids=lib.read_affix_manager(gm)
+        assert(not counts[id] and ids[id][5]==2367,"partial row reported an empty socket")
+        Entity.GetField,Entities.Contains=old,contains
+        local name=prefix.."invoker_chaos_meteor_burn_dps_travel_distance"
+        local cur={[1535]=name,[1944]=name}
+        local gear=panel("SocketGear",nil,{panel("AugmentSecondAbilityImage",nil,nil,
+            {kind="Image",src="s2r://panorama/images/spellicons/invoker/invoker_chaos_meteor_dc_png.vtex_c"})})
+        world.hud=panel("DotaHud",nil,{panel("InventoryAugmentGrid",nil,{panel("InventoryGrid",nil,{
+            panel("Cell",{"InventoryCell"},{panel("CellSockets",nil,{gear})})})})})
+        world.clock=world.clock+3
+        local grid=assert(s.read_grid(true))
+        assert(grid.cells[1].sockets[1].ability=="invoker_chaos_meteor_dc")
+        local covered=B.socket_coverage(grid,cur,{[1234]=true})
+        assert(covered[1535] and not covered[1944],"one icon consumed two copies")
+        assert(B.socket_progress({name=name,item=id,socket=0,empty=true}))
+        assert(not B.socket_progress({name=name,item=id+1,socket=0,empty=true}))
+        kill(world.hud)
+        world.hud=nil
+        local keys={"socket_holds","socket_event_keys","pending_loose_move","bad_affixes","slotted_affixes","bad_affix_fails",
+            "loose_next","sock_slot_fails","bad_sock_slots","retry_socket","deferred_loose","need_hud_loose_click","socket_changed_at"}
+        local saved={}
+        for _,k in ipairs(keys) do saved[k]=B[k];B[k]=nil end
+        B.bad_affixes,B.slotted_affixes,B.sock_slot_fails,B.bad_sock_slots={},{},{},{}
+        local hosts={"dc_trident","hydras_breath","maelstrom","specialists_array","boots","greater_crit","yasha","power_treads",
+            "kaya_and_sange","sange_and_yasha","mjollnir","dragon_lance","hyperstone","lesser_crit","lifesteal","cyclone","wind_waker"}
+        for _,host in ipairs(hosts) do
+            local it=ability("item_"..host)
+            hero.items={[0]=it}
+            local job={affix=1535,name=name,item_idx=it.idx,sock_idx=0,slot=0,sent_at=1,empty=true}
+            B.pending_loose_move=job
+            B.socket_event({},1.1)
+            B.socket_event({player_id=1,dest_item=it.idx,dest_socket=0,affix=1535},1.1)
+            B.socket_event({dest_item=it.idx,dest_socket=1,affix=1535},1.1)
+            B.socket_event({dest_item=it.idx,affix=1535},1.1)
+            B.socket_event({dest_item=it.idx,dest_socket=0,affix=1944},1.1)
+            assert(not job.receipt)
+            B.socket_event({player_id=0,dest_item=it.idx,dest_socket=0,affix=1535},1.2)
+            assert(job.receipt==1535)
+            B.check_loose_move(1.3,cur,{}, {})
+            assert(B.slotted_affixes[1535] and not B.pending_loose_move)
+            B.slotted_affixes[1535]=nil
+            B.hold_socket({item=it.idx,socket=1},2)
+            hero.items={[3]=it,[0]=main}
+            local blocked=B.socket_blocks(hero,3)
+            assert(blocked["3:0"] and blocked["3:1"] and not blocked["0:0"] and not blocked["3:2"],host)
+            assert(not B.socket_blocks(hero,9)["3:1"])
+        end
+        hero.items={[0]=main}
+        for _,k in ipairs(keys) do B[k]=saved[k] end
+        io.stdout:write("4.1.7: Trident 6 sockets, partial row, secondary icon, event isolation, 17 hosts OK\n")
+    end
+    do -- Replay the Invoker queue when the manager catches up after the first timeout.
+        local old,send,all,unit=B.AUG,s.net.send,Abilities.GetAll,hero.name
+        local sh=s.use("assets.dc_shared")
+        local air=sh.in_airlock
+        local saved={}
+        for _,k in ipairs({"socket_holds","socket_probed","socket_probe","pending_loose_move","bad_affixes","slotted_affixes",
+            "bad_affix_fails","loose_next","loose_open_next","sock_slot_fails","bad_sock_slots","retry_socket","deferred_loose",
+            "need_hud_loose_click","socket_changed_at","last_inv_sig","socket_layout","hud_loose_next","loose_queue","seen_affixes",
+            "loose_idle_scan","shop_new_affixes","perm_bad_affixes","last_filled_total","sockets_full_sig","hud_loose_sig"}) do
+            saved[#saved+1]={k,B[k]}
+            B[k]=nil
+        end
+        local stats=B.stats_view
+        B.stats_view=function() return {} end
+        local trident=ability("item_dc_trident")
+        local gems={ability(prefix.."invoker_chaos_meteor_burn_dps_travel_distance"),ability(prefix.."invoker_deafening_blast_damage")}
+        local counts,by,ids,slotted,moves={},{},{},{},{}
+        hero.items,hero.name,sh.in_airlock={[0]=trident},"npc_dota_hero_invoker",true
+        B.AUG=setmetatable({read_affix_manager=function() return by,slotted,counts,ids end},{__index=lib})
+        Abilities.GetAll=function() return gems end
+        s.net.send=function(name,args)
+            assert(name=="dark_carnival_move_affix" and args[2][2]==trident.idx)
+            moves[#moves+1]={id=args[1][2],socket=args[4][2]}
+        end
+        local function tick(dt) world.clock=world.clock+dt;B.try_auto_socket_loose(false) end
+        tick(3)
+        assert(#moves==1 and moves[1].socket==0)
+        tick(1.7)
+        hero.items={[2]=trident}
+        tick(2)
+        assert(#moves==1,"reorder repeated an unverified socket")
+        local ix=trident.idx
+        counts[ix],ids[ix],by[ix]=6,{[0]=gems[1].idx,[1]=451,[2]=452,[3]=453,[4]=454},{}
+        slotted[gems[1].idx]=true
+        tick(1)
+        assert(#moves==2 and moves[2].id==gems[2].idx and moves[2].socket==5,"missed last free Trident socket")
+        ids[ix][5],slotted[gems[2].idx]=gems[2].idx,true
+        tick(0.5)
+        tick(8)
+        assert(#moves==2 and B.slotted_affixes[gems[2].idx] and not B.pending_loose_move)
+        B.AUG,s.net.send,Abilities.GetAll,hero.name=old,send,all,unit
+        hero.items,sh.in_airlock,B.stats_view={[0]=main},air,stats
+        for _,pair in ipairs(saved) do B[pair[1]]=pair[2] end
+        io.stdout:write("4.1.7: delayed Invoker inventory, no repeated probe, Trident socket 5 confirmed OK\n")
+    end
     do -- Two Fury Swipes variants share the same icon. Only the local button knows the selected copy.
         local old,send,all,run,unit=B.AUG,s.net.send,Abilities.GetAll,Engine.RunScript,hero.name
         local sh=s.use("assets.dc_shared")

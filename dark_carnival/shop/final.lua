@@ -49,7 +49,8 @@ function F.step(t, money, key)
 		-- The change event is global and the item may have changed slots.
 		-- Confirm this exact affix on this exact item before moving on.
 		local value=ids[pending.item] and ids[pending.item][pending.socket]
-		if value == pending.id then
+		if value == pending.id or (not value and pending.receipt==pending.id) then
+			if not value then B.hold_socket(pending,t) end
 			B.slotted_affixes = B.slotted_affixes or {}
 			B.slotted_affixes[pending.id] = true
 			f.placed[pending.id] = true
@@ -63,8 +64,17 @@ function F.step(t, money, key)
 		elseif slotted[pending.id] then
 			-- A manual move or combine owns the destination now.
 			f.pending=nil
+		elseif not value and t-pending.at>=1.15 and B.socket_progress(pending) then
+			B.hold_socket(pending,t)
+			B.bad_affixes=B.bad_affixes or {}
+			B.bad_affixes[pending.id]=t
+			B.trace_socket("final-grid-filled",pending.id,pending.slot)
+			f.pending=nil
+			retry.stalls=0
+			if retry.unplaced==pending.id then retry.unplaced=nil end
 		elseif t-pending.at < 1.15 then return wake(t)
 		else
+			B.hold_socket(pending,t,counts[pending.item] and 2)
 			f.misses[pending.id] = (f.misses[pending.id] or 0)+1
 			retry.stalls=(retry.stalls or 0)+1
 			retry.failed[pending.id]=pending.slot
@@ -90,7 +100,7 @@ function F.step(t, money, key)
 	local prof = scope.hero_profile(v)
 	local ctx = {affix_by_item=by_item, sock_counts=counts, keep_score=B.keep_score,
 		item_data=scope.ITEM_DATA, prof=prof, v=v, state=shop.state}
-	local blocked={}
+	local blocked=B.socket_blocks(hero,t)
 	for key,n in pairs(retry.slots) do if stalled or n>=2 then blocked[key]=true end end
 	ctx.bad_slots=blocked
 	local function target(aug, name, id)
@@ -111,6 +121,7 @@ function F.step(t, money, key)
 	if not stalled or f.bought then cur,owners=scope.affix_set() end
 	local own,uncertain=B.track_rewards(cur,owners or {},t)
 	local candidates = {}
+	local covered=B.socket_coverage(view,cur,slotted)
 	local managed = next(slotted) ~= nil and next(counts) ~= nil
 	local queued = {}
 	for _, id in ipairs(B.loose_queue or {}) do queued[id]=true end
@@ -121,7 +132,8 @@ function F.step(t, money, key)
 		local own_skill=hk~="" and name:find("affix_"..hk.."_",1,true)
 		if (not uncertain[id] or id==f.bought) and (not stalled or id==f.bought) and (known or own_skill) and allowed(name,hk,known)
 			and not (B.perm_bad_affixes and B.perm_bad_affixes[id]) and not slotted[id] and not f.placed[id] and (f.misses[id] or 0)<2
-			and (managed or (known and not (B.slotted_affixes and B.slotted_affixes[id]))) then
+			and (managed or known) and not covered[id] and not (B.slotted_affixes and B.slotted_affixes[id])
+			and not (B.bad_affixes and B.bad_affixes[id]) then
 			local rank = id==f.bought and 4 or (own_skill and 3 or 2)
 			candidates[#candidates+1] = {id=id,name=name,rank=rank-(f.misses[id] or 0)*5}
 		end
@@ -131,7 +143,7 @@ function F.step(t, money, key)
 		local dst=target(nil,c.name,c.id)
 		if dst and t-f.start < 12 then
 			local item=Entity.GetIndex(dst.item)
-			f.pending={id=c.id,item=item,socket=dst.sock.index,dest=item..":"..dst.sock.index,slot=dst.slot..":"..dst.sock.index,at=t}
+			f.pending={id=c.id,name=c.name,empty=true,item=item,socket=dst.sock.index,dest=item..":"..dst.sock.index,slot=dst.slot..":"..dst.sock.index,at=t}
 			f.pending.paid=c.id==f.bought
 			scope.net.send("dark_carnival_move_affix", {{"affix",c.id},{"dest_item",item},{"dest_slot",-1},{"dest_socket",dst.sock.index}})
 			Log.Write(string.format("[Build] Финал — вставляю #%d в %s, гнездо %d", c.id,Ability.GetName(dst.item),dst.sock.index))

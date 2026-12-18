@@ -1757,6 +1757,16 @@ function grid_open()
 	return ok_v and vis and ok_s and shown
 end
 
+function B.socket_icon(src)
+	if type(src)~="string" then return end
+	local path=src:lower():gsub("\\","/"):gsub("[?#].*","")
+	if path:find("/",1,true) and not path:find("spellicons/",1,true) then return end
+	local name=path:match("([^/]+)$")
+	if name then
+		return name:gsub("%.vtex_c$",""):gsub("%.vtex$",""):gsub("%.png$",""):gsub("_png$",""):match("^([%w_]+)$")
+	end
+end
+
 ---@param force boolean? read it even though we can't tell it's open (right after a scroll buy, it is)
 function read_grid(force)
 	local grid = find("InventoryAugmentGrid")
@@ -1766,8 +1776,9 @@ function read_grid(force)
 	local cells, slot = {}, 0
 	for r = 0, rows:GetChildCount() - 1 do
 		local row = rows:GetChild(r)
-		for c = 0, row and row:GetChildCount() - 1 or -1 do
-			local cell = row:GetChild(c)
+		local flat = row and row:HasClass("InventoryCell")
+		for c = 0, flat and 0 or (row and row:GetChildCount() - 1 or -1) do
+			local cell = flat and row or row:GetChild(c)
 			if cell then
 				local entry = {slot = slot, rect = bounds(cell), sockets = {}}
 				local holder = cell:FindChildTraverse("CellSockets")
@@ -1780,11 +1791,12 @@ function read_grid(force)
 								for name, level in pairs(GEAR_RARITY) do
 									if p:HasClass(name) then sock.rarity = level end
 								end
-							elseif p:GetID() == "AugmentAbilityImage" and not sock.ability then
-								local src = image_src(p)
-								sock.ability = src and (src:match("spellicons/([%w_]+)_png") or src:match("spellicons/([%w_]+)%.png"))
+							elseif not sock.empty and p:IsVisible() then
+								if p:GetID()=="AugmentAbilityImage" then sock.ability=B.socket_icon(image_src(p))
+								elseif p:GetID()=="AugmentSecondAbilityImage" then sock.second=B.socket_icon(image_src(p)) end
 							end
 						end)
+						sock.ability=sock.ability or sock.second
 						entry.sockets[#entry.sockets + 1] = sock
 					end
 				end

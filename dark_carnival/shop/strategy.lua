@@ -981,7 +981,7 @@ function build.OnGameEnd()
 	B.box_tracks,B.box_layout,B.box_until,B.box_recovery=nil,nil,nil,nil
 	B._hp_affixes,B.swap_observation,B.swap_report=nil,nil,nil
 	B.sockets_full_sig,B._swap_skip_sig=nil,nil
-	B.retry_socket,B.loose_idle_scan=nil,nil
+	B.retry_socket,B.loose_idle_scan,B.socket_probe,B.socket_probed=nil,nil,nil,nil
 	B.deferred_loose, B.last_inv_sig, B.inv_sig_changed_at = {}, nil, nil
 	B.bad_affix_fails, B.perm_bad_affixes, B.need_hud_loose_click, B.hud_loose_next = {}, {}, nil, 0
 	B.bad_sock_slots, B.sock_slot_fails = {}, {}
@@ -1000,7 +1000,7 @@ function build.OnGameEnd()
 	B.seen_affixes, B.loose_queue, B.loose_grid_since, B.loose_next = nil, nil, nil, 0
 	B.loose_open_tries, B.loose_open_next, B.close_grid_plan, B.match_seen_at = {}, 0, nil, nil
 	B.hud_loose_sig,B.hud_loose_tries,B.hud_request_until,B.socket_layout=nil,0,nil,nil
-	B.slotted_affixes, B.bad_affixes, B.shop_new_affixes, B.pending_loose_move, B.last_filled_total, B.socket_changed_at, B.no_grid_sock_try = {}, {}, {}, nil, nil, nil, nil
+	B.slotted_affixes, B.bad_affixes, B.shop_new_affixes, B.pending_loose_move, B.last_filled_total, B.socket_changed_at, B.socket_holds, B.socket_event_keys = {}, {}, {}, nil, nil, nil, nil, nil
 	B.locked_slots = {}
 	B.lock_pending = {}
 	B.aug_pin_pending,B.aug_pin_key=nil,nil

@@ -227,7 +227,7 @@ end
 -- Returns: by_item[item_ent_idx][sock_idx] = affix_name, slotted_set[affix_ent_idx] = true, sock_counts[item_ent_idx] = n_sockets
 -- ids[item_ent_idx][sock_idx] is the actual affix entity even when its name is unavailable.
 local function handle_index(h)
-	if type(h)=="userdata" then
+	if type(h)=="userdata" or type(h)=="table" then
 		local ok,id=pcall(Entity.GetIndex,h)
 		if ok and id and id>0 then return id end
 	elseif type(h)=="number" and h>0 and h~=16777215 and h~=4294967295 then
@@ -237,22 +237,46 @@ local function handle_index(h)
 end
 
 local function resolve_handle(h,id)
-	if type(h)=="userdata" then return h end
+	if type(h)=="userdata" or type(h)=="table" then return h end
 	if id and Entity.Get then
 		local ok,ent=pcall(Entity.Get,id)
 		if ok and ent then return ent end
 	end
 end
 
-local function read_item(mgr,ii,by_item,slotted,counts,ids)
+-- Some clients expose a vector as a table instead of a length and indexed fields.
+-- A sparse or unreadable row must never turn into a list of free sockets.
+local function vector(v,limit)
+	if type(v)~="table" then return tonumber(v) end
+	local offset=v[0]~=nil and 0 or 1
+	local n=0
+	for k in pairs(v) do
+		if type(k)~="number" or k%1~=0 or k<offset or k>=limit+offset then return nil end
+		n=math.max(n,k-offset+1)
+	end
+	return n,offset
+end
+
+local function read_item(mgr,ii,by_item,slotted,counts,ids,row)
 	local key=string.format("m_vecItemState.%04d",ii)
-	local item=handle_index(Entity.GetField(mgr,key..".m_hItem"))
 	local base=key..".m_vecSocketState"
-	local n=tonumber(Entity.GetField(mgr,base))
-	if not n or n<0 or n>7 then return end
+	local h,sockets
+	if row then h,sockets=row.m_hItem,row.m_vecSocketState
+	else h,sockets=Entity.GetField(mgr,key..".m_hItem"),Entity.GetField(mgr,base) end
+	local item=handle_index(h)
+	local n,offset=vector(sockets,7)
+	if not n or n%1~=0 or n<0 or n>7 then return end
+	local complete=true
 	for j=0,n-1 do
-		local handle=Entity.GetField(mgr,string.format("%s.%04d.m_hAffix",base,j))
+		local handle
+		if offset then
+			local socket=sockets[j+offset]
+			handle=socket and socket.m_hAffix
+		else
+			handle=Entity.GetField(mgr,string.format("%s.%04d.m_hAffix",base,j))
+		end
 		local id=handle_index(handle)
+		if not id and handle~=0 and handle~=-1 and handle~=16777215 and handle~=4294967295 then complete=false end
 		if id then
 			slotted[id]=true
 			if item then
@@ -269,7 +293,7 @@ local function read_item(mgr,ii,by_item,slotted,counts,ids)
 		end
 	end
 	-- Never expose the unread tail of a partially replicated row as free.
-	if item then counts[item]=n end
+	if item and complete then counts[item]=n end
 end
 
 function M.read_affix_manager(gm_ent)
@@ -279,10 +303,11 @@ function M.read_affix_manager(gm_ent)
 			local h=Entity.GetField(gm_ent,"m_hAffixManager")
 			local mgr=resolve_handle(h,handle_index(h))
 			if not mgr then return end
-			local n=tonumber(Entity.GetField(mgr,"m_vecItemState")) or 0
-			for i=0,math.min(n,256)-1 do
+			local rows=type(mgr)=="table" and mgr.m_vecItemState or Entity.GetField(mgr,"m_vecItemState")
+			local n,offset=vector(rows,256)
+			for i=0,math.min(n or 0,256)-1 do
 				-- One stale item must not hide the rest of the party inventory.
-				pcall(read_item,mgr,i,by_item,slotted,counts,ids)
+				pcall(read_item,mgr,i,by_item,slotted,counts,ids,offset and rows[i+offset])
 			end
 		end)
 	end
@@ -363,7 +388,7 @@ function M.charge_grid(hero,counts,by_item,ids,panorama)
                     local raw=by_item and by_item[idx] and by_item[idx][i]
                     local id=ids and ids[idx] and ids[idx][i]
                     local empty=not raw and not id and (not ui or ui.empty==true)
-                    sockets[#sockets+1]={index=i,empty=empty,ability=raw or (ui and ui.ability),
+                    sockets[#sockets+1]={index=i,empty=empty,ability=(raw~="" and raw) or (ui and ui.ability),
                         rarity=ui and ui.rarity,affix=id}
                 end
             end
