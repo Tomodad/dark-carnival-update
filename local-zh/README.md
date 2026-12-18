@@ -15,11 +15,18 @@
 
 在 `debug.log` 搜索 `[DC-Guard]`：`postgame v1 loaded` 表示本次启动已加载补丁；`OnGameEnd: pause UI` 表示赛后暂停；`resume UI: dashboard` 或 `resume UI: match` 表示恢复。加载记录本身不能证明赛后崩溃已解决。
 
+## 中文词库与商店刷新诊断
+
+- 纪念品、装备和强化名称对照[麋鹿图鉴](https://miluantujian.com/)整理。保留原有购买策略和个人设置，不需要另装词表。
+- 商店 Auto-Buy 下的「刷新诅咒配件」和「合成卖出刷新单格」均为试验功能，默认关闭。启用自玩和自动购买后，在非最终商店没有常规购买目标时，每次进店最多试一次；同时开启时配件优先。
+- 在 `debug.log` 搜索 `[DC-RefreshDiag]`，按 `shop=` 查进店、跳过原因、候选筛选和交易结果。`END` 汇总单次进店，`GAME_END` 汇总本局。`refund_seen` 只表示观察到余额恢复，`change_seen` 才表示观察到词条或卡位变化。遇到 `STOP` 先核对金币、物品和合成锁；不保证原价退款。
+- 加载器按组检查模块。诊断模块缺失时整组退回中文词库版；词库版不完整时退回前一组商店补丁，再不完整则使用基础模块。升级时不要只复制两个诊断模块。
+
 ## 恢复到已有环境
 
 1. 退出游戏，备份原入口和模块。保留宿主提供的 `assets/JSON.lua`、数据和个人设置。
-2. 仅将本目录 `assets/data/` 中的 117 个 Lua 文件复制到宿主的 `assets/data/`，保持文件名不变。旧版模块不是依赖。
+2. 将本目录 `assets/data/` 中的 131 个 Lua 文件全部复制到宿主的 `assets/data/`，保持文件名不变。
 3. 将 `scripts/Dark_Carnival_4.0.6_zh_patched_single.lua` 放入宿主的 `scripts/`。文件名沿用历史名称，实际启动的是 **4.1.7**。只保留一个生效的 Dark Carnival 入口。
-4. 启动后检查菜单版本和日志 `scripts -> assets.data.dc_local_4_1_7_zh`。本快照不含 4.1.3；若未另行安装旧模块，入口不能自动回退到旧版。
+4. 启动后在本次日志中同时确认 `scripts -> assets.data.dc_local_4_1_7_zh` 和 `[DC-Patch] 4.1.7 zh refresh-diag+milu+shop+souvenir loaded rev=dc417d_93fb1e02a9dc`。仅看到入口不代表诊断版已加载。本快照不含 4.1.3。
 
-`SHA256SUMS` 覆盖 117 个模块及 1 个入口。在本目录运行 `sha256sum -c SHA256SUMS` 可校验原始字节。此快照不含个人配置、日志、缓存、战绩或旧版备份。
+`SHA256SUMS` 覆盖 131 个模块及 1 个入口。在本目录运行 `sha256sum -c SHA256SUMS` 可校验原始字节。此快照不含个人配置、日志、缓存、战绩或旧版备份。

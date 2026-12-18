@@ -1,6 +1,46 @@
+-- Local 4.1.7 zh. Preflight the entire set before initializing UI.
+local base = "assets.data.dc_local_4_1_7_zh__"
+local revision = "dc417m_3098e3f3f715"
+local diagnostic = "dc417d_93fb1e02a9dc"
+local active = revision
+local function message(text)
+    pcall(function() Log.Write("[DC-Patch] " .. text .. " rev=" .. active) end)
+end
+local function select_set(list)
+    local set = {}
+    for _,key in ipairs(list) do
+        local name = "assets.data." .. active .. "__" .. key:gsub("/", "__")
+        local ok, factory = pcall(require, name)
+        if not ok or type(factory) ~= "function" then return nil,key end
+        set[key] = factory
+    end
+    return set
+end
+local patch,missing = select_set({"modern/build_data", "selfplay/dialogs", "shop/buyer", "shop/menu", "shop/npc", "shop/panels", "shop/strategy"})
+if not patch then
+    message("fallback to previous: " .. missing)
+    active = "dc417z_711a6f493470"
+    patch,missing = select_set({"selfplay/dialogs", "shop/buyer", "shop/menu", "shop/npc", "shop/strategy"})
+    if not patch then message("fallback to original: " .. missing) end
+end
+if patch and active == revision then
+    active = diagnostic
+    local pair,absent = select_set({"shop/buyer", "shop/strategy"})
+    if pair then
+        for k,v in pairs(pair) do patch[k] = v end
+    else
+        active = revision
+        message("diagnostic fallback to milu: " .. absent)
+    end
+end
 local function import(key)
-    local ok, value = pcall(require, "assets.data.dc_local_4_1_7_zh__" .. key:gsub("/", "__"))
+    if patch and patch[key] then return patch[key] end
+    local ok, value = pcall(require, base .. key:gsub("/", "__"))
     if not ok then error("module " .. key .. ": " .. tostring(value), 0) end
     return value
 end
-return import("main")(import)
+local suite = import("main")(import)
+if patch and type(suite) == "table" and type(suite.OnUpdate) == "function" then
+    message(active == diagnostic and "4.1.7 zh refresh-diag+milu+shop+souvenir loaded" or active == revision and "4.1.7 zh milu+shop+souvenir loaded" or "4.1.7 zh shop+souvenir loaded")
+end
+return suite
