@@ -625,9 +625,8 @@ function fight.cast_spell(ability, ctx)
 		local reach = math.max(fighting_range(ctx), 950)
 		if not near or dist(hx, hy, near.x, near.y) > reach then return false end
 		local ab_nm = (Ability.GetName(ability) or ""):lower()
-		if ab_nm:find("magnetic_field", 1, true) and NPC.HasModifier(hero, "modifier_arc_warden_magnetic_field_attack_speed")
-			and not NPC.HasModifier(hero, "modifier_item_dark_carnival_relic_double_bubble") then
-			return false
+		if ab_nm:find("magnetic_field",1,true) then
+			return scope.hb.aw_main_field(hero,scope.hb.aw_find_clones(hero)[1],units,ability,ctx,GameRules.GetGameTime())
 		end
 		if ab_nm:find("nothl_projection", 1, true) and not (ctx.big or #units >= 3 or ctx.hp < 0.55) then
 			return false

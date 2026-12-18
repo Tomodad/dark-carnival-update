@@ -15,7 +15,13 @@ function ext.pt_item(hero)
     if ok and (cur==AGI or cur==STR or cur==INT) then return pt,cur end
 end
 
+local function arc(hero)
+    local name=NPC.GetUnitName(hero)
+    return name=="npc_dota_hero_arc_warden" or name=="npc_dota_hero_arc_warden_dc"
+end
+
 function ext.pt_home(hero)
+    if arc(hero) then return AGI end
     local ok,a=pcall(Hero.GetPrimaryAttribute,hero)
     if not ok then return end
     if a==AGI or a==INT or a==STR then return a end
@@ -62,7 +68,7 @@ local function press(pt,cur,hero,t,desired)
 end
 
 function ext.pt_on_cast(hero,cast_point)
-    if cast_point<0.15 or not Entity.IsAlive(hero) then return end
+    if cast_point<0.15 or not Entity.IsAlive(hero) or arc(hero) then return end
     local pt,cur=ext.pt_item(hero)
     if not pt then return end
     local home=ext.pt_home(hero)

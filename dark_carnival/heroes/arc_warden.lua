@@ -71,7 +71,7 @@ end
 function hb.aw_mf_info(unit, t)
 	if not unit or not Entity.IsAlive(unit) then return false, 0, 0 end
 	t = t or GameRules.GetGameTime()
-	local best_rem, count = 0, 0
+	local best_rem, count, names = 0, 0, {}
 	if NPC.GetModifiers and Modifier and Modifier.GetName then
 		local ok_m, mods = pcall(NPC.GetModifiers, unit)
 		if ok_m and type(mods) == "table" then
@@ -81,7 +81,8 @@ function hb.aw_mf_info(unit, t)
 				if ok_n and type(mn) == "string" then
 					local ml = mn:lower()
 					if ml:find("magnetic_field", 1, true) and not ml:find("thinker", 1, true) then
-						count = count + 1
+						names[ml]=(names[ml] or 0)+1
+						count=math.max(count,names[ml])
 						local die = (Modifier.GetDieTime and Modifier.GetDieTime(m)) or 0
 						local rem = die > 0 and math.max(0, die - t) or 1.5
 						if rem > best_rem then best_rem = rem end
@@ -89,7 +90,9 @@ function hb.aw_mf_info(unit, t)
 				end
 			end
 		end
-	elseif NPC.HasModifier(unit, "modifier_arc_warden_magnetic_field_attack_speed") then
+	end
+	if count==0 and (NPC.HasModifier(unit,"modifier_arc_warden_magnetic_field_attack_speed")
+		or NPC.HasModifier(unit,"modifier_arc_warden_magnetic_field_dc_attack_speed")) then
 		return true, 2.0, 1
 	end
 	return count > 0, best_rem, count
@@ -116,10 +119,10 @@ function hb.aw_mf_duration(ab)
 end
 
 function hb.aw_has_double_bubble(hero, clone, mf_ab)
-	if hero and Entity.IsAlive(hero) and hb.has_mod(hero, "modifier_item_dark_carnival_relic_double_bubble") then
+	if hero and Entity.IsAlive(hero) and fight.has_relic(hero,"double_bubble") then
 		return true
 	end
-	if clone and Entity.IsAlive(clone) and hb.has_mod(clone, "modifier_item_dark_carnival_relic_double_bubble") then
+	if clone and Entity.IsAlive(clone) and fight.has_relic(clone,"double_bubble") then
 		return true
 	end
 	if mf_ab and Ability.GetCurrentCharges then
@@ -131,7 +134,7 @@ end
 
 function hb.aw_record_field(x, y, r, dur, t)
 	t = t or GameRules.GetGameTime()
-	local until_t = t + math.max(2.5, (dur or 5.5) - 0.15)
+	local until_t = t + math.max(2.5, dur or 5.5)
 	hb.aw_fields = hb.aw_fields or {}
 	local kept = {}
 	for i = 1, #hb.aw_fields do
@@ -142,6 +145,55 @@ function hb.aw_record_field(x, y, r, dur, t)
 	hb.aw_fields = kept
 	hb.aw_mf_cast_t = t
 	fight.aw_field = kept[#kept]
+end
+
+-- Count attack opportunities around the unit that will stand in the field.
+-- Map-wide scan size and the clone's mere presence are not reasons to spend a charge.
+function hb.aw_field_need(unit,units,t,dbl,ctx,partner)
+	if ctx.dodge_pending or ctx.exit_rush or ctx.last_hit then return false end
+	local elapsed=t-(hb.aw_mf_cast_t or -99)
+	if elapsed>=0 and elapsed<(dbl and 1.5 or 0.75) then return false end
+	local x,y=origin(unit)
+	local reach=(NPC.GetAttackRange(unit) or 600)+(NPC.GetAttackRangeBonus(unit) or 0)
+	local damage=math.max(1,scope.attack_damage(unit))
+	local n,sturdy,contact,elite,boss=0,0,0,false,false
+	for _,u in ipairs(units) do
+		local dx,dy=u.x-x,u.y-y
+		local r=reach+math.min(65,u.hull or 24)
+		local px,py=dx+(u.vx or 0)*0.35,dy+(u.vy or 0)*0.35
+		if dx*dx+dy*dy<=r*r and px*px+py*py<=(r+50)^2 and fight.volley_target(u,true) then
+			n=n+1
+			local hits=math.min(u.hits_to_kill or math.huge,Entity.GetHealth(u.npc)/damage)
+			if hits>1 then
+				sturdy=sturdy+1
+				if fight.elite(u) then elite=true end
+				if (u.big or u.boss_prof) and hits>=5 then boss=true end
+			end
+			if u.on_me or dx*dx+dy*dy<=300*300 then contact=contact+1 end
+		end
+	end
+	local hurt=Entity.GetHealth(unit)<0.45*math.max(1,Entity.GetMaxHealth(unit))
+	if not (elite or (n>=4 and sturdy>=2) or (n>=6 and sturdy>=1) or (hurt and contact>=1)) then return false end
+	-- Modifier replication lags, and one field can grant multiple modifiers.
+	-- Also count our accepted casts by position, shared between both units.
+	local _,rem,buffs=hb.aw_mf_info(unit,t)
+	local active=0
+	for _,f in ipairs(hb.aw_fields or {}) do
+		if t>=f.created and f.until_t-t>(dbl and 0 or 0.65) and dist(x,y,f.x,f.y)<=f.r then active=active+1 end
+	end
+	if rem>0.65 then active=math.max(active,buffs) end
+	if active==0 then return true,n,1 end
+	if not dbl and partner and active==1 and not hb.aw_mf_info(partner,t) then
+		local px,py=origin(partner)
+		for _,f in ipairs(hb.aw_fields or {}) do
+			if f.until_t-t>0.65 and dist(px,py,f.x,f.y)<=f.r then return false end
+		end
+		return true,n,1
+	end
+	if not dbl or active>=2 or ctx.breakout then return false end
+	if (ctx.kiting or ctx.trapped) and not (contact>=3 and n>=7 and sturdy>=3 and not hurt) then return false end
+	if boss or (n>=7 and sturdy>=3) then return true,n,2 end
+	return false
 end
 
 -- Return freshest active Magnetic Field (preferring one nearest to (px, py) or covering it)
@@ -248,6 +300,108 @@ function hb.aw_best_field_pos(caster, hero, hero_alive, partner, units, rng, rad
 		ty = cy + (ty - cy) * scale
 	end
 	return tx, ty, cz
+end
+
+-- Each field protects only against attackers outside its own boundary.
+-- Project an approaching melee unit a little way through the next swing.
+function fight.aw_hold(hero,units,t)
+	if not hb.aw_fields or #hb.aw_fields==0 then return false end
+	local x,y=origin(hero)
+	local covered={}
+	for _,f in ipairs(hb.aw_fields) do
+		if t>=f.created and f.until_t-t>0.35 and dist(x,y,f.x,f.y)<=f.r-10 then
+			covered[#covered+1]=f
+		end
+	end
+	if #covered==0 or not hb.aw_mf_info(hero,t) then return false end
+	local reach=NPC.GetAttackRange(hero)+NPC.GetAttackRangeBonus(hero)
+	local in_range=false
+	for _,u in ipairs(units) do
+		local d=dist(x,y,u.x,u.y)
+		if d<=math.max(900,reach+30) and fight.volley_target(u,true) then
+			if d<=reach then in_range=true end
+			if d<=math.max(350,(u.reach or 0)+65) or u.on_me or u.ranged then
+				local safe=false
+				for _,f in ipairs(covered) do
+					if dist(f.x,f.y,u.x,u.y)>f.r+10 and
+						dist(f.x,f.y,u.x+(u.vx or 0)*0.20,u.y+(u.vy or 0)*0.20)>f.r+10 then
+						safe=true
+						break
+					end
+				end
+				if not safe then return false end
+			end
+		end
+	end
+	return in_range
+end
+
+-- Aim the first edge at the nearest attacker. For the second, put the
+-- anchor between the two centers. Recompute from the actual position.
+local function edge_center(caster,anchor,units,r,rng,layer,t,ctx)
+	local x,y=origin(anchor)
+	local z=Entity.GetAbsOrigin(anchor).z
+	local cx,cy=origin(caster)
+	local dx,dy
+	if layer==2 then
+		for _,f in ipairs(hb.aw_fields or {}) do
+			if f.until_t-t>0.65 and dist(x,y,f.x,f.y)<=f.r then
+				dx,dy=x-f.x,y-f.y
+				break
+			end
+		end
+	end
+	if not dx or dx*dx+dy*dy<1 then
+		local best=math.huge
+		for _,u in ipairs(units) do
+			local d=(x-u.x)^2+(y-u.y)^2
+			if d<best and d>1 and fight.volley_target(u,true) then
+				dx,dy,best=x-u.x,y-u.y,d
+			end
+		end
+	end
+	if not dx or dx*dx+dy*dy<1 then return end
+	local offset=r-(ctx.kiting and 85 or 26)
+	local scale=offset/math.sqrt(dx*dx+dy*dy)
+	dx,dy=dx*scale,dy*scale
+	local px,py=x+dx,y+dy
+	if dist(cx,cy,px,py)<=rng-15 then return px,py,z end
+end
+
+-- Choose the anchor before evaluating the cast. A remote double must
+-- measure its own wave and place its shield on itself.
+function hb.aw_field_point(caster,hero,clone,units,mf,ctx,t)
+	local r=hb.aw_mf_radius(mf)
+	local rng=hb.ab_range(caster,mf,900)
+	local dbl=hb.aw_has_double_bubble(hero,clone,mf)
+	local alive=hero and Entity.IsAlive(hero)
+	local paired=alive and clone and Entity.IsAlive(clone)
+	if paired then
+		local hx,hy=origin(hero)
+		paired=dist(hx,hy,origin(clone))<=math.min(500,(r-55)*1.92)
+	end
+	local anchor=paired and hero or caster
+	local want,count,layer=hb.aw_field_need(anchor,units,t,dbl,ctx,paired and clone)
+	if not want then return end
+	local ax,ay=origin(anchor)
+	if ctx.danger_fn and (ctx.danger_fn(ax,ay) or 0)>0.25 then return end
+	local x,y,z
+	if dbl then x,y,z=edge_center(caster,anchor,units,r,rng,layer,t,ctx) end
+	if not x then
+		x,y,z=hb.aw_best_field_pos(caster,anchor,true,paired and clone or nil,units,rng,r,ctx.kiting,ctx.danger_fn)
+	end
+	return x,y,z,r,count,layer
+end
+
+function hb.aw_main_field(hero,clone,units,mf,ctx,t)
+	local x,y,_,r,n,layer=hb.aw_field_point(hero,hero,clone,units,mf,ctx,t)
+	if not x then return false end
+	local ok,cp,inst=hb.cast_pos(mf,x,y,ctx)
+	if ok then
+		hb.aw_record_field(x,y,r,hb.aw_mf_duration(mf),t)
+		ctx.aim_log=string.format(" · поле %d, в радиусе атаки %d",layer,n)
+	end
+	return ok,cp,inst
 end
 
 function hb.aw_clone_order(player, clone, ord, target, pos, ab, ctx)
@@ -770,41 +924,19 @@ function hb.arc_warden_micro_clone(hero, ctx)
 			if not cast_acted and #c_units > 0 and not silenced then
 				-- 2a) Magnetic Field: overlap/stack under BOTH hero + clone (or under clone if main hero is dead/far!)
 				if mf and ready(clone, mf) and Ability.IsCastable(mf, cmana) then
-					local mf_r = hb.aw_mf_radius(mf)
-					local mf_dur = hb.aw_mf_duration(mf)
-					local mf_rng = hb.ab_range(clone, mf, 900)
-					local dbl = hb.aw_has_double_bubble(hero, clone, mf)
-					local m_has, m_rem, m_cnt = false, 0, 0
-					if hero_alive then m_has, m_rem, m_cnt = hb.aw_mf_info(hero, t) end
-					local c_has, c_rem, c_cnt = hb.aw_mf_info(clone, t)
-					local just_cast = (t - (hb.aw_mf_cast_t or -99)) < 0.55
-					local hero_in_rng = hero_alive and dist(cx, cy, hx, hy) <= mf_rng + 40
-					local want_mf = false
-					if dbl then
-						-- Double Bubble / multi-charge: stack 2nd overlapping bubble right on top of hero+clone!
-						local low_cnt = (hero_in_rng and m_cnt < 2) or (c_cnt < 2)
-						want_mf = low_cnt and ((t - (hb.aw_mf_cast_t or -99)) >= 0.35)
-					elseif not just_cast then
-						-- Max-DPS: keep BOTH main hero and clone bubbled with 0 downtime (refresh at rem <= 0.75s)
-						if hero_in_rng and ((not m_has) or m_rem <= 0.75) then
-							want_mf = true
-						elseif (not c_has) or c_rem <= 0.75 then
-							want_mf = true
-						end
-					end
-					if want_mf then
-						local mx, my, mz = hb.aw_best_field_pos(clone, hero, hero_alive and hero_in_rng, clone, c_units, mf_rng, mf_r, false, ctx.danger_fn)
+					local mx,my,mz,mf_r=hb.aw_field_point(clone,hero,clone,c_units,mf,ctx,t)
+					if mx then
 						cast_acted = hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION, nil, Vector(mx, my, mz), mf, ctx)
 						if cast_acted then
 							hb.aw_clone_mark_cast(cid, mf, t)
-							hb.aw_record_field(mx, my, mf_r, mf_dur, t)
+							hb.aw_record_field(mx, my, mf_r, hb.aw_mf_duration(mf), t)
 							active_f = hb.aw_active_field(cx, cy, t)
 						end
 					end
 				end
 
 				-- 2b) Summon Runes RIGHT NEXT TO MAIN HERO (40u safe walkable offset so main hero immediately picks up both power runes!)
-				if not cast_acted and sr and ready(clone, sr) and Ability.IsCastable(sr, cmana) then
+				if not cast_acted and sr and not ctx.exit_rush and ready(clone, sr) and Ability.IsCastable(sr, cmana) then
 					if has(hb.ab_beh(sr), B_NO_TARGET) and not has(hb.ab_beh(sr), B_POINT) then
 						cast_acted = hb.aw_clone_order(player, clone, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET, nil, nil, sr, ctx)
 					else
@@ -858,7 +990,7 @@ function hb.arc_warden_micro_clone(hero, ctx)
 				end
 
 				-- 2d) Spark Wraith with velocity lead (auto-skipped if Blastfire Wraith makes it passive)
-				if not cast_acted and sw and ready(clone, sw) and Ability.IsCastable(sw, cmana) and has(hb.ab_beh(sw), B_POINT) then
+				if not cast_acted and sw and not fight.has_relic(hero,"blastfire_wraith") and ready(clone, sw) and Ability.IsCastable(sw, cmana) and has(hb.ab_beh(sw), B_POINT) then
 					local rng = hb.ab_range(clone, sw, 1800)
 					local sx, sy = hb.aw_best_spark_pos(cx, cy, c_units, rng, c_focus, 1.0, true)
 					if sx then
@@ -1075,6 +1207,70 @@ function fight.arc_warden_burst_items(hero,ctx,allowed_item)
 	return fired,first
 end
 
+-- Only bridge the existing field while surrounded. A first cast on
+-- an empty exit route must never delay the movement order.
+function fight.aw_overlap(hero,ctx,allow_fn)
+	if not hb.aw_mf_info(hero) or not fight.has_relic(hero,"double_bubble") then return false end
+	local mf=hb.find_ab(hero,{"arc_warden_magnetic_field_dc","arc_warden_magnetic_field"},allow_fn)
+	if not mf or not hb.ready_ok(hero,mf,ctx) then return false end
+	local t=GameRules.GetGameTime()
+	local _,_,layer=hb.aw_field_need(hero,ctx.units,t,true,ctx)
+	if layer~=2 then return false end
+	return hb.aw_main_field(hero,nil,ctx.units,mf,ctx,t)
+end
+
+-- A retreat cast must land on the pursuit line without sending the hero
+-- back towards a distant focus. Leave time to move between casts.
+function fight.aw_peel(hero,ctx,allow_fn)
+	if ctx.dodge_pending or ctx.last_hit or ctx.spotlight or ctx.boss_fight or ctx.hp<0.24 then return false end
+	local t=GameRules.GetGameTime()
+	local since=t-(hb.aw_peel_t or -99)
+	if since>=0 and since<1.10 then return false end
+	local x,y=origin(hero)
+	if ctx.danger_fn and (ctx.danger_fn(x,y) or 0)>0.25 then return false end
+	local q=hb.find_ab(hero,{"arc_warden_flux_dc","arc_warden_flux"},allow_fn)
+	local e=hb.find_ab(hero,{"arc_warden_spark_wraith_dc","arc_warden_spark_wraith"},allow_fn)
+	local qr=q and hb.ready_ok(hero,q,ctx) and hb.ab_range(hero,q,700)
+	local er=e and not fight.has_relic(hero,"blastfire_wraith") and has(hb.ab_beh(e),B_POINT) and hb.ready_ok(hero,e,ctx) and hb.ab_range(hero,e,1800)
+	if not (qr or er) then return false end
+	local runner,score,flux,fs,n=nil,-1e9,nil,-1e9,0
+	local dmg=math.max(1,scope.attack_damage(hero))
+	for _,u in ipairs(ctx.units) do
+		local dx,dy=u.x-x,u.y-y
+		local d=math.sqrt(dx*dx+dy*dy)
+		local closing=dx*(u.vx or 0)+dy*(u.vy or 0)<-d*40
+		if d<=600 and (u.on_me or closing or (not u.ranged and d<=430)) and fight.volley_target(u,false) then
+			n=n+1
+			local strong=Entity.GetHealth(u.npc)>dmg
+			local s=(u.on_me and 220 or 0)+(closing and 130 or 0)+(strong and 250 or 0)-d
+			if s>score then runner,score=u,s end
+			if qr and d<=qr-16 and strong and s>fs and not hb.has_mod(u.npc,"modifier_arc_warden_flux")
+				and not hb.has_mod(u.npc,"modifier_arc_warden_flux_dc") then flux,fs=u,s end
+		end
+	end
+	if not runner then return false end
+	local ok,cp,inst
+	if qr and ctx.hp<=0.40 and Ability.GetTargetTeam and has(Ability.GetTargetTeam(q) or 0,TEAM_FRIENDLY_BIT)
+		and needs_flux(hero,t) then
+		ok,cp,inst=hb.cast_tgt(q,hero,ctx)
+	elseif flux and (not er or n<3 or fight.has_relic(hero,"flux_repulsor")) then
+		ok,cp,inst=hb.cast_tgt(q,flux.npc,ctx)
+	elseif er and (n>=2 or Entity.GetHealth(runner.npc)>dmg) then
+		-- Put the trap between us and the chaser, inside its trigger radius.
+		local dx,dy=runner.x-x,runner.y-y
+		local d=math.sqrt(dx*dx+dy*dy)
+		local scale=math.min(0.65,math.max(0,er-20)/math.max(1,d))
+		ok,cp,inst=hb.cast_pos(e,x+dx*scale,y+dy*scale,ctx)
+		if ok then hb.aw_main_sw_t=t end
+	end
+	if ok then
+		hb.aw_peel_t=t
+		ctx.aim_log=" · отход, преследуют "..n
+		return ok,cp,inst
+	end
+	return false
+end
+
 -- Main Arc Warden Max-DPS combat brain (fully owns all Arc Warden spells)
 function hb.arc_warden(hero, ctx, allow_fn)
 	local hpos = Entity.GetAbsOrigin(hero)
@@ -1091,6 +1287,11 @@ function hb.arc_warden(hero, ctx, allow_fn)
 	-- only respect extreme panic sprint caps (<= 0.12s, e.g. last-second exit rush)!
 	local mild_limit = not ctx.dodge_pending and ctx.max_cast_point and ctx.max_cast_point>0.12
 
+	if (ctx.kiting or ctx.trapped) and not fight.aw_hold(hero,units,t) then
+		local ok,cp,inst=fight.aw_peel(hero,ctx,allow_fn)
+		if ok then return ok,cp,inst end
+	end
+
 	-- 1) Tempest Double FIRST: summon immediately into active Magnetic Field or safe walkable flank!
 	local td = hb.find_ab(hero, {"arc_warden_tempest_double_dc", "arc_warden_tempest_double"}, allow_fn)
 	if td and not ctx.last_hit and not ctx.exit_rush and not ctx.dodge_pending
@@ -1103,49 +1304,29 @@ function hb.arc_warden(hero, ctx, allow_fn)
 		return hb.cast_pos(td, sx, sy, ctx)
 	end
 
-	-- 2) Magnetic Field (КУПОЛ — MAX DPS OVERLAP / STACK под героя + клона!):
-	--    Covers BOTH main hero and clone whenever possible; stacks immediately with Double Bubble / 2+ charges,
-	--    and refreshes seamlessly at <=0.75s remaining (never wasting both bubbles in the same 0.55s window without Double Bubble).
-	local has_b, rem_b, cnt_b = hb.aw_mf_info(hero, t)
+	-- 2) Spend a field only on a sustained fight within attack range.
 	local mf = hb.find_ab(hero, {"arc_warden_magnetic_field_dc", "arc_warden_magnetic_field"}, allow_fn)
-	if mf and hb.ready_ok(hero,mf,ctx,mild_limit) and near_d <= fighting_range(ctx) + 380 then
-		local mf_r = hb.aw_mf_radius(mf)
-		local mf_dur = hb.aw_mf_duration(mf)
-		local mf_rng = hb.ab_range(hero, mf, 900)
-		local dbl = hb.aw_has_double_bubble(hero, clone1, mf)
-		local just_cast = (t - (hb.aw_mf_cast_t or -99)) < 0.55
-		local c_has_b = clone1 and hb.aw_mf_info(clone1, t)
-		local want_mf = false
-		if dbl then
-			-- Double Bubble / multi-charge: aggressively stack up to 2 overlapping bubbles!
-			want_mf = (not has_b) or (rem_b <= 0.80) or (cnt_b < 2 and (t - (hb.aw_mf_cast_t or -99)) >= 0.35)
-		elseif not just_cast then
-			-- Seamless 100% uptime + cover unbubbled clone in Max-DPS mode
-			want_mf = (not has_b) or (rem_b <= 0.75) or (clone1 ~= nil and not c_has_b and dist(hx, hy, origin(clone1)) <= mf_r * 1.85)
-		end
-		if want_mf then
-			local mx, my = hb.aw_best_field_pos(hero, hero, true, clone1, units, mf_rng, mf_r, ctx.kiting, ctx.danger_fn)
-			local ok, cp, inst = hb.cast_pos(mf, mx, my, ctx)
-			if ok then
-				hb.aw_record_field(mx, my, mf_r, mf_dur, t)
-			end
-			return ok, cp, inst
-		end
+	if mf and hb.ready_ok(hero,mf,ctx,mild_limit) then
+		local ok,cp,inst=hb.aw_main_field(hero,clone1,units,mf,ctx,t)
+		if ok then return ok,cp,inst end
 	end
+	local has_b=hb.aw_mf_info(hero,t)
 
-	local tight_kite = (ctx.kiting == true) and (near_d < 380)
+	local tight_kite = (ctx.kiting or ctx.trapped) and (near_d < 380)
+	if (ctx.kiting or ctx.trapped) and hb.aw_peel_t and t>=hb.aw_peel_t and t-hb.aw_peel_t<1.10 then return false end
 
 	-- 3) Summon Runes: spawn right at hero's safe walkable feet (40u ahead) so plates.grab_nearby_rune instantly grabs both runes!
 	--    Skip while tightly chased in melee so we never drop runes inside the mob pack and stutter trying to loot them!
 	local sr = hb.find_ab(hero, {"arc_warden_summon_runes_dc"}, allow_fn)
-	if sr and (not tight_kite) and ctx.hp >= 0.42 and hb.ready_ok(hero, sr, ctx) and near_d <= 1500 then
+	if sr and not (tight_kite or ctx.exit_rush or ctx.last_hit) and ctx.hp >= 0.42 and hb.ready_ok(hero, sr, ctx) and near_d <= fighting_range(ctx) then
 		if has(hb.ab_beh(sr), B_NO_TARGET) and not has(hb.ab_beh(sr), B_POINT) then
 			local ok, cp, inst = hb.cast_nt(sr, ctx)
 			if ok then hb.aw_rune_spawn_t = t; fight.aw_rune_spawn_t = t end
 			return ok, cp, inst
 		end
 		local fx, fy = hb.hero_forward(hero)
-		local rx, ry = hx + (fx or 0) * 40, hy + (fy or 0) * 40
+		local offset=has_b and 0 or 40
+		local rx, ry = hx + (fx or 0) * offset, hy + (fy or 0) * offset
 		if not hb.aw_safe_pt(rx, ry, hz, ctx.danger_fn) then
 			rx, ry = hx, hy
 		end
@@ -1183,11 +1364,11 @@ function hb.arc_warden(hero, ctx, allow_fn)
 	end
 
 	-- 5) Spark Wraith: aggressive boss/cluster spam with velocity lead (auto-skipped if Blastfire Wraith makes it passive).
-	--    While tightly chased (<380u), NEVER stop to turn 180° for a 0.30s Spark Wraith — orb-walk & let Tempest Double cast it!
+	--    Close pursuit is handled above, independently of the offensive cluster search.
 	--    When machine-gunning inside Magnetic Field at ultra-high Attack Speed (spa < 0.32s) on <3 targets already in attack range,
 	--    weave gently (~1.35s cadence) so we don't interrupt 2+ rapid crits/procs per cast (clone still spams Spark Wraith freely!).
 	local sw = hb.find_ab(hero, {"arc_warden_spark_wraith_dc", "arc_warden_spark_wraith"}, allow_fn)
-	if sw and (not tight_kite) and hb.ready_ok(hero, sw, ctx) and has(hb.ab_beh(sw), B_POINT) then
+	if sw and not fight.has_relic(hero,"blastfire_wraith") and (not tight_kite) and hb.ready_ok(hero, sw, ctx) and has(hb.ab_beh(sw), B_POINT) then
 		local rng = hb.ab_range(hero, sw, 1800)
 		local sx, sy, hits = hb.aw_best_spark_pos(hx, hy, units, rng, ctx.focus, ctx.mana, false)
 		if sx then

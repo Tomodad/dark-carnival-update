@@ -433,18 +433,33 @@ function B.partial_useful(c,o,money,final)
 	return B.meta_grade(c,o)>0
 end
 
--- Hold the attack component for a planned Trident. On a spell build
--- buying it before the other two pieces ties up gold and a main slot.
+-- A sword may be a required intermediate even if its standalone
+-- attributes are off-role. Check the whole route, including slot seven.
 function B.trident_part(c,o,counts)
 	local p=c and c.six
-	if not (o.item=="item_yasha" and p and p.flexible and p.hero=="techies"
-		and p.by.item_dc_trident and not p.by.item_dc_trident.done and counts)
-		or B.same_count(counts,o.item)>0 or B.has_finished_parent_of(o.item,counts)
-		or B.purchase_block("item_dc_trident") then return end
-	if B.same_count(counts,"item_kaya_and_sange")>0 or
-		(B.same_count(counts,"item_kaya")>0 and B.same_count(counts,"item_sange")>0) then return "finish" end
-	return "hold"
+	local id=o.item
+	if not (id=="item_yasha" or id=="item_kaya" or id=="item_sange") then return end
+	if not (p and p.flexible and (p.meta.item_dc_trident==2 or p.by.item_dc_trident))
+		or o.aug_fit=="curse" or B.purchase_block("item_dc_trident") then return end
+	counts=counts or p.counts
+	if B.same_count(counts,"item_dc_trident")>0 or B.sword_covered(id,counts) then return end
+	local need,missing=false,0
+	for _,key in ipairs(B.recipe_parts("item_dc_trident",counts)) do
+		if not key:find("^item_recipe_") and B.same_count(counts,key)==0 then
+			if key==id then need=true end
+			missing=missing+1
+		end
+	end
+	if not need then return end
+	return missing==1 and "finish" or "hold"
 end
+
+function B.route_blocked(c,o,counts,partial)
+	if not B.route_skip(o,partial) then return false end
+	local part=B.trident_part(c,o,counts)
+	return not part or (part=="hold" and o.item=="item_yasha" and c.six.hero=="techies")
+end
+
 function B.plan_rank(c,o)
 	local p=c and c.six
 	if not p or not o.item or o.aug_fit=="curse" or o.defer then return 0 end

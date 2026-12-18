@@ -1678,7 +1678,7 @@ local function already_owned(o)
 	return covered(o) or (B.count_owned(o.item)>0 and not B.needs_copy(shop.strategy,o.item,shop.counts))
 end
 function B.can_reserve_part(o,offers,final_s)
-	if covered(o) or not B.plan_allows(shop.strategy,o) or B.oracle_skip(o) or B.route_skip(o,true) then return false end
+	if covered(o) or not B.plan_allows(shop.strategy,o) or B.oracle_skip(o) or B.route_blocked(shop.strategy,o,shop.counts,true) then return false end
 	if o.item=="item_dc_trident" and hero_key()=="oracle" and not B.keep_pin(o)
 		and not (B.wanted(o.item) or B.target_relic(o.item)) then return false end
 	if o.pinned or final_s or not ui.auto_pin:Get() then return true end
@@ -1809,10 +1809,12 @@ function B.manage_pins(money,reserve)
 				want_map[o]=true
 				manual_slots=manual_slots+1
 			elseif not final_s and cap_ok and not is_banned and not already_have and o.aug_fit~="curse"
-				and (not o.defer or o.defer=="hero_route" or o.defer=="branch")
-				and B.trident_part(shop.strategy,o,counts) then
+				and (not o.defer or o.defer=="hero_route" or o.defer=="branch" or o.defer=="horizon")
+				and B.trident_part(shop.strategy,o,counts)
+				and (o.cost or 0)<=money+math.min(3,shop.strategy.six.visits or 0)*(shop.strategy.income or 1800) then
 				meta[o].why_pin="компонент Trident"
-				cands[#cands+1]={o=o,pri=2600}
+				cands[#cands+1]={o=o,pri=(paid and 12000 or 0)+(started_craft and 5000 or 0)
+					+(B.trident_part(shop.strategy,o,counts)=="finish" and 4200 or 2600),premium=true}
 			elseif not o.defer and B.plan_allows(shop.strategy,o) and not B.route_skip(o) and (not already_have) and (not is_banned) and (not is_curse_noncore) and (not final_unaffordable)
 				and (started_craft or cap_ok or is_ach_relic or is_ach_part)
 				and ((o.cost or 0) > money or o.pinned or (reserve and started_craft)) then
@@ -1866,7 +1868,7 @@ function B.manage_pins(money,reserve)
 	local max_pins = MAX_PINS
 	local kept_pins, kept_relic_pins = manual_slots, 0
 	for _, c in ipairs(cands) do
-		local is_premium = c.force
+		local is_premium = c.force or c.premium
 			or (c.o.is_core and (c.o.mult or 0) >= 1.00)
 			or (meta[c.o] and meta[c.o].is_ach_relic)
 			or (c.o.is_upgrade and (c.o.mult or 0) >= 1.00)
@@ -2760,24 +2762,14 @@ try {
 } catch (e) {}
 ]]
 
--- 3) Open an unassigned/starting loose augment icon sitting directly to the RIGHT of the inventory bar
+-- 3) Only click an explicitly identified pending augment control.
 -- (IMPORTANT: scan ALL of DotaHud, NOT CustomUIRoot — official Valve Dark Carnival HUD sits under HUDElements/DarkCarnivalGameHUD!)
 B.OPEN_LOOSE_AUG_JS = [[
 (function(){
 try {
   var hud = $.GetContextPanel();
   if (!hud || !hud.IsValid || !hud.IsValid()) return;
-  var sw = hud.actuallayoutwidth || 1920;
-  var sh = hud.actuallayoutheight || 1080;
-  var inv = hud.FindChildTraverse ? (hud.FindChildTraverse('inventory_items') || hud.FindChildTraverse('inventory') || hud.FindChildTraverse('inventory_list_container')) : null;
-  var invRight = sw * 0.72, invTop = sh * 0.80, invBot = sh;
-  if (inv && inv.GetPositionWithinWindow && (inv.actuallayoutwidth || 0) > 40) {
-    var ip = inv.GetPositionWithinWindow();
-    invRight = ip.x + inv.actuallayoutwidth;
-    invTop = ip.y;
-    invBot = ip.y + (inv.actuallayoutheight || 180);
-  }
-  var best = null, bestPri = -1, bestY = -1;
+  var best = null;
   var skipId = function(id) {
     return id === 'inventoryaugmentgrid' || id === 'darkcarnivalshop' || id === 'shoppanel'
       || id === 'basicitemscontainer' || id === 'enchantmentscrollscontainer'
@@ -2789,60 +2781,19 @@ try {
       || id === 'topbar' || id === 'killcam' || id === 'shop' || id === 'quickbuy'
       || id === 'combat_events' || id === 'hudchat' || id === 'shop_launcher_block';
   };
-  var isBagBtn = function(id, p) {
-    return id.indexOf('backpack') !== -1 || id.indexOf('stash') !== -1 || id.indexOf('pouch') !== -1
-      || id.indexOf('bag') !== -1 || id.indexOf('drawer') !== -1
-      || id.indexOf('courier') !== -1 || id.indexOf('glyph') !== -1
-      || id.indexOf('radar') !== -1 || id.indexOf('scan') !== -1
-      || id.indexOf('buyback') !== -1 || id.indexOf('gold') !== -1
-      || id.indexOf('shop') !== -1 || id.indexOf('tp') !== -1
-      || id.indexOf('neutral') !== -1 || id.indexOf('aghanim') !== -1
-      || (p.BHasClass && (p.BHasClass('AugmentBackpack') || p.BHasClass('BackpackButton')));
-  };
+  // The permanent "All augments" button also has a gear icon.
+  // Never infer a loose pickup from size, screen position or icon alone.
   var walk = function(p, d) {
-    if (!p || d > 13 || p.visible === false) return;
-    var pid = (p.id || '').toLowerCase();
-    if (skipId(pid)) return;
-    if (pid.indexOf('inventory_slot_') === 0) return;
-    if (p.BHasClass && (p.BHasClass('Hidden') || p.BHasClass('Empty') || p.BHasClass('EmptySocket') || p.BHasClass('ShopPanel') || p.BHasClass('Collapsed'))) return;
-    if (p.actualopacity !== undefined && p.actualopacity <= 0.05) return;
-    var pw = p.actuallayoutwidth || 0, ph = p.actuallayoutheight || 0;
-    if (pw >= 22 && pw <= 115 && ph >= 22 && ph <= 115) {
-      var pos = p.GetPositionWithinWindow ? p.GetPositionWithinWindow() : {x: 0, y: 0};
-      var rightOfInv = (pos.x >= invRight - 18 && pos.x <= invRight + 190 && pos.y >= invTop - 55 && pos.y <= invBot + 25);
-      var inBottomRight = (pos.y >= sh * 0.72 && pos.x >= sw * 0.54 && pos.x <= sw * 0.90);
-      var isLooseId = pid.indexOf('looseaugment') !== -1 || pid.indexOf('pendingaugment') !== -1
-        || pid.indexOf('unassignedaugment') !== -1 || pid.indexOf('floatingaugment') !== -1
-        || pid.indexOf('freeaugment') !== -1 || pid.indexOf('heldaugment') !== -1
-        || pid.indexOf('affixslot') !== -1 || pid.indexOf('augmentpickup') !== -1
-        || pid.indexOf('queuedaugment') !== -1 || pid.indexOf('quickaugment') !== -1
-        || pid.indexOf('groundaugment') !== -1 || pid.indexOf('activeaugment') !== -1;
-      var hasAugWord = pid.indexOf('augment') !== -1 || pid.indexOf('affix') !== -1 || pid.indexOf('gear') !== -1
-        || (p.BHasClass && (p.BHasClass('AugmentGear') || p.BHasClass('LooseAugment') || p.BHasClass('PendingAugment') || p.BHasClass('UnassignedAugment') || p.BHasClass('HasAugment')));
-      var bag = isBagBtn(pid, p);
-      var pt = p.paneltype || '';
-      var isBtn = (pt === 'Button' || pt === 'ToggleButton' || pt === 'TextButton');
-      var clickable = p;
-      if (!isBtn && p.GetParent) {
-        var par = p.GetParent();
-        if (par && (par.paneltype === 'Button' || par.paneltype === 'ToggleButton' || par.paneltype === 'TextButton') && (par.actuallayoutwidth || 999) <= 130) {
-          clickable = par;
-        }
-      }
-      var pri = -1;
-      if (isLooseId && !bag && p.enabled !== false) {
-        pri = 5;
-      } else if (rightOfInv && hasAugWord && !bag && pw >= 26 && ph >= 26 && p.enabled !== false) {
-        pri = isBtn || clickable !== p ? 4 : 3;
-      } else if (inBottomRight && hasAugWord && !bag && pw >= 28 && ph >= 28 && p.enabled !== false) {
-        pri = 1;
-      }
-      // On equal priority, prefer lower icon (the green gear sits directly BELOW the brown backpack button!)
-      if (pri > bestPri || (pri === bestPri && pri >= 2 && pos.y > bestY)) {
-        best = clickable;
-        bestPri = pri;
-        bestY = pos.y;
-      }
+    if (best || !p || d > 13 || p.visible === false || p.enabled === false || p.actualopacity <= 0.05) return;
+    var id = (p.id || '').toLowerCase().replace(/[-_]/g,'');
+    if (skipId((p.id || '').toLowerCase()) || /allaugment|allaffix|augmentall|affixall|affixviewer|augmentviewer|backpack|stash|library|collection|overview|inventoryslot/.test(id)) return;
+    var cls = function(k) { return p.BHasClass && p.BHasClass(k); };
+    if (cls('Hidden') || cls('Collapsed') || cls('Empty') || cls('EmptySocket') || cls('AllAugments') || cls('AugmentBackpack')) return;
+    if ((p.paneltype === 'Button' || p.paneltype === 'TextButton') &&
+        (/^(loose|pending|unassigned|queued|free)(augment|affix)(button|pickup|slot)?[0-9]*$/.test(id)
+        || cls('LooseAugment') || cls('PendingAugment') || cls('UnassignedAugment'))) {
+      best=p;
+      return;
     }
     var n = p.GetChildCount ? p.GetChildCount() : 0;
     for (var i = 0; i < n; i++) walk(p.GetChild(i), d + 1);
@@ -3147,7 +3098,9 @@ local function request_loose_hud(t,sig)
 	if B.hud_loose_sig~=sig then
 		B.hud_loose_sig,B.hud_loose_tries=sig,0
 	end
-	if (B.hud_loose_tries or 0)>=2 or t<(B.hud_loose_next or 0) or B.close_grid_plan then return false end
+	local sh=use("assets.dc_shared")
+	if not (sh and sh.in_airlock) or shop_open() or grid_open() or B.pending_loose_move
+		or (B.hud_loose_tries or 0)>=1 or t<(B.hud_loose_next or 0) or B.close_grid_plan then return false end
 	local hud=Panorama and Panorama.GetPanelByName and Panorama.GetPanelByName("DotaHud",false)
 	if not (hud and hud:IsValid()) then return false end
 	B.hud_loose_tries=B.hud_loose_tries+1
@@ -3606,7 +3559,7 @@ function B.try_auto_socket_loose(sync_only)
 	B.last_inv_sig = cur_sig
 	if best_sock then B.sockets_full_sig=nil end
 	-- Give the native local prompt a turn before another blind global ID.
-	if B.need_hud_loose_click and t>=(B.loose_open_next or 0) and request_loose_hud(t,cur_sig) then return end
+	if best_sock and not guessed_sock and B.need_hud_loose_click and t>=(B.loose_open_next or 0) and request_loose_hud(t,cur_sig) then return end
 	if B.sockets_full_sig and B.sockets_full_sig == cur_sig then return end
 	if gview and not best_sock then
 		local status=B.socket_capacity(hero,mgr_sock_counts,mgr_ids,affix_by_item)
@@ -3943,7 +3896,7 @@ local function send_purchase(pick, way, money, forced_part)
 	if not B.spend_allowed(shop.strategy,pick,money,forced_part and forced_part.price) then return false end
 	if not B.plan_allows(shop.strategy,pick) or covered(pick)
 		or B.sword_covered(forced_part and forced_part.item or pick.part_item,shop.counts) then return false end
-	if B.trident_part(shop.strategy,pick,shop.counts)~="finish" and B.route_skip(pick,pick.kind=="part" or (forced_part and pick.cost and shop.money and pick.cost>shop.money)) then return false end
+	if B.route_blocked(shop.strategy,pick,shop.counts,pick.kind=="part" or (forced_part and pick.cost and shop.money and pick.cost>shop.money)) then return false end
 	-- A teammate may have completed the aura since the cards were scored.
 	local blocked=B.purchase_block(pick.item,true) or (forced_part and B.purchase_block(forced_part.item,true))
 	if not blocked and pick.kind=="part" and not B.allow_partial_aura(pick,shop.money) then return false end
@@ -4828,7 +4781,7 @@ local function auto_buy()
 				local eff_owned = math.max(owned_all, B.effective_owned_parts(o, shop.counts))
 				local started = owned_real > 0 or (buyer.crafted_items and buyer.crafted_items[o.item] == true)
 				local curse_bad = (o.aug_fit == "curse") and not o.is_core
-				if (o.pinned or started) and (not B.route_skip(o) or B.trident_part(shop.strategy,o,shop.counts)=="finish") and not curse_bad and ((o.mult or 0) >= ((final_s and started) and 0.60 or 0.80) or o.is_ach_relic or o.is_ach_relic_part) then
+				if (o.pinned or started) and not B.route_blocked(shop.strategy,o,shop.counts) and not curse_bad and ((o.mult or 0) >= ((final_s and started) and 0.60 or 0.80) or o.is_ach_relic or o.is_ach_relic_part) then
 					local need_gold = math.max(o.cost or 0, o.parts_sum or 0)
 					local has_pair = B.owned_pair_upgrade(o.item, shop.counts or {}, shop.view) ~= nil
 					if need_gold > 0 and money >= need_gold and B.spend_allowed(shop.strategy,o,money,need_gold)

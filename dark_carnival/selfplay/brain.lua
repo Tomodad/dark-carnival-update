@@ -1113,7 +1113,8 @@ local function stage_step(hero)
 				and t_fl>=(run.next_order or 0) then
 				local via=bend or waypoint(pos,hold) or hold
 				local slack=left-travel
-				if (run._is_bex and scope.bex_exit_cover(hero,units,via,t_fl,slack,hp_now))
+				if scope.arc_cover(hero,units,t_fl,slack,hp_now,false)
+					or (run._is_bex and scope.bex_exit_cover(hero,units,via,t_fl,slack,hp_now))
 					or scope.exit_lane_step(hero,pos,units,via,t_fl,hp_now,slack) then
 					shared.goal={x=via.x,y=via.y,until_t=t_fl+0.65}
 					set_task("to_exit","pack")
@@ -1132,6 +1133,7 @@ local function stage_step(hero)
 					local via=waypoint(pos,hold) or hold
 					shared.goal={x=via.x,y=via.y,until_t=t_fl+0.65}
 					if late and ui.fight:Get() and cw>=2 and plates.exit_unjam(hero,pos,units,via,t_fl) then return true end
+					if not late and ui.fight:Get() and cw>=2 and scope.arc_cover(hero,units,t_fl,left-travel,hp_now,false) then return true end
 					if run._is_cm and ui.fight:Get() and cw>=3
 					and scope.cm_exit_cover(hero,units,t_fl,left-travel,hp_now) then return true end
 					walk_to(hold,false)

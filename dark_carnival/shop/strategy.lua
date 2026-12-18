@@ -266,7 +266,8 @@ function B.saving_value(o,c,cash)
 	local visits=math.ceil(gap/(c.income or 1800))
 	if c.round and c.round>0 and not o.is_ach_relic and not o.is_ach_relic_part then
 		if visits>math.min(3,13-c.round) then return nil end
-		if visits>1 and not o.is_upgrade and (c.boss or c.hurt or c.round<=3) then
+		if visits>1 and not o.is_upgrade and (c.boss or c.hurt or c.round<=3)
+			and not B.trident_part(c,o) then
 			local part=o.parts and B.next_unowned_part(o,nil,cash)
 			if not part or not c.preferred[part.item] then return nil end
 		end
@@ -440,7 +441,7 @@ function B.strategy_gain(o,base,st,c)
 	local block=B.purchase_block(id)
 	if block then return -9999,block end
 	if B.oracle_skip(o) then return -9999,"oracle_attack" end
-	if B.route_skip(o,o.kind=="part") and B.trident_part(c,o,st.counts)~="finish" then return -9999,"hero_route" end
+	if B.route_blocked(c,o,st.counts,o.kind=="part") then return -9999,"hero_route" end
 	-- Never reserve an unfinished mask at the expense of an urgent purchase.
 	if id=="item_mask_of_madness" or id=="item_dc_mask_of_madness" then
 		local key=hero_key():gsub("_dc$","")
@@ -459,7 +460,7 @@ function B.strategy_gain(o,base,st,c)
 	local price=o.cost or 0
 	local cost=B.item_cost(id,price)
 	if (o.tag=="late_fill" or o.tag=="lto:late_fill") and price>fill_budget(c,st,st.money or 0) then return -9999,"branch" end
-	if unsupported(id,c) and not o.is_upgrade and not o.pinned then return -9999,"branch" end
+	if unsupported(id,c) and not o.is_upgrade and not o.pinned and not B.trident_part(c,o,st.counts) then return -9999,"branch" end
 	local boots,damage,speed,cores,aoe,drain,spell_drain=equipped_roles(st)
 	drain=drain or c.jaw or (st.relics and st.relics.jaw_of_the_vile)
 	local early=c.round<=3 and cores<2

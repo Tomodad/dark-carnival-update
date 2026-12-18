@@ -3795,6 +3795,41 @@ local function shopChecks3898()
             io.stdout:write("4.1.2: 175 recipes, 9 repeated parts, 234 Battlepass plans, alternative recipes OK\n")
         end
         do
+            setup("arc_warden")
+            local r
+            for _,route in ipairs(B.meta_routes.arc_warden) do
+                if route.prefix=="arc_warden_magnetic_field" then r=route end
+            end
+            local sh,by=s.shop,s.buyer
+            local offers,counts,state,strategy=sh.offers,sh.counts,sh.state,sh.strategy
+            local send,final,next_at,tries=B.send_lock_item,B.is_final_shop,by.pin_next,by.pin_tries
+            local enabled=s.ui.auto_pin:Get()
+            s.ui.auto_pin:Set(true)
+            B.is_final_shop=function() return false end
+            for mode=0,1 do
+                s.ui.build_mode:Set(mode)
+                local bag={counts={item_specialists_array=1,item_power_treads=1},equipped={},money=77,free=4,backpack={}}
+                local c=context("arc_warden",assert(r),bag,3)
+                c.income=1152
+                local y={item="item_yasha",slot=4,pinned=true,cost=2350,mult=1,parts={},defer="horizon"}
+                local k={item="item_kaya",slot=3,cost=2400,mult=1,parts={},defer="horizon"}
+                assert(B.trident_part(c,y)=="hold" and B.trident_part(c,k)=="hold")
+                assert(B.saving_value(k,c,373) and B.saving_value(y,c,77),"Trident skipped on R1/R3 budget")
+                assert(not B.route_blocked(c,k,bag.counts),"Kaya role veto")
+                assert(B.trident_part(c,k,{item_sange_and_yasha=1})=="finish")
+                assert(not B.trident_part(c,k,{item_yasha_and_kaya=1}))
+                assert(not B.trident_part(c,y,{item_yasha=1}))
+                by.pin_next,by.pin_tries=0,{}
+                sh.offers,sh.counts,sh.state,sh.strategy={y,k},bag.counts,bag,c
+                B.send_lock_item=function(slot,id,want) assert(want and slot==3 and id==k.item,"lost Yasha");return true end
+                assert(B.manage_pins(77) and y.pinned and k.pinned,"pin Kaya alongside Yasha")
+            end
+            B.send_lock_item,B.is_final_shop,by.pin_next,by.pin_tries=send,final,next_at,tries
+            sh.offers,sh.counts,sh.state,sh.strategy=offers,counts,state,strategy
+            s.ui.auto_pin:Set(enabled)
+            io.stdout:write("4.1.4: Arc hold Yasha and Kaya for Trident OK\n")
+        end
+        do
             setup("techies")
             for mode=0,1 do
                 s.ui.build_mode:Set(mode)
@@ -5065,6 +5100,70 @@ local function heroChecks3897()
         ctx.danger_fn=nil
         world.t=world.t+1
         assert(f.legion_burst_items(hero,ctx)==1 and used==harp,"Harpoon blocked after hazard cleared")
+    end
+    do
+        local mf=ability("arc_warden_magnetic_field_dc",{behavior=B_POINT,range=900,mana_cost=60,cast_point=0.3})
+        equip("arc_warden",mf)
+        hero.mods.modifier_item_dark_carnival_relic_double_bubble=true
+        local function creep(x,hp)
+            local u=unit(x,hp or 650)
+            u.name,u.npc.name,u.elite="clown_melee_creep","clown_melee_creep",false
+            return u
+        end
+        local pack={creep(920,54),creep(955),creep(990)}
+        local ctx=f.context(hero,pack,pack[1],"dc_hero_probe",false)
+        assert(not hb.arc_warden(hero,ctx) and not f.cast_spell(mf,ctx),"R1 field on approach")
+        world.t=world.t+1
+        assert(not hb.arc_warden(hero,ctx) and not used,"R1 second charge")
+        for i=1,3 do pack[i]=creep(120+i*50) end
+        assert(not hb.arc_warden(hero,ctx),"three isolated clowns")
+        pack[4]=creep(420)
+        assert(hb.arc_warden(hero,ctx) and used==mf)
+        local first=where
+        world.t=world.t+1
+        assert(not hb.arc_warden(hero,ctx),"blind refresh before modifier")
+        local clone=npc("npc_dota_hero_arc_warden",2,100,0,{attack_range=600})
+        assert(not hb.aw_field_point(clone,hero,clone,pack,mf,ctx,world.t),"double duplicated first charge")
+        for i=5,8 do pack[i]=creep(40*i) end
+        hero.mod_list={{name="modifier_arc_warden_magnetic_field_attack_speed"},{name="modifier_arc_warden_magnetic_field_evasion"}}
+        assert(not hb.arc_warden(hero,ctx),"premature stack on wave")
+        world.t=world.t+0.65
+        assert(hb.arc_warden(hero,ctx) and where.x*first.x<0 and math.abs(where.x)<300 and math.abs(first.x)<300,"offset overlap")
+        world.t=world.t+1.6
+        assert(not hb.aw_field_point(clone,hero,clone,pack,mf,ctx,world.t),"third charge")
+        assert(f.aw_hold(hero,{creep(140),creep(-140)},world.t),"opposite melee outside one circle")
+        assert(not f.aw_hold(hero,{creep(5)},world.t),"attacker inside both")
+        assert(not f.aw_hold(hero,{creep(930)},world.t),"hold without a shot")
+        hero.mod_list=nil
+        assert(not f.aw_hold(hero,pack,world.t),"hold on cast order alone")
+        equip("arc_warden",mf)
+        hero.mods.modifier_item_dark_carnival_relic_double_bubble=true
+        local boss=unit(450,9000)
+        boss.big=true
+        ctx=context(boss)
+        assert(hb.arc_warden(hero,ctx),"boss field")
+        world.t=world.t+1.6
+        ctx.dodge_pending=true
+        assert(not hb.arc_warden(hero,ctx),"second field during dodge")
+        ctx.dodge_pending=false
+        assert(hb.arc_warden(hero,ctx),"durable boss second field")
+        local e=ability("arc_warden_spark_wraith_dc",{behavior=B_POINT,range=2000,cast_point=0.3})
+        local q=ability("arc_warden_flux_dc",{behavior=B_UNIT,range=800,cast_point=0.3})
+        equip("arc_warden",e,q)
+        local pursuers={creep(-210),creep(-260),creep(-310),creep(1200)}
+        ctx=f.context(hero,pursuers,pursuers[4],"dc_hero_probe",false)
+        ctx.kiting=true
+        assert(hb.arc_warden(hero,ctx) and used==e and where.x<0 and where.x>-210,"Spark on pursuit line")
+        assert(not f.aw_peel(hero,ctx),"no movement gap")
+        world.t=world.t+2
+        hero.mods.modifier_item_dark_carnival_relic_blastfire_wraith=true
+        ctx.dodge_pending=true
+        assert(not f.aw_peel(hero,ctx),"unsafe peel")
+        ctx.dodge_pending=false
+        assert(f.aw_peel(hero,ctx) and used==q and who==pursuers[1].npc,"Flux on pursuer")
+        world.t=world.t+2
+        assert(not f.aw_peel(hero,ctx,function(ab) return ab~=q end),"passive Spark")
+        io.stdout:write("4.1.4: Arc field pressure, clone, overlap, melee and pursuit OK\n")
     end
     do
         local mf=ability("arc_warden_magnetic_field_dc",{behavior=B_POINT,range=900,mana_cost=60,cast_point=0.3})
@@ -7804,6 +7903,14 @@ local function regressions3892()
         assert(boots.attr==2,"intelligence hero idle")
         home=nil;step(0.7)
         assert(boots.attr==2,"unknown primary guessed Strength")
+        local oldname=hero.name
+        hero.name,home="npc_dota_hero_arc_warden",0
+        step(3);step(0.2)
+        assert(boots.attr==1,"Arc returned to Strength")
+        at=presses
+        ext.pt_on_cast(hero,0.3);step(0.2)
+        assert(boots.attr==1 and presses==at,"Arc switched away from Agility")
+        hero.name=oldname
         home=1;play.ui.pt_abuse:Set(false)
         at=presses
         step(0.6);ext.pt_on_cast(hero,0.5);step(1)

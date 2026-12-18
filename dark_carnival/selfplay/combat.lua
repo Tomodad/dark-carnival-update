@@ -3738,6 +3738,14 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	local largo=hero_key(hero):gsub("_dc$","")=="largo"
 	local boxed=press>=2 and (stuck_bodies or (walls>=3 and blocked>=6)
 		or (press>=3 and blocked>=8 and (ranged or hp<0.75 or press>=4)))
+	local hold_field=hero_key(hero):gsub("_dc$","")=="arc_warden" and not (exit_rush or door_left
+		or is_tethered or run.guard_zone or run.minigame or run.survive_boss or fight.brawl
+		or (goal and (pull or 0)>=1.4) or shared.dc_dodger_pending or spot.active or shared.dc_spotlight_active
+		or box_chaser or NPC.IsStunned(hero) or NPC.HasState(hero,ms_st.MODIFIER_STATE_DISARMED))
+		and t>=(shared.dodge_until or 0) and spot.point_hazard(hx,hy,t)<0.25
+		and (not shared.danger_at or (shared.danger_at(hx,hy) or 0)<=0.25)
+		and target and target.npc and fight.dist(hx,hy,target.x,target.y)<=range-24
+		and clear_line(pos,Vector(target.x,target.y,pos.z)) and fight.aw_hold(hero,units,t)
 	-- Do not run the breakout planner between every swing while lifestealing.
 	-- The 60 Hz dodge pass, objective movement and threat checks still own movement.
 	if run._is_troll and target and not (exit_rush or door_left or (goal and (pull or 0)>=1.4) or retreat_hint or run.minigame or run.guard_zone or is_tethered
@@ -3780,8 +3788,9 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			end
 		end
 	end
-	if not (exit_rush or is_rooted or is_tethered or fight.brawl or NPC.IsStunned(hero))
+	if not (hold_field or exit_rush or is_rooted or is_tethered or fight.brawl or NPC.IsStunned(hero))
 		and (boxed or (run.breakout and run.breakout.dest and t<run.breakout.until_t and press>0)) then
+		if boxed and spot.point_hazard(hx,hy,t)<0.5 and scope.arc_cover(hero,units,t,math.huge,hp,true) then return true end
 		if boxed and hero_key(hero):gsub("_dc$","")=="gyrocopter" and not (shared.dc_dodger_pending
 			or spot.active or shared.dc_spotlight_active or fight.busy(hero)) and t>=(shared.dodge_until or 0)
 			and spot.point_hazard(hx,hy,t)<0.8 then
@@ -3830,7 +3839,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 	else
 		run.breakout,run.body_jam=nil,nil
 	end
-	local trapped=is_rooted or (not exit_rush and not is_tethered and not fight.brawl and boxed)
+	local trapped=is_rooted or (not hold_field and not exit_rush and not is_tethered and not fight.brawl and boxed)
 	if largo and fight.largo_active(hero) then
 		run.swing,run.anim,run.last_shot=nil,nil,nil
 		if run.last_move and run.last_move.issued_attack then run.last_move=nil end
@@ -3854,7 +3863,7 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 			return true
 		end
 	end
-	local kiting_now = (not trapped) and (box_chaser~=nil or exit_rush or (hp < (run.frontline and 0.40 or 0.64) and close_melee > 0) or close_melee > engage_limit(hero, hp) * (run.frontline and 1.15 or 0.78) or t < (shared.kiting_until or 0))
+	local kiting_now = (not hold_field and not trapped) and (box_chaser~=nil or exit_rush or (hp < (run.frontline and 0.40 or 0.64) and close_melee > 0) or close_melee > engage_limit(hero, hp) * (run.frontline and 1.15 or 0.78) or t < (shared.kiting_until or 0))
 	local cast_max_cp
 	if not trapped then
 		cast_max_cp = exit_rush and 0.22 or ((kiting_now and close_melee >= 2.5 and hp < 0.50) and 0.28 or nil)
@@ -3980,6 +3989,14 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		snap_volley=volley, tide=tide,exit_rush=exit_rush,kiting=kiting_now, max_cp=cast_max_cp, trapped=trapped, boss_uptime=solo_boss,
 		next_attack_in=solo_boss and run.anim and math.max(0,run.anim.t+spa-t) or 0,
 		no_dash=is_tethered or is_rooted or exit_rush, chain_escape=kiting_now and not spot.active}) then return true end
+	if hold_field and not shield and fight.volley_target(target,true) then
+		run.mv,run.spot,run.flee_lock=nil,nil,nil
+		set_task("fight","magnetic_field")
+		if ready or NPC.IsRunning(hero) then
+			if not start_swing(hero,target.npc,t,point,units,false,true) then return false end
+		end
+		return true
+	end
 	-- Step away between swings, keeping ready attacks in reach unless contact is lethal.
 	if not (exit_rush or is_rooted or is_tethered or shield or (target and target.prio_destroy))
 		and (burst_pressure(t,hp) or (not trapped and (hp<0.49 or run.peel or box_chaser)))
@@ -4770,6 +4787,17 @@ function combat_step(hero, units, goal, pull, anchor, goal_final, exit_rush, doo
 		run.spot = nil
 		run.mv = nil
 		return true
+	end
+
+	-- Take one safe ranged swing, then let the existing escape route resume.
+	if ready and target and hp>=0.45 and here_haz<0.45 and adjacent<1 and (evade or kiting_now)
+		and not (exit_rush or door_left or trapped or shield or shared.dc_dodger_pending or spot.active
+			or shared.dc_spotlight_active or run.minigame or boss_tgt or fight.brawl)
+		and t>=(shared.dodge_until or 0) and hero_key(hero):gsub("_dc$","")=="arc_warden"
+		and not NPC.HasState(hero,Enum.ModifierState.MODIFIER_STATE_DISARMED)
+		and fight.dist(hx,hy,target.x,target.y)<=range-15 and fight.volley_target(target,true)
+		and clear_line(pos,Vector(target.x,target.y,pos.z)) and point+face_time(hero,target.npc)<=0.50 then
+		return shoot()
 	end
 
 	-- Anti-dithering: evade (best_spot, usually one way) and breakout (widest gap, usually the other) used to
@@ -5592,6 +5620,24 @@ function scope.axe_exit_cover(hero,goal,t,slack,hp,units)
 	run.axe_exit_until,run.next_order,run.last_move=t+delay,t+delay,nil
 	scope.ext.pt_on_cast(hero,cp or 0)
 	think_log("BRAIN","axe_exit","Axe "..ctx.cast_name..(ctx.aim_log or ""),0.25)
+	return true
+end
+
+function scope.arc_cover(hero,units,t,slack,hp,boxed)
+	if hero_key(hero):gsub("_dc$","")~="arc_warden" or slack<1.25 or hp<0.24 or run.swing
+		or t<(run.next_order or 0) or shared.dc_dodger_pending or spot.active or shared.dc_spotlight_active
+		or t<(shared.dodge_until or 0) or scope.hero_restricted(hero) or fight.busy(hero)
+		or NPC.IsStunned(hero) or NPC.IsChannellingAbility(hero) then return false end
+	local ctx=fight.engagement(hero,units,nil,TAG)
+	ctx.kiting,ctx.trapped,ctx.exit_rush=true,boxed,not boxed
+	ctx.max_cast_point,ctx.danger_fn=0.36,shared.danger_at
+	local cast,cp
+	if boxed then cast,cp=fight.aw_overlap(hero,ctx,combat_spell_enabled) end
+	if not cast then cast,cp=fight.aw_peel(hero,ctx,combat_spell_enabled) end
+	if not cast then return false end
+	scope.ext.pt_on_cast(hero,cp or 0)
+	run.next_order,run.last_move=t+(cp or 0)+0.10,nil
+	think_log("BRAIN","arc_cover",(ctx.cast_name or "Arc")..(ctx.aim_log or ""),0.25)
 	return true
 end
 

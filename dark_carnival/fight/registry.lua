@@ -52,7 +52,7 @@ function hb.reset()
 	hb.clone_target = {}
 	hb.clone_busy_until = {}
 	hb.aw_rune_spawn_t = -99
-	hb.aw_mf_cast_t = -99
+	hb.aw_mf_cast_t, hb.aw_peel_t = -99, nil
 	hb.aw_main_sw_t = -99
 	hb.aw_fields = {}
 	fight.aw_rune_spawn_t = nil
