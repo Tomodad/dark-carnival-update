@@ -1,5 +1,7 @@
 # Dark Carnival
 
+> **[中文补丁版 · DevBuild 4.1.7 → local-zh/](./local-zh/)** · 此分支保存可部署的本地版本。下方为上游原版说明，两套入口请勿同时安装。
+
 **Актуальная версия — [4.1.7](https://github.com/int3re/dark-carnival-update/tree/dark-carnival-v4.1.7)** · [Версия автообновления](latest.txt)
 
 [![Проверка сборки](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/ci.yml) [![Проверка оригинала](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml/badge.svg?branch=main)](https://github.com/int3re/dark-carnival-update/actions/workflows/upstream.yml)
