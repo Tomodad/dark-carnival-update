@@ -2822,6 +2822,47 @@ do
         save(a)
     end
 end
+-- A zero-price shop roll still consumes a limited charge. Require evidence
+-- of purchasing power in the current unlocked stock, not just a free slot.
+do
+    local function priced(price,money)
+        return type(price)=='number' and price>0 and price<=money
+    end
+    function B.free_roll_affordable(money)
+        if type(money)~='number' or not (money>0 and money<math.huge) then return false end
+        local sp,st=shop.specials,shop.state
+        if not sp or not st then return false end
+        for _,o in ipairs(shop.offers or {}) do
+            if o.item and o.slot~=nil and not o.pinned and not o.observed_pin and not o.defer
+                and not B.NEVER_BUY[o.item] and o.aug_fit~='curse' then
+                -- The planner adjusts cost for parts already owned. Don't use
+                -- a single cheap component or the undiscounted display price.
+                local cost,parts=o.cost or o.price or 0,o.parts_sum or 0
+                if type(cost)=='number' and type(parts)=='number' and priced(math.max(cost,parts),money)
+                    and not B.purchase_block(o.item) and B.all_parts_buyable(o) and B.slots_can_fit(o) then return true end
+            end
+        end
+        if not sp.aug_pinned and (st.empty_sockets or 0)>0
+            and not (B.sockets_full_sig and B.sockets_full_sig==B.socket_signature()) then
+            for _,sc in ipairs(sp.scrolls or {}) do
+                if sc.aug and sc.index~=nil and not sc.pinned and not sc.defer and not sc.is_curse
+                    and priced(sc.price or sc.cost,money) and B.scroll_fits(sc,st) then return true end
+            end
+        end
+        for _,p in ipairs(sp.offers or {}) do
+            if p.kind=='offer' and p.item and p.index~=nil and not p.pinned and not p.defer
+                and not p.is_curse and not B.NEVER_BUY[p.item] and priced(p.price or p.cost,money)
+                and not B.purchase_block(p.item) then return true end
+        end
+        return false
+    end
+    -- Check after re-reading the button, just before either click path.
+    function B.free_roll_live()
+        local balance=gold()
+        return shop.specials and shop.specials.reroll==0 and balance==shop.money
+            and B.free_roll_affordable(balance)
+    end
+end
 function B.can_reroll(money, life, want_max_life)
 	if not (ui.auto_reroll and ui.auto_reroll:Get()) then return false, nil end
 	if buyer.reroll_blocked then return false, nil end
@@ -2854,6 +2895,10 @@ function B.can_reroll(money, life, want_max_life)
 	end
 	local cost = sp.reroll
 	if ui.free_search:Get() and (cost~=0 or (shop.save_target and not shop.save_target.pinned)) then return false,nil end
+    if cost==0 and not B.free_roll_affordable(money) then
+        B.end_roll('免费保留:无可负担的未锁商品',money)
+        return false,nil
+    end
     local allowed,why=B.safe_roll_budget(money,cost,final_s)
     if not allowed then
         B.end_roll(why,money)
@@ -3028,11 +3073,12 @@ function B.trigger_reroll(way,cost)
             if ui.free_search:Get() or (shop.money and balance~=shop.money) or not scope.final_shop.roll_budget(balance,cost) then return false end
             if not B.book_roll(balance,cost,true) then return false end
         end
-		if cost==0 and live.free_left~=shop.specials.free_left then return false end
+		if cost==0 and (live.free_left~=shop.specials.free_left or not B.free_roll_live()) then return false end
 		return click(B.REROLL_JS_1,panel)
 	end
 	if cost==0 or ui.free_search:Get() then
 		if way~=1 or cost~=0 or not panel or not panel:IsValid() or not B.live_free_roll(panel,shop.specials.free_left) then return false end
+		if not B.free_roll_live() then return false end
 		return click(B.REROLL_JS_1,panel)
 	end
     -- Ordinary paid rerolls must use the same live panel and the same quote.
@@ -3545,10 +3591,10 @@ local function socket_step()
 		if item then seen[#seen + 1] = string.format("%d:%d/%d", math.floor(cell.slot or 0), math.floor(free), #cell.sockets) end
 	end
 	if not best then
-		if adv and adv.kind == "keep" and (adv.aug_kind == "extra_charge" or adv.aug_kind == "active_bonus") then
+		if adv and adv.kind == "keep" and aug_lib.host_bound(adv.aug_kind) then
 			B.deferred_loose = B.deferred_loose or {}
 			B.deferred_loose[new] = true
-			Log.Write(string.format("[Build] Отложил примочку #%d (%s) до покупки активного предмета!", math.floor(new), tostring(adv.aug_kind)))
+			Log.Write(string.format("[Build] Отложил примочку #%d (%s) до подходящего гнезда!", math.floor(new), tostring(adv.aug_kind)))
 			B.schedule_close_grid(t, 0.20)
 			buyer.socket = nil
 			return
@@ -4191,7 +4237,7 @@ function B.try_auto_socket_loose(sync_only)
 		-- to the geometrically & mechanically optimal item + socket!
 		local chosen = best_sock
 		local chosen_kind = aug_lib.classify(nil, target_aff.name)
-		local restricted=chosen_kind=="extra_charge" or chosen_kind=="active_bonus" or chosen_kind=="support_all" or chosen_kind=="support_adjacent"
+		local restricted=aug_lib.host_bound(chosen_kind)
 		-- Never fall back to an arbitrary affix on the reserved Sabre socket.
 		if B.kunkka_sabre() and Ability.GetName(chosen.item)=="item_echo_sabre" then restricted=true end
 		if guessed_sock and restricted then
@@ -4477,12 +4523,17 @@ local function send_purchase(pick, way, money, forced_part)
 		net.send("dark_carnival_purchase_life", {})
 		return true, nil
 	elseif pick.kind == "scroll" and pick.index ~= nil then
-        if pick.needs_active or pick.needs_neighbors then
+        local guard=B.AUG or use("assets.dc_augments")
+        local kind=guard.classify(pick.aug)
+        if pick.needs_active or pick.needs_neighbors or pick.needs_stat or guard.host_bound(kind) then
             -- A craft, swap or manual socket change can invalidate the plan.
             local aug=B.AUG or use("assets.dc_augments")
             local by,_,counts,ids=aug.read_affix_manager(B.game_mode())
-            local _,free,_,multi,sabre=aug.free_sockets(Heroes.GetLocal(),B.read_grid(true),counts,by,ids,ITEM_DATA)
-            if not B.scroll_fits(pick,{charge_sockets=free,sabre_socket=sabre}) then return false,"нет свободного гнезда в активном предмете" end
+            local _,free,_,multi,sabre,stat=aug.free_sockets(Heroes.GetLocal(),B.read_grid(true),counts,by,ids,ITEM_DATA)
+            if (pick.needs_stat or kind=='stat_bonus') and (stat or 0)==0 then return false,"нет подходящего предмета для усиления характеристик" end
+            if (kind=='support_all' or kind=='support_adjacent') and (multi or 0)==0 then return false,"нет соседнего гнезда для усилителя" end
+            if (kind=='extra_charge' or kind=='active_bonus') and (free or 0)==0 and not (kind=='extra_charge' and (sabre or 0)>0) then return false,"нет активного предмета" end
+            if not B.scroll_fits(pick,{charge_sockets=free,sabre_socket=sabre,stat_sockets=stat,amplifier_sockets=multi}) then return false,"нет свободного гнезда в активном предмете" end
             if pick.needs_neighbors and (multi or 0)==0 then return false,"нет соседнего гнезда для усилителя" end
         end
 		-- the scroll lands as a loose augment; socket_step puts it in the best long-term item

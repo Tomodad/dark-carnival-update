@@ -66,15 +66,26 @@ if patch and active == safe then
         message("shop-budget fallback to safe: " .. absent)
     end
 end
-local endgame = "dc417e_45d03f83ad6d"
+local endgame = "dc417e_883e68abe42c"
 if patch and active == budget then
     active = endgame
-    local upgrade,absent = select_set({"shop/buyer", "shop/final"})
+    local upgrade,absent = select_set({"shop/buyer", "shop/final", "modern/augments", "shop/plan", "shop/value", "shop/team"})
     if upgrade then
         for k,v in pairs(upgrade) do patch[k]=v end
     else
         active = budget
         message("shop-end fallback to budget: " .. absent)
+    end
+end
+local recovery = "dc417r_4bdd74fc6dc3"
+if patch and active == endgame then
+    active = recovery
+    local upgrade,absent = select_set({"shop/adaptive", "selfplay/world", "selfplay/combat", "selfplay/brain"})
+    if upgrade then
+        for k,v in pairs(upgrade) do patch[k]=v end
+    else
+        active = endgame
+        message("supply fallback to shop-end: " .. absent)
     end
 end
 local function import(key)
@@ -85,6 +96,6 @@ local function import(key)
 end
 local suite = import("main")(import)
 if patch and type(suite) == "table" and type(suite.OnUpdate) == "function" then
-    message(active == endgame and "4.1.7 zh shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == budget and "4.1.7 zh shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == safe and "4.1.7 zh shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == final and "4.1.7 zh shop-final+refresh-diag+milu+shop+souvenir loaded" or active == diagnostic and "4.1.7 zh refresh-diag+milu+shop+souvenir loaded" or active == revision and "4.1.7 zh milu+shop+souvenir loaded" or "4.1.7 zh shop+souvenir loaded")
+    message(active == recovery and "4.1.7 zh supply+shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == endgame and "4.1.7 zh shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == budget and "4.1.7 zh shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == safe and "4.1.7 zh shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == final and "4.1.7 zh shop-final+refresh-diag+milu+shop+souvenir loaded" or active == diagnostic and "4.1.7 zh refresh-diag+milu+shop+souvenir loaded" or active == revision and "4.1.7 zh milu+shop+souvenir loaded" or "4.1.7 zh shop+souvenir loaded")
 end
 return suite
