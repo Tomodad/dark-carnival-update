@@ -33,6 +33,39 @@ if patch and active == revision then
         message("diagnostic fallback to milu: " .. absent)
     end
 end
+local final = "dc417f_b31ffdc71343"
+if patch and active == diagnostic then
+    active = final
+    local upgrade,absent = select_set({"shop/buyer", "shop/plan", "shop/final"})
+    if upgrade then
+        for k,v in pairs(upgrade) do patch[k]=v end
+    else
+        active = diagnostic
+        message("shop-final fallback to diagnostics: " .. absent)
+    end
+end
+local safe = "dc417s_1f24ac70395c"
+if patch and active == final then
+    active = safe
+    local upgrade,absent = select_set({"shop/buyer", "shop/panels"})
+    if upgrade then
+        for k,v in pairs(upgrade) do patch[k]=v end
+    else
+        active = final
+        message("shop-safe fallback to finals: " .. absent)
+    end
+end
+local budget = "dc417b_a53b7bf4e9a8"
+if patch and active == safe then
+    active = budget
+    local upgrade,absent = select_set({"shop/buyer", "shop/strategy"})
+    if upgrade then
+        for k,v in pairs(upgrade) do patch[k]=v end
+    else
+        active = safe
+        message("shop-budget fallback to safe: " .. absent)
+    end
+end
 local function import(key)
     if patch and patch[key] then return patch[key] end
     local ok, value = pcall(require, base .. key:gsub("/", "__"))
@@ -41,6 +74,6 @@ local function import(key)
 end
 local suite = import("main")(import)
 if patch and type(suite) == "table" and type(suite.OnUpdate) == "function" then
-    message(active == diagnostic and "4.1.7 zh refresh-diag+milu+shop+souvenir loaded" or active == revision and "4.1.7 zh milu+shop+souvenir loaded" or "4.1.7 zh shop+souvenir loaded")
+    message(active == budget and "4.1.7 zh shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == safe and "4.1.7 zh shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == final and "4.1.7 zh shop-final+refresh-diag+milu+shop+souvenir loaded" or active == diagnostic and "4.1.7 zh refresh-diag+milu+shop+souvenir loaded" or active == revision and "4.1.7 zh milu+shop+souvenir loaded" or "4.1.7 zh shop+souvenir loaded")
 end
 return suite
