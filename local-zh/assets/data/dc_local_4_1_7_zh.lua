@@ -66,6 +66,17 @@ if patch and active == safe then
         message("shop-budget fallback to safe: " .. absent)
     end
 end
+local endgame = "dc417e_45d03f83ad6d"
+if patch and active == budget then
+    active = endgame
+    local upgrade,absent = select_set({"shop/buyer", "shop/final"})
+    if upgrade then
+        for k,v in pairs(upgrade) do patch[k]=v end
+    else
+        active = budget
+        message("shop-end fallback to budget: " .. absent)
+    end
+end
 local function import(key)
     if patch and patch[key] then return patch[key] end
     local ok, value = pcall(require, base .. key:gsub("/", "__"))
@@ -74,6 +85,6 @@ local function import(key)
 end
 local suite = import("main")(import)
 if patch and type(suite) == "table" and type(suite.OnUpdate) == "function" then
-    message(active == budget and "4.1.7 zh shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == safe and "4.1.7 zh shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == final and "4.1.7 zh shop-final+refresh-diag+milu+shop+souvenir loaded" or active == diagnostic and "4.1.7 zh refresh-diag+milu+shop+souvenir loaded" or active == revision and "4.1.7 zh milu+shop+souvenir loaded" or "4.1.7 zh shop+souvenir loaded")
+    message(active == endgame and "4.1.7 zh shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == budget and "4.1.7 zh shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == safe and "4.1.7 zh shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == final and "4.1.7 zh shop-final+refresh-diag+milu+shop+souvenir loaded" or active == diagnostic and "4.1.7 zh refresh-diag+milu+shop+souvenir loaded" or active == revision and "4.1.7 zh milu+shop+souvenir loaded" or "4.1.7 zh shop+souvenir loaded")
 end
 return suite
