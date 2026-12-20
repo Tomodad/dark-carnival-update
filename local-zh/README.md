@@ -13,7 +13,8 @@
 ### 纪念品选择与装备管理
 
 - **新卡还是强化**：识别中、英、俄文可见选项。保留英雄限制、禁用、冲突、重复和成就优先判断。比较新卡分与随机强化估值：先平均每件的词缀组，再平均持有池。无可用数据的持有物按零分计入分母。模型按图鉴第 3 / 5 档估算稀有 / 传奇强化，不代表官方概率，也不能指定强化目标。
-- **集中培养**：不是拿到第一件就锁定。英雄路线第一位或有足够的其他流派支持时，强化分的基础加成为 12%；其他入榜项为 6%，否则为零。加成早期乘 1.25、后期减半，再除以持有件数。没有低档硬性排除，持有物也可能影响路线。看 `[DC-Souvenir]` 的 `pool`、`focusx`、`EV`、`score`、`reject` 和 `pick` 复核决策；这不是发奖回执。
+- **集中培养**：评估时先排除这件纪念品及其自身强化，再判断英雄路线和其他协同，避免仅因已经持有就判为核心。NPC 随机强化看候选池期望；用 `[DC-Souvenir]` 的 `pool`、`focusx`、`EV`、`score`、`reject` 和 `pick` 复核决策，选择并非发奖回执。
+- **商店定向强化**：装备自带的纪念品强化和独立卷轴按具体词条、图鉴档位、评级、流派、需求和重复次数估值。不再固定加成 33% 或重复加覆盖分，不按随机池大小折价。图鉴无该档增益时专项倍率为 1。此项不改变装备换位和末店收尾流程。
 - **装备管理**：同步已有的 guard 模块，包括装备整理、过渡装备出售、强化升级与净化工具、卷轴回执、配装和战斗适配。排查时区分请求与读回结果，查看 `[强化]`、`[装备整理]`、`[过渡装备]` 和 `[DC-Frame]`。此快照仍是 4.1.7 中文版。
 
 ### 自动刷新预算
@@ -45,18 +46,18 @@
 - 纪念品、装备和强化名称对照[麋鹿图鉴](https://miluantujian.com/)整理。保留原有购买策略和个人设置，不需要另装词表。
 - 商店 Auto-Buy 下的「刷新诅咒配件」和「合成卖出刷新单格」均为试验功能，默认关闭。启用自玩和自动购买后，在非最终商店没有常规购买目标时，每次进店最多试一次；同时开启时配件优先。
 - 在 `debug.log` 搜索 `[DC-RefreshDiag]`，按 `shop=` 查进店、跳过原因、候选筛选和交易结果。`END` 汇总单次进店，`GAME_END` 汇总本局。`refund_seen` 只表示观察到余额恢复，`change_seen` 才表示观察到词条或卡位变化。遇到 `STOP` 先核对金币、物品和合成锁；不保证原价退款。
-- 加载器逐组检查模块，在刷新诊断版上依次加载 `shop-final`、`shop-safe`、`shop-budget`、`shop-end`、`supply`、`guard`、`relic`。某组不完整时保留上一组可用版本，不再加载后续组。请复制完整快照，不要单独替换某几个模块。
+- 加载器逐组检查模块，在刷新诊断版上依次加载 `shop-final`、`shop-safe`、`shop-budget`、`shop-end`、`supply`、`guard`、`relic`、`focus`。某组不完整时保留上一组可用版本，不再加载后续组。请复制完整快照，不要单独替换某几个模块。
 
 ## 恢复到已有环境
 
 1. 退出游戏，备份原入口和模块。保留宿主提供的 `assets/JSON.lua`、数据和个人设置。
-2. 将本目录 `assets/data/` 中的 169 个 Lua 文件全部复制到宿主的 `assets/data/`，保持文件名不变。
+2. 将本目录 `assets/data/` 中的 172 个 Lua 文件全部复制到宿主的 `assets/data/`，保持文件名不变。
 3. 将 `scripts/Dark_Carnival_4.0.6_zh_patched_single.lua` 放入宿主的 `scripts/`。文件名沿用历史名称，实际启动的是 **4.1.7**。只保留一个生效的 Dark Carnival 入口。
-4. 启动后在 `debug.log` 中确认同一次加载出现以下两条记录。只看到入口或 `relic fallback to guard` 不能确认纪念品补丁已生效。
+4. 启动后在 `debug.log` 中确认同一次加载出现以下两条记录。只看到入口或 `focus fallback to relic` 不能确认纪念品补丁已生效。
 
 ```text
-[DC-Patch] 4.1.7 zh relic+guard+supply+shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded rev=dc417r_61b24c5f8118
+[DC-Patch] 4.1.7 zh focus+relic+guard+supply+shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded rev=dc417f_6e33dbccc178
 [DarkCarnival bootstrap] scripts -> assets.data.dc_local_4_1_7_zh (local zh; updates disabled)
 ```
 
-`SHA256SUMS` 覆盖 169 个模块及 1 个入口。在本目录运行 `sha256sum -c SHA256SUMS` 可校验原始字节。此快照不含个人配置、日志、缓存、战绩或旧版备份。
+`SHA256SUMS` 覆盖 172 个模块及 1 个入口。在本目录运行 `sha256sum -c SHA256SUMS` 可校验原始字节。此快照不含个人配置、日志、缓存、战绩或旧版备份。

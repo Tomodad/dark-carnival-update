@@ -110,6 +110,17 @@ if patch and active == guard then
         message("relic fallback to guard: " .. absent)
     end
 end
+local focus = "dc417f_6e33dbccc178"
+if patch and active == relic then
+    active = focus
+    local upgrade,absent = select_set({"shop/adaptive", "shop/value", "shop/npc"})
+    if upgrade then
+        for k,v in pairs(upgrade) do patch[k]=v end
+    else
+        active = relic
+        message("focus fallback to relic: " .. absent)
+    end
+end
 local function import(key)
     if patch and patch[key] then return patch[key] end
     local ok, value = pcall(require, base .. key:gsub("/", "__"))
@@ -118,6 +129,6 @@ local function import(key)
 end
 local suite = import("main")(import)
 if patch and type(suite) == "table" and type(suite.OnUpdate) == "function" then
-    message(active == relic and "4.1.7 zh relic+guard+supply+shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == guard and "4.1.7 zh guard+supply+shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == recovery and "4.1.7 zh supply+shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == endgame and "4.1.7 zh shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == budget and "4.1.7 zh shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == safe and "4.1.7 zh shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == final and "4.1.7 zh shop-final+refresh-diag+milu+shop+souvenir loaded" or active == diagnostic and "4.1.7 zh refresh-diag+milu+shop+souvenir loaded" or active == revision and "4.1.7 zh milu+shop+souvenir loaded" or "4.1.7 zh shop+souvenir loaded")
+    message(active == focus and "4.1.7 zh focus+relic+guard+supply+shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == relic and "4.1.7 zh relic+guard+supply+shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == guard and "4.1.7 zh guard+supply+shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == recovery and "4.1.7 zh supply+shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == endgame and "4.1.7 zh shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == budget and "4.1.7 zh shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == safe and "4.1.7 zh shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded" or active == final and "4.1.7 zh shop-final+refresh-diag+milu+shop+souvenir loaded" or active == diagnostic and "4.1.7 zh refresh-diag+milu+shop+souvenir loaded" or active == revision and "4.1.7 zh milu+shop+souvenir loaded" or "4.1.7 zh shop+souvenir loaded")
 end
 return suite
