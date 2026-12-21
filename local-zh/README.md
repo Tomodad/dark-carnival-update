@@ -4,6 +4,11 @@
 
 ## 本地策略补丁（与上游分开维护）
 
+- **卷轴购买**：同一批商品的同一卷轴位置只发一次请求，不再用面板重试。优先等新增且匹配的本地卷轴 ID 和扣款，最多等 2.8 秒；仅扣款不视为交付。看 `[卷轴回执]` 区分到账和未确认。未确认且已扣款时停止本店刷新；若与发单时的付费刷新报价相差不超过 2 金，则保守占用对应轮次的刷新次数与金额，见 `[刷新预算]`。这不代表已证实服务器执行了刷新。
+- **末店镶嵌**：每次超时均记入未确认统计。同一 ID 首次超时后允许换孔再试，第二次超时本轮跳过。次数不是丢失的卷轴数。
+- **自玩进店换装**：`Shop → Item swaps` 的 Custom 和 Umbrella · box 模式都支持。打开 `Auto swap backpack`；如需自动比较未标记装备，关闭 `Only items marked Equip`。Off 模式不自动换装。六格已满时，对可行的背包与主栏组合比较净收益，单件不适合换入不再阻挡其余候选；普通自动替换仍要求装备价格至少 2400、净增分至少 500。
+- **商店纪念品**：第 4 轮起（含末店）流派名单用于排序，不再单凭未入选名单排除候选。保留价格、诅咒和跳过规则。
+
 - **自动游玩补给**：生命低于 72% 或法力低于 50% 时，能安全移动就优先拾取附近缺少的血包或蓝包；否则尝试普攻射程内、视线畅通且可攻击的箱子或罐子。不会攻击地上的掉落物，也不会为打箱子追出射程。战斗中优先处理躲避、施法和必须击破的目标，出手无效时会暂停重试。
 - **装备估值**：商店用已装备物品计算预期输出时，暴击概率最多按 100% 计，暴击伤害倍率保持原值。例如输入 124% 概率和 929% 暴伤，期望倍数为 9.29，而非 11.2796。此处只调整估算，不修改游戏属性。
 - **物理输出英雄的强化镶嵌**：全程优先把物品属性与效果强化放到大炮，其次水晶剑。增强其他强化的徽章优先放在已有属性强化的同一件暴击装备上；只增强相邻孔的徽章必须与其相邻才享受此优先级。普通镶嵌优先看空孔，满孔替换另行检查强化收益和目标。非物理输出英雄沿用原评分。
@@ -46,18 +51,18 @@
 - 纪念品、装备和强化名称对照[麋鹿图鉴](https://miluantujian.com/)整理。保留原有购买策略和个人设置，不需要另装词表。
 - 商店 Auto-Buy 下的「刷新诅咒配件」和「合成卖出刷新单格」均为试验功能，默认关闭。启用自玩和自动购买后，在非最终商店没有常规购买目标时，每次进店最多试一次；同时开启时配件优先。
 - 在 `debug.log` 搜索 `[DC-RefreshDiag]`，按 `shop=` 查进店、跳过原因、候选筛选和交易结果。`END` 汇总单次进店，`GAME_END` 汇总本局。`refund_seen` 只表示观察到余额恢复，`change_seen` 才表示观察到词条或卡位变化。遇到 `STOP` 先核对金币、物品和合成锁；不保证原价退款。
-- 加载器逐组检查模块，在刷新诊断版上依次加载 `shop-final`、`shop-safe`、`shop-budget`、`shop-end`、`supply`、`guard`、`relic`、`focus`。某组不完整时保留上一组可用版本，不再加载后续组。请复制完整快照，不要单独替换某几个模块。
+- 加载器逐组检查模块，在刷新诊断版上依次加载 `shop-final`、`shop-safe`、`shop-budget`、`shop-end`、`supply`、`guard`、`relic`、`focus`、`sort`、`receipt`。某组不完整时保留上一组可用版本，不再加载后续组。请复制完整快照，不要单独替换某几个模块。
 
 ## 恢复到已有环境
 
 1. 退出游戏，备份原入口和模块。保留宿主提供的 `assets/JSON.lua`、数据和个人设置。
-2. 将本目录 `assets/data/` 中的 172 个 Lua 文件全部复制到宿主的 `assets/data/`，保持文件名不变。
+2. 将本目录 `assets/data/` 中的 177 个 Lua 文件全部复制到宿主的 `assets/data/`，保持文件名不变。
 3. 将 `scripts/Dark_Carnival_4.0.6_zh_patched_single.lua` 放入宿主的 `scripts/`。文件名沿用历史名称，实际启动的是 **4.1.7**。只保留一个生效的 Dark Carnival 入口。
-4. 启动后在 `debug.log` 中确认同一次加载出现以下两条记录。只看到入口或 `focus fallback to relic` 不能确认纪念品补丁已生效。
+4. 启动后在 `debug.log` 中确认同一次加载出现以下两条记录。只看到入口不能确认本版生效；`receipt fallback to sort` 表示回退至上一组。
 
 ```text
-[DC-Patch] 4.1.7 zh focus+relic+guard+supply+shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded rev=dc417f_6e33dbccc178
+[DC-Patch] 4.1.7 zh receipt+sort+focus+relic+guard+supply+shop-end+shop-budget+shop-safe+shop-final+refresh-diag+milu+shop+souvenir loaded rev=dc417p_0c061ce45ff0
 [DarkCarnival bootstrap] scripts -> assets.data.dc_local_4_1_7_zh (local zh; updates disabled)
 ```
 
-`SHA256SUMS` 覆盖 172 个模块及 1 个入口。在本目录运行 `sha256sum -c SHA256SUMS` 可校验原始字节。此快照不含个人配置、日志、缓存、战绩或旧版备份。
+`SHA256SUMS` 覆盖 177 个模块及 1 个入口。在本目录运行 `sha256sum -c SHA256SUMS` 可校验原始字节。此快照不含个人配置、日志、缓存、战绩或旧版备份。
